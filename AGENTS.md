@@ -28,10 +28,12 @@
 - **Never run `./delta.sh run` interactively** from an automated agent turn — always use `./delta.sh smoke` or `./delta.sh ci`.
 - **Packaging & Releases:** Never create a `releases/` directory in Git. Keep test images under `target/` only. Publish official releases only via GitHub Releases (`gh release create`) when explicitly requested by the user. Keep `first-prompt.txt` ignored in `.gitignore`.
 
-## Cross-Agent Ecosystem Memory & Sync Rules
-- Shared ecosystem memory lives at `/Users/nataniel/project/memory/` (`INDEX.md`, `CONVENTIONS.md`, `FEATURES_AND_UX.md`, `PROJECT_STANDARD.md`, `PROJECT_PLUS.md`, `PROJECT_BASIC.md`, `PROMPT_SYNC_MEMORY.md`).
-- Always read `/Users/nataniel/project/memory/` and check `/Users/nataniel/project/bugs/hollow-star-os/` before non-trivial work.
-- Read `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` and `fs/src/deltafs.rs` read-only whenever touching ABI/IPC/DeltaFS; never modify sibling repositories.
-- After completing milestones or updating shared notes, update `/Users/nataniel/project/memory/PROJECT_STANDARD.md` and provide the short sync prompt from `PROMPT_SYNC_MEMORY.md` for Agents 1 (`Basic`) and 2 (`Plus`).
+## Cross-Agent Ecosystem Memory & Constant Sync Rule (Mandatory)
+At the start of **EVERY** task (before writing code or changing ABI/UI/documentation):
+1. Automatically read global ecosystem memory in `/Users/nataniel/project/memory/`: `INDEX.md`, `CONVENTIONS.md`, `FEATURES_AND_UX.md` (and `PROJECT_PLUS.md` when touching ABI/DeltaFS/`.hsapp`/UI).
+2. Automatically read `/Users/nataniel/project/memory/PROJECT_STANDARD.md` and this `AGENTS.md`.
+3. Check `/Users/nataniel/project/bugs/hollow-star-os/` (move verified & fixed reports into `/Users/nataniel/project/bugs/hollow-star-os/resolved/`) and `/Users/nataniel/project/demo photos/hollow-star-os/`.
+4. Read `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` and `fs/src/deltafs.rs` read-only whenever touching ABI/IPC/DeltaFS; never modify sibling repositories.
+5. After finishing work, directly update `/Users/nataniel/project/memory/PROJECT_STANDARD.md` (and `FEATURES_AND_UX.md` if shared UX/ABI changed) — **do NOT generate manual `[SYNC MEMORY]` prompts for other agents** at the end of responses, as every agent checks shared memory automatically at task start.
 
 ## Important: Always keep `folder_structure.txt`, `docs/architecture.md`, and `docs/MILESTONES.md` synchronized with directory and milestone changes.

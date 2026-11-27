@@ -1,0 +1,9 @@
+[package]
+name = "hello-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Demo Hello.hsapp bundle metadata for Hollow Star OS"
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }

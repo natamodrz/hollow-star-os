@@ -1,0 +1,595 @@
+#![cfg_attr(not(test), no_std)]
+
+//! Shared Delta Kernel <-> Ring-3 Userspace ABI definitions.
+//!
+//! Kept binary-compatible with `hollow-star-os-plus/userland/delta-abi/src/lib.rs`
+//! so both native x86/x86_64 `.hsapp` binaries and ARM64 (`EM_AARCH64`) binaries
+//! running inside `compat-arm64` share identical syscall IDs, service names,
+//! 128-byte `IpcMessage`, `Shm` semantics, and packet structs.
+
+/// Service name registered by the userspace serial/UART server (`drv-serial`).
+pub const SVC_UART: &str = "svc.uart";
+/// Service name registered by the userspace block storage driver (`drv-sd` / `drv-ata` / `drv-ahci`).
+pub const SVC_SD: &str = "svc.sd";
+/// Generic block service alias for PC storage servers (`svc.blk`).
+pub const SVC_BLK: &str = "svc.blk";
+/// Service name registered by the userspace VFS server (`vfsd`).
+pub const SVC_VFS: &str = "svc.vfs";
+/// Service name registered by the userspace Framebuffer display server (`drv-fb`).
+pub const SVC_FB: &str = "svc.fb";
+/// Service name registered by the userspace Real-Time audio server (`drv-audio`).
+pub const SVC_AUDIO: &str = "svc.audio";
+/// Service name registered by the userspace keyboard/input server (`drv-ps2` / `drv-kbd`).
+pub const SVC_KBD: &str = "svc.kbd";
+/// Service name registered by the modular Ring-3 Desktop Window Compositor (`compositor`).
+pub const SVC_DESKTOP: &str = "svc.desktop";
+
+/// IPC message tag asking `drv-uart` / `drv-serial` to write payload bytes.
+pub const MSG_UART_WRITE: u64 = 1;
+/// IPC reply tag acknowledging bytes written by the serial driver.
+pub const MSG_UART_ACK: u64 = 2;
+/// IPC tag asking the serial driver to read available input byte(s) without blocking.
+pub const MSG_UART_READ: u64 = 3;
+
+/// Kernel-injected IRQ forwarding notification delivered to a bound driver port.
+pub const MSG_IRQ_NOTIFY: u64 = 0x100;
+
+/// Block driver IPC opcodes (`svc.sd` / `svc.blk`).
+pub const MSG_SD_INFO: u64 = 0x200;
+pub const MSG_SD_READ: u64 = 0x201;
+pub const MSG_SD_WRITE: u64 = 0x202;
+pub const MSG_SD_ACK: u64 = 0x2FF;
+
+/// VFS server IPC opcodes (`svc.vfs`).
+pub const MSG_VFS_READ_FILE: u64 = 0x301;
+pub const MSG_VFS_WRITE_FILE: u64 = 0x302;
+pub const MSG_VFS_READDIR: u64 = 0x303;
+pub const MSG_VFS_STAT: u64 = 0x304;
+pub const MSG_VFS_MKDIR: u64 = 0x305;
+pub const MSG_VFS_REMOVE: u64 = 0x306;
+pub const MSG_VFS_STATFS: u64 = 0x307;
+pub const MSG_VFS_EXPAND_USER: u64 = 0x308;
+pub const MSG_VFS_ACK: u64 = 0x3FF;
+
+/// Display server IPC opcodes (`svc.fb`).
+pub const MSG_FB_GET_INFO: u64 = 0x401;
+pub const MSG_FB_PRESENT: u64 = 0x402;
+pub const MSG_FB_ACK: u64 = 0x4FF;
+
+/// Audio server IPC opcodes (`svc.audio`).
+pub const MSG_AUDIO_PLAY_TONE: u64 = 0x501;
+pub const MSG_AUDIO_SET_VOL: u64 = 0x502;
+pub const MSG_AUDIO_SET_ROUTE: u64 = 0x503;
+pub const MSG_AUDIO_STOP: u64 = 0x504;
+pub const MSG_AUDIO_STATUS: u64 = 0x505;
+pub const MSG_AUDIO_PLAY_PCM_SHM: u64 = 0x506;
+pub const MSG_AUDIO_ACK: u64 = 0x5FF;
+
+/// Keyboard server IPC opcodes (`svc.kbd`).
+pub const MSG_KBD_READ: u64 = 0x601;
+pub const MSG_KBD_ACK: u64 = 0x6FF;
+
+/// Desktop Compositor IPC opcodes (`svc.desktop`).
+pub const MSG_DESKTOP_CONNECT: u64 = 0x701;
+pub const MSG_DESKTOP_PRESENT: u64 = 0x702;
+pub const MSG_DESKTOP_POLL_KEY: u64 = 0x703;
+pub const MSG_DESKTOP_LAUNCH: u64 = 0x704;
+pub const MSG_DESKTOP_EXIT_TO_SHELL: u64 = 0x705;
+pub const MSG_DESKTOP_REFRESH_CFG: u64 = 0x706;
+pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
+
+/// Maximum inline payload size inside [`IpcMessage`].
+pub const IPC_MAX_DATA: usize = 96;
+
+/// Maximum VFS path bytes carried inside [`VfsPacket`].
+pub const VFS_MAX_PATH: usize = 64;
+
+/// ELF `e_machine` constants used to dispatch native vs ARM64 `.hsapp` binaries.
+pub mod elf_machine {
+    pub const EM_386: u16 = 0x03;
+    pub const EM_X86_64: u16 = 0x3E;
+    pub const EM_AARCH64: u16 = 0xB7;
+}
+
+/// System call numbers shared identically with `hollow-star-os-plus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum SyscallId {
+    Exit = 0,
+    Yield = 1,
+    GetPid = 2,
+    SpawnElf = 3,
+    WaitPid = 4,
+    GetSysCaps = 5,
+    PortCreate = 10,
+    PortSend = 11,
+    PortRecv = 12,
+    PortCall = 13,
+    PortReply = 14,
+    ServiceRegister = 20,
+    ServiceLookup = 21,
+    GetUartMmioInfo = 30,
+    GetSdMmioInfo = 31,
+    IrqBind = 32,
+    IrqAck = 33,
+    GetFbMmioInfo = 34,
+    MapFbPhys = 35,
+    AllocDmaPage = 36,
+    GetAudioMmioInfo = 37,
+    GetUsbMmioInfo = 38,
+    ShmCreate = 40,
+    ShmAllowPort = 41,
+    ShmMap = 42,
+    ShmUnmap = 43,
+}
+
+impl SyscallId {
+    /// Converts a raw syscall number into [`SyscallId`].
+    pub const fn from_raw(raw: usize) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Exit),
+            1 => Some(Self::Yield),
+            2 => Some(Self::GetPid),
+            3 => Some(Self::SpawnElf),
+            4 => Some(Self::WaitPid),
+            5 => Some(Self::GetSysCaps),
+            10 => Some(Self::PortCreate),
+            11 => Some(Self::PortSend),
+            12 => Some(Self::PortRecv),
+            13 => Some(Self::PortCall),
+            14 => Some(Self::PortReply),
+            20 => Some(Self::ServiceRegister),
+            21 => Some(Self::ServiceLookup),
+            30 => Some(Self::GetUartMmioInfo),
+            31 => Some(Self::GetSdMmioInfo),
+            32 => Some(Self::IrqBind),
+            33 => Some(Self::IrqAck),
+            34 => Some(Self::GetFbMmioInfo),
+            35 => Some(Self::MapFbPhys),
+            36 => Some(Self::AllocDmaPage),
+            37 => Some(Self::GetAudioMmioInfo),
+            38 => Some(Self::GetUsbMmioInfo),
+            40 => Some(Self::ShmCreate),
+            41 => Some(Self::ShmAllowPort),
+            42 => Some(Self::ShmMap),
+            43 => Some(Self::ShmUnmap),
+            _ => None,
+        }
+    }
+}
+
+/// Negative POSIX-aligned error codes returned by syscalls.
+pub mod errno {
+    pub const EPERM: isize = -1;
+    pub const ENOENT: isize = -2;
+    pub const EIO: isize = -5;
+    pub const EAGAIN: isize = -11;
+    pub const ENOMEM: isize = -12;
+    pub const EFAULT: isize = -14;
+    pub const EINVAL: isize = -22;
+    pub const ENOSYS: isize = -38;
+}
+
+/// Capability rights bitmask for IPC ports.
+pub mod rights {
+    pub const SEND: u32 = 1 << 0;
+    pub const RECEIVE: u32 = 1 << 1;
+    pub const MANAGE: u32 = 1 << 2;
+    pub const ALL: u32 = SEND | RECEIVE | MANAGE;
+}
+
+/// Fixed 128-byte IPC message passed between Ring-3 ports.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct IpcMessage {
+    /// User-defined operation code (`MSG_*`).
+    pub tag: u64,
+    /// Stamped by kernel on delivery with the sender's process ID (`0` for kernel IRQ notify).
+    pub sender_pid: u64,
+    /// Kernel-supplied one-shot reply port handle for synchronous `port_call`.
+    pub reply_port: u64,
+    /// Valid byte count inside `data` (`0..=96`).
+    pub len: u32,
+    /// Optional status / flags field.
+    pub flags: u32,
+    /// Inline message payload.
+    pub data: [u8; IPC_MAX_DATA],
+}
+
+const _: () = assert!(core::mem::size_of::<IpcMessage>() == 128);
+
+impl IpcMessage {
+    /// Creates an empty zeroed [`IpcMessage`] with `tag`.
+    pub const fn new(tag: u64) -> Self {
+        Self {
+            tag,
+            sender_pid: 0,
+            reply_port: 0,
+            len: 0,
+            flags: 0,
+            data: [0; IPC_MAX_DATA],
+        }
+    }
+
+    /// Creates an [`IpcMessage`] containing up to [`IPC_MAX_DATA`] bytes from `bytes`.
+    pub fn from_bytes(tag: u64, bytes: &[u8]) -> Self {
+        let mut msg = Self::new(tag);
+        let copy_len = bytes.len().min(IPC_MAX_DATA);
+        msg.data[..copy_len].copy_from_slice(&bytes[..copy_len]);
+        msg.len = copy_len as u32;
+        msg
+    }
+
+    /// Returns the valid payload slice.
+    pub fn payload(&self) -> &[u8] {
+        let len = (self.len as usize).min(IPC_MAX_DATA);
+        &self.data[..len]
+    }
+}
+
+/// UART controller variant exposed to the userspace serial driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum UartKind {
+    Pl011 = 0,
+    MiniUart = 1,
+    Ns16550IoPort = 2,
+}
+
+/// Device MMIO / I/O capability metadata returned to the userspace serial driver.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UartMmioInfo {
+    /// Mapped virtual base address or I/O port base of the UART.
+    pub virt_base: usize,
+    /// Controller type (`0` = PL011, `1` = Mini-UART, `2` = PC 16550 I/O port).
+    pub kind: u32,
+    pub _pad: u32,
+}
+
+/// Device MMIO + IRQ metadata returned to the userspace block/SD driver.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SdMmioInfo {
+    pub virt_base: usize,
+    pub irq_num: u32,
+    pub _pad: u32,
+}
+
+/// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SysCaps {
+    pub ram_total_bytes: u64,
+    pub ram_free_bytes: u64,
+    pub uptime_ms: u64,
+    pub cpu_count: u8,
+    pub has_wifi: u8,
+    pub has_bluetooth: u8,
+    pub board_name_len: u8,
+    pub board_name: [u8; 32],
+}
+
+const _: () = assert!(core::mem::size_of::<SysCaps>() <= 64);
+
+impl SysCaps {
+    pub const fn empty() -> Self {
+        Self {
+            ram_total_bytes: 0,
+            ram_free_bytes: 0,
+            uptime_ms: 0,
+            cpu_count: 0,
+            has_wifi: 0,
+            has_bluetooth: 0,
+            board_name_len: 0,
+            board_name: [0; 32],
+        }
+    }
+
+    pub fn board_name_str(&self) -> &str {
+        let len = (self.board_name_len as usize).min(32);
+        core::str::from_utf8(&self.board_name[..len]).unwrap_or("Hollow Star PC")
+    }
+}
+
+/// Display MMIO capability returned to `drv-fb`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FbMmioInfo {
+    pub mbox_virt_base: usize,
+    pub vc_bus_offset: usize,
+}
+
+/// Non-cacheable DMA buffer descriptor returned by [`SyscallId::AllocDmaPage`].
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DmaPageInfo {
+    pub phys_addr: usize,
+    pub user_va: usize,
+}
+
+/// Audio controller MMIO capability returned to `drv-audio`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioMmioInfo {
+    pub virt_base: usize,
+}
+
+/// USB Host MMIO + IRQ capability returned to `drv-usb` / `drv-kbd`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UsbMmioInfo {
+    pub virt_base: usize,
+    pub irq_num: u32,
+    pub _pad: u32,
+}
+
+/// Normalized keyboard event code used across input drivers, `compositor`, and `.hsapp` clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeyCode {
+    None = 0,
+    Char = 1,
+    Enter = 2,
+    Backspace = 3,
+    Tab = 4,
+    Esc = 5,
+    Up = 6,
+    Down = 7,
+    Left = 8,
+    Right = 9,
+    F1 = 10,
+    F2 = 11,
+    CtrlS = 12,
+    CtrlQ = 13,
+    CtrlC = 14,
+    CtrlN = 15,
+    CtrlF = 16,
+    AltTab = 17,
+}
+
+impl KeyCode {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Char,
+            2 => Self::Enter,
+            3 => Self::Backspace,
+            4 => Self::Tab,
+            5 => Self::Esc,
+            6 => Self::Up,
+            7 => Self::Down,
+            8 => Self::Left,
+            9 => Self::Right,
+            10 => Self::F1,
+            11 => Self::F2,
+            12 => Self::CtrlS,
+            13 => Self::CtrlQ,
+            14 => Self::CtrlC,
+            15 => Self::CtrlN,
+            16 => Self::CtrlF,
+            17 => Self::AltTab,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Single keyboard event packet returned by `svc.kbd` (`MSG_KBD_READ`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KbdPacket {
+    pub kind: u8,
+    pub ch: u8,
+    pub _pad: [u8; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<KbdPacket>() <= IPC_MAX_DATA);
+
+/// Desktop Compositor IPC request/reply payload (`svc.desktop`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DesktopPacket {
+    pub shm_id: u64,
+    pub arg: u64,
+    pub width: u32,
+    pub height: u32,
+    pub key_kind: u8,
+    pub key_ch: u8,
+    pub text_len: u8,
+    pub reserved: u8,
+    pub status: i32,
+    pub text: [u8; 64],
+}
+
+const _: () = assert!(core::mem::size_of::<DesktopPacket>() <= IPC_MAX_DATA);
+
+impl DesktopPacket {
+    pub fn empty() -> Self {
+        Self {
+            shm_id: 0,
+            arg: 0,
+            width: 0,
+            height: 0,
+            key_kind: 0,
+            key_ch: 0,
+            text_len: 0,
+            reserved: 0,
+            status: 0,
+            text: [0; 64],
+        }
+    }
+
+    pub fn with_text(s: &[u8]) -> Self {
+        let mut p = Self::empty();
+        let n = s.len().min(64);
+        p.text[..n].copy_from_slice(&s[..n]);
+        p.text_len = n as u8;
+        p
+    }
+
+    pub fn text_str(&self) -> &str {
+        let n = (self.text_len as usize).min(64);
+        core::str::from_utf8(&self.text[..n]).unwrap_or("")
+    }
+}
+
+/// Display status/present payload packed into [`IpcMessage::data`] for `svc.fb`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FbPacket {
+    pub shm_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub bpp: u32,
+    pub shm_bytes: u32,
+    pub soc_temp_mc: i32,
+    pub brightness: u8,
+    pub hw_active: u8,
+    pub _pad: [u8; 2],
+    pub status: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<FbPacket>() <= IPC_MAX_DATA);
+
+/// Real-time audio command/status payload packed into [`IpcMessage::data`] for `svc.audio`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioPacket {
+    pub shm_id: u64,
+    pub frames_mixed: u64,
+    pub sample_count: u32,
+    pub freq_hz: u16,
+    pub duration_ms: u16,
+    pub volume: u8,
+    pub route: u8,
+    pub playing: u8,
+    pub jack_plugged: u8,
+    pub rt_priority: u8,
+    pub _pad: [u8; 3],
+    pub status: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<AudioPacket>() <= IPC_MAX_DATA);
+
+/// Mounted filesystem statistics returned inside `Shm` or IPC by `MSG_VFS_STATFS`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VfsPartitionStat {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub mount_len: u8,
+    pub fs_len: u8,
+    pub writable: u8,
+    pub expandable: u8,
+    pub mount: [u8; 16],
+    pub fs_type: [u8; 12],
+}
+
+const _: () = assert!(core::mem::size_of::<VfsPartitionStat>() <= 64);
+
+/// Block I/O request payload packed into [`IpcMessage::data`] for `svc.sd` / `svc.blk`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SdIoPacket {
+    pub lba: u64,
+    pub shm_id: u64,
+    pub count: u32,
+    pub status: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<SdIoPacket>() <= IPC_MAX_DATA);
+
+/// VFS request/reply payload packed into [`IpcMessage::data`] for `svc.vfs`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VfsPacket {
+    pub shm_id: u64,
+    pub offset: u64,
+    pub size: u32,
+    pub path_len: u16,
+    pub is_dir: u8,
+    pub _pad: u8,
+    pub status: i32,
+    pub path: [u8; VFS_MAX_PATH],
+}
+
+const _: () = assert!(core::mem::size_of::<VfsPacket>() <= IPC_MAX_DATA);
+
+impl VfsPacket {
+    /// Creates an empty [`VfsPacket`] for `path`.
+    pub fn for_path(path_bytes: &[u8]) -> Self {
+        let mut pkt = Self {
+            shm_id: 0,
+            offset: 0,
+            size: 0,
+            path_len: 0,
+            is_dir: 0,
+            _pad: 0,
+            status: 0,
+            path: [0; VFS_MAX_PATH],
+        };
+        let n = path_bytes.len().min(VFS_MAX_PATH);
+        pkt.path[..n].copy_from_slice(&path_bytes[..n]);
+        pkt.path_len = n as u16;
+        pkt
+    }
+
+    /// Returns the path slice.
+    pub fn path_bytes(&self) -> &[u8] {
+        let n = (self.path_len as usize).min(VFS_MAX_PATH);
+        &self.path[..n]
+    }
+}
+
+/// Encodes a `Copy` packet struct into an [`IpcMessage`].
+pub fn pack_msg<T: Copy>(tag: u64, pkt: &T) -> IpcMessage {
+    let mut msg = IpcMessage::new(tag);
+    let sz = core::mem::size_of::<T>().min(IPC_MAX_DATA);
+    // SAFETY: `pkt` is a valid `T` value and `sz <= IPC_MAX_DATA`.
+    let src = unsafe { core::slice::from_raw_parts((pkt as *const T).cast::<u8>(), sz) };
+    msg.data[..sz].copy_from_slice(src);
+    msg.len = sz as u32;
+    msg
+}
+
+/// Decodes a `Copy` packet struct from an [`IpcMessage`].
+pub fn unpack_msg<T: Copy>(msg: &IpcMessage) -> Option<T> {
+    let sz = core::mem::size_of::<T>();
+    if (msg.len as usize) < sz || sz > IPC_MAX_DATA {
+        return None;
+    }
+    // SAFETY: `msg.data` holds at least `sz` initialized bytes; `read_unaligned` handles alignment.
+    Some(unsafe { core::ptr::read_unaligned(msg.data.as_ptr().cast::<T>()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_message_is_128_bytes() {
+        assert_eq!(core::mem::size_of::<IpcMessage>(), 128);
+    }
+
+    #[test]
+    fn syscall_ids_round_trip() {
+        for raw in [0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 20, 21, 30, 38, 40, 43] {
+            let id = SyscallId::from_raw(raw).expect("valid syscall id");
+            assert_eq!(id as usize, raw);
+        }
+        assert!(SyscallId::from_raw(999).is_none());
+    }
+
+    #[test]
+    fn vfs_and_desktop_packets_pack_round_trip() {
+        let vp = VfsPacket::for_path(b"/system/apps/Hello.hsapp/exec");
+        let msg = pack_msg(MSG_VFS_READ_FILE, &vp);
+        let decoded: VfsPacket = unpack_msg(&msg).expect("unpack VfsPacket");
+        assert_eq!(decoded.path_bytes(), b"/system/apps/Hello.hsapp/exec");
+
+        let dp = DesktopPacket::with_text(b"Terminal.hsapp");
+        let dmsg = pack_msg(MSG_DESKTOP_LAUNCH, &dp);
+        let ddec: DesktopPacket = unpack_msg(&dmsg).expect("unpack DesktopPacket");
+        assert_eq!(ddec.text_str(), "Terminal.hsapp");
+    }
+}

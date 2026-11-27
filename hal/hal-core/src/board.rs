@@ -1,0 +1,63 @@
+//! Hardware-agnostic board abstraction separating `kernel/` from PC chipset specifics.
+
+use crate::console::SerialConsole;
+use crate::irq::InterruptController;
+use crate::mem::MemoryRegion;
+use crate::timer::Timer;
+
+/// Target CPU execution mode for this kernel build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchKind {
+    X86_32,
+    X86_64,
+}
+
+impl ArchKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X86_32 => "x86 (i686 32-bit)",
+            Self::X86_64 => "x86_64 (64-bit)",
+        }
+    }
+}
+
+/// Static + probed board/hardware metadata reported to the kernel.
+#[derive(Debug, Clone, Copy)]
+pub struct BoardInfo {
+    pub name: &'static str,
+    pub arch: ArchKind,
+    pub cpu_vendor: [u8; 12],
+    pub cpu_brand: [u8; 48],
+    pub cpu_brand_len: u8,
+    pub console_mode: &'static str,
+    pub has_acpi: bool,
+    pub rsdp_phys: Option<u64>,
+    pub has_wifi: bool,
+    pub has_bluetooth: bool,
+}
+
+impl BoardInfo {
+    pub fn cpu_vendor_str(&self) -> &str {
+        core::str::from_utf8(&self.cpu_vendor).unwrap_or("Unknown")
+    }
+
+    pub fn cpu_brand_str(&self) -> &str {
+        let len = (self.cpu_brand_len as usize).min(self.cpu_brand.len());
+        let raw = core::str::from_utf8(&self.cpu_brand[..len]).unwrap_or("");
+        raw.trim()
+    }
+}
+
+/// Board trait implemented by `hal/board-pc` (and future PC/UEFI board layers).
+pub trait Board {
+    type Console: SerialConsole;
+    type Irq: InterruptController;
+    type Tim: Timer;
+
+    fn info(&self) -> BoardInfo;
+    fn console(&mut self) -> &mut Self::Console;
+    fn irq_controller(&mut self) -> &mut Self::Irq;
+    fn timer(&mut self) -> &mut Self::Tim;
+    fn memory_regions(&self) -> &[MemoryRegion];
+    fn halt_forever(&self) -> !;
+}

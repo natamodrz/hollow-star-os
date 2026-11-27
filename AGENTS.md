@@ -1,0 +1,37 @@
+# Hollow Star OS (Standard Edition) — Project Context (Delta Microkernel in Rust)
+
+## Vision & Design Principles
+**Hollow Star OS** (Standard Edition) brings the **Delta Microkernel** architecture, **BeOS-inspired SMP multitasking**, **DeltaFS / `.hsapp` ecosystem**, and **ARM64 binary translation compatibility** to **netbooks and older PC hardware** across both **`x86` (32-bit IA-32 / `i686`)** and **`x86_64` (64-bit AMD64)**.
+
+- **Kernel Name:** **Delta Kernel** (strict microkernel architecture, `#![no_std]` Rust).
+- **Primary Architecture Targets:**
+  1. **`x86` (32-bit `i686` via `targets/i686-unknown-none.json`):** Classic netbooks and legacy laptops (Intel Atom N270/N280/N450 32-bit, Celeron M, Pentium M, VIA C7, Eee PC / Aspire One / NC10, `256 MiB – 2 GiB` RAM, BIOS/Multiboot + IA-32 UEFI).
+  2. **`x86_64` (64-bit `x86_64-unknown-none`):** 64-bit netbooks and dual-core PCs (Atom N450/N550/D525, Core 2 Duo, early Core i3/i5, `512 MiB – 8+ GiB` RAM, BIOS/Multiboot2 + UEFI).
+- **Portability Rule:** Never hardcode PC/board-specific I/O ports, PIC/APIC, or MMIO addresses inside `kernel/`. Always go through `hal-core` traits and `hal/board-pc` (or future board/ACPI abstractions).
+
+## Core Architecture & Distinguishing Pillars
+1. **Delta Kernel (`kernel/`, Ring 0):** Minimal trusted computing base:
+   - Physical & Virtual Memory Manager (4 KiB paging, per-process `CR3` address spaces, `W^X`, `NX`/`XD`).
+   - Capability-based Port IPC + zero-copy `Shm` + IRQ forwarding (`delta-abi` binary-compatible with `hollow-star-os-plus`).
+   - **BeOS-Inspired SMP Multitasking Scheduler:** Preemptive SMP across all cores/HT threads, priority tiers `1..=120` including Real-Time audio/media (`100..=120`) and Priority Inheritance on IPC.
+2. **Modular Userspace Servers (`drivers/`, `fs/`, Ring 3):**
+   - Drivers (`drv-serial`, `drv-fb` VESA/GOP, `drv-ps2` i8042 keyboard/touchpad, `drv-ata`/`drv-ahci`, `drv-audio` AC'97/HDA at RT priority `110`, `drv-usb`) and VFS (`DeltaFS` WAL + `FAT32` + `ext2` + `/dev` + `/proc`) run isolated in Ring 3.
+3. **Multitasking Desktop & UX (`userland/`, `apps/`, Ring 3):**
+   - `libdelta-ui` with original GPL-3-safe **Calibri-styled proportional sans font** + **`8x14` Monospace** console font, lightened deep-slate desktop palette (`#131926` / `#1B2336`), **Light Blue (`#5CE1E6`) + Magenta (`#F72585`)** accents, **arc-sharp** logo-inspired window geometry (rounded arcs meeting at sharp cusp points), frosted **blur** panels, fixed-point **easing animations**, bilingual **English (default) + Polish**, mandatory `1st Setup` wizard, universal `F1` help overlay, automatic hiding of Wi-Fi/BT UI when hardware/driver is absent, multi-window `svc.desktop` compositor with dock/taskbar + `Alt+Tab` (`KeyCode::AltTab = 17`) switching, dual `svc.uart` + `svc.kbd` shell input, and background RT audio playback.
+4. **ARM64 `.hsapp` Binary Translation (`compat-arm64/`, Ring 3):**
+   - Inspects ELF `e_machine` on launch: executes native `EM_386`/`EM_X86_64` at full speed, and runs unmodified `EM_AARCH64` `.hsapp` binaries built for `hollow-star-os-plus` inside an isolated Ring-3 AArch64 interpreter/translator mapping `svc #0` + `Shm`/IPC directly onto native `delta-abi`.
+
+## Engineering & Coding Rules for Agents
+- **Language & Targets:** Rust `stable` (`rust-src` + `llvm-tools` + `rustfmt` + `clippy` in `rust-toolchain.toml`). Use `./delta.sh` to build/check/test both `x86` (`i686`) and `x86_64`.
+- **Safety:** Minimize `unsafe` blocks; every `unsafe` block MUST carry a `// SAFETY:` comment explaining the invariant.
+- **Verification:** Every milestone MUST pass `./delta.sh ci` (`fmt`, `clippy -D warnings`, host unit tests, and non-blocking headless smoke tests in **both `qemu-system-i386` and `qemu-system-x86_64`**) before physical netbook testing.
+- **Never run `./delta.sh run` interactively** from an automated agent turn — always use `./delta.sh smoke` or `./delta.sh ci`.
+- **Packaging & Releases:** Never create a `releases/` directory in Git. Keep test images under `target/` only. Publish official releases only via GitHub Releases (`gh release create`) when explicitly requested by the user. Keep `first-prompt.txt` ignored in `.gitignore`.
+
+## Cross-Agent Ecosystem Memory & Sync Rules
+- Shared ecosystem memory lives at `/Users/nataniel/project/memory/` (`INDEX.md`, `CONVENTIONS.md`, `FEATURES_AND_UX.md`, `PROJECT_STANDARD.md`, `PROJECT_PLUS.md`, `PROJECT_BASIC.md`, `PROMPT_SYNC_MEMORY.md`).
+- Always read `/Users/nataniel/project/memory/` and check `/Users/nataniel/project/bugs/hollow-star-os/` before non-trivial work.
+- Read `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` and `fs/src/deltafs.rs` read-only whenever touching ABI/IPC/DeltaFS; never modify sibling repositories.
+- After completing milestones or updating shared notes, update `/Users/nataniel/project/memory/PROJECT_STANDARD.md` and provide the short sync prompt from `PROMPT_SYNC_MEMORY.md` for Agents 1 (`Basic`) and 2 (`Plus`).
+
+## Important: Always keep `folder_structure.txt`, `docs/architecture.md`, and `docs/MILESTONES.md` synchronized with directory and milestone changes.

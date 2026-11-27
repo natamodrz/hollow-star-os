@@ -1,0 +1,9 @@
+[package]
+name = "compat-arm64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ARM64 (EM_AARCH64) .hsapp binary translation runtime and ELF dispatcher"
+
+[dependencies]
+delta-abi = { path = "../userland/delta-abi" }

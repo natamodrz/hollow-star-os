@@ -1,0 +1,9 @@
+[package]
+name = "board-pc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PC and Netbook HAL implementation (16550 COM1, VGA text, CPUID, ACPI RSDP, linker scripts)"
+
+[dependencies]
+hal-core = { path = "../hal-core" }

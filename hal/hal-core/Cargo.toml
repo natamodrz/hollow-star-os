@@ -1,0 +1,6 @@
+[package]
+name = "hal-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware-agnostic traits and Multiboot1/Multiboot2 BootInfo parser for Delta Kernel"

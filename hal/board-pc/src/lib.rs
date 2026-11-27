@@ -1,0 +1,170 @@
+#![cfg_attr(not(test), no_std)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+//! Generic x86 / x86_64 PC & Netbook HAL implementation (`board-pc`).
+
+pub mod acpi;
+pub mod cpuid;
+pub mod pic8259;
+pub mod pit8254;
+pub mod port;
+pub mod uart16550;
+pub mod vga_text;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use core::arch::asm;
+
+use hal_core::{ArchKind, Board, BoardInfo, BootInfo, MemoryRegion, SerialConsole};
+
+use crate::pic8259::Pic8259;
+use crate::pit8254::Pit8254;
+use crate::uart16550::{COM1_PORT, Uart16550};
+use crate::vga_text::VgaTextConsole;
+
+/// Combined PC console mirroring output simultaneously to `COM1` (16550) and `0xB8000` VGA text.
+pub struct PcConsole {
+    uart: Uart16550,
+    vga: VgaTextConsole,
+}
+
+impl PcConsole {
+    pub const fn new() -> Self {
+        Self {
+            uart: Uart16550::new(COM1_PORT),
+            vga: VgaTextConsole::new(),
+        }
+    }
+
+    pub fn init(&mut self) {
+        self.uart.init();
+        self.vga.init();
+    }
+
+    pub fn uart_present(&self) -> bool {
+        self.uart.is_present()
+    }
+}
+
+impl Default for PcConsole {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SerialConsole for PcConsole {
+    fn write_byte(&mut self, byte: u8) {
+        self.uart.write_byte(byte);
+        self.vga.write_byte(byte);
+    }
+
+    fn read_byte(&mut self) -> Option<u8> {
+        self.uart.read_byte()
+    }
+}
+
+pub struct PcBoard {
+    console: PcConsole,
+    pic: Pic8259,
+    pit: Pit8254,
+    info: BoardInfo,
+    boot_info: BootInfo,
+}
+
+impl PcBoard {
+    pub fn init(boot_info: BootInfo) -> Self {
+        let mut console = PcConsole::new();
+        console.init();
+        let pic = Pic8259::new();
+        let pit = Pit8254::new();
+
+        let (cpu_vendor, cpu_brand, cpu_brand_len) = cpuid::probe_cpu_identity();
+        let rsdp_phys = acpi::find_rsdp(boot_info.rsdp_phys);
+
+        #[cfg(target_arch = "x86")]
+        let arch = ArchKind::X86_32;
+        #[cfg(not(target_arch = "x86"))]
+        let arch = ArchKind::X86_64;
+
+        let console_mode = if console.uart_present() {
+            "COM1 (0x3F8 115200 8N1) + VGA Text (0xB8000)"
+        } else {
+            "VGA Text (0xB8000) + COM1 fallback"
+        };
+
+        let info = BoardInfo {
+            name: "PC / Netbook (IBM-PC Compatible)",
+            arch,
+            cpu_vendor,
+            cpu_brand,
+            cpu_brand_len,
+            console_mode,
+            has_acpi: rsdp_phys.is_some(),
+            rsdp_phys,
+            // M1 has no Wi-Fi/BT driver yet; per FEATURES_AND_UX.md, hide wireless UI cleanly.
+            has_wifi: false,
+            has_bluetooth: false,
+        };
+
+        Self {
+            console,
+            pic,
+            pit,
+            info,
+            boot_info,
+        }
+    }
+
+    pub fn boot_info(&self) -> &BootInfo {
+        &self.boot_info
+    }
+
+    pub fn emergency_console() -> PcConsole {
+        let mut c = PcConsole::new();
+        c.init();
+        c
+    }
+
+    pub fn irq_handle() -> Pic8259 {
+        Pic8259::new()
+    }
+
+    pub fn timer_handle() -> Pit8254 {
+        Pit8254::new()
+    }
+}
+
+impl Board for PcBoard {
+    type Console = PcConsole;
+    type Irq = Pic8259;
+    type Tim = Pit8254;
+
+    fn info(&self) -> BoardInfo {
+        self.info
+    }
+
+    fn console(&mut self) -> &mut Self::Console {
+        &mut self.console
+    }
+
+    fn irq_controller(&mut self) -> &mut Self::Irq {
+        &mut self.pic
+    }
+
+    fn timer(&mut self) -> &mut Self::Tim {
+        &mut self.pit
+    }
+
+    fn memory_regions(&self) -> &[MemoryRegion] {
+        self.boot_info.regions()
+    }
+
+    fn halt_forever(&self) -> ! {
+        loop {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            // SAFETY: Halting CPU until next interrupt in idle loop.
+            unsafe {
+                asm!("hlt", options(nomem, nostack, preserves_flags));
+            }
+        }
+    }
+}

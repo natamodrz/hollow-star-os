@@ -1,0 +1,9 @@
+[package]
+name = "vfs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "VFS and DeltaFS v1 WAL filesystem core shared with Hollow Star OS+"
+
+[dependencies]
+delta-abi = { path = "../userland/delta-abi" }

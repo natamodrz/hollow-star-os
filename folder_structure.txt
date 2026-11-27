@@ -1,0 +1,30 @@
+hollow-star-os/
+├── AGENTS.md                 # Permanent ecosystem & engineering rules for AI agents
+├── Cargo.toml                # Rust workspace (dual-arch x86 i686 + x86_64 kernel, HAL, drivers, FS, compat, apps)
+├── LICENSE                   # GNU General Public License v3.0 (GPL-3.0)
+├── README.md                 # Main English project documentation (vibe-coded warning, targets, build, releases)
+├── rust-toolchain.toml       # Pinned Rust stable toolchain & required components (rustfmt, clippy, llvm-tools, rust-src)
+├── .cargo/config.toml        # Default build config & QEMU runner
+├── .gitignore                # Ignores build/, target/, disk images, OS noise, and first-prompt.txt
+├── targets/
+│   └── i686-unknown-none.json# Freestanding 32-bit IA-32 soft-float Rust target specification
+├── delta.sh                  # Unified dual-arch build/check/unit/smoke/ci script (i386 + x86_64)
+├── run-qemu.sh               # QEMU wrapper for qemu-system-i386 and qemu-system-x86_64
+├── docs/
+│   ├── architecture.md       # Microkernel, memory/GDT/IDT, delta-abi, DeltaFS, and ARM64 .hsapp translation spec
+│   ├── scheduler.md          # BeOS-inspired SMP priority scheduler (1..=120, RT tier, IPC priority inheritance)
+│   └── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
+├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU, PMM, IRQ dispatch, sync)
+├── hal/
+│   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
+│   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, CPUID, ACPI RSDP, linker scripts)
+├── drivers/
+│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-fb, drv-ps2, drv-ata, drv-ahci, drv-audio, drv-usb)
+├── fs/                       # VFS core & DeltaFS WAL / FAT32 / ext2 / MBR partition support (vfsd, svc.vfs)
+├── userland/
+│   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned 1:1 with hollow-star-os-plus
+│   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, and VFS client library (future: init, shell)
+│   └── libdelta-ui/          # Desktop theme (#131926 slate, #5CE1E6 light blue, #F72585 magenta), arc-sharp geometry, blur & animations
+├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
+└── apps/
+    └── hello/                # Demo .hsapp bundle skeleton (future: compositor, setup, launcher, terminal, apps)

@@ -1,0 +1,193 @@
+//! Bitmap-based 4 KiB physical frame allocator (PMM) for up to 4 GiB RAM.
+
+use hal_core::mem::{align_down, align_up};
+use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr};
+
+use crate::mem::KernelLayout;
+use crate::sync::IrqSpinLock;
+
+/// Maximum physical address tracked by the static bitmap (4 GiB).
+pub const MAX_PHYS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_FRAMES: usize = (MAX_PHYS_BYTES / PAGE_SIZE as u64) as usize;
+const BITMAP_WORDS: usize = MAX_FRAMES / 64;
+
+/// First 1 MiB reserved for legacy BIOS IVT, EBDA, VGA text/LFB windows, and SMP trampolines.
+const LOW_BIOS_RESERVE_END: u64 = 0x0010_0000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PmmStats {
+    pub total_ram_frames: usize,
+    pub free_frames: usize,
+    pub used_frames: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PmmError {
+    UnalignedAddress,
+    OutOfRange,
+    DoubleFree,
+}
+
+struct BitmapAllocator {
+    /// Bit `1` = frame allocated/reserved, bit `0` = frame free.
+    used_bits: [u64; BITMAP_WORDS],
+    total_ram_frames: usize,
+    free_frames: usize,
+    initialized: bool,
+}
+
+impl BitmapAllocator {
+    const fn new() -> Self {
+        Self {
+            used_bits: [u64::MAX; BITMAP_WORDS],
+            total_ram_frames: 0,
+            free_frames: 0,
+            initialized: false,
+        }
+    }
+
+    fn init(&mut self, regions: &[MemoryRegion], layout: &KernelLayout) {
+        self.used_bits.fill(u64::MAX);
+        self.total_ram_frames = 0;
+        self.free_frames = 0;
+
+        for region in regions {
+            if region.kind != MemoryKind::UsableRam {
+                continue;
+            }
+            let start = align_up(region.base.as_u64(), PAGE_SIZE as u64);
+            let end = align_down(region.end(), PAGE_SIZE as u64).min(MAX_PHYS_BYTES);
+            if end > start {
+                self.mark_range_free(start, end);
+            }
+        }
+
+        for region in regions {
+            if region.kind != MemoryKind::UsableRam {
+                self.mark_range_used(region.base.as_u64(), region.end());
+            }
+        }
+
+        // Protect low BIOS/VGA/EBDA/SMP space (0..1 MiB) and kernel image (.boot/.text/.rodata/.data/.bss/.stack).
+        self.mark_range_used(0, LOW_BIOS_RESERVE_END);
+        self.mark_range_used(layout.kernel_start as u64, layout.kernel_end as u64);
+
+        self.initialized = true;
+    }
+
+    fn mark_range_free(&mut self, start: u64, end: u64) {
+        let first = (align_up(start, PAGE_SIZE as u64) / PAGE_SIZE as u64) as usize;
+        let last =
+            ((align_down(end, PAGE_SIZE as u64) / PAGE_SIZE as u64) as usize).min(MAX_FRAMES);
+        for frame in first..last {
+            if self.is_used(frame) {
+                self.clear_used(frame);
+                self.total_ram_frames += 1;
+                self.free_frames += 1;
+            }
+        }
+    }
+
+    fn mark_range_used(&mut self, start: u64, end: u64) {
+        let first = (align_down(start, PAGE_SIZE as u64) / PAGE_SIZE as u64) as usize;
+        let last = ((align_up(end, PAGE_SIZE as u64) / PAGE_SIZE as u64) as usize).min(MAX_FRAMES);
+        for frame in first..last {
+            if !self.is_used(frame) {
+                self.set_used(frame);
+                self.free_frames = self.free_frames.saturating_sub(1);
+            }
+        }
+    }
+
+    fn alloc_frame_below(&mut self, max_phys_exclusive: u64) -> Option<PhysAddr> {
+        if !self.initialized || self.free_frames == 0 {
+            return None;
+        }
+        let max_frames = ((max_phys_exclusive.min(MAX_PHYS_BYTES)) / PAGE_SIZE as u64) as usize;
+        let max_words = max_frames.div_ceil(64).min(BITMAP_WORDS);
+        for (word_idx, word) in self.used_bits[..max_words].iter_mut().enumerate() {
+            if *word != u64::MAX {
+                let bit = (!*word).trailing_zeros() as usize;
+                let frame_idx = word_idx * 64 + bit;
+                if frame_idx >= max_frames {
+                    return None;
+                }
+                *word |= 1u64 << bit;
+                self.free_frames -= 1;
+                return Some(PhysAddr::from_frame_index(frame_idx));
+            }
+        }
+        None
+    }
+
+    fn free_frame(&mut self, phys: PhysAddr) -> Result<(), PmmError> {
+        let raw = phys.as_u64();
+        if !raw.is_multiple_of(PAGE_SIZE as u64) {
+            return Err(PmmError::UnalignedAddress);
+        }
+        if raw >= MAX_PHYS_BYTES {
+            return Err(PmmError::OutOfRange);
+        }
+        let frame = phys.frame_index();
+        if !self.is_used(frame) {
+            return Err(PmmError::DoubleFree);
+        }
+        self.clear_used(frame);
+        self.free_frames += 1;
+        Ok(())
+    }
+
+    fn stats(&self) -> PmmStats {
+        PmmStats {
+            total_ram_frames: self.total_ram_frames,
+            free_frames: self.free_frames,
+            used_frames: self.total_ram_frames.saturating_sub(self.free_frames),
+        }
+    }
+
+    #[inline]
+    fn is_used(&self, frame: usize) -> bool {
+        (self.used_bits[frame / 64] & (1u64 << (frame % 64))) != 0
+    }
+
+    #[inline]
+    fn set_used(&mut self, frame: usize) {
+        self.used_bits[frame / 64] |= 1u64 << (frame % 64);
+    }
+
+    #[inline]
+    fn clear_used(&mut self, frame: usize) {
+        self.used_bits[frame / 64] &= !(1u64 << (frame % 64));
+    }
+}
+
+static PMM: IrqSpinLock<BitmapAllocator> = IrqSpinLock::new(BitmapAllocator::new());
+
+pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) {
+    PMM.lock().init(regions, layout);
+}
+
+pub fn alloc_frame() -> Option<PhysAddr> {
+    PMM.lock().alloc_frame_below(MAX_PHYS_BYTES)
+}
+
+pub fn alloc_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
+    PMM.lock().alloc_frame_below(max_phys_exclusive)
+}
+
+/// Allocates a zero-initialized 4 KiB frame within the direct-mapped physical window.
+pub fn alloc_zeroed_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
+    let frame = alloc_frame_below(max_phys_exclusive)?;
+    let ptr = frame.as_usize() as *mut u8;
+    // SAFETY: `frame` was just exclusively allocated within low identity-mapped memory.
+    unsafe { core::ptr::write_bytes(ptr, 0, PAGE_SIZE) };
+    Some(frame)
+}
+
+pub fn free_frame(phys: PhysAddr) -> Result<(), PmmError> {
+    PMM.lock().free_frame(phys)
+}
+
+pub fn stats() -> PmmStats {
+    PMM.lock().stats()
+}

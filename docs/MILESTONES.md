@@ -1,0 +1,41 @@
+# Milestone Roadmap — Hollow Star OS (Standard Edition)
+
+> Core rule for every milestone: `kernel/` stays strictly decoupled from PC chipset ports/MMIO (`hal-core` + `hal/board-pc` / Ring-3 drivers), and `./delta.sh ci` MUST pass (`rustfmt`, `clippy -D warnings`, host unit tests, and headless QEMU smoke tests on **both `qemu-system-i386` and `qemu-system-x86_64`**).
+
+---
+
+## Status Overview
+
+| Milestone | Name | Status | Key Deliverables |
+| :--- | :--- | :--- | :--- |
+| **M1** | Boot & Serial (`x86` + `x86_64`) | **Completed** | Workspace, `LICENSE`/`CONVENTIONS`, Multiboot1/2 entry, 32->64 trampoline, GDT/IDT, `COM1` + VGA text, QEMU i386 + x86_64 CI |
+| **M2** | Memory, Exceptions & Timer | **Completed** | E820 PMM (`4 KiB`), `CR3` `W^X`/`NX` paging + higher-half physmap (`0xC000_0000` / `0xFFFF_8000_0000_0000`), 8259 PIC (`0x20..0x2F`), PIT `100 Hz` timer IRQ |
+| **M3** | SMP & BeOS Scheduler | Planned | ACPI `MADT` parsing, `LAPIC` `INIT-SIPI-SIPI` secondary CPU wakeup, `x86`/`x86_64` context switch, BeOS `1..=120` scheduler + RT + PI |
+| **M4** | Ring 3 Isolation, Capabilities & IPC | Planned | `INT 0x80`/`SYSENTER`/`SYSCALL` dispatching `delta-abi` (`0..=43`), `Port*` + `Shm*`, `drv-serial`, `init`, ELF32/ELF64 loaders |
+| **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | Planned | Ring-3 `drv-ata`/`drv-ahci` (`svc.blk`), `vfsd` (`DeltaFS` WAL + `FAT32` LFN + `ext2`), `SpawnElf`/`WaitPid`, concurrent shell/jobs |
+| **M6** | Netbook GUI, Multitasking & Audio | Planned | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#5CE1E6` Blue / `#F72585` Magenta, arc-sharp windows, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `F1` help, `Apps.hsapp` |
+| **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-plus` `.hsapp` bundles |
+| **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`), GitHub Releases via `gh` |
+
+---
+
+## Milestone Details
+
+### M1 — Boot & Serial (`x86` + `x86_64`) *(Completed)*
+- **Scope:**
+  - Repository alignment (`LICENSE` GPL-3.0, `.gitignore` with `first-prompt.txt`, `AGENTS.md`, `folder_structure.txt`, `docs/`, English `README.md` with top vibe-coded `> [!WARNING]`).
+  - Dual-arch Cargo workspace (`kernel/`, `hal/hal-core/`, `hal/board-pc/`, `userland/delta-abi/`, `userland/libdelta/`, `drivers/drv-serial/`, `fs/`, `compat-arm64/`, `apps/hello/`).
+  - Dual Multiboot1 (`0x1BADB002`) + Multiboot2 (`0xE85250D6`) entry on both `targets/i686-unknown-none.json` (`x86` 32-bit) and `x86_64-unknown-none` (`x86_64` 64-bit via 32-to-64 long-mode trampoline).
+  - `hal-core` Multiboot1/Multiboot2 `BootInfo` parser with host unit tests; `board-pc` 16550 `COM1` serial console, `0xB8000` VGA text fallback, `CPUID` vendor/brand probing, and ACPI RSDP scanner.
+  - Real `x86` and `x86_64` GDT + 256-gate IDT exception tables installed before printing `Milestone M1 OK`.
+- **Acceptance:** `./delta.sh ci` passes `fmt`, `clippy -D warnings`, host unit tests (`hal-core`, `delta-abi`, `vfs-core`, `compat-arm64`), and QEMU smoke tests in both `qemu-system-i386` and `qemu-system-x86_64`.
+
+---
+
+### M2 — Memory, Exceptions & Timer (`x86` + `x86_64`) *(Completed)*
+- **Scope:**
+  - `IrqSpinLock<T>` (`kernel/src/sync/mod.rs`) preserving `EFLAGS`/`RFLAGS` interrupt state across critical sections, plus `kernel/src/board.rs` & `kernel/src/irq/mod.rs` keeping PIC/PIT details behind `hal-core` traits.
+  - 4 KiB bitmap PMM (`kernel/src/mem/pmm.rs`) tracking up to 4 GiB RAM, reserving `0..1 MiB`, kernel image spans, and non-usable E820 regions.
+  - Dual-arch kernel paging with strict `W^X` (`kernel/src/arch/x86/mmu.rs` 2-level 4 KiB paging with `CR0.WP` + `0xC000_0000` higher-half physmap; `kernel/src/arch/x86_64/mmu.rs` 4-level `PML4` with `IA32_EFER.NXE` + 4 KiB split kernel pages + `0xFFFF_8000_0000_0000` physmap).
+  - Dual 8259A PIC (`hal/board-pc/src/pic8259.rs`, vectors `32..=47`) and 8254 PIT (`hal/board-pc/src/pit8254.rs`, `100 Hz` periodic IRQ0) wired through IDT vectors `32..=47`.
+- **Acceptance:** `./delta.sh ci` passes `fmt`, `clippy -D warnings`, 11 host unit tests, and debug/release QEMU smoke tests on `qemu-system-i386`, `qemu-system-x86_64`, and Atom `n270` (`Milestone M2 OK`).

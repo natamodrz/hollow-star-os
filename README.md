@@ -1,2 +1,103 @@
-# hollow-star-os
-Same as hollow star os plus but for netbooks and other low end devices
+# Hollow Star OS (Standard Edition)
+
+> [!WARNING]
+> **Vibe-Coded Project Notice:** This project is **vibe-coded** — built and iterated rapidly with AI coding assistance (`Google Antigravity`). While every kernel milestone is tested automatically under `qemu-system-i386` and `qemu-system-x86_64`, treat this OS and microkernel as experimental hobby software: review hardware requirements and back up important data before booting or installing on real netbooks or PCs.
+
+A modular, preemptive multitasking operating system written in **Rust** (`#![no_std]` **Delta Microkernel** + isolated Ring-3 userspace servers) designed for **netbooks and older PCs** (`x86` 32-bit `i686` and `x86_64` 64-bit), featuring a BeOS-inspired SMP scheduler, **DeltaFS** journaling storage, a modern frosted **Desktop Calibri UI** (lightened slate, **Light Blue & Magenta** accents, arc-sharp logo-inspired window geometry, blur & animations), and a transparent **ARM64 `.hsapp` binary translation layer** compatible with applications built for `hollow-star-os-plus`.
+
+---
+
+## Demo Gallery
+
+> Screenshots and hardware photos from `/Users/nataniel/project/demo photos/hollow-star-os/` will be placed under `docs/demo/` once graphical framebuffer milestones (`M6`+) are reached.
+
+---
+
+## Architecture & Planned Features
+
+- **Delta Microkernel (`kernel/`, Ring 0):**
+  - Strictly hardware-agnostic microkernel core — PC chipset port I/O, ACPI/PCI, and MMIO details are isolated in `hal/board-pc` behind `hal-core` traits and Ring-3 driver servers.
+  - Dual-architecture support for **`x86` (32-bit `i686`)** and **`x86_64` (64-bit AMD64)** with Multiboot1/Multiboot2 (and upcoming UEFI) boot support, GDT/IDT fault diagnostics, `CR3` per-process virtual address spaces, and `W^X` protection.
+  - **BeOS-Inspired SMP Multitasking (`M3`):** Preemptive SMP scheduler with priority tiers `1..=120`, a dedicated **Real-Time tier (`100..=120`)** for glitch-free background audio, and IPC Priority Inheritance.
+- **ARM64 `.hsapp` Compatibility Layer (`compat-arm64/`, `M7`):**
+  - Shares the canonical **`delta-abi`** (`userland/delta-abi`) syscall numbers (`0..=43`), `128`-byte `IpcMessage`, `Shm`, `svc.desktop` / `svc.vfs` / `svc.audio` packet formats, **DeltaFS** WAL filesystem, and `<AppName>.hsapp/` bundle layout with `hollow-star-os-plus`.
+  - Dispatches native `EM_386`/`EM_X86_64` executables directly in Ring 3 and runs unmodified `EM_AARCH64` `.hsapp` apps inside an isolated Ring-3 ARM64 translator bridging `svc #0` and `Shm` onto native syscalls.
+- **Modular Netbook Desktop & UX (`userland/libdelta-ui`, `M6`):**
+  - **Desktop Visual System:** Lightened deep-slate theme (`#131926` / `#1B2336`) accented with **Light Blue (`#5CE1E6`)** and **Magenta (`#F72585`)**, **arc-sharp** window/card silhouettes (rounded arcs joined at sharp cusp vertices matching the Hollow Star emblem), integer **frosted glass blur**, and smooth fixed-point **animations**.
+  - **Bilingual UI:** **English (`EN`)** default + **Polish (`PL`)** localization everywhere.
+  - **Typography:** Original GPL-3-safe **Calibri**-styled proportional humanist sans font + **`8x14` Monospace** terminal font.
+  - **Core Flows:** Mandatory **`1st Setup`** wizard, universal **`F1`** context-sensitive help, multi-window desktop compositor (`svc.desktop` with taskbar/dock + animated frosted `Alt+Tab` window switcher), graphical `Terminal.hsapp` (plus dual `svc.uart` + `svc.kbd` interactive shell), `Markdown Notes`, `File Explorer`, `Sys Info`, background RT `Media Player`, `Calculator`, `Games`, and `Settings` (automatically hiding Wi-Fi/BT controls when no wireless chipset/driver is present).
+
+---
+
+## Hardware Targets
+
+| Architecture | Target / CPU Class | Boot / Firmware | Status |
+| :--- | :--- | :--- | :--- |
+| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future IA-32 UEFI) | **M2 verified** (`qemu-system-i386`) |
+| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future x86_64 UEFI) | **M2 verified** (`qemu-system-x86_64`) |
+
+---
+
+## Prebuilt Downloads (`.iso` / `.img`)
+
+Official versioned boot images will be attached directly under **[GitHub Releases](../../releases)** using the naming convention:
+- `hollow-star-os-x86-vX.Y.Z.iso` (or `.img`)
+- `hollow-star-os-x86_64-vX.Y.Z.iso` (or `.img`)
+
+*(No `releases/` directory is tracked in Git. Local real-hardware test images belong strictly under `target/`. Currently in pre-`v1.0.0` kernel milestone development — build and test from source below.)*
+
+---
+
+## Versioning Policy
+
+This repository follows strict **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
+- **`MAJOR`**: Major architectural rewrite or breaking kernel/ABI milestone.
+- **`MINOR`**: New user-facing features or OS subsystems.
+- **`PATCH`**: Bugfixes, stability refinements, and minor tweaks.
+
+---
+
+## Build & Run (macOS / Linux + QEMU)
+
+### Prerequisites
+- Rust `stable` toolchain with components `rustfmt`, `clippy`, `llvm-tools`, and `rust-src` (pinned in [rust-toolchain.toml](rust-toolchain.toml)).
+- QEMU x86 emulators: `qemu-system-i386` and `qemu-system-x86_64` (e.g., `brew install qemu` on macOS).
+
+### Commands
+```bash
+# Full dual-arch CI pipeline (fmt, clippy, host unit tests, QEMU i386 + x86_64 smoke tests)
+./delta.sh ci
+
+# Build kernels for both architectures (target/kernel-x86.elf & target/kernel-x86_64.elf)
+./delta.sh build
+
+# Build or smoke-test a single architecture
+ARCH=x86 ./delta.sh smoke
+ARCH=x86_64 ./delta.sh smoke
+
+# Formatting and Clippy checks (-D warnings) for both i686 and x86_64
+./delta.sh check
+
+# Run host unit tests (hal-core, delta-abi, vfs-core, compat-arm64)
+./delta.sh unit
+
+# Interactive QEMU session (Ctrl+A then X to exit in terminal mode, or QEMU_DISPLAY=default for VGA window)
+ARCH=x86 ./run-qemu.sh
+ARCH=x86_64 ./run-qemu.sh
+```
+
+---
+
+## Documentation
+
+- [Architecture Specification](docs/architecture.md)
+- [Delta Scheduler Design (BeOS-Inspired)](docs/scheduler.md)
+- [Milestone Roadmap (M1–M7 & v1.0.0)](docs/MILESTONES.md)
+- [Planned Repository Layout](folder_structure.txt)
+
+---
+
+## License
+
+Licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for the full text.

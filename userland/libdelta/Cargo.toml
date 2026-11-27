@@ -1,0 +1,9 @@
+[package]
+name = "libdelta"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 userspace syscall, IPC, Shm, and VFS client library for Hollow Star OS"
+
+[dependencies]
+delta-abi = { path = "../delta-abi" }

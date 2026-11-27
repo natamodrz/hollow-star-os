@@ -1,0 +1,99 @@
+# Hollow Star OS (Standard Edition) — Architecture Specification
+
+## 1. Vision & Core Principles
+
+**Hollow Star OS** (Standard Edition) brings the **Delta Microkernel**, **BeOS-inspired preemptive multitasking**, **DeltaFS WAL**, and **`.hsapp` application ecosystem** from `hollow-star-os-plus` to **netbooks and older PCs** across two first-class CPU architectures:
+
+1. **`x86` (32-bit IA-32 / `i686`):** Intel Atom N270/N280/N450 (32-bit mode), Celeron M, Pentium M, VIA C7, Eee PC / Aspire One class (`256 MiB – 2 GiB` RAM, Legacy BIOS Multiboot1/Multiboot2 and IA-32 UEFI).
+2. **`x86_64` (64-bit AMD64):** Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB – 8+ GiB` RAM, Legacy BIOS Multiboot2 and x86_64 UEFI).
+
+### Key Architectural Pillars
+- **Minimal Trusted Computing Base (`kernel/`, Ring 0):**
+  - Only physical/virtual memory (`PMM`/`VMM` `CR3`), thread scheduling, capability-based Port IPC, `Shm`, and IRQ routing run in Ring 0.
+  - Strictly hardware-agnostic kernel logic: PC/chipset port I/O, 16550 UART, VGA text, PIC/APIC, PIT/HPET, ACPI, PCI, VESA/GOP, ATA/AHCI, PS/2, and AC'97/HDA details live behind `hal-core` traits (`hal/board-pc`) or in Ring-3 drivers (`drivers/*`).
+- **True Preemptive Multitasking:**
+  - BeOS-inspired SMP scheduler (`1..=120`, Real-Time audio/media tier `100..=120`, IPC Priority Inheritance), isolated per-process `CR3` address spaces, and a multi-window `svc.desktop` compositor supporting background playback while foreground apps run.
+- **ARM64 `.hsapp` Binary Compatibility (`compat-arm64/`):**
+  - Transparent ELF `e_machine` dispatch: native `EM_386`/`EM_X86_64` binaries execute directly in Ring 3, while unmodified `EM_AARCH64` `.hsapp/exec` binaries compiled for `hollow-star-os-plus` execute inside a Ring-3 AArch64 interpreter/translator mapping `svc #0` + `Shm` + `IpcMessage` directly onto native `delta-abi`.
+
+---
+
+## 2. Layered System Diagram
+
+```text
++-----------------------------------------------------------------------------+
+|  apps/          System & User Bundles (<AppName>.hsapp/)                    |
+|                 Setup, Launcher, Terminal, Notes, Files, Media RT, Games    |
++-----------------------------------------------------------------------------+
+|  compat-arm64/  Transparent EM_AARCH64 (.hsapp) Binary Translation Runtime  |
+|                 (A64 decoder/interpreter + svc #0 -> delta-abi + Shm map)   |
++-----------------------------------------------------------------------------+
+|  userland/      libdelta, libdelta-ui (Calibri + 8x14 Mono), init, shell    |
++-----------------------------------------------------------------------------+
+|  drivers/ & fs/ Ring-3 Isolated Driver & VFS Servers                        |
+|                 drv-serial, drv-fb, drv-ps2, drv-ata/ahci, drv-audio, vfsd  |
++=============================================================================+
+|  Syscall Boundary (Ring 3 <-> Ring 0: INT 0x80 / SYSENTER / SYSCALL)        |
++=============================================================================+
+|  kernel/        Delta Kernel (Ring 0)                                       |
+|                 - arch/x86 (32-bit GDT, IDT, Paging/PAE, LAPIC)             |
+|                 - arch/x86_64 (64-bit Long Mode, GDT, IDT, PML4, SMP)       |
+|                 - BeOS-style SMP Scheduler (1..=120, RT + PI)               |
+|                 - Port IPC, Capabilities, Shm, IRQ Forwarding               |
++-----------------------------------------------------------------------------+
+|  hal/           hal-core (traits + Multiboot1/2 BootInfo parser)            |
+|                 board-pc (COM1/2 16550, VGA text, CPUID, ACPI RSDP, PCI)    |
++-----------------------------------------------------------------------------+
+|  Hardware       x86 / x86_64 Netbooks & Legacy PCs + QEMU i386 / x86_64     |
++-----------------------------------------------------------------------------+
+```
+
+---
+
+## 3. Dual-Arch Boot & M1 Hardware Abstraction
+
+### Boot Entry Contract (`_start32` at `0x0010_0000`)
+- Both `x86` (`i686`) and `x86_64` kernels embed **both Multiboot1 (`0x1BADB002`) and Multiboot2 (`0xE85250D6`)** headers inside `.multiboot` at the start of the `0x0010_0000` (1 MiB) load image:
+  - **`x86` (`i686`):** Bootloader enters `_start32` in 32-bit Protected Mode -> clears `.bss` -> sets 16-byte aligned kernel stack -> passes `(boot_magic, boot_info_addr)` to `kernel_main`.
+  - **`x86_64`:** Bootloader enters `_start32` in 32-bit Protected Mode (`EAX=magic`, `EBX=info`) -> verifies `CPUID` Long Mode (`LM`) support -> clears `.bss` -> constructs 4-level identity page tables (`PML4 -> PDPT -> 4x PD` covering `0..4 GiB` with 2 MiB huge pages) -> activates `CR4.PAE`, `IA32_EFER.LME`, `CR0.PG|WP` -> loads 64-bit GDT and far-jumps to `_start64` -> invokes `kernel_main(boot_magic, boot_info_addr)`.
+- **QEMU Compatibility:**
+  - `qemu-system-i386 -kernel target/kernel-x86.elf` boots the 32-bit ELF directly via Multiboot1.
+  - `qemu-system-x86_64 -kernel target/kernel-x86_64.mb.elf` boots the `llvm-objcopy -O elf32-i386` Multiboot1 projection of the 64-bit kernel (while GRUB2 Multiboot2 boots the native `ELF64` directly, and upcoming UEFI loaders boot `BOOTIA32.EFI` / `BOOTX64.EFI`).
+- **GDT & IDT (Active from M1–M2):**
+  - Both architectures initialize flat kernel/user descriptors (`0x08` KCODE, `0x10` KDATA, `0x18`/`0x20` Ring-3 segments + TSS slot) and a full 256-vector IDT capturing CPU exceptions (`#DE..#XM`) and dispatching remapped 8259 PIC IRQs (`32..=47`, `IRQ0` `100 Hz` PIT timer) with register/fault diagnostics over `COM1` (`0x3F8`) and VGA text (`0xB8000`).
+- **PMM & W^X Paging (Active from M2):**
+  - 4 KiB bitmap PMM (`kernel/src/mem/pmm.rs`) up to 4 GiB, protecting `0..1 MiB`, kernel sections, and non-usable E820 regions.
+  - `x86`: 2-level 4 KiB paging (`CR3`) with `CR0.WP` (`W^X` RO `.text`/`.rodata`) + higher-half physmap at `0xC000_0000`.
+  - `x86_64`: 4-level `PML4` with `IA32_EFER.NXE` (`W^X` + `NX` on 4 KiB kernel pages) + 2 MiB higher-half physmap at `0xFFFF_8000_0000_0000`.
+
+---
+
+## 4. Canonical `delta-abi` & Cross-Edition Compatibility
+
+`userland/delta-abi` mirrors `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` verbatim for all user-visible syscall IDs (`0..=43`), error codes (`errno`), capability rights (`SEND`, `RECEIVE`, `MANAGE`), `128`-byte `IpcMessage`, service names (`svc.uart`, `svc.sd`/`svc.blk`, `svc.vfs`, `svc.fb`, `svc.audio`, `svc.kbd`, `svc.desktop`), and packet layouts (`DesktopPacket`, `VfsPacket`, `AudioPacket`, `FbPacket`, `KbdPacket`, `SysCaps`, `VfsPartitionStat`, `SdIoPacket`).
+
+### 32-bit `x86` Syscall Note
+- All user-visible IPC packet structs use fixed-width `u64`/`u32`/`u16`/`u8`/`i32` fields with identical byte offsets on 32-bit `i686`, 64-bit `x86_64`, and 64-bit `aarch64`.
+- On 32-bit `x86` (`INT 0x80` / `SYSENTER`), 64-bit `shm_id` values are constrained to `1..=u32::MAX` (or paired in `(lo, hi)` registers) so Ring-3 native binaries and `compat-arm64` processes share `Shm` buffers seamlessly across both 32-bit and 64-bit kernels.
+
+---
+
+## 5. Desktop UI Design System (`userland/libdelta-ui`)
+
+- **Palette:** Lightened deep-slate base (`BG #131926`, `PANEL #1B2336`, `PANEL_ALT #222C42`, `BORDER #384766`) accented with **Light Blue (`#5CE1E6`)** and **Magenta (`#F72585`)** (replacing legacy amber/yellow).
+- **Arc-Sharp Geometry:** Windows, dock pills, and the 5-pointed Hollow Star emblem combine smooth rounded curves with crisp sharp cusp points (`CornerStyle::Rounded` + `CornerStyle::SharpCusp` and concave quadratic Bezier star arcs).
+- **Blur & Easing Animations:** Pure-integer 2-pass separable box blur (`box_blur_region` / `blur_tinted_panel`) and fixed-point `Q16.16` curves (`ease_out_cubic`, `ease_in_out_quad`) deliver frosted glass panels and smooth transitions at low CPU overhead on netbooks.
+- **Dual-Input Shell Contract (`bug-no1` alignment):** `userland/shell` polls both `svc.uart` and `svc.kbd` concurrently, while `svc.desktop` renders an explicit Shell Mode status screen when exiting to shell.
+
+---
+
+## 6. ARM64 `.hsapp` Translation Architecture (`compat-arm64/`)
+
+1. **Bundle Layout (`<AppName>.hsapp/`):**
+   - `Assets/` (shared assets), `exec` (`ELF` executable — native `EM_386`/`EM_X86_64` or `EM_AARCH64`), optional `exec.arm64`, and `icon.png`.
+2. **Dispatch Flow:**
+   - `compat-arm64` parses the ELF header `e_machine`:
+     - Native (`0x03` on `x86`, `0x3E` on `x86_64`): spawned directly into Ring 3.
+     - `EM_AARCH64` (`0xB7`): spawned inside `hs-armrun` (Ring-3 host runtime) with a dedicated guest virtual memory arena.
+3. **Syscall & `Shm` Bridge:**
+   - Guest `svc #0` traps into `hs-armrun`, reads `X8` (`SyscallId`) and `X0..X5`, translates guest pointers (`guest_va -> host_ptr`), maps `ShmMap` results into the guest arena, invokes the host `delta-abi` syscall, writes the return value into guest `X0`, and resumes execution at `PC + 4`.

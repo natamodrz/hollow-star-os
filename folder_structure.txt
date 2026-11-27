@@ -24,7 +24,7 @@ hollow-star-os/
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned 1:1 with hollow-star-os-plus
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, and VFS client library (future: init, shell)
-│   └── libdelta-ui/          # Desktop theme (#131926 slate, #5CE1E6 light blue, #F72585 magenta), arc-sharp geometry, blur & animations
+│   └── libdelta-ui/          # Desktop theme (#131926 slate, #F4B41A/#FFD166 yellow-gold), rounded/sharp panels, Bezier logo, blur & animations
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
 └── apps/
     └── hello/                # Demo .hsapp bundle skeleton (future: compositor, setup, launcher, terminal, apps)

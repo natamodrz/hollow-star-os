@@ -4,8 +4,8 @@ const VGA_PHYS_ADDR: usize = 0x000B_8000;
 const VGA_COLS: usize = 80;
 const VGA_ROWS: usize = 25;
 const ATTR_DEFAULT: u8 = 0x07; // Light gray on black
-const ATTR_CYAN: u8 = 0x0B; // Light blue/cyan banner title
-const ATTR_MAGENTA: u8 = 0x0D; // Magenta banner dividers
+const ATTR_YELLOW: u8 = 0x0E; // Golden yellow/amber banner highlight
+const ATTR_WHITE: u8 = 0x0F; // Bright white banner header text
 
 pub struct VgaTextConsole {
     row: usize,
@@ -55,8 +55,8 @@ impl VgaTextConsole {
             }
             0x20..=0x7E => {
                 let attr = match self.row {
-                    0 | 6 => ATTR_MAGENTA,
-                    1..=5 => ATTR_CYAN,
+                    0 | 6 => ATTR_YELLOW,
+                    1..=5 => ATTR_WHITE,
                     _ => ATTR_DEFAULT,
                 };
                 self.put_cell(self.row, self.col, byte, attr);

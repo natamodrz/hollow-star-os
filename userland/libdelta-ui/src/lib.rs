@@ -2,10 +2,11 @@
 
 //! Shared UI design system for Hollow Star OS (Standard Edition).
 //!
-//! Implements the modernized desktop visual language defined in `FEATURES_AND_UX.md`:
-//! - Lightened deep-slate dark theme (`BG #131926`, `PANEL #1B2336`)
-//! - **Light Blue (`#5CE1E6`)** + **Magenta (`#F72585`)** accent palette
-//! - **Arc-Sharp** geometry (rounded arcs meeting at crisp sharp cusp points, matching the new logo)
+//! Synchronized with `FEATURES_AND_UX.md` and `hollow-star-os-plus/userland/libdelta-ui`:
+//! - Lightened deep-slate dark theme (`BG #131926`, `PANEL #1B2336`, `PANEL_ALT #222C42`)
+//! - **Golden Yellow (`#F4B41A`)** + **Warm Amber (`#FFD166`)** primary accents
+//! - Concave-arc sharp-tip **Hollow Star** logo (`draw_arc_star`) + clean subtle convex
+//!   rounded (or crisp 90°) desktop window/card containers without inward corner bites
 //! - Fast integer frosted glass **blur** and fixed-point **easing animations**
 
 pub mod fx;
@@ -16,6 +17,6 @@ pub use fx::{
     ease_in_out_quad, ease_out_cubic, lerp_color,
 };
 pub use theme::{
-    ACCENT_BLUE, ACCENT_BLUE_DIM, ACCENT_MAGENTA, ACCENT_MAGENTA_DIM, ArcSharpStyle, BG, BORDER,
-    CornerStyle, MUTED, OK_GREEN, PANEL, PANEL_ALT, TEXT, WARN_RED,
+    ACCENT, ACCENT_AMBER, ACCENT_DIM, ACCENT_GOLD_DIM, ACCENT_YELLOW, ArcSharpStyle, BG, BORDER,
+    CYAN, CornerStyle, MUTED, OK_GREEN, PANEL, PANEL_ALT, TEXT, WARN_RED,
 };

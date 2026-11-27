@@ -121,6 +121,10 @@ pub enum SyscallId {
     ShmAllowPort = 41,
     ShmMap = 42,
     ShmUnmap = 43,
+    /// Mach-like dynamic virtual page allocator (`mach_vm_allocate`): `arg0 = num_pages`.
+    VmAllocate = 50,
+    /// Mach-like W^X page protection updater (`mach_vm_protect`): `arg0 = va, arg1 = pages, arg2 = vm_prot`.
+    VmProtect = 51,
 }
 
 impl SyscallId {
@@ -153,9 +157,21 @@ impl SyscallId {
             41 => Some(Self::ShmAllowPort),
             42 => Some(Self::ShmMap),
             43 => Some(Self::ShmUnmap),
+            50 => Some(Self::VmAllocate),
+            51 => Some(Self::VmProtect),
             _ => None,
         }
     }
+}
+
+/// Page protection bitflags for [`SyscallId::VmProtect`] (W^X enforced: WRITE | EXEC is invalid).
+pub mod vm_prot {
+    pub const READ: usize = 1 << 0;
+    pub const WRITE: usize = 1 << 1;
+    pub const EXEC: usize = 1 << 2;
+    pub const RO: usize = READ;
+    pub const RW: usize = READ | WRITE;
+    pub const RX: usize = READ | EXEC;
 }
 
 /// Negative POSIX-aligned error codes returned by syscalls.
@@ -573,7 +589,9 @@ mod tests {
 
     #[test]
     fn syscall_ids_round_trip() {
-        for raw in [0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 20, 21, 30, 38, 40, 43] {
+        for raw in [
+            0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 20, 21, 30, 38, 40, 43, 50, 51,
+        ] {
             let id = SyscallId::from_raw(raw).expect("valid syscall id");
             assert_eq!(id as usize, raw);
         }

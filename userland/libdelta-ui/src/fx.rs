@@ -180,15 +180,7 @@ const fn corner_contains(dx: i32, dy: i32, corner: CornerStyle) -> bool {
             let cy = r - 1 - dy;
             cx * cx + cy * cy <= r * r
         }
-        CornerStyle::SharpCusp(d_u16) => {
-            // Concave inward circular arc centered at (0, 0) sweeping from (0, d) to (d, 0),
-            // leaving crisp sharp cusp vertices where the arc meets the straight panel edges.
-            let d = d_u16 as i32;
-            if dx < d && dy < d {
-                return dx * dx + dy * dy >= d * d;
-            }
-            true
-        }
+        CornerStyle::Sharp => true,
     }
 }
 
@@ -232,8 +224,8 @@ pub fn draw_arc_star(
     cx: i32,
     cy: i32,
     r_outer: i32,
-    color_blue: u32,
-    color_magenta: u32,
+    color_primary: u32,
+    color_highlight: u32,
 ) {
     if r_outer <= 2 || surf.pixels.len() < surf.width * surf.height {
         return;
@@ -258,7 +250,7 @@ pub fn draw_arc_star(
             let qx = (inv * inv * p0x + 2 * inv * t * p1x + t * t * p2x) / 1024;
             let qy = (inv * inv * p0y + 2 * inv * t * p1y + t * t * p2y) / 1024;
             let grad_t = (((i as i32) * 32 + step) * 255 / 160) as u8;
-            let col = lerp_color(color_blue, color_magenta, grad_t);
+            let col = lerp_color(color_primary, color_highlight, grad_t);
             draw_line(surf, prev_x, prev_y, qx, qy, col);
             prev_x = qx;
             prev_y = qy;
@@ -294,12 +286,12 @@ fn draw_line(surf: &mut SurfaceMut<'_>, mut x0: i32, mut y0: i32, x1: i32, y1: i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{ACCENT_BLUE, ACCENT_MAGENTA, BG, BORDER, PANEL};
+    use crate::theme::{ACCENT_AMBER, ACCENT_YELLOW, BG, BORDER, PANEL};
 
     #[test]
     fn lerp_and_easing_curves_are_monotonic() {
-        assert_eq!(lerp_color(ACCENT_BLUE, ACCENT_MAGENTA, 0), ACCENT_BLUE);
-        assert_eq!(lerp_color(ACCENT_BLUE, ACCENT_MAGENTA, 255), ACCENT_MAGENTA);
+        assert_eq!(lerp_color(ACCENT_YELLOW, ACCENT_AMBER, 0), ACCENT_YELLOW);
+        assert_eq!(lerp_color(ACCENT_YELLOW, ACCENT_AMBER, 255), ACCENT_AMBER);
 
         assert_eq!(ease_out_cubic(0), 0);
         assert_eq!(ease_out_cubic(Q16_ONE), Q16_ONE);
@@ -323,18 +315,20 @@ mod tests {
     }
 
     #[test]
-    fn arc_sharp_panel_has_both_rounded_and_sharp_cusp_corners() {
+    fn rounded_and_sharp_panels_have_no_concave_corner_bites() {
         let style = ArcSharpStyle::desktop_window();
         assert!(!point_in_arc_sharp(0, 0, 80, 60, style));
-        assert!(point_in_arc_sharp(10, 0, 80, 60, style));
-        assert!(point_in_arc_sharp(0, 10, 80, 60, style));
-        assert!(!point_in_arc_sharp(79, 0, 80, 60, style));
+        assert!(point_in_arc_sharp(8, 0, 80, 60, style));
+        assert!(point_in_arc_sharp(0, 8, 80, 60, style));
         assert!(point_in_arc_sharp(40, 30, 80, 60, style));
+
+        let sharp = ArcSharpStyle::sharp();
+        assert!(point_in_arc_sharp(0, 0, 80, 60, sharp));
 
         let mut fb = [BG; 96 * 64];
         let mut surf = SurfaceMut::new(&mut fb, 96, 64);
         draw_arc_sharp_panel(&mut surf, Rect::new(4, 2, 80, 60), style, PANEL, BORDER);
-        draw_arc_star(&mut surf, 48, 32, 20, ACCENT_BLUE, ACCENT_MAGENTA);
+        draw_arc_star(&mut surf, 48, 32, 20, ACCENT_YELLOW, ACCENT_AMBER);
         assert!(surf.pixels.iter().any(|&px| px == PANEL));
         assert!(surf.pixels.iter().any(|&px| px == BORDER));
         assert!(

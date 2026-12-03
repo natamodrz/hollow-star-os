@@ -1,0 +1,15 @@
+[package]
+name = "help"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Window with the keys and mouse actions"
+
+[[bin]]
+name = "help"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

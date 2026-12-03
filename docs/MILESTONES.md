@@ -93,7 +93,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 ### M6 — Netbook GUI, Multitasking & Audio (`x86` + `x86_64`) *(In progress)*
 - **Done:**
   - `drv-fb` shows frames on the screen the boot loader has set up, in any size and with 15 to 32 bits per pixel. `drv-ps2` reads the keyboard, mouse and touchpad.
-  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Plus: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4` and `F1` help. Programs: Terminal, Notes, Files, System and Settings.
+  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Plus: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings and Help. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
   - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
   - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Plus.
   - Windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Plus.

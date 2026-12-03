@@ -94,6 +94,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "help"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
+]
+
+[[package]]
 name = "init"
 version = "0.5.0"
 dependencies = [

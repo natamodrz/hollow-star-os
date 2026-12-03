@@ -47,7 +47,12 @@ const HINTS: [[&str; 4]; 6] = [
         "types Polish letters",
         "wpisuje polskie litery",
     ],
-    ["F1", "F1", "shows help", "pokazuje pomoc"],
+    [
+        "Start, Help",
+        "Start, Pomoc",
+        "explains all keys",
+        "wyjaśnia wszystkie klawisze",
+    ],
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

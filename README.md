@@ -26,7 +26,7 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
   - **Desktop Visual System:** Lightened deep-slate theme (`#131926` / `#1B2336`) accented with **Golden Yellow (`#F4B41A`)** and **Amber (`#FFD166`)**, concave-arc sharp-tip Hollow Star branding alongside clean convex-rounded / sharp `90°` window silhouettes (no inward corner bites), integer **frosted glass blur**, and smooth fixed-point **animations**.
   - **Bilingual UI:** **English (`EN`)** default + **Polish (`PL`)** localization everywhere.
   - **Typography:** Original GPL-3-safe **Calibri**-styled proportional humanist sans font + smooth **monospace** terminal font.
-  - **Core Flows:** Mandatory **`1st Setup`** wizard, universal **`F1`** context-sensitive help, multi-window desktop compositor (`svc.desktop` with taskbar/dock + animated frosted `Alt+Tab` window switcher), graphical `Terminal.hsapp` (plus dual `svc.uart` + `svc.kbd` interactive shell), `Markdown Notes`, `File Explorer`, `Sys Info`, background RT `Media Player`, `Calculator`, `Games`, and `Settings` (automatically hiding Wi-Fi/BT controls when no wireless chipset/driver is present).
+  - **Core Flows:** Mandatory **`1st Setup`** wizard, **`Help`** program, multi-window desktop compositor (`svc.desktop` with taskbar/dock + animated frosted `Alt+Tab` window switcher), graphical `Terminal.hsapp` (plus dual `svc.uart` + `svc.kbd` interactive shell), `Markdown Notes`, `File Explorer`, `Sys Info`, background RT `Media Player`, `Calculator`, `Games`, and `Settings` (automatically hiding Wi-Fi/BT controls when no wireless chipset/driver is present).
 
 ---
 

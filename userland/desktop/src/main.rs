@@ -52,6 +52,7 @@ static SETUP_PROGRAM: &[u8] = include_bytes!(env!("PROGRAM_SETUP"));
 static FILES: &[u8] = include_bytes!(env!("PROGRAM_FILES"));
 static SETTINGS: &[u8] = include_bytes!(env!("PROGRAM_SETTINGS"));
 static SOUNDS: &[u8] = include_bytes!(env!("PROGRAM_SOUNDS"));
+static HELP: &[u8] = include_bytes!(env!("PROGRAM_HELP"));
 static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 
 /// Program started by the desktop.
@@ -103,7 +104,8 @@ struct Desktop {
     setup: bool,
     time: Option<ClockPacket>,
     menu: Menu,
-    help: bool,
+    /// F2 opens the ★ menu. Otherwise programs get it.
+    menu_key: bool,
     /// Position, once the pointer has moved.
     pointer: Option<(i32, i32)>,
     buttons: u8,
@@ -140,7 +142,7 @@ fn serve() -> Result<()> {
         setup: false,
         time: None,
         menu: Menu::None,
-        help: false,
+        menu_key: true,
         pointer: None,
         buttons: 0,
         grab: Grab::None,
@@ -294,6 +296,7 @@ impl Desktop {
                     let _ = port_send(port, &IpcMessage::new(MSG_SOUND_SETTINGS));
                 }
                 let settings = settings::load();
+                self.menu_key = settings::menu_key(&settings);
                 let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
                 // Without a place for the settings, the questions would come back every time.
                 self.setup = !finished
@@ -396,6 +399,7 @@ impl Desktop {
             "Files" => FILES,
             "System" => SYSTEM,
             "Settings" => SETTINGS,
+            "Help" => HELP,
             "Sounds" => SOUNDS,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
@@ -604,18 +608,13 @@ impl Desktop {
         }
     }
 
-    fn set_help(&mut self, open: bool) {
-        self.help = open;
-        self.screen.change(shell::help_area(self.screen.area));
-    }
-
     fn choose(&mut self, menu: Menu) {
         self.set_menu(Menu::None);
         match menu {
             Menu::Start(index) => self.open(APPS[index].name),
             Menu::System(0) => self.open("System"),
             Menu::System(1) => self.open("Settings"),
-            Menu::System(2) => self.set_help(true),
+            Menu::System(2) => self.open("Help"),
             _ => {
                 sound::play(Sound::Shutdown);
                 self.restart = Some(uptime_ms());
@@ -655,20 +654,16 @@ impl Desktop {
             }
             return;
         }
-        if self.help {
-            return self.set_help(false);
-        }
         if matches!(self.grab, Grab::File(..)) && key == KeyCode::Esc {
             self.grab = Grab::None;
             return self.screen.change(self.screen.area);
         }
         match key {
-            KeyCode::F1 => return self.set_help(true),
             KeyCode::Super => {
                 let open = matches!(self.menu, Menu::Start(_));
                 return self.set_menu(if open { Menu::None } else { Menu::Start(0) });
             }
-            KeyCode::F2 => {
+            KeyCode::F2 if self.menu_key => {
                 let open = matches!(self.menu, Menu::System(_));
                 return self.set_menu(if open { Menu::None } else { Menu::System(0) });
             }
@@ -860,9 +855,6 @@ impl Desktop {
 
     fn press(&mut self, buttons: u8, x: i32, y: i32) {
         let screen = self.screen.area;
-        if self.help {
-            return self.set_help(false);
-        }
         if self.menu != Menu::None {
             return match self.menu_entry(x, y) {
                 Some(entry) => self.choose(entry),
@@ -873,8 +865,6 @@ impl Desktop {
         if !self.setup && shell::topbar_area(screen).contains(x, y) {
             if shell::logo_area().contains(x, y) {
                 self.set_menu(Menu::System(0));
-            } else if shell::help_button(screen).contains(x, y) {
-                self.set_help(true);
             }
             return;
         }
@@ -1056,9 +1046,6 @@ impl Desktop {
                 let area = menu::area(6, TOPBAR_HEIGHT + 4, &shell::system_menu(), screen);
                 menu::draw(&mut canvas, area, &shell::system_menu(), selected);
             }
-        }
-        if self.help {
-            shell::help(&mut canvas, screen);
         }
         if let Some((x, y)) = self.pointer {
             if let Grab::File(_, icon) = self.grab {

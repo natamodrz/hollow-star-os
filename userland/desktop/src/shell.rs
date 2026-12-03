@@ -1,4 +1,4 @@
-//! Top bar, dock, Start, help and pointer.
+//! Top bar, dock, Start and pointer.
 
 use core::fmt::Write;
 
@@ -6,14 +6,13 @@ use libdelta::delta_abi::ClockPacket;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, CYAN, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+    ACCENT, ACCENT_AMBER, BG, BORDER, CYAN, Canvas, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
 };
 
 use crate::window::Edge;
 
 pub const TOPBAR_HEIGHT: i32 = 30;
 const LOGO_WIDTH: i32 = 46;
-const HELP_WIDTH: i32 = 40;
 
 /// Height of the dock with the space around it.
 pub const DOCK_SPACE: i32 = 62;
@@ -28,7 +27,7 @@ const TILE_HEIGHT: i32 = 94;
 const START_HEADER: i32 = 48;
 const START_FOOTER: i32 = 36;
 const START_EDGE: i32 = 16;
-const START_COLUMNS: usize = 5;
+const START_COLUMNS: usize = 6;
 
 pub struct App {
     pub name: &'static str,
@@ -37,7 +36,7 @@ pub struct App {
 }
 
 /// Programs in the dock and in Start.
-pub const APPS: [App; 5] = [
+pub const APPS: [App; 6] = [
     App {
         name: "Terminal",
         polish: "Terminal",
@@ -62,6 +61,11 @@ pub const APPS: [App; 5] = [
         name: "Settings",
         polish: "Ustawienia",
         icon: &icons::SETTINGS,
+    },
+    App {
+        name: "Help",
+        polish: "Pomoc",
+        icon: &icons::HELP,
     },
 ];
 
@@ -91,35 +95,6 @@ pub fn system_menu() -> [&'static str; 4] {
     )
 }
 
-const HELP: [(&str, &str); 12] = [
-    ("Windows key", "Open Start"),
-    ("F2", "Open the ★ menu"),
-    ("Alt + Tab", "Next window"),
-    ("Alt + F4, Ctrl + Q", "Close the window"),
-    ("Arrows, Enter", "Choose and open"),
-    ("Tab", "Menu of the chosen file"),
-    ("Esc", "Close a menu"),
-    ("Right Alt + letter", "Type a Polish letter"),
-    ("Right click", "Menu of a file or the desktop"),
-    ("Mouse", "Drag windows, their edges, and files"),
-    ("Double-click on a title", "Fill the screen"),
-    ("Ctrl + C, X, V, A", "Copy, cut, paste, select all"),
-];
-const HELP_POLISH: [(&str, &str); 12] = [
-    ("Klawisz Windows", "Otwórz Start"),
-    ("F2", "Otwórz menu ★"),
-    ("Alt + Tab", "Następne okno"),
-    ("Alt + F4, Ctrl + Q", "Zamknij okno"),
-    ("Strzałki, Enter", "Wybierz i otwórz"),
-    ("Tab", "Menu wybranego pliku"),
-    ("Esc", "Zamknij menu"),
-    ("Prawy Alt + litera", "Wpisz polską literę"),
-    ("Prawy przycisk", "Menu pliku lub pulpitu"),
-    ("Mysz", "Przeciągaj okna, ich krawędzie i pliki"),
-    ("Dwa kliknięcia tytułu", "Okno na cały ekran"),
-    ("Ctrl + C, X, V, A", "Kopiuj, wytnij, wklej, zaznacz"),
-];
-
 pub fn topbar_area(screen: Rect) -> Rect {
     Rect::new(0, 0, screen.w, TOPBAR_HEIGHT)
 }
@@ -128,23 +103,12 @@ pub fn logo_area() -> Rect {
     Rect::new(0, 0, LOGO_WIDTH, TOPBAR_HEIGHT)
 }
 
-pub fn help_button(screen: Rect) -> Rect {
-    let x = screen.w - HELP_WIDTH;
-    Rect::new(x, 0, HELP_WIDTH, TOPBAR_HEIGHT)
-}
-
 pub fn topbar(canvas: &mut Canvas, screen: Rect, title: &str, time: Option<ClockPacket>) {
     let bar = topbar_area(screen);
     canvas.tint(bar, PANEL, 232);
     canvas.fill(Rect::new(0, bar.h - 1, bar.w, 1), BORDER);
     canvas.text_centered(&font::TITLE, logo_area(), "★", ACCENT);
-    let mut x = LOGO_WIDTH;
-    if !title.is_empty() {
-        x = canvas.text(&font::BOLD, x, 10, title, TEXT) + 14;
-    }
-    canvas.text(&font::TEXT, x, 10, "[F2]", MUTED);
-    let help = help_button(screen);
-    canvas.text_centered(&font::TEXT, help, "F1", MUTED);
+    canvas.text(&font::BOLD, LOGO_WIDTH, 10, title, TEXT);
     if let Some(time) = time {
         let mut text = Text::<24>::default();
         let (day, month) = (time.day, time.month);
@@ -155,7 +119,7 @@ pub fn topbar(canvas: &mut Canvas, screen: Rect, title: &str, time: Option<Clock
         );
         canvas.text(
             &font::BOLD,
-            help.x - font::BOLD.width(&text) - 10,
+            screen.w - font::BOLD.width(&text) - 14,
             10,
             &text,
             TEXT,
@@ -272,29 +236,6 @@ pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize) {
         "[Strzałki] Wybierz    [Enter] Otwórz    [Esc] Zamknij",
     );
     canvas.text_centered(&font::TEXT, footer, hint, CYAN);
-}
-
-pub fn help_area(screen: Rect) -> Rect {
-    let (width, height) = (470, 62 + HELP.len() as i32 * 26);
-    let (x, y) = ((screen.w - width) / 2, (screen.h - height) / 2);
-    Rect::new(x, y, width, height)
-}
-
-pub fn help(canvas: &mut Canvas, screen: Rect) {
-    let area = help_area(screen);
-    panel(canvas, area);
-    canvas.text(
-        &font::TITLE,
-        area.x + 20,
-        area.y + 18,
-        tr("Help", "Pomoc"),
-        TEXT,
-    );
-    for (i, (key, action)) in tr(HELP, HELP_POLISH).into_iter().enumerate() {
-        let y = area.y + 56 + i as i32 * 26;
-        canvas.text(&font::BOLD, area.x + 20, y, key, ACCENT_AMBER);
-        canvas.text(&font::TEXT, area.x + 180, y, action, TEXT);
-    }
 }
 
 pub fn restarting(canvas: &mut Canvas, screen: Rect) {

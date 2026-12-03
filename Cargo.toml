@@ -25,6 +25,7 @@ members = [
     "userland/desktop",
     "apps/files",
     "apps/hello",
+    "apps/help",
     "apps/notes",
     "apps/settings",
     "apps/setup",

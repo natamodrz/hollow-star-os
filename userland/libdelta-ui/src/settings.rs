@@ -48,6 +48,11 @@ mod file {
         settings
     }
 
+    /// Whether F2 opens the ★ menu.
+    pub fn menu_key(settings: &str) -> bool {
+        get(settings, "menu_key") != Some("0")
+    }
+
     /// Chosen sounds of the desktop: `off`, `tones` or a directory in [`SOUNDS`].
     pub fn sounds(settings: &str) -> Text<32> {
         match get(settings, "sounds") {
@@ -77,7 +82,7 @@ mod file {
 }
 
 #[cfg(target_os = "none")]
-pub use file::{SOUNDS, load, save, sound_choices, sounds};
+pub use file::{SOUNDS, load, menu_key, save, sound_choices, sounds};
 
 #[cfg(test)]
 mod tests {

@@ -25,8 +25,8 @@ pub mod wallpaper;
 
 pub use canvas::Canvas;
 pub use fx::{
-    Rect, SurfaceMut, blur_tinted_panel, box_blur_region, draw_arc_sharp_panel, draw_arc_star,
-    ease_in_out_quad, ease_out_cubic, lerp_color,
+    Rect, SurfaceMut, blur, draw_arc_sharp_panel, draw_arc_star, ease_in_out_quad, ease_out_cubic,
+    lerp_color,
 };
 pub use text::Text;
 pub use theme::{

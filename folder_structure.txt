@@ -46,16 +46,20 @@ hollow-star-os/
 │   └── libdelta-ui/          # Desktop theme, fonts, icons, drawing and the window client for programs
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
 ├── apps/
+│   ├── calculator/           # Calculator with exact decimals
 │   ├── files/                # Icons on the desktop, file windows and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── help/                 # Window with the keys and mouse actions
+│   ├── mines/                # Game: find the fields without mines
 │   ├── notes/                # Text editor
+│   ├── player/               # Plays WAV files
 │   ├── settings/             # Language, color, sounds and volume
 │   ├── setup/                # First start: language and first steps
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
 │   └── terminal/             # Window with a shell
 └── tools/
+    ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
     ├── make_grub.sh          # Builds the boot loader files for the USB stick
     ├── grub.cfg              # Boot menu of the USB stick

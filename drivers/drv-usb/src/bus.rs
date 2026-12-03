@@ -2,6 +2,7 @@
 
 use libdelta::delta_abi::errno;
 use libdelta::{Result, println, sleep, uptime_ms};
+use libdelta_ui::sound::{self, Sound};
 
 use crate::host::{Endpoint, Host, MAX_PACKET, SLOTS, Token, wait};
 use crate::input::{self, Keyboard};
@@ -232,6 +233,7 @@ impl<H: Host> Bus<H> {
             let source = &mut self.sources[index];
             if let Some(gone) = source.take_if(|s| usize::from(s.endpoint.address) == address) {
                 self.host.stop(index + 1);
+                sound::play(Sound::Disconnect);
                 if let Kind::Keyboard(mut keyboard) = gone.kind {
                     // Releases the keys.
                     keyboard.report([0; 8]);
@@ -335,6 +337,7 @@ impl<H: Host> Bus<H> {
         });
         self.listen(free);
         println!("[usb]    {name}");
+        sound::play(Sound::Connect);
         Ok(())
     }
 

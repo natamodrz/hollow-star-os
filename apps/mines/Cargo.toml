@@ -1,0 +1,15 @@
+[package]
+name = "mines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "mines of the Hollow Star OS desktop"
+
+[[bin]]
+name = "mines"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

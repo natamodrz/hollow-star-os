@@ -108,6 +108,8 @@ pub const MSG_AUDIO_PLAY_PCM_SHM: u64 = 0x506;
 /// `flags` value for [`MSG_AUDIO_PLAY_PCM_SHM`]: samples for left and right alternate. The sample
 /// rate is in `freq_hz`, 0 means 48000 (Standard edition).
 pub const AUDIO_STEREO: u32 = 1;
+/// Starts when the sounds that the program has sent before have ended (Standard edition).
+pub const AUDIO_QUEUE: u32 = 2;
 pub const MSG_AUDIO_ACK: u64 = 0x5FF;
 
 /// Keyboard server IPC opcodes (`svc.kbd`).
@@ -166,6 +168,7 @@ pub const DESKTOP_RESIZABLE: u32 = 2;
 pub const LAUNCH_FOLDER: u64 = 1;
 pub const LAUNCH_TEXT: u64 = 2;
 pub const LAUNCH_PROGRAM: u64 = 3;
+pub const LAUNCH_SOUND: u64 = 4;
 
 /// Plays a sound of the desktop, whose number is in the first byte. No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;

@@ -95,7 +95,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds" \
+  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds calculator player mines" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -153,33 +153,21 @@ cmd_unit() {
   ok "All host unit tests passed"
 }
 
-# Sounds of the desktop from a private folder. They are not ours, so they must never get into Git
-# or a release: only `run` uses the folder by itself.
+# Sound themes from a private folder, made from its subfolders if necessary. They are not ours, so
+# they must never get into Git or a release: only `run` uses the folder by itself.
 sound_files() {
-  local scheme name file line
+  local folder theme
   [ -n "${SOUNDS:-}" ] && [ -d "$SOUNDS" ] || return 0
-  while IFS='|' read -r scheme name file; do
-    line="$SOUNDS/$scheme/$file.wav"
-    [ -f "$line" ] && echo "$line=/system/sounds/$scheme/$name.wav"
-  done <<'EOF'
-Longhorn|startup|SSStartup
-Longhorn|shutdown|bubble_SSShutdown
-Longhorn|error|SSError
-Longhorn|notice|SSDing
-Longhorn|trash|SSRecycle
-Longhorn|folder|SSNavigating
-Utopia|startup|Utopia Windows Start
-Utopia|shutdown|Utopia Windows Exit
-Utopia|error|Utopia Critical Stop
-Utopia|notice|Utopia Default
-Utopia|trash|Utopia Recycle
-Utopia|menu|Utopia Menu Popup
-Utopia|open|Utopia Open
-Utopia|close|Utopia Close
-Utopia|minimize|Utopia Minimize
-Utopia|maximize|Utopia Maximize
-Utopia|restore|Utopia Restore Up
-EOF
+  mkdir -p target/sounds
+  for folder in "$SOUNDS"/*/; do
+    [ -d "$folder" ] || continue
+    theme="target/sounds/$(basename "$folder").stheme"
+    tools/stheme.py pack "$folder" "$theme" >&2 || rm -f "$theme"
+    [ -f "$theme" ] && echo "$theme=/system/sounds/$(basename "$theme")"
+  done
+  for theme in "$SOUNDS"/*.stheme; do
+    [ -f "$theme" ] && echo "$theme=/system/sounds/$(basename "$theme")"
+  done
   return 0
 }
 
@@ -357,11 +345,29 @@ cmd_run() {
   export SOUNDS="${SOUNDS-$HOME/system-sounds}"
   if [ ! -f "$disk" ]; then
     make_disk "$ARCH" "$disk"
-  elif [ ! -f "$disk.sounds" ] && [ -d "$SOUNDS" ]; then
+  elif [ -d "$SOUNDS" ] && { [ ! -f "$disk.sounds" ] ||
+    [ -n "$(find "$SOUNDS" tools/stheme.py -newer "$disk.sounds" | head -1)" ]; }; then
     make_disk "$ARCH" "$disk" --add
   fi
   touch "$disk.sounds"
   ARCH="$ARCH" QEMU_DISPLAY="$QEMU_DISPLAY" ./run-qemu.sh
+}
+
+# Puts files on the desktop of the disk that `run` uses.
+cmd_put() {
+  local disk="target/disk-$ARCH.img" host_target file files=()
+  [ "$ARCH" = "all" ] && disk="target/disk-x86_64.img"
+  if [ ! -f "$disk" ] || [ "$#" -eq 0 ]; then
+    err "Usage: ./delta.sh put <file>... (after the first ./delta.sh run, with QEMU closed)"
+    exit 1
+  fi
+  for file in "$@"; do
+    files+=("$file=/user/desktop/$(basename "$file")")
+  done
+  host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+  cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
+    --add "$disk" "${files[@]}"
+  ok "Copied to the desktop of $disk"
 }
 
 cmd_gdb() {
@@ -401,10 +407,11 @@ case "${1:-}" in
   run)   cmd_run ;;
   gdb)   cmd_gdb ;;
   usb)   cmd_usb ;;
+  put)   cmd_put "${@:2}" ;;
   ci)    cmd_ci ;;
   clean) cmd_clean ;;
   *)
-    echo "Usage: ./delta.sh {build|check|unit|smoke|run|usb|gdb|ci|clean}"
+    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|usb|gdb|ci|clean}"
     echo ""
     echo "Optional environment variables:"
     echo "  ARCH=all|x86|x86_64     Target architecture (default: all)"

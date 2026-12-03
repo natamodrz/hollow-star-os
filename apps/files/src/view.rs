@@ -3,8 +3,8 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, errno,
-    pointer_btn,
+    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
+    errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, drag_path, open_path};
@@ -432,7 +432,8 @@ impl View {
             Some(Kind::Folder) => LAUNCH_FOLDER,
             Some(Kind::App) => LAUNCH_PROGRAM,
             Some(Kind::Text) => LAUNCH_TEXT,
-            Some(Kind::File) => 0,
+            Some(Kind::Sound) => LAUNCH_SOUND,
+            Some(Kind::SoundTheme | Kind::File) => 0,
         };
         let result = self.path(index).and_then(|path| drag_path(kind, &path));
         self.report(result);
@@ -595,6 +596,8 @@ impl View {
             }
             Kind::Computer | Kind::Trash | Kind::Folder => open_path(LAUNCH_FOLDER, &path),
             Kind::App => open_path(LAUNCH_PROGRAM, &path),
+            Kind::Sound => open_path(LAUNCH_SOUND, &path),
+            Kind::SoundTheme => items::use_sounds(&path),
             Kind::Text | Kind::File => open_path(LAUNCH_TEXT, &path),
         }
     }
@@ -683,13 +686,7 @@ impl View {
             canvas.set_clip(clip);
             return;
         }
-        let mut name = Text::<60>::from(&*item.name);
-        if font::TEXT.width(&name) > label.w {
-            while font::TEXT.width(&name) + font::TEXT.width("…") > label.w {
-                name.pop();
-            }
-            name.push('…');
-        }
+        let name = font::TEXT.shorten(&item.name, label.w);
         let x = label.x + (label.w - font::TEXT.width(&name)) / 2;
         canvas.shadowed(&font::TEXT, x, label.y + 4, &name, TEXT);
     }

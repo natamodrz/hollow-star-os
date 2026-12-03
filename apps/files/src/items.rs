@@ -4,9 +4,10 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::errno;
 use libdelta::{Result, fs};
-use libdelta_ui::Text;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
+use libdelta_ui::sound::{self, Sound};
+use libdelta_ui::{Text, client, settings};
 
 pub type Path = Text<64>;
 
@@ -29,6 +30,8 @@ pub enum Kind {
     Folder,
     App,
     Text,
+    Sound,
+    SoundTheme,
     File,
     Trash,
 }
@@ -46,6 +49,7 @@ impl Item {
             Kind::Folder => &icons::FOLDER,
             Kind::App => &icons::APP,
             Kind::Text => &icons::TEXT,
+            Kind::Sound | Kind::SoundTheme => &icons::SOUND,
             Kind::File => &icons::FILE,
             Kind::Trash if trash_full => &icons::TRASH_FULL,
             Kind::Trash => &icons::TRASH,
@@ -64,6 +68,8 @@ impl Item {
         let kind = match (tag, ending) {
             (_, "hsapp" | "elf") => Kind::App,
             ("[DIR", _) => Kind::Folder,
+            (_, "wav" | "WAV") => Kind::Sound,
+            (_, "stheme") => Kind::SoundTheme,
             ("[PROC", _) | (_, "txt" | "md" | "cfg" | "log" | "toml" | "plist" | "") => Kind::Text,
             _ => Kind::File,
         };
@@ -72,6 +78,31 @@ impl Item {
             name: Text::from(name),
         })
     }
+}
+
+/// Installs a sound theme and chooses it.
+pub fn use_sounds(path: &str) -> Result<()> {
+    let theme = fs::read(path)?;
+    if !Sound::ALL
+        .iter()
+        .any(|s| sound::in_theme(&theme, s.1).is_some())
+    {
+        return Err(errno::EINVAL);
+    }
+    let file = path.rsplit_once('/').map_or(path, |p| p.1);
+    let name = file.trim_end_matches(".stheme");
+    // The settings have no room for more.
+    if name.len() > 32 {
+        return Err(errno::EINVAL);
+    }
+    if !settings::THEMES.iter().any(|dir| path.starts_with(dir)) {
+        let _ = fs::make_dir(settings::THEMES[0]);
+        fs::write(&join(settings::THEMES[0], file)?, &theme)?;
+    }
+    settings::save(&settings::set(&settings::load(), "sounds", name))?;
+    client::settings_changed()?;
+    sound::play(Sound::Asterisk);
+    Ok(())
 }
 
 /// Creates the directories that the desktop needs.

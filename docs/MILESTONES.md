@@ -93,18 +93,20 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 ### M6 — Netbook GUI, Multitasking & Audio (`x86` + `x86_64`) *(In progress)*
 - **Done:**
   - `drv-fb` shows frames on the screen the boot loader has set up, in any size and with 15 to 32 bits per pixel. `drv-ps2` reads the keyboard, mouse and touchpad.
-  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Plus: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings and Help. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
+  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Plus: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings, Help, Calculator, Player (WAV) and Mines. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
   - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
   - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Plus.
+  - Blurred glass behind the dock and Start. Windows fade and slide when they open, close or minimize.
   - Windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Plus.
-  - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or files in `/system/sounds/<name>/`. Volume and sounds are in Settings.
+  - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or a sound theme. Volume and sounds are in Settings.
+  - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
   - `drv-usb`: USB keyboards, mice and hubs on UHCI and OHCI controllers, also plugged in while the system runs. EHCI controllers leave their ports to these.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
 - **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. Not yet tested on a physical netbook.
-- **To do:** other apps, blur and animations. USB keyboards depend on the BIOS on computers that only have EHCI or xHCI controllers.
+- **To do:** test on a physical netbook. USB keyboards depend on the BIOS on computers that only have EHCI or xHCI controllers.
 - **Limits:**
-  - USB keyboards and mice work only if the BIOS presents them as PS/2 devices.
+  - The Player opens only uncompressed WAV files with 16 bits.
   - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.
   - The text shell speaks only English.
   - Text can be selected in Notes with the mouse or `Ctrl+A`, not yet with Shift, and not in the Terminal.

@@ -10,9 +10,9 @@ use libdelta::delta_abi::{
     MSG_AUDIO_SET_VOL, MSG_SOUND_PLAY, SVC_AUDIO, SVC_SOUNDS, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, fs, port_call, port_create, port_recv, service_lookup, service_register, sleep,
+    Result, Shm, fs, port_call, port_create, port_recv, service_lookup, service_register, sleep,
 };
-use libdelta_ui::sound::{Sound, Wav};
+use libdelta_ui::sound::{self, Sound, Wav};
 use libdelta_ui::{Text, settings};
 
 /// Used without sound files: frequencies that play together, and how long.
@@ -32,20 +32,27 @@ fn serve() -> Result<()> {
     let port = port_create(16)?;
     service_register(SVC_SOUNDS, port)?;
     let audio = find_audio()?;
-    let mut scheme = load(audio);
-    play(audio, &scheme, Sound::Startup);
+    let mut theme = load(audio, None);
+    play(audio, &theme, Sound::Startup);
     loop {
         let msg = port_recv(port)?;
         if msg.tag != MSG_SOUND_PLAY {
-            scheme = load(audio);
+            theme = load(audio, Some(theme));
             continue;
         }
         let number = msg.payload().first().copied();
         let mut sounds = Sound::ALL.iter().map(|s| s.0);
         if let Some(sound) = sounds.find(|s| Some(*s as u8) == number) {
-            play(audio, &scheme, sound);
+            play(audio, &theme, sound);
         }
     }
+}
+
+/// Chosen sounds.
+struct Theme {
+    name: Text<32>,
+    /// Stays in memory, so that sounds never wait for the disk.
+    file: Option<Shm>,
 }
 
 /// The driver may still be busy with its device.
@@ -59,22 +66,37 @@ fn find_audio() -> Result<usize> {
     Err(errno::ENODEV)
 }
 
-/// Uses the settings, and returns the name of the chosen sounds.
-fn load(audio: usize) -> Text<32> {
+/// Uses the settings.
+fn load(audio: usize, old: Option<Theme>) -> Theme {
     let text = settings::load();
     let mut request = AudioPacket::EMPTY;
     let volume = settings::get(&text, "vol").and_then(|v| v.parse().ok());
     request.volume = volume.unwrap_or(80);
     let _ = port_call(audio, &pack_msg(MSG_AUDIO_SET_VOL, &request));
-    settings::sounds(&text)
+
+    let name = settings::sounds(&text);
+    if let Some(old) = old.filter(|old| old.name == name) {
+        return old;
+    }
+    let file = settings::THEMES.iter().find_map(|dir| {
+        let mut path = Text::<64>::default();
+        let _ = write!(path, "{dir}/{}.stheme", &*name);
+        fs::read(&path).ok()
+    });
+    Theme { name, file }
 }
 
-fn play(audio: usize, scheme: &str, sound: Sound) {
-    let _ = match scheme {
-        "off" => Ok(()),
-        "tones" => play_tones(audio, sound),
-        scheme => play_file(audio, scheme, sound),
+fn play(audio: usize, theme: &Theme, sound: Sound) {
+    let play = |sound| match &theme.file {
+        Some(file) => play_file(audio, file, sound),
+        None if &*theme.name == "off" => Ok(()),
+        None => play_tones(audio, sound),
     };
+    if play(sound).is_err()
+        && let Some(sound) = sound.substitute()
+    {
+        let _ = play(sound);
+    }
 }
 
 fn play_tones(audio: usize, sound: Sound) -> Result<()> {
@@ -89,23 +111,16 @@ fn play_tones(audio: usize, sound: Sound) -> Result<()> {
     Ok(())
 }
 
-fn play_file(audio: usize, scheme: &str, sound: Sound) -> Result<()> {
+fn play_file(audio: usize, theme: &[u8], sound: Sound) -> Result<()> {
     let name = Sound::ALL.iter().find(|s| s.0 == sound).map_or("", |s| s.1);
-    let mut path = Text::<64>::default();
-    let _ = write!(path, "{}/{scheme}/{name}.wav", settings::SOUNDS);
-    let mut file = fs::read(&path)?;
-    let wav = Wav::parse(&file).ok_or(errno::EINVAL)?;
-    // Some sounds start with seconds of silence.
-    let samples = file[wav.start..wav.start + wav.bytes].as_chunks::<2>().0;
-    let is_quiet = |sample: &&[u8; 2]| i16::from_le_bytes(**sample).unsigned_abs() < 40;
-    let quiet = samples.iter().take_while(is_quiet).count() / 2 * 4;
-    let bytes = wav.bytes - quiet;
-    // The driver expects the samples at the start.
-    file.copy_within(wav.start + quiet..wav.start + wav.bytes, 0);
-    file.allow(audio)?;
+    let file = sound::in_theme(theme, name).ok_or(errno::ENOENT)?;
+    let wav = Wav::parse(file).ok_or(errno::EINVAL)?;
+    let mut samples = Shm::new(wav.bytes)?;
+    samples[..wav.bytes].copy_from_slice(&file[wav.start..wav.start + wav.bytes]);
+    samples.allow(audio)?;
     let mut request = AudioPacket::EMPTY;
-    request.shm_id = file.id() as u64;
-    request.sample_count = bytes as u32 / 2;
+    request.shm_id = samples.id() as u64;
+    request.sample_count = wav.bytes as u32 / 2;
     request.freq_hz = wav.rate;
     let mut msg: IpcMessage = pack_msg(MSG_AUDIO_PLAY_PCM_SHM, &request);
     msg.flags = if wav.channels == 2 { AUDIO_STEREO } else { 0 };

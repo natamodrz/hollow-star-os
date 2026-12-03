@@ -27,7 +27,6 @@ cat <<'EOF'
     Enter na pulpicie   menu Start
     Alt+Tab             następne okno (na Macu Option+Tab)
     Alt+F4              zamknij okno
-    F1                  pomoc
   Koniec: zamknij okno QEMU albo naciśnij tu Ctrl+A, potem X.
   Pliki zostają w target/disk-<arch>.img.
 ================================================================

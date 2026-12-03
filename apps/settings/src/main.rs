@@ -166,6 +166,9 @@ fn delta_main() -> usize {
         };
         if let Some(choice) = choice {
             saved = rows[row].choose(choice).is_ok();
+            if !saved {
+                sound::play(Sound::Exclamation);
+            }
         }
     }
 }
@@ -189,7 +192,7 @@ fn draw(canvas: &mut Canvas, rows: &[Row], active: Row, saved: bool) {
             let filled = chosen || (row == active && row.choices() == 1);
             canvas.rounded(area, 8, if filled { PANEL_ALT } else { PANEL }, 255);
             canvas.outline(area, 8, if filled { ACCENT } else { BORDER });
-            let sounds: Text<32>;
+            let (sounds, short): (Text<32>, Text<60>);
             let mut percent = Text::<8>::default();
             let (label, place) = match row {
                 Row::Language => (["English", "Polski"][choice], area),
@@ -201,7 +204,8 @@ fn draw(canvas: &mut Canvas, rows: &[Row], active: Row, saved: bool) {
                         "tones" => tr("Tones", "Tony"),
                         name => name,
                     };
-                    (label, area)
+                    short = font::TEXT.shorten(label, area.w - 8);
+                    (&*short, area)
                 }
                 Row::Volume => {
                     let _ = write!(percent, "{}%", choice * usize::from(VOLUME_STEP));

@@ -1,0 +1,15 @@
+[package]
+name = "calculator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "calculator of the Hollow Star OS desktop"
+
+[[bin]]
+name = "calculator"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

@@ -49,6 +49,14 @@ pub fn read(path: &str) -> Result<Shm> {
     Ok(data)
 }
 
+/// Reads at most `len` bytes from `offset` on.
+pub fn read_part(path: &str, offset: u64, len: usize) -> Result<Shm> {
+    let mut data = Shm::new(len)?;
+    let reply = request_at(MSG_VFS_READ_FILE, path, offset, Some(&data))?;
+    data.truncate(reply.size as usize);
+    Ok(data)
+}
+
 /// Text with one line for each entry of a directory.
 pub fn list(path: &str) -> Result<Shm> {
     let mut text = Shm::new(MAX_LIST)?;
@@ -106,11 +114,16 @@ fn text(bytes: &[u8], len: u8) -> &str {
 }
 
 fn request(tag: u64, path: &str, memory: Option<&Shm>) -> Result<VfsPacket> {
+    request_at(tag, path, 0, memory)
+}
+
+fn request_at(tag: u64, path: &str, offset: u64, memory: Option<&Shm>) -> Result<VfsPacket> {
     if path.len() > VFS_MAX_PATH {
         return Err(errno::EINVAL);
     }
     let vfs = service_lookup(SVC_VFS)?;
     let mut packet = VfsPacket::for_path(path.as_bytes());
+    packet.offset = offset;
     if let Some(memory) = memory {
         memory.allow(vfs)?;
         packet.shm_id = memory.id() as u64;

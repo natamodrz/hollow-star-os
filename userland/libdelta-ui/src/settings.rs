@@ -31,8 +31,8 @@ mod file {
     use crate::{Text, i18n, theme};
 
     const FILE: &str = "/user/config/os.cfg";
-    /// Directory with the sounds of the desktop. Each directory in it is a choice.
-    pub const SOUNDS: &str = "/system/sounds";
+    /// Directories with sound themes. Those of the user come first.
+    pub const THEMES: [&str; 2] = ["/user/sounds", "/system/sounds"];
 
     /// Reads the settings and uses their language and color. They are empty if there are none yet.
     pub fn load() -> Settings {
@@ -53,7 +53,7 @@ mod file {
         get(settings, "menu_key") != Some("0")
     }
 
-    /// Chosen sounds of the desktop: `off`, `tones` or a directory in [`SOUNDS`].
+    /// Chosen sounds of the desktop: `off`, `tones` or a theme in [`THEMES`].
     pub fn sounds(settings: &str) -> Text<32> {
         match get(settings, "sounds") {
             Some(name) => Text::from(name),
@@ -61,18 +61,29 @@ mod file {
         }
     }
 
-    /// `tones` first, and then the directories in [`SOUNDS`].
-    pub fn sound_choices() -> [Option<Text<32>>; 4] {
-        let list = fs::list(SOUNDS);
-        let text = list.as_deref().map_or(Ok(""), core::str::from_utf8);
-        let mut names = text.unwrap_or("").lines().filter_map(|line| {
-            let name = line.strip_prefix("[DIR]")?.trim();
-            Some(Text::from(name.trim_end_matches('/')))
-        });
-        core::array::from_fn(|i| match i {
-            0 => Some(Text::from("tones")),
-            _ => names.next(),
-        })
+    /// `tones` first, and then the themes in [`THEMES`].
+    pub fn sound_choices() -> [Option<Text<32>>; 5] {
+        let mut choices = [None; 5];
+        choices[0] = Some(Text::from("tones"));
+        for dir in THEMES {
+            let list = fs::list(dir);
+            let text = list.as_deref().map_or(Ok(""), core::str::from_utf8);
+            for line in text.unwrap_or("").lines() {
+                let name = line.split_once(']').map_or("", |part| part.1.trim_start());
+                let Some((name, _)) = name.rsplit_once(".stheme") else {
+                    continue;
+                };
+                let name = Some(Text::from(name));
+                if !choices.contains(&name)
+                    && let Some(free) = choices.iter_mut().find(|choice| choice.is_none())
+                {
+                    *free = name;
+                }
+            }
+        }
+        let count = choices.iter().flatten().count();
+        choices[1..count].sort_unstable_by(|a, b| a.as_deref().cmp(&b.as_deref()));
+        choices
     }
 
     pub fn save(settings: &str) -> Result<()> {
@@ -82,7 +93,7 @@ mod file {
 }
 
 #[cfg(target_os = "none")]
-pub use file::{SOUNDS, load, menu_key, save, sound_choices, sounds};
+pub use file::{THEMES, load, menu_key, save, sound_choices, sounds};
 
 #[cfg(test)]
 mod tests {

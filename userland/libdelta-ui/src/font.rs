@@ -1,5 +1,7 @@
 //! Proportional and monospace fonts, drawn by `build.rs`.
 
+use crate::Text;
+
 pub struct Font {
     /// Height of capital letters.
     pub capitals: i32,
@@ -36,6 +38,18 @@ impl Font {
     pub fn width(&self, text: &str) -> i32 {
         let advance = |c| self.glyph(c).map_or(0, |glyph| glyph.advance);
         text.chars().map(advance).sum()
+    }
+
+    /// Leaves out the end of a text that is too wide.
+    pub fn shorten(&self, text: &str, width: i32) -> Text<60> {
+        let mut short = Text::from(text);
+        if self.width(text) > width {
+            while !short.is_empty() && self.width(&short) + self.width("…") > width {
+                short.pop();
+            }
+            short.push('…');
+        }
+        short
     }
 }
 

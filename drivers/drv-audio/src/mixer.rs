@@ -1,6 +1,6 @@
 //! Adds the sounds of all programs.
 
-use libdelta::delta_abi::{AUDIO_STEREO, AudioPacket, errno};
+use libdelta::delta_abi::{AUDIO_QUEUE, AUDIO_STEREO, AudioPacket, errno};
 use libdelta::{Result, Shm};
 
 use crate::RATE;
@@ -16,6 +16,10 @@ enum Source {
 
 struct Voice {
     owner: u64,
+    /// Later sounds have higher numbers.
+    number: u32,
+    /// Starts after the other sounds of its owner.
+    waits: bool,
     source: Source,
     /// Moment that is played, and the way to the next one in 1/65536.
     at: u32,
@@ -66,6 +70,7 @@ impl Voice {
 
 pub struct Mixer {
     voices: [Option<Voice>; VOICES],
+    last_number: u32,
     /// From 0 to 100.
     pub volume: u8,
     /// Number of output samples so far.
@@ -76,6 +81,7 @@ impl Default for Mixer {
     fn default() -> Self {
         Self {
             voices: [const { None }; VOICES],
+            last_number: 0,
             volume: 80,
             frames: 0,
         }
@@ -96,18 +102,28 @@ impl Mixer {
             rate => rate.into(),
         };
         let count = (request.sample_count as usize).min(memory.len() / 2) / channels;
-        self.add(owner, Source::Samples(memory, channels, count as u32), rate)
+        let waits =
+            flags & AUDIO_QUEUE != 0 && self.voices.iter().flatten().any(|v| v.owner == owner);
+        self.add(
+            owner,
+            Source::Samples(memory, channels, count as u32),
+            rate,
+            waits,
+        )
     }
 
     pub fn play_tone(&mut self, owner: u64, request: &AudioPacket) -> Result<()> {
         let length = u32::from(request.duration_ms.min(5000)) * (RATE / 1000);
-        self.add(owner, Source::Tone(length), request.freq_hz.into())
+        self.add(owner, Source::Tone(length), request.freq_hz.into(), false)
     }
 
-    fn add(&mut self, owner: u64, source: Source, rate: u32) -> Result<()> {
+    fn add(&mut self, owner: u64, source: Source, rate: u32, waits: bool) -> Result<()> {
+        self.last_number += 1;
         let free = self.voices.iter_mut().find(|voice| voice.is_none());
         *free.ok_or(errno::EAGAIN)? = Some(Voice {
             owner,
+            number: self.last_number,
+            waits,
             source,
             at: 0,
             part: 0,
@@ -128,11 +144,24 @@ impl Mixer {
     /// Next output sample, left and right.
     pub fn frame(&mut self) -> (i16, i16) {
         let mut sum = (0, 0);
+        let mut ended = None;
         for slot in &mut self.voices {
-            let Some(voice) = slot else { continue };
+            let Some(voice) = slot.as_mut().filter(|voice| !voice.waits) else {
+                continue;
+            };
             match voice.frame() {
                 Some((left, right)) => sum = (sum.0 + left, sum.1 + right),
-                None => *slot = None,
+                None => {
+                    ended = Some(voice.owner);
+                    *slot = None;
+                }
+            }
+        }
+        if let Some(owner) = ended {
+            let voices = self.voices.iter_mut().flatten();
+            let next = voices.filter(|voice| voice.owner == owner && voice.waits);
+            if let Some(next) = next.min_by_key(|voice| voice.number) {
+                next.waits = false;
             }
         }
         self.frames += 1;

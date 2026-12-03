@@ -3,7 +3,7 @@
 use libdelta::delta_abi::{DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg};
 use libdelta::{Shm, port_reply};
 use libdelta_ui::client::pixels;
-use libdelta_ui::{Canvas, Rect, Text, font};
+use libdelta_ui::{Canvas, Rect, Text, ease_out_cubic, font};
 
 use crate::queue::{Event, Queue};
 
@@ -44,6 +44,10 @@ pub enum Part {
     Content,
 }
 
+/// How long and how far windows move when they appear or vanish.
+pub const MOTION_MS: u64 = 170;
+const MOTION_PIXELS: i32 = 18;
+
 pub struct Window {
     pub pid: u64,
     /// Newer windows have higher numbers.
@@ -78,6 +82,8 @@ pub struct Window {
     next: Option<(Shm, i32, i32)>,
     /// Place before the window has filled the screen.
     restore: Option<Rect>,
+    /// When the window started to appear or, with `true`, to vanish.
+    pub motion: Option<(u64, bool)>,
     /// Path for the next [`KeyCode::Drop`].
     pub dropped: Text<64>,
 }
@@ -105,6 +111,7 @@ impl Window {
             place: None,
             next: None,
             restore: None,
+            motion: None,
             dropped: Text::default(),
         }
     }
@@ -122,6 +129,27 @@ impl Window {
 
     pub fn visible(&self) -> bool {
         self.open() && !self.minimized
+    }
+
+    pub fn drawn(&self) -> bool {
+        self.visible() || self.ready && matches!(self.motion, Some((_, true)))
+    }
+
+    /// Everything that a window covers while it moves.
+    pub fn motion_area(&self) -> Rect {
+        let area = self.outer().grow(SHADOW + 2);
+        Rect::new(area.x, area.y, area.w, area.h + MOTION_PIXELS)
+    }
+
+    /// How far down the window is, and how visible.
+    pub fn motion_at(&self, now: u64) -> Option<(i32, u8)> {
+        let (start, vanishes) = self.motion?;
+        let part = ease_out_cubic(((now - start).min(MOTION_MS) * 65_536 / MOTION_MS) as u32);
+        let away = if vanishes { part } else { 65_536 - part };
+        Some((
+            (away as i32 * MOTION_PIXELS) >> 16,
+            255 - ((away * 255) >> 16) as u8,
+        ))
     }
 
     /// Content, border and title bar.

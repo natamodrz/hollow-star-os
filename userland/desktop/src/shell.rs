@@ -27,7 +27,7 @@ const TILE_HEIGHT: i32 = 94;
 const START_HEADER: i32 = 48;
 const START_FOOTER: i32 = 36;
 const START_EDGE: i32 = 16;
-const START_COLUMNS: usize = 6;
+pub const START_COLUMNS: usize = 5;
 
 pub struct App {
     pub name: &'static str,
@@ -35,8 +35,11 @@ pub struct App {
     pub icon: &'static Icon,
 }
 
-/// Programs in the dock and in Start.
-pub const APPS: [App; 6] = [
+/// How many of [`APPS`] always are in the dock.
+pub const PINNED: usize = 6;
+
+/// Programs in Start.
+pub const APPS: [App; 9] = [
     App {
         name: "Terminal",
         polish: "Terminal",
@@ -66,6 +69,21 @@ pub const APPS: [App; 6] = [
         name: "Help",
         polish: "Pomoc",
         icon: &icons::HELP,
+    },
+    App {
+        name: "Calculator",
+        polish: "Kalkulator",
+        icon: &icons::CALCULATOR,
+    },
+    App {
+        name: "Player",
+        polish: "Odtwarzacz",
+        icon: &icons::PLAYER,
+    },
+    App {
+        name: "Mines",
+        polish: "Saper",
+        icon: &icons::MINES,
     },
 ];
 
@@ -129,7 +147,7 @@ pub fn topbar(canvas: &mut Canvas, screen: Rect, title: &str, time: Option<Clock
 
 /// `others` is the number of open windows whose program has no place of its own in the dock.
 pub fn dock_area(screen: Rect, others: usize) -> Rect {
-    let last = dock_slot(screen, APPS.len() + others);
+    let last = dock_slot(screen, PINNED + others);
     let y = screen.h - DOCK_HEIGHT - 6;
     Rect::new(6, y, last.x + last.w + DOCK_EDGE - 6, DOCK_HEIGHT)
 }
@@ -142,20 +160,28 @@ pub fn dock_slot(screen: Rect, slot: usize) -> Rect {
     Rect::new(x, y, DOCK_ICON, DOCK_ICON)
 }
 
-/// `hovered` is the slot under the pointer.
-pub fn dock(canvas: &mut Canvas, screen: Rect, others: usize, start: bool, hovered: Option<usize>) {
-    let area = dock_area(screen, others);
-    panel(canvas, area);
+/// `others` are the icons after the programs, and `hovered` is the slot under the pointer.
+pub fn dock(
+    canvas: &mut Canvas,
+    screen: Rect,
+    others: &[&Icon],
+    start: bool,
+    hovered: Option<usize>,
+    scratch: &mut [u32],
+) {
+    let area = dock_area(screen, others.len());
+    panel(canvas, area, scratch);
     let divider = dock_slot(screen, 1).x - DIVIDER / 2 - 5;
     canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
-    for slot in 0..=APPS.len() + others {
+    for slot in 0..=PINNED + others.len() {
         let place = dock_slot(screen, slot);
         if hovered == Some(slot) {
             canvas.rounded(place.grow(4), 9, TEXT, 30);
         }
         let icon = match slot {
             0 => &icons::START,
-            slot => APPS.get(slot - 1).map_or(&icons::APP, |app| app.icon),
+            slot if slot <= PINNED => APPS[slot - 1].icon,
+            slot => others[slot - PINNED - 1],
         };
         canvas.icon(icon, place.x, place.y, DOCK_ICON);
     }
@@ -203,9 +229,9 @@ pub fn start_tile(screen: Rect, index: usize) -> Rect {
     Rect::new(x, y, TILE_WIDTH - 8, TILE_HEIGHT - 8)
 }
 
-pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize) {
+pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize, scratch: &mut [u32]) {
     let area = start_area(screen);
-    panel(canvas, area);
+    panel(canvas, area, scratch);
     canvas.text(&font::TITLE, area.x + 16, area.y + 14, "★", ACCENT);
     let x = area.x + 44;
     canvas.text(
@@ -244,8 +270,8 @@ pub fn restarting(canvas: &mut Canvas, screen: Rect) {
     canvas.text_centered(&font::TITLE, screen, text, TEXT);
 }
 
-fn panel(canvas: &mut Canvas, area: Rect) {
-    canvas.rounded(area, 12, PANEL, 236);
+fn panel(canvas: &mut Canvas, area: Rect, scratch: &mut [u32]) {
+    canvas.glass(area, 12, PANEL, 190, scratch);
     canvas.outline(area, 12, ACCENT);
 }
 

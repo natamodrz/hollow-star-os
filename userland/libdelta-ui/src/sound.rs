@@ -14,15 +14,23 @@ pub enum Sound {
     Minimize,
     Maximize,
     Restore,
+    Exclamation,
+    Asterisk,
+    Question,
+    /// Something was chosen in a menu.
+    Command,
+    /// A device was plugged in or out.
+    Connect,
+    Disconnect,
 }
 
 impl Sound {
-    /// With the names of their files.
-    pub const ALL: [(Self, &str); 12] = [
+    /// With their names in sound themes.
+    pub const ALL: [(Self, &str); 18] = [
         (Self::Startup, "startup"),
         (Self::Shutdown, "shutdown"),
         (Self::Error, "error"),
-        (Self::Notice, "notice"),
+        (Self::Notice, "default"),
         (Self::Trash, "trash"),
         (Self::Folder, "folder"),
         (Self::Menu, "menu"),
@@ -31,7 +39,37 @@ impl Sound {
         (Self::Minimize, "minimize"),
         (Self::Maximize, "maximize"),
         (Self::Restore, "restore"),
+        (Self::Exclamation, "exclamation"),
+        (Self::Asterisk, "asterisk"),
+        (Self::Question, "question"),
+        (Self::Command, "command"),
+        (Self::Connect, "connect"),
+        (Self::Disconnect, "disconnect"),
     ];
+
+    /// Played if a theme does not have this one.
+    pub fn substitute(self) -> Option<Self> {
+        match self {
+            Self::Exclamation | Self::Asterisk | Self::Question => Some(Self::Notice),
+            _ => None,
+        }
+    }
+}
+
+/// Finds a WAV file in a sound theme (`.stheme`, made by `tools/stheme.py`).
+pub fn in_theme<'a>(theme: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    const ENTRY: usize = 24;
+    let rest = theme.strip_prefix(b"HSTHEME1")?;
+    let count = u32::from_le_bytes(*rest.first_chunk()?) as usize;
+    let entries = rest[4..].as_chunks::<ENTRY>().0.iter().take(count);
+    let mut found = entries.filter(|entry| {
+        let end = entry[..16].iter().position(|byte| *byte == 0);
+        &entry[..end.unwrap_or(16)] == name.as_bytes()
+    });
+    let [.., a, b, c, d, e, f, g, h] = *found.next()?;
+    let start = u32::from_le_bytes([a, b, c, d]) as usize;
+    let length = u32::from_le_bytes([e, f, g, h]) as usize;
+    theme.get(start..start.checked_add(length)?)
 }
 
 /// Samples of 16 bits in a WAV file.
@@ -89,6 +127,20 @@ pub fn play(sound: Sound) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_sounds_in_themes() {
+        let mut theme = [0; 40];
+        theme[..8].copy_from_slice(b"HSTHEME1");
+        theme[8] = 1;
+        theme[12..16].copy_from_slice(b"open");
+        (theme[28], theme[32], theme[37]) = (36, 4, 7);
+        assert_eq!(in_theme(&theme, "open"), Some(&[0, 7, 0, 0][..]));
+        assert_eq!(in_theme(&theme, "ope"), None);
+        theme[32] = 5;
+        assert_eq!(in_theme(&theme, "open"), None);
+        assert_eq!(in_theme(b"RIFF", "open"), None);
+    }
 
     #[test]
     fn finds_the_samples() {

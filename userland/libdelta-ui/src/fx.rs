@@ -109,92 +109,35 @@ pub const fn ease_in_out_quad(t_q16: u32) -> u32 {
     }
 }
 
-/// Applies a fast 2-pass integer box blur over `rect` inside `surf`.
-///
-/// Requires a caller-provided `scratch` slice of length at least `cw * ch`
-/// so no heap allocation is needed inside `#![no_std]` Ring-3 servers.
-pub fn box_blur_region(surf: &mut SurfaceMut<'_>, rect: Rect, radius: usize, scratch: &mut [u32]) {
-    if radius == 0 || surf.width == 0 || surf.height == 0 || rect.w <= 0 || rect.h <= 0 {
+/// Smooth blur of a picture with rows of `width` pixels. The time does not depend on `radius`.
+pub fn blur(pixels: &mut [u32], scratch: &mut [u32], width: usize, radius: usize) {
+    let height = pixels.len() / width.max(1);
+    let Some(scratch) = scratch.get_mut(..pixels.len()).filter(|_| height > 0) else {
         return;
-    }
-    let rx = rect.x.max(0) as usize;
-    let ry = rect.y.max(0) as usize;
-    let x1 = (rect.x + rect.w).max(0).min(surf.width as i32) as usize;
-    let y1 = (rect.y + rect.h).max(0).min(surf.height as i32) as usize;
-    if rx >= x1 || ry >= y1 {
-        return;
-    }
-    let cw = x1 - rx;
-    let ch = y1 - ry;
-    if surf.pixels.len() < surf.width * surf.height || scratch.len() < cw * ch {
-        return;
-    }
-
-    let r = radius as isize;
-    for py in 0..ch {
-        let row_off = (ry + py) * surf.width;
-        let out_off = py * cw;
-        for px in 0..cw {
-            let mut sr = 0u32;
-            let mut sg = 0u32;
-            let mut sb = 0u32;
-            let mut count = 0u32;
-            let sx0 = (px as isize - r).max(0) as usize;
-            let sx1 = (px as isize + r).min((cw - 1) as isize) as usize;
-            for sx in sx0..=sx1 {
-                let c = surf.pixels[row_off + rx + sx];
-                sr += (c >> 16) & 0xFF;
-                sg += (c >> 8) & 0xFF;
-                sb += c & 0xFF;
-                count += 1;
-            }
-            scratch[out_off + px] = ((sr / count) << 16) | ((sg / count) << 8) | (sb / count);
-        }
-    }
-
-    for py in 0..ch {
-        let row_off = (ry + py) * surf.width;
-        let sy0 = (py as isize - r).max(0) as usize;
-        let sy1 = (py as isize + r).min((ch - 1) as isize) as usize;
-        for px in 0..cw {
-            let mut sr = 0u32;
-            let mut sg = 0u32;
-            let mut sb = 0u32;
-            let mut count = 0u32;
-            for sy in sy0..=sy1 {
-                let c = scratch[sy * cw + px];
-                sr += (c >> 16) & 0xFF;
-                sg += (c >> 8) & 0xFF;
-                sb += c & 0xFF;
-                count += 1;
-            }
-            surf.pixels[row_off + rx + px] =
-                ((sr / count) << 16) | ((sg / count) << 8) | (sb / count);
-        }
+    };
+    // Each pass also swaps rows and columns.
+    for _ in 0..2 {
+        blur_rows(pixels, scratch, width, radius);
+        blur_rows(scratch, pixels, height, radius);
     }
 }
 
-/// Blurs `rect` and tints it with `tint` at opacity `alpha` (`0..=255`) for frosted glass panels.
-pub fn blur_tinted_panel(
-    surf: &mut SurfaceMut<'_>,
-    rect: Rect,
-    radius: usize,
-    tint: u32,
-    alpha: u8,
-    scratch: &mut [u32],
-) {
-    box_blur_region(surf, rect, radius, scratch);
-    let rx = rect.x.max(0) as usize;
-    let ry = rect.y.max(0) as usize;
-    let x1 = (rect.x + rect.w).max(0).min(surf.width as i32) as usize;
-    let y1 = (rect.y + rect.h).max(0).min(surf.height as i32) as usize;
-    if rx >= x1 || ry >= y1 || surf.pixels.len() < surf.width * surf.height {
-        return;
-    }
-    for py in ry..y1 {
-        let row = &mut surf.pixels[py * surf.width..py * surf.width + surf.width];
-        for px_mut in &mut row[rx..x1] {
-            *px_mut = lerp_color(*px_mut, tint, alpha);
+fn blur_rows(from: &[u32], to: &mut [u32], width: usize, radius: usize) {
+    let height = from.len() / width;
+    let share = 65_536 / (2 * radius as u32 + 1);
+    let parts = |pixel: u32| [pixel >> 16 & 0xFF, pixel >> 8 & 0xFF, pixel & 0xFF];
+    for (y, row) in from.chunks_exact(width).enumerate() {
+        let mut sums = [0; 3];
+        for i in 0..=2 * radius {
+            let first = parts(row[i.saturating_sub(radius).min(width - 1)]);
+            sums = core::array::from_fn(|c| sums[c] + first[c]);
+        }
+        for x in 0..width {
+            let [r, g, b] = sums.map(|sum| (sum * share + 0x8000) >> 16);
+            to[x * height + y] = r << 16 | g << 8 | b;
+            let new = parts(row[(x + radius + 1).min(width - 1)]);
+            let old = parts(row[x.saturating_sub(radius)]);
+            sums = core::array::from_fn(|c| sums[c] + new[c] - old[c]);
         }
     }
 }
@@ -344,15 +287,20 @@ mod tests {
     }
 
     #[test]
-    fn blur_smooths_sharp_impulse_and_preserves_bounds() {
-        let mut buf = [0u32; 16 * 16];
-        buf[8 * 16 + 8] = 0x00FF_FFFF;
-        let mut scratch = [0u32; 16 * 16];
-        let mut surf = SurfaceMut::new(&mut buf, 16, 16);
-
-        blur_tinted_panel(&mut surf, Rect::new(4, 4, 8, 8), 2, PANEL, 64, &mut scratch);
-        assert!(surf.pixels[8 * 16 + 8] < 0x00FF_FFFF);
-        assert!(surf.pixels[8 * 16 + 9] > 0);
+    fn blur_spreads_a_dot_and_keeps_even_areas() {
+        let (mut pixels, mut scratch) = ([0x0040_8020; 16 * 8], [0; 200]);
+        blur(&mut pixels, &mut scratch, 16, 3);
+        assert!(
+            pixels
+                .iter()
+                .all(|p| p.abs_diff(0x0040_8020) & 0x00FE_FEFE == 0)
+        );
+        let mut pixels = [0; 16 * 8];
+        pixels[4 * 16 + 8] = 0x00FF_FFFF;
+        blur(&mut pixels, &mut scratch, 16, 1);
+        assert!(pixels[4 * 16 + 8] & 0xFF > pixels[4 * 16 + 9] & 0xFF);
+        assert!(pixels[4 * 16 + 9] & 0xFF > 0);
+        assert_eq!(pixels[4 * 16 + 12], 0);
     }
 
     #[test]

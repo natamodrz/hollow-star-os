@@ -107,6 +107,8 @@ Programs use `INT 0x80`. A negative result is an error code.
 - Standard-only additions to the ABI, with unchanged layouts: `SYSCALL_VECTOR`, `UART_READ_WAIT` (a read that waits for a key) and `UartMmioInfo.irq_num`.
 - Sound, also Standard-only: `GetAudioMmioInfo` takes the number of a controller and returns `ControllerInfo`. `AUDIO_STEREO` is a flag of `MSG_AUDIO_PLAY_PCM_SHM`, whose `freq_hz` is the sample rate (0 means 48000). `svc.sounds` accepts `MSG_SOUND_PLAY` and `MSG_SOUND_SETTINGS`.
 - `drv-audio` fills a ring of 32 KiB that the device plays forever, 64 ms ahead, with real-time priority and without interrupts.
+- `AUDIO_QUEUE` is another flag of `MSG_AUDIO_PLAY_PCM_SHM`: the sound starts when the previous one of the same program ends. `apps/player` streams files with it.
+- A sound theme (`.stheme`, at most 8 MiB) is `HSTHEME1`, the number of sounds (`u32`), one entry of 24 bytes per sound (name in 16 bytes, start and length as `u32`), then the WAV files (16 bits). `libdelta_ui::sound::Sound` lists the names; a theme may leave sounds out. Themes are in `/system/sounds` and `/user/sounds`, and `sounds=` in the settings selects one.
 - Sound files are never part of the repository or of releases. `./delta.sh run` copies private ones from `~/system-sounds` to the local disk image (`SOUNDS=<folder>` changes the folder).
 - `drv-usb` gets its controllers from `GetUsbMmioInfo` (also `ControllerInfo`), looks for reports every 10 ms and sends them to `svc.kbd` (`MSG_KBD_USB_KEY`, `MSG_KBD_USB_POINTER`), which accepts them from one process only. Controllers that it cannot use stay with the BIOS, so that its PS/2 emulation keeps working.
 

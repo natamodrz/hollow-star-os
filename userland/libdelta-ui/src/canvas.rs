@@ -3,7 +3,7 @@
 use crate::font::Font;
 use crate::icons::Icon;
 use crate::theme::chosen;
-use crate::{Rect, lerp_color};
+use crate::{Rect, blur, lerp_color};
 
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
@@ -109,6 +109,57 @@ impl<'a> Canvas<'a> {
                     color,
                     (u32::from(coverage) * u32::from(alpha) / 255) as u8,
                 );
+            }
+        }
+    }
+
+    /// Like [`Self::rounded`], but what is below looks blurred, as behind frosted glass. The whole
+    /// area must have been drawn. `scratch` needs room for it twice.
+    pub fn glass(&mut self, area: Rect, radius: i32, color: u32, alpha: u8, scratch: &mut [u32]) {
+        const BLUR: usize = 7;
+        let size = (area.w * area.h) as usize;
+        let whole = area.intersect(Rect::new(0, 0, self.width, self.height)) == area;
+        if !whole || scratch.len() < 2 * size {
+            return self.rounded(area, radius, color, alpha);
+        }
+        let (copy, rest) = scratch.split_at_mut(size);
+        self.save(area, copy);
+        blur(copy, rest, area.w as usize, BLUR);
+        let color = chosen(color);
+        let visible = area.intersect(self.clip);
+        for y in visible.y..visible.y + visible.h {
+            let distance = (y - area.y).min(area.y + area.h - 1 - y);
+            let start = ((y - area.y) * area.w + visible.x - area.x) as usize;
+            let (x0, row) = self.row(y, area.x, area.x + area.w);
+            for (i, (pixel, below)) in row.iter_mut().zip(&copy[start..]).enumerate() {
+                let x = x0 + i as i32 - area.x;
+                let new = lerp_color(*below, color, alpha);
+                *pixel = match distance < radius {
+                    true => {
+                        lerp_color(*pixel, new, corner(x.min(area.w - 1 - x), distance, radius))
+                    }
+                    false => new,
+                };
+            }
+        }
+    }
+
+    /// Copies an area, which must be inside the picture.
+    pub fn save(&self, area: Rect, copy: &mut [u32]) {
+        let rows = copy.chunks_exact_mut(area.w.max(1) as usize);
+        for (y, row) in (area.y..area.y + area.h).zip(rows) {
+            let start = (y * self.width + area.x) as usize;
+            row.copy_from_slice(&self.pixels[start..start + row.len()]);
+        }
+    }
+
+    /// Makes what was drawn since [`Self::save`] transparent.
+    pub fn fade(&mut self, area: Rect, copy: &[u32], alpha: u8) {
+        let rows = copy.chunks_exact(area.w.max(1) as usize);
+        for (y, row) in (area.y..area.y + area.h).zip(rows) {
+            let start = (y * self.width + area.x) as usize;
+            for (pixel, old) in self.pixels[start..].iter_mut().zip(row) {
+                *pixel = lerp_color(*old, *pixel, alpha);
             }
         }
     }

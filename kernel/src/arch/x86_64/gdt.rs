@@ -38,6 +38,7 @@ unsafe extern "C" {
 
 global_asm!(
     r#"
+.section .text
 .global gdt64_load
 gdt64_load:
     lgdt [rdi]

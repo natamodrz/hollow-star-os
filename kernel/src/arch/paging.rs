@@ -4,6 +4,7 @@
 //! another space flushes it from the TLB. That is why these functions need no locks and only
 //! invalidate the TLB of the calling CPU.
 
+use core::arch::asm;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal_core::{PAGE_SIZE, PhysAddr};
@@ -14,6 +15,8 @@ use crate::mem::{phys_to_virt, pmm};
 pub const PRESENT: Entry = 1 << 0;
 pub const WRITABLE: Entry = 1 << 1;
 const USER: Entry = 1 << 2;
+/// Normally write-through. [`init_memory_types`] turns it into write-combining.
+const WRITE_COMBINING: Entry = 1 << 3;
 /// Write-through and cache disable.
 const UNCACHED: Entry = 1 << 3 | 1 << 4;
 /// Ignored by the CPU: the frame is shared, so it must outlive this address space.
@@ -36,6 +39,8 @@ pub enum Access {
     Execute,
     /// Registers: writable and never cached.
     Device,
+    /// Writable pixels: the CPU collects writes instead of caching them.
+    Screen,
 }
 
 impl Access {
@@ -45,6 +50,26 @@ impl Access {
             Self::ReadWrite => WRITABLE | no_execute(),
             Self::Execute => 0,
             Self::Device => WRITABLE | UNCACHED | no_execute(),
+            Self::Screen => WRITABLE | WRITE_COMBINING | no_execute(),
+        }
+    }
+}
+
+/// Prepares the calling CPU for [`Access::Screen`]. CPUs without this feature only draw slower.
+pub fn init_memory_types() {
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::__cpuid;
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::__cpuid;
+
+    const HAS_PAT: u32 = 1 << 16;
+    const PAT: u32 = 0x277;
+    if __cpuid(1).edx & HAS_PAT != 0 {
+        // SAFETY: the CPU has this register. Only the type of entry 1 changes, from write-through
+        // to write-combining, and no page uses it yet.
+        unsafe {
+            asm!("wrmsr", in("ecx") PAT, in("eax") 0x0007_0106, in("edx") 0x0007_0406,
+                 options(nostack, preserves_flags));
         }
     }
 }

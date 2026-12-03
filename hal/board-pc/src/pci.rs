@@ -1,4 +1,4 @@
-//! Finds disk controllers on the PCI bus. Runs once, while the kernel boots.
+//! Finds devices on the PCI bus. Only used while the kernel boots.
 
 use hal_core::{Device, DeviceKind, DeviceList, PortRange};
 
@@ -62,15 +62,15 @@ impl Function {
     }
 }
 
-pub fn disk_controllers() -> DeviceList {
-    let mut found = DeviceList::default();
+/// Calls `visit` for every device until it returns `true`.
+fn find(mut visit: impl FnMut(&Function) -> bool) {
     for bus in 0..=255u32 {
         for slot in 0..32u32 {
             for function in 0..8u32 {
                 let device = Function(1 << 31 | bus << 16 | slot << 11 | function << 8);
                 let exists = device.read(0) as u16 != 0xFFFF;
-                if exists {
-                    add(&device, &mut found);
+                if exists && visit(&device) {
+                    return;
                 }
                 let several = device.read(HEADER) >> 16 & 0x80 != 0;
                 if function == 0 && !(exists && several) {
@@ -79,7 +79,27 @@ pub fn disk_controllers() -> DeviceList {
             }
         }
     }
-    found
+}
+
+/// Adds all disk controllers to `found`, and silences all other devices.
+pub fn disk_controllers(found: &mut DeviceList) {
+    find(|device| {
+        add(device, found);
+        false
+    });
+}
+
+/// Memory of the graphics adapter that QEMU and Bochs emulate.
+pub fn bochs_screen() -> Option<u64> {
+    const VENDOR_AND_DEVICE: u32 = 0x1111_1234;
+    let mut memory = None;
+    find(|device| {
+        if device.read(0) == VENDOR_AND_DEVICE {
+            memory = Some(u64::from(device.bar(0) & !0xF));
+        }
+        memory.is_some()
+    });
+    memory
 }
 
 fn add(device: &Function, found: &mut DeviceList) {

@@ -1,5 +1,6 @@
 //! Hardware-agnostic board abstraction separating `kernel/` from PC chipset specifics.
 
+use crate::boot::FramebufferInfo;
 use crate::console::SerialConsole;
 use crate::irq::InterruptController;
 use crate::mem::MemoryRegion;
@@ -55,6 +56,11 @@ pub enum DeviceKind {
     /// Ports: command block, then control block.
     Ide,
     Ahci,
+    /// Disk image in memory.
+    RamDisk,
+    Screen(FramebufferInfo),
+    /// Keyboard or pointing device.
+    Input,
 }
 
 /// Consecutive I/O ports.
@@ -77,7 +83,7 @@ impl PortRange {
 pub struct Device {
     pub kind: DeviceKind,
     pub ports: [PortRange; 2],
-    /// Physical address and size of its registers.
+    /// Physical address and size of its registers or data.
     pub memory: Option<(u64, usize)>,
     pub irq: u8,
 }
@@ -87,7 +93,7 @@ pub struct Device {
 pub struct DeviceList([Option<Device>; Self::MAX]);
 
 impl DeviceList {
-    pub const MAX: usize = 4;
+    pub const MAX: usize = 6;
     pub const NONE: Self = Self([None; Self::MAX]);
 
     /// Ignores devices that do not fit.
@@ -115,6 +121,10 @@ pub trait Board {
     fn cpus(&self) -> CpuTopology;
     fn memory_regions(&self) -> &[MemoryRegion];
     fn serial_device(&self) -> Device;
+    /// Includes the disk image from the bootloader, as the first disk.
     fn disk_controllers(&self) -> DeviceList;
+    /// Switches to a graphics mode if needed and possible.
+    fn screen(&self) -> Option<Device>;
+    fn input_devices(&self) -> DeviceList;
     fn halt_forever(&self) -> !;
 }

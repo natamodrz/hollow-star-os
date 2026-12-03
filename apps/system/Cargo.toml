@@ -1,0 +1,15 @@
+[package]
+name = "system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Window with information about the computer"
+
+[[bin]]
+name = "system"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

@@ -1,0 +1,133 @@
+#![no_std]
+#![no_main]
+
+//! Window with a text shell. All programs that the shell starts use this window as their console,
+//! because the terminal offers them its own `svc.uart`.
+
+mod screen;
+
+use libdelta::delta_abi::{
+    IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_READ, MSG_UART_WRITE, SVC_UART, UART_READ_WAIT,
+};
+use libdelta::{
+    Result, port_create, port_recv_timeout, port_reply, service_register_for_children, spawn_elf,
+    try_wait_pid, uptime_ms,
+};
+use libdelta_ui::client::{Event, Window};
+use libdelta_ui::mono;
+use screen::{COLUMNS, ROWS, Screen};
+
+const MARGIN: usize = 8;
+
+static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
+
+#[unsafe(no_mangle)]
+fn delta_main() -> usize {
+    run().map_or(1, |()| 0)
+}
+
+/// Typed characters that no program has read yet.
+struct Input {
+    bytes: [u8; 128],
+    len: usize,
+    reader: Option<IpcMessage>,
+}
+
+impl Input {
+    fn push(&mut self, byte: u8) {
+        if self.len < self.bytes.len() {
+            self.bytes[self.len] = byte;
+            self.len += 1;
+        }
+        if let Some(reader) = self.reader.take() {
+            self.answer(&reader);
+        }
+    }
+
+    fn answer(&mut self, request: &IpcMessage) {
+        let count = self.len.min(1);
+        let _ = port_reply(
+            request,
+            &IpcMessage::from_bytes(MSG_UART_ACK, &self.bytes[..count]),
+        );
+        self.bytes.copy_within(count.., 0);
+        self.len -= count;
+    }
+}
+
+fn run() -> Result<()> {
+    let port = port_create(16)?;
+    service_register_for_children(SVC_UART, port)?;
+    let width = COLUMNS * mono::WIDTH + 2 * MARGIN;
+    let mut window = Window::open("Terminal", width, ROWS * mono::HEIGHT + 2 * MARGIN)?;
+    let shell = spawn_elf("shell", SHELL)?;
+
+    let screen = Screen::new()?;
+    let mut input = Input {
+        bytes: [0; 128],
+        len: 0,
+        reader: None,
+    };
+    let mut changed = true;
+    let mut last_look = 0;
+    loop {
+        if let Ok(msg) = port_recv_timeout(port, 1) {
+            changed |= serve(&msg, screen, &mut input);
+        }
+        let now = uptime_ms();
+        if now == last_look {
+            continue;
+        }
+        last_look = now;
+        while let Some(event) = window.event(0) {
+            changed |= react(event, screen, &mut input);
+        }
+        if changed {
+            changed = false;
+            screen.draw(&mut window.canvas(), MARGIN as i32);
+            window.present();
+        }
+        if try_wait_pid(shell).is_ok() {
+            return Ok(());
+        }
+    }
+}
+
+/// Answers a program. Returns whether the picture changed.
+fn serve(msg: &IpcMessage, screen: &mut Screen, input: &mut Input) -> bool {
+    match msg.tag {
+        MSG_UART_WRITE => {
+            screen.write(msg.payload());
+            let mut reply = IpcMessage::new(MSG_UART_ACK);
+            reply.len = msg.payload().len() as u32;
+            let _ = port_reply(msg, &reply);
+            true
+        }
+        MSG_UART_READ if msg.flags & UART_READ_WAIT != 0 && input.len == 0 => {
+            // Only one program can wait. The previous one gets an empty answer.
+            if let Some(previous) = input.reader.replace(*msg) {
+                let _ = port_reply(&previous, &IpcMessage::new(MSG_UART_ACK));
+            }
+            false
+        }
+        _ => {
+            input.answer(msg);
+            false
+        }
+    }
+}
+
+/// Returns whether the picture changed.
+fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
+    match event {
+        Event::Key(KeyCode::Char, ch) => input.push(ch),
+        Event::Key(KeyCode::Enter, _) => input.push(b'\r'),
+        Event::Key(KeyCode::Backspace, _) => input.push(8),
+        Event::Scroll(steps) => {
+            screen.scroll(i32::from(steps) * 3);
+            return true;
+        }
+        _ => {}
+    }
+    false
+}

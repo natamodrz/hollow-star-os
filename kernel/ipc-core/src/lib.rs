@@ -81,6 +81,8 @@ struct Call {
 #[derive(Clone, Copy)]
 struct Service {
     port: Option<usize>,
+    /// Process whose descendants can find the service. `0` = everybody can.
+    scope: u64,
     name: [u8; MAX_NAME],
     name_len: usize,
 }
@@ -129,6 +131,7 @@ impl Ipc {
             }; MAX_CALLS],
             services: [Service {
                 port: None,
+                scope: 0,
                 name: [0; MAX_NAME],
                 name_len: 0,
             }; MAX_SERVICES],
@@ -297,12 +300,21 @@ impl Ipc {
     }
 
     /// Publishes a port. A name stays with its process until that process exits.
-    pub fn register(&mut self, pid: u64, name: &[u8], handle: usize) -> Result<(), isize> {
+    ///
+    /// With `scope = pid`, only programs started by the process (and by those) find the service,
+    /// instead of a public one with the same name.
+    pub fn register(
+        &mut self,
+        pid: u64,
+        name: &[u8],
+        handle: usize,
+        scope: u64,
+    ) -> Result<(), isize> {
         let port = self.port(pid, handle, rights::MANAGE)?;
         if name.is_empty() || name.len() > MAX_NAME {
             return Err(errno::EINVAL);
         }
-        let slot = match self.service(name) {
+        let slot = match self.service(name, scope) {
             Some(slot) => {
                 let holder = self.services[slot].port.and_then(|p| self.ports[p].owner);
                 if holder.is_some_and(|(holder, _)| holder != pid) {
@@ -317,14 +329,18 @@ impl Ipc {
         };
         let service = &mut self.services[slot];
         service.port = Some(port);
+        service.scope = scope;
         service.name[..name.len()].copy_from_slice(name);
         service.name_len = name.len();
         Ok(())
     }
 
-    /// Handle for sending to a named service. Repeated lookups return the same handle.
-    pub fn lookup(&mut self, pid: u64, name: &[u8]) -> Result<usize, isize> {
-        let slot = self.service(name).ok_or(errno::ENOENT)?;
+    /// Handle for sending to a named service. Repeated lookups return the same handle. The nearest
+    /// of `ancestors` that offers the service comes first.
+    pub fn lookup(&mut self, pid: u64, ancestors: &[u64], name: &[u8]) -> Result<usize, isize> {
+        let mut scopes = ancestors.iter().copied().chain([0]);
+        let slot = scopes.find_map(|scope| self.service(name, scope));
+        let slot = slot.ok_or(errno::ENOENT)?;
         let port = self.services[slot].port.ok_or(errno::ENOENT)?;
         let known = self.caps.iter().position(|c| {
             c.pid == pid && c.target == Target::Port(port) && c.rights & rights::SEND != 0
@@ -436,10 +452,10 @@ impl Ipc {
         }
     }
 
-    fn service(&self, name: &[u8]) -> Option<usize> {
+    fn service(&self, name: &[u8], scope: u64) -> Option<usize> {
         self.services
             .iter()
-            .position(|s| s.port.is_some() && &s.name[..s.name_len] == name)
+            .position(|s| s.port.is_some() && s.scope == scope && &s.name[..s.name_len] == name)
     }
 
     fn handle(&self, cap: usize) -> usize {

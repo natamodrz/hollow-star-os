@@ -21,7 +21,29 @@ name = "delta-abi"
 version = "0.5.0"
 
 [[package]]
+name = "desktop"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
+]
+
+[[package]]
 name = "drv-ata"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+]
+
+[[package]]
+name = "drv-fb"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+]
+
+[[package]]
+name = "drv-ps2"
 version = "0.5.0"
 dependencies = [
  "libdelta",
@@ -86,6 +108,9 @@ dependencies = [
 [[package]]
 name = "libdelta-ui"
 version = "0.5.0"
+dependencies = [
+ "libdelta",
+]
 
 [[package]]
 name = "sched-core"
@@ -106,6 +131,22 @@ name = "shell"
 version = "0.5.0"
 dependencies = [
  "libdelta",
+]
+
+[[package]]
+name = "system"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
+]
+
+[[package]]
+name = "terminal"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
 ]
 
 [[package]]

@@ -17,8 +17,6 @@ pub const ADDR_MASK: Entry = !0xFFF;
 
 const UNCACHED: u32 = (1 << 3) | (1 << 4); // write-through + cache disable
 
-/// RAM that the boot page tables map at kernel addresses.
-const BOOT_WINDOW: u64 = 16 * 1024 * 1024;
 const SPAN_4M: u64 = 4 * 1024 * 1024;
 const HIGHER_HALF_PD_BASE: usize = HIGHER_HALF_OFFSET >> 22; // 768
 
@@ -55,6 +53,26 @@ pub fn map_device_page(phys: u64) -> Option<usize> {
     Some(virt)
 }
 
+/// Maps all memory that the kernel uses at kernel addresses, while the boot page tables are active.
+/// They start with only 16 MiB, because more would hide firmware tables. Call after reading those.
+pub fn extend_boot_tables() {
+    const LARGE_PAGE: u32 = 1 << 7;
+    unsafe extern "C" {
+        static mut boot_tables: [u32; 1024];
+    }
+    let tables = (&raw mut boot_tables).cast::<u32>();
+    for i in 0..(DIRECT_MAP_BYTES / SPAN_4M) as usize {
+        let entry = (i as u32) << 22 | PRESENT | WRITABLE | LARGE_PAGE;
+        // SAFETY: the index is below 1024. Only the boot CPU runs, and it uses just the kernel
+        // part of this range, which does not change.
+        unsafe { tables.add(HIGHER_HALF_PD_BASE + i).write_volatile(entry) };
+    }
+    // SAFETY: loading the same page directory again only drops old translations.
+    unsafe {
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack, preserves_flags));
+    }
+}
+
 pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig> {
     let mut max_usable = 16 * 1024 * 1024u64;
     for r in regions {
@@ -65,14 +83,14 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig
     let map_bytes = align_up(max_usable, SPAN_4M).min(DIRECT_MAP_BYTES);
     let num_tables = (map_bytes / SPAN_4M) as usize;
 
-    let pd_phys = pmm::alloc_zeroed_frame_below(BOOT_WINDOW)?;
+    let pd_phys = pmm::alloc_zeroed_frame()?;
     // SAFETY: `pd_phys` is a fresh zeroed frame mapped by the boot page tables.
     let pd = unsafe { &mut *(phys_to_virt(pd_phys.as_usize()) as *mut [u32; 1024]) };
 
     let mut pages_mapped_4k = 0usize;
 
     for pd_idx in 0..num_tables {
-        let pt_phys = pmm::alloc_zeroed_frame_below(BOOT_WINDOW)?;
+        let pt_phys = pmm::alloc_zeroed_frame()?;
         // SAFETY: as above.
         let pt = unsafe { &mut *(phys_to_virt(pt_phys.as_usize()) as *mut [u32; 1024]) };
 
@@ -93,7 +111,7 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig
         pd[HIGHER_HALF_PD_BASE + pd_idx] = pt_phys.as_u64() as u32 | PRESENT | WRITABLE;
     }
 
-    let device_table = pmm::alloc_zeroed_frame_below(BOOT_WINDOW)?;
+    let device_table = pmm::alloc_zeroed_frame()?;
     pd[DEVICE_WINDOW >> 22] = device_table.as_u64() as u32 | PRESENT | WRITABLE;
     DEVICES.lock().table_phys = device_table.as_usize();
 

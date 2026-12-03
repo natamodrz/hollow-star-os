@@ -34,8 +34,8 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
 
 | Architecture | Target / CPU Class | Boot / Firmware | Status |
 | :--- | :--- | :--- | :--- |
-| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future IA-32 UEFI) | **M5 verified** (`qemu-system-i386`) |
-| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future x86_64 UEFI) | **M5 verified** (`qemu-system-x86_64`) |
+| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS and IA-32 UEFI | **M6 desktop works** (`qemu-system-i386`) |
+| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS and x86_64 UEFI | **M6 desktop works** (`qemu-system-x86_64`) |
 
 ---
 
@@ -87,6 +87,14 @@ ARCH=x86_64 ./delta.sh smoke
 ARCH=x86 ./delta.sh run
 ARCH=x86_64 ./delta.sh run
 ```
+
+### Try it from a USB stick
+```bash
+python3 tools/flash_usb.py
+```
+The script lists the disks, asks which one to erase and writes the system to it. Then start the PC from the stick. Nothing on the PC's own disk is changed unless you write files there, and files on the live system are lost at restart. This has not been tested on a physical PC yet.
+
+The first build needs `grub-mkimage` and the GRUB modules. Debian and Ubuntu: `apt install grub-common`.
 
 ---
 

@@ -4,6 +4,7 @@
 //! Generic x86 / x86_64 PC & Netbook HAL implementation (`board-pc`).
 
 pub mod acpi;
+mod bochs;
 pub mod cpuid;
 pub mod lapic;
 pub mod pci;
@@ -219,7 +220,42 @@ impl Board for PcBoard {
     }
 
     fn disk_controllers(&self) -> DeviceList {
-        pci::disk_controllers()
+        let mut disks = DeviceList::default();
+        if let Some((start, size)) = self.boot_info.ramdisk {
+            disks.add(Device {
+                kind: DeviceKind::RamDisk,
+                ports: [PortRange::NONE; 2],
+                memory: Some((start, size as usize)),
+                irq: 0,
+            });
+        }
+        pci::disk_controllers(&mut disks);
+        disks
+    }
+
+    fn screen(&self) -> Option<Device> {
+        let screen = self.boot_info.framebuffer.or_else(bochs::set_mode)?;
+        Some(Device {
+            kind: DeviceKind::Screen(screen),
+            ports: [PortRange::NONE; 2],
+            memory: Some((screen.addr, screen.bytes())),
+            irq: 0,
+        })
+    }
+
+    /// Every PC answers at the ports of the PS/2 controller, although nothing may be connected.
+    fn input_devices(&self) -> DeviceList {
+        let mut devices = DeviceList::default();
+        let ports = [PortRange::new(0x60, 1), PortRange::new(0x64, 1)];
+        for (ports, irq) in [(ports, 1), ([PortRange::NONE; 2], 12)] {
+            devices.add(Device {
+                kind: DeviceKind::Input,
+                ports,
+                memory: None,
+                irq,
+            });
+        }
+        devices
     }
 
     fn halt_forever(&self) -> ! {

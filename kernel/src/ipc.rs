@@ -68,12 +68,15 @@ pub fn reply(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
     Ok(())
 }
 
-pub fn register(me: Current, name: &[u8], port: usize) -> Result<(), isize> {
-    IPC.lock().register(me.pid, name, port)
+/// Publishes a port, either for everybody or only `for_children` of the caller.
+pub fn register(me: Current, name: &[u8], port: usize, for_children: bool) -> Result<(), isize> {
+    let scope = if for_children { me.pid } else { 0 };
+    IPC.lock().register(me.pid, name, port, scope)
 }
 
 pub fn lookup(me: Current, name: &[u8]) -> Result<usize, isize> {
-    IPC.lock().lookup(me.pid, name)
+    let ancestors = proc::ancestors(me.pid);
+    IPC.lock().lookup(me.pid, &ancestors, name)
 }
 
 /// Delivers the IRQ of the caller's device to `port`.

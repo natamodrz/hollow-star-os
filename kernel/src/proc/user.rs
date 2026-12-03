@@ -3,7 +3,7 @@
 
 use core::mem::{MaybeUninit, size_of};
 
-use delta_abi::{DmaPageInfo, IpcMessage, SdMmioInfo, SysCaps, UartMmioInfo, errno};
+use delta_abi::{DmaPageInfo, IpcMessage, ScreenInfo, SdMmioInfo, SysCaps, UartMmioInfo, errno};
 use hal_core::PAGE_SIZE;
 
 use crate::arch::paging::Space;
@@ -24,6 +24,8 @@ unsafe impl Plain for SysCaps {}
 unsafe impl Plain for UartMmioInfo {}
 // SAFETY: as above.
 unsafe impl Plain for SdMmioInfo {}
+// SAFETY: as above.
+unsafe impl Plain for ScreenInfo {}
 // SAFETY: as above.
 unsafe impl Plain for DmaPageInfo {}
 // SAFETY: an integer.

@@ -31,6 +31,9 @@ use crate::sched::Priority;
 
 static DRV_SERIAL: &[u8] = include_bytes!(env!("PROGRAM_DRV_SERIAL"));
 static DRV_ATA: &[u8] = include_bytes!(env!("PROGRAM_DRV_ATA"));
+static DRV_FB: &[u8] = include_bytes!(env!("PROGRAM_DRV_FB"));
+static DRV_PS2: &[u8] = include_bytes!(env!("PROGRAM_DRV_PS2"));
+static DESKTOP: &[u8] = include_bytes!(env!("PROGRAM_DESKTOP"));
 static INIT: &[u8] = include_bytes!(env!("PROGRAM_INIT"));
 
 /// Kernel entry point called from `arch::x86::boot` or `arch::x86_64::boot`.
@@ -48,6 +51,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let mut active_board = board::init(boot_info);
     let info = active_board.info();
     let layout = KernelLayout::from_linker();
+    // The board has read all firmware tables by now.
     let arch_tables = arch::init_tables();
 
     let total_ram_mib = boot_info.total_usable_ram_bytes() / (1024 * 1024);
@@ -132,7 +136,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     }
 
     // M2 Step 1: Initialize 4 KiB PMM & verify alloc/free round-trip.
-    pmm::init(active_board.memory_regions(), &layout);
+    pmm::init(active_board.memory_regions(), &layout, boot_info.ramdisk);
     let probe_frame = pmm::alloc_zeroed_frame().expect("PMM must yield a free frame");
     pmm::free_frame(probe_frame).expect("PMM free_frame must succeed");
     let pmm_stats = pmm::stats();
@@ -151,6 +155,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     // M2 Step 2: Install W^X kernel page tables + higher-half physmap .
     let mmu_cfg = arch::init_mmu(active_board.memory_regions(), &layout)
         .expect("MMU page table setup must succeed");
+    arch::paging::init_memory_types();
 
     board::set_phys_window(HIGHER_HALF_OFFSET);
 
@@ -222,11 +227,25 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     // M4: everything from here on runs in Ring 3. `init` prints the milestone status.
     let mut serial = DeviceList::NONE;
     serial.add(active_board.serial_device());
-    proc::spawn(DRV_SERIAL, 0, Priority::URGENT, serial).expect("serial driver must start");
+    start("serial driver", DRV_SERIAL, Priority::URGENT, serial);
     let disks = active_board.disk_controllers();
-    proc::spawn(DRV_ATA, 0, Priority::URGENT, disks).expect("disk driver must start");
-    proc::spawn(INIT, 0, Priority::NORMAL, DeviceList::NONE).expect("init must start");
+    start("disk driver", DRV_ATA, Priority::URGENT, disks);
+    if let Some(device) = active_board.screen() {
+        let mut screen = DeviceList::NONE;
+        screen.add(device);
+        start("display driver", DRV_FB, Priority::DISPLAY, screen);
+        let input = active_board.input_devices();
+        start("input driver", DRV_PS2, Priority::URGENT, input);
+        start("desktop", DESKTOP, Priority::DISPLAY, DeviceList::NONE);
+    }
+    start("init", INIT, Priority::NORMAL, DeviceList::NONE);
     sched::exit()
+}
+
+fn start(name: &str, program: &[u8], priority: Priority, devices: DeviceList) {
+    if let Err(code) = proc::spawn(program, 0, priority, devices) {
+        panic!("{name} did not start: error {code}");
+    }
 }
 
 #[panic_handler]

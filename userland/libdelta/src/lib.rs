@@ -14,7 +14,8 @@ use core::fmt;
 pub use delta_abi;
 use delta_abi::{
     DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_REBOOT,
-    SVC_UART, SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG,
+    SERVICE_FOR_CHILDREN, SVC_UART, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT,
+    UartMmioInfo, WAIT_NO_HANG,
 };
 pub use shm::Shm;
 
@@ -83,9 +84,15 @@ pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])
 }
 
-/// Exit code of a child process, or `EAGAIN` while it is running.
+/// Exit code of a child process, or `EAGAIN` while it is running. `EPERM` means that another
+/// process is running.
 pub fn try_wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, WAIT_NO_HANG, 0, 0])
+}
+
+/// Milliseconds since the kernel started.
+pub fn uptime_ms() -> u64 {
+    sys_caps().map_or(0, |caps| caps.uptime_ms)
 }
 
 pub fn sys_caps() -> Result<SysCaps> {
@@ -151,6 +158,19 @@ pub fn port_reply(request: &IpcMessage, reply: &IpcMessage) -> Result<()> {
 
 pub fn service_register(name: &str, port: usize) -> Result<()> {
     let args = [name.as_ptr() as usize, name.len(), port, 0];
+    // SAFETY: the kernel only reads the name.
+    unsafe { syscall(SyscallId::ServiceRegister, args) }.map(drop)
+}
+
+/// Like [`service_register`], but only programs started by this one find the service. They use it
+/// instead of a public one with the same name.
+pub fn service_register_for_children(name: &str, port: usize) -> Result<()> {
+    let args = [
+        name.as_ptr() as usize,
+        name.len(),
+        port,
+        SERVICE_FOR_CHILDREN,
+    ];
     // SAFETY: the kernel only reads the name.
     unsafe { syscall(SyscallId::ServiceRegister, args) }.map(drop)
 }
@@ -232,6 +252,22 @@ pub fn uart_info() -> Result<UartMmioInfo> {
             [&raw mut info as usize, 0, 0, 0],
         )
     }?;
+    Ok(info)
+}
+
+/// Pixel memory granted to this process. Only for the display driver.
+pub fn screen_info() -> Result<ScreenInfo> {
+    let mut info = ScreenInfo {
+        virt_base: 0,
+        width: 0,
+        height: 0,
+        pitch: 0,
+        bpp: 0,
+        colors: [[0; 2]; 3],
+        _pad: [0; 2],
+    };
+    // SAFETY: the kernel writes one `ScreenInfo`.
+    unsafe { syscall(SyscallId::GetFbMmioInfo, [&raw mut info as usize, 0, 0, 0]) }?;
     Ok(info)
 }
 

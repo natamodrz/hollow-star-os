@@ -226,13 +226,18 @@ pub fn exit(code: usize) -> ! {
     sched::exit()
 }
 
-/// Returns the exit code of a child of the caller. Waits for it unless `no_hang` is set.
+/// Returns the exit code of a child of the caller. Waits for it unless `no_hang` is set, which also
+/// tells with `EPERM` that another process is running.
 pub fn wait(me: Current, pid: u64, no_hang: bool) -> Result<usize, isize> {
     loop {
         {
             let mut table = TABLE.lock();
-            let child = table.get(pid).filter(|p| pid != 0 && p.parent == me.pid);
-            let child = child.ok_or(errno::ENOENT)?;
+            let process = table.get(pid).filter(|_| pid != 0).ok_or(errno::ENOENT)?;
+            let child = match process {
+                process if process.parent == me.pid => process,
+                process if no_hang && process.exit_code.is_none() => return Err(errno::EPERM),
+                _ => return Err(errno::ENOENT),
+            };
             if let Some(code) = child.exit_code {
                 *child = Process::UNUSED;
                 return Ok(code);
@@ -245,6 +250,18 @@ pub fn wait(me: Current, pid: u64, no_hang: bool) -> Result<usize, isize> {
     }
 }
 
+/// Parent, grandparent and so on, as far as they still run. `0` marks the end.
+pub fn ancestors(pid: u64) -> [u64; 8] {
+    let mut table = TABLE.lock();
+    let mut current = pid;
+    core::array::from_fn(|_| {
+        if current != 0 {
+            current = table.get(current).map_or(0, |process| process.parent);
+        }
+        current
+    })
+}
+
 /// Hardware granted to the process.
 pub fn devices(pid: u64) -> DeviceList {
     TABLE
@@ -253,25 +270,26 @@ pub fn devices(pid: u64) -> DeviceList {
         .map_or(DeviceList::NONE, |process| process.devices)
 }
 
-/// Maps device registers into the caller.
-pub fn map_registers(me: Current, phys: u64, bytes: usize) -> Result<usize, isize> {
-    let pages = bytes.div_ceil(PAGE_SIZE);
+/// Maps registers or data of the caller's device and returns their address.
+pub fn map_device(me: Current, phys: u64, bytes: usize, access: Access) -> Result<usize, isize> {
+    let offset = phys as usize % PAGE_SIZE;
+    let phys = phys - offset as u64;
+    let pages = (offset + bytes).div_ceil(PAGE_SIZE);
+    // Page tables without PAE cannot hold a higher address.
+    if usize::try_from(phys + (pages * PAGE_SIZE) as u64).is_err() {
+        return Err(errno::ENODEV);
+    }
     let start = me
         .space
         .find_free(SHM_AREA.start, SHM_AREA.end, pages)
         .ok_or(errno::ENOMEM)?;
     for page in 0..pages {
-        let offset = page * PAGE_SIZE;
+        let at = page * PAGE_SIZE;
         me.space
-            .map(
-                start + offset,
-                PhysAddr(phys + offset as u64),
-                Access::Device,
-                true,
-            )
+            .map(start + at, PhysAddr(phys + at as u64), access, true)
             .ok_or(errno::ENOMEM)?;
     }
-    Ok(start)
+    Ok(start + offset)
 }
 
 /// Allocates a page that the caller's device can access. Returns its physical address and where

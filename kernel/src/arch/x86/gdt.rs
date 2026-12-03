@@ -38,6 +38,7 @@ unsafe extern "C" {
 
 global_asm!(
     r#"
+.section .text
 .global gdt32_load
 gdt32_load:
     mov eax, [esp + 4]

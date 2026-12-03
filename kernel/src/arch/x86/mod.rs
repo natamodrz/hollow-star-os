@@ -14,6 +14,7 @@ use crate::arch::ArchTableInfo;
 pub fn init_tables() -> ArchTableInfo {
     gdt::init(0);
     idt::init();
+    mmu::extend_boot_tables();
     ArchTableInfo {
         gdt_entries: gdt::GDT_ENTRIES,
         idt_entries: 256,

@@ -99,6 +99,7 @@ unsafe extern "C" {
 
 global_asm!(
     r#"
+.section .text
 .macro ISR32_NOERR vec
 .global isr32_stub_\vec
 isr32_stub_\vec:

@@ -5,7 +5,14 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
-    build_support::embed(&["drv-serial", "drv-ata", "init"]);
+    build_support::embed(&[
+        "drv-serial",
+        "drv-ata",
+        "drv-fb",
+        "drv-ps2",
+        "desktop",
+        "init",
+    ]);
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "none" {

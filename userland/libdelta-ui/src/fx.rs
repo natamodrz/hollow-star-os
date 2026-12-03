@@ -35,6 +35,47 @@ impl Rect {
     pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
         Self { x, y, w, h }
     }
+
+    pub const fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+
+    /// Common part. Never has a negative size.
+    pub fn intersect(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let right = (self.x + self.w).min(other.x + other.w);
+        let bottom = (self.y + self.h).min(other.y + other.h);
+        Self::new(x, y, (right - x).max(0), (bottom - y).max(0))
+    }
+
+    /// Smallest rectangle that contains both. Empty ones do not count.
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let right = (self.x + self.w).max(other.x + other.w);
+        let bottom = (self.y + self.h).max(other.y + other.h);
+        Self::new(x, y, right - x, bottom - y)
+    }
+
+    /// Larger by `border` on each side.
+    pub const fn grow(self, border: i32) -> Self {
+        let size = 2 * border;
+        Self::new(
+            self.x - border,
+            self.y - border,
+            self.w + size,
+            self.h + size,
+        )
+    }
 }
 
 /// Linearly interpolates between `c0` and `c1` (`XRGB8888`), where `t` is `0..=255`.

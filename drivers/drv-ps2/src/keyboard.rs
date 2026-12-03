@@ -1,0 +1,154 @@
+//! Translates scan codes (set 1) to key events, for the US layout.
+
+use libdelta::delta_abi::{KbdPacket, KeyCode};
+
+use crate::Queue;
+
+const RELEASED: u8 = 1 << 7;
+const EXTENDED: u8 = 0xE0;
+/// Starts the code of the Pause key, which is ignored.
+const PAUSE: u8 = 0xE1;
+
+const LEFT_SHIFT: u8 = 0x2A;
+const RIGHT_SHIFT: u8 = 0x36;
+const CTRL: u8 = 0x1D;
+const ALT: u8 = 0x38;
+const CAPS_LOCK: u8 = 0x3A;
+const F4: u8 = 0x3E;
+const LEFT_SUPER: u8 = 0x5B;
+const RIGHT_SUPER: u8 = 0x5C;
+
+/// Characters by scan code, without and with Shift. `\0` is not a character.
+const PLAIN: &[u8; 58] = b"\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+const SHIFTED: &[u8; 58] =
+    b"\0\x00!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+/// Number pad, from scan code `0x47`.
+const NUMBER_PAD: &[u8; 13] = b"789-456+1230.";
+
+pub struct Keyboard {
+    pub events: Queue<KbdPacket, 64>,
+    extended: bool,
+    /// Bytes of the Pause key to skip.
+    skip: u8,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    caps_lock: bool,
+    /// Super is held, and no other key was pressed since.
+    only_super: bool,
+}
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        Self {
+            events: Queue::new(KbdPacket {
+                kind: 0,
+                ch: 0,
+                _pad: [0; 2],
+            }),
+            extended: false,
+            skip: 0,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            caps_lock: false,
+            only_super: false,
+        }
+    }
+}
+
+impl Keyboard {
+    pub fn byte(&mut self, byte: u8) {
+        if self.skip > 0 {
+            self.skip -= 1;
+        } else if byte == PAUSE {
+            self.skip = 2;
+        } else if byte == EXTENDED {
+            self.extended = true;
+        } else {
+            let extended = core::mem::take(&mut self.extended);
+            self.key(byte & !RELEASED, byte & RELEASED == 0, extended);
+        }
+    }
+
+    fn key(&mut self, code: u8, pressed: bool, extended: bool) {
+        match (code, extended) {
+            (LEFT_SHIFT | RIGHT_SHIFT, false) => self.shift = pressed,
+            // An extended Shift is a side effect of other keys.
+            (LEFT_SHIFT | RIGHT_SHIFT, true) => {}
+            (CTRL, _) => self.ctrl = pressed,
+            (ALT, _) => self.alt = pressed,
+            (LEFT_SUPER | RIGHT_SUPER, true) => {
+                if !pressed && self.only_super {
+                    self.send(KeyCode::Super, 0);
+                }
+                self.only_super = pressed;
+            }
+            _ if pressed => {
+                self.only_super = false;
+                if code == CAPS_LOCK {
+                    self.caps_lock = !self.caps_lock;
+                } else {
+                    self.press(code, extended);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn press(&mut self, code: u8, extended: bool) {
+        let key = match (code, extended) {
+            (0x01, false) => KeyCode::Esc,
+            (0x0E, false) => KeyCode::Backspace,
+            (0x0F, false) if self.alt => KeyCode::AltTab,
+            (0x0F, false) => KeyCode::Tab,
+            (0x1C, _) => KeyCode::Enter,
+            (0x3B, false) => KeyCode::F1,
+            (0x3C, false) => KeyCode::F2,
+            (F4, false) if self.alt => KeyCode::CtrlQ,
+            (0x48, true) => KeyCode::Up,
+            (0x50, true) => KeyCode::Down,
+            (0x4B, true) => KeyCode::Left,
+            (0x4D, true) => KeyCode::Right,
+            (0x35, true) => return self.send(KeyCode::Char, b'/'),
+            (0x47..0x54, false) => {
+                return self.send(KeyCode::Char, NUMBER_PAD[usize::from(code - 0x47)]);
+            }
+            (_, false) => return self.character(code),
+            _ => return,
+        };
+        self.send(key, 0);
+    }
+
+    fn character(&mut self, code: u8) {
+        let find = |table: &[u8]| table.get(usize::from(code)).copied().unwrap_or(0);
+        let plain = find(PLAIN);
+        if plain == 0 {
+            return;
+        }
+        if self.ctrl {
+            let key = match plain {
+                b'a' => KeyCode::CtrlA,
+                b'c' => KeyCode::CtrlC,
+                b'f' => KeyCode::CtrlF,
+                b'n' => KeyCode::CtrlN,
+                b'q' => KeyCode::CtrlQ,
+                b's' => KeyCode::CtrlS,
+                b'v' => KeyCode::CtrlV,
+                b'x' => KeyCode::CtrlX,
+                _ => return,
+            };
+            return self.send(key, 0);
+        }
+        let upper = self.shift != (self.caps_lock && plain.is_ascii_lowercase());
+        self.send(KeyCode::Char, if upper { find(SHIFTED) } else { plain });
+    }
+
+    fn send(&mut self, kind: KeyCode, ch: u8) {
+        self.events.push(KbdPacket {
+            kind: kind as u8,
+            ch,
+            _pad: [0; 2],
+        });
+    }
+}

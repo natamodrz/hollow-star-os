@@ -2,16 +2,17 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Disk server (`svc.blk`) for IDE and AHCI controllers. Runs in Ring 3 and can reach only the
+//! Disk server (`svc.blk`) for IDE and AHCI controllers and for a disk image in memory. Runs in Ring 3 and can reach only the
 //! registers of its own controllers.
 
 mod ahci;
 mod ide;
 mod irq;
+mod ram;
 
 use libdelta::delta_abi::{
-    DISK_AHCI, IpcMessage, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE,
-    SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
+    DISK_AHCI, DISK_RAM, IpcMessage, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ,
+    MSG_SD_WRITE, SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, disk_controller, port_create, port_recv, port_reply, println, service_register,
@@ -29,6 +30,7 @@ const MAX_DISKS: usize = 8;
 enum Disk {
     Ide(ide::Disk),
     Ahci(ahci::Disk),
+    Ram(ram::Disk),
 }
 
 impl Disk {
@@ -36,6 +38,7 @@ impl Disk {
         match self {
             Self::Ide(disk) => disk.sectors,
             Self::Ahci(disk) => disk.sectors,
+            Self::Ram(disk) => disk.sectors,
         }
     }
 
@@ -44,6 +47,7 @@ impl Disk {
         match self {
             Self::Ide(disk) => disk.read(lba, data),
             Self::Ahci(disk) => disk.read(lba, data),
+            Self::Ram(disk) => disk.read(lba, data),
         }
     }
 
@@ -52,6 +56,7 @@ impl Disk {
         match self {
             Self::Ide(disk) => disk.write(lba, data),
             Self::Ahci(disk) => disk.write(lba, data),
+            Self::Ram(disk) => disk.write(lba, data),
         }
     }
 
@@ -59,6 +64,7 @@ impl Disk {
         match self {
             Self::Ide(disk) => disk.flush(),
             Self::Ahci(disk) => disk.flush(),
+            Self::Ram(_) => Ok(()),
         }
     }
 }
@@ -71,6 +77,7 @@ impl Disks {
         let name = match disk {
             Disk::Ide(_) => "IDE",
             Disk::Ahci(_) => "SATA",
+            Disk::Ram(_) => "memory",
         };
         let mib = disk.sectors() / 2048;
         if let Some(number) = self.0.iter().position(Option::is_none) {
@@ -121,20 +128,25 @@ fn serve() -> Result<()> {
     let mut disks = Disks::default();
     let mut index = 0;
     while let Ok(controller) = disk_controller(index) {
+        index += 1;
+        if controller.kind == DISK_RAM {
+            // SAFETY: the kernel mapped this memory for us alone.
+            disks.add(Disk::Ram(unsafe { ram::Disk::new(&controller) }));
+            continue;
+        }
         let irq = irq::Irq::new(controller.irq_num)?;
         if controller.kind == DISK_AHCI {
             let result = ahci::probe(controller.virt_base, irq, &mut |disk| {
                 disks.add(Disk::Ahci(disk));
             });
             if let Err(code) = result {
-                println!("[disk]   SATA controller {index} failed: error {code}");
+                println!("[disk]   SATA controller failed: error {code}");
             }
         } else {
             ide::probe(controller.virt_base, irq, &mut |disk| {
                 disks.add(Disk::Ide(disk));
             });
         }
-        index += 1;
     }
 
     loop {

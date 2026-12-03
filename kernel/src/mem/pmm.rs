@@ -46,7 +46,12 @@ impl BitmapAllocator {
         }
     }
 
-    fn init(&mut self, regions: &[MemoryRegion], layout: &KernelLayout) {
+    fn init(
+        &mut self,
+        regions: &[MemoryRegion],
+        layout: &KernelLayout,
+        ramdisk: Option<(u64, u64)>,
+    ) {
         self.used_bits.fill(u64::MAX);
         self.total_ram_frames = 0;
         self.free_frames = 0;
@@ -71,6 +76,10 @@ impl BitmapAllocator {
         // Protect low BIOS/VGA/EBDA/SMP space (0..1 MiB) and kernel image (.boot/.text/.rodata/.data/.bss/.stack).
         self.mark_range_used(0, LOW_BIOS_RESERVE_END);
         self.mark_range_used(layout.kernel_start as u64, layout.kernel_end as u64);
+
+        if let Some((start, size)) = ramdisk {
+            self.mark_range_used(start, start + size);
+        }
 
         self.initialized = true;
     }
@@ -183,8 +192,9 @@ impl BitmapAllocator {
 
 static PMM: IrqSpinLock<BitmapAllocator> = IrqSpinLock::new(BitmapAllocator::new());
 
-pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) {
-    PMM.lock().init(regions, layout);
+/// `ramdisk` is the start and the size of memory that stays reserved.
+pub fn init(regions: &[MemoryRegion], layout: &KernelLayout, ramdisk: Option<(u64, u64)>) {
+    PMM.lock().init(regions, layout, ramdisk);
 }
 
 /// Zero-initialized frame that the kernel can reach with `phys_to_virt`.

@@ -23,20 +23,30 @@ hollow-star-os/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
 │   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, PCI disk controllers, CPUID, ACPI RSDP/MADT, linker script)
 ├── drivers/
-│   ├── drv-ata/              # Ring-3 disk server for IDE and AHCI controllers (svc.blk)
-│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-fb, drv-ps2, drv-audio, drv-usb)
+│   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI and RAM disks (svc.blk)
+│   ├── drv-fb/               # Ring-3 screen server (svc.fb)
+│   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
+│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-audio, drv-usb)
 ├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
-│   ├── examples/mkdisk.rs    # Creates disk images on the development computer
+│   ├── examples/mkdisk.rs    # Creates disk and USB stick images on the development computer
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-plus (+ HID, power, SD, GPU packets, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and files, print!/println!
 │   ├── init/                 # First process: starts the file server, the self-test and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
-│   ├── shell/                # Interactive text shell on the serial port
+│   ├── shell/                # Interactive text shell (serial port and Terminal)
+│   ├── desktop/              # Windows, taskbar, Start menu and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
-│   └── libdelta-ui/          # Desktop theme (#131926 slate, #F4B41A/#FFD166 yellow-gold), rounded/sharp panels, Bezier logo, blur & animations
+│   └── libdelta-ui/          # Desktop theme, fonts, drawing and the window client for programs
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
-└── apps/
-    └── hello/                # Demo program started from the shell (future: compositor, setup, launcher, terminal, apps)
+├── apps/
+│   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
+│   ├── system/               # Window with facts about the computer
+│   └── terminal/             # Window with a shell
+└── tools/
+    ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
+    ├── make_grub.sh          # Builds the boot loader files for the USB stick
+    ├── grub.cfg              # Boot menu of the USB stick
+    └── grub-early.cfg        # Finds that menu

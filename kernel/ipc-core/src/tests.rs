@@ -20,8 +20,8 @@ fn world(capacity: usize) -> World {
     let (server, client) = (thread(), thread());
     let mut ipc = Box::new(Ipc::new());
     let port = ipc.create_port(SERVER, server, capacity).unwrap();
-    ipc.register(SERVER, b"svc.test", port).unwrap();
-    let to_server = ipc.lookup(CLIENT, b"svc.test").unwrap();
+    ipc.register(SERVER, b"svc.test", port, 0).unwrap();
+    let to_server = ipc.lookup(CLIENT, &[], b"svc.test").unwrap();
     World {
         ipc,
         server,
@@ -121,7 +121,7 @@ fn dying_server_fails_queued_and_received_calls() {
         assert_eq!(w.woken, [w.client]);
         assert_eq!(w.ipc.take_reply(call).err(), Some(errno::EIO));
         assert_eq!(w.send(1), Err(errno::ENOENT));
-        assert_eq!(w.ipc.lookup(CLIENT, b"svc.test"), Err(errno::ENOENT));
+        assert_eq!(w.ipc.lookup(CLIENT, &[], b"svc.test"), Err(errno::ENOENT));
     }
 }
 
@@ -149,10 +149,10 @@ fn rights_are_enforced() {
     assert_eq!(w.ipc.receive(SERVER, 0, wake).err(), Some(errno::ENOENT));
     // A second process cannot take over a service name.
     let mine = w.ipc.create_port(CLIENT, w.client, 1).unwrap();
-    let taken = w.ipc.register(CLIENT, b"svc.test", mine);
+    let taken = w.ipc.register(CLIENT, b"svc.test", mine, 0);
     assert_eq!(taken, Err(errno::EBUSY));
     w.release(SERVER);
-    assert_eq!(w.ipc.register(CLIENT, b"svc.test", mine), Ok(()));
+    assert_eq!(w.ipc.register(CLIENT, b"svc.test", mine, 0), Ok(()));
 }
 
 #[test]
@@ -171,10 +171,38 @@ fn nothing_leaks_over_many_process_lifetimes() {
     let mut w = world(4);
     for pid in 10..5000 {
         let port = w.ipc.create_port(pid, w.client, 4).unwrap();
-        w.ipc.register(pid, b"svc.short", port).unwrap();
-        w.ipc.lookup(pid, b"svc.test").unwrap();
-        w.ipc.lookup(CLIENT, b"svc.short").unwrap();
+        w.ipc.register(pid, b"svc.short", port, 0).unwrap();
+        w.ipc.lookup(pid, &[], b"svc.test").unwrap();
+        w.ipc.lookup(CLIENT, &[], b"svc.short").unwrap();
         assert!(i32::try_from(port).is_ok());
         w.release(pid);
     }
+}
+
+#[test]
+fn scoped_services_are_seen_only_below_their_process() {
+    const TERMINAL: u64 = 3;
+    const SHELL: u64 = 4;
+    let mut w = world(4);
+    let private = w.ipc.create_port(TERMINAL, w.client, 1).unwrap();
+    let name = b"svc.test";
+    w.ipc.register(TERMINAL, name, private, TERMINAL).unwrap();
+
+    let wake = &mut |_| ();
+    let msg = IpcMessage::new(5);
+    let found = w.ipc.lookup(SHELL, &[TERMINAL, CLIENT], name).unwrap();
+    w.ipc.send(SHELL, w.client, found, msg, wake).unwrap();
+    let received = w.ipc.receive(TERMINAL, private, wake).unwrap();
+    assert_eq!(received.map(|m| m.tag), Some(5));
+
+    // Other programs get the public service, and so does the shell once the terminal is gone.
+    let public = |w: &mut World, pid, ancestors: &[u64]| {
+        let found = w.ipc.lookup(pid, ancestors, name).unwrap();
+        w.ipc.send(pid, w.client, found, msg, &mut |_| ()).unwrap();
+        let received = w.ipc.receive(SERVER, w.port, &mut |_| ()).unwrap();
+        assert_eq!(received.map(|m| m.tag), Some(5));
+    };
+    public(&mut w, CLIENT, &[]);
+    w.release(TERMINAL);
+    public(&mut w, SHELL, &[TERMINAL]);
 }

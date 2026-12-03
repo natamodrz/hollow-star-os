@@ -17,6 +17,14 @@ global_asm!(
     .long 0                       /* architecture: i386 protected mode entry */
     .long .Lmb2_end64 - .Lmb2_hdr64
     .long -(0xE85250D6 + 0 + (.Lmb2_end64 - .Lmb2_hdr64))
+    /* Framebuffer tag: graphics mode if possible, any size */
+    .short 5
+    .short 1                      /* optional */
+    .long 20
+    .long 0
+    .long 0
+    .long 32
+    .long 0                       /* padding */
     /* End tag */
     .short 0
     .short 0

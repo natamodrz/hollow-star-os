@@ -95,7 +95,8 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial drv-ata vfsd hello-app selftest" "shell" "init"; do
+  for packages in "drv-serial drv-ata drv-fb drv-ps2 vfsd hello-app selftest system" \
+    "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
     cargo build --release "${flags[@]}" $(printf -- '--package %s ' $packages)
@@ -152,12 +153,43 @@ cmd_unit() {
   ok "All host unit tests passed"
 }
 
-# Creates a disk image with the programs of one architecture.
+# Creates a disk image with the programs of one architecture. Passes other arguments to `mkdisk`.
 make_disk() {
   local arch="$1" image="$2" host_target
+  shift 2
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
-    "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec"
+    "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec"
+}
+
+# Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
+cmd_usb() {
+  local grub="target/grub" image="target/hollow-star-os-usb.img" host_target arch files=() objcopy
+  if [ ! -f "$grub/core.img" ]; then
+    info "Building the boot loader..."
+    tools/make_grub.sh "$grub"
+  fi
+  PROFILE=release ARCH=all cmd_build
+  host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+  objcopy="$(find_objcopy)"
+  for arch in x86 x86_64; do
+    local kernel="target/kernel-$arch.elf"
+    [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
+    "$objcopy" --strip-all "$kernel" "target/usb-kernel-$arch.elf"
+    make_disk "$arch" "target/live-$arch.img" --live
+    gzip -9nf "target/live-$arch.img"
+    files+=(
+      "target/usb-kernel-$arch.elf=/boot/hollow-star/kernel-$arch.elf"
+      "target/live-$arch.img.gz=/boot/hollow-star/live-$arch.img.gz"
+    )
+  done
+  for arch in BOOTX64 BOOTIA32; do
+    [ -f "$grub/$arch.EFI" ] && files+=("$grub/$arch.EFI=/boot/EFI/BOOT/$arch.EFI")
+  done
+  cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
+    --usb "$grub" "$image" tools/grub.cfg=/boot/hollow-star/grub.cfg "${files[@]}"
+  rm -f target/usb-kernel-*.elf target/live-*.img.gz
+  ok "Built $image. Write it to a USB stick with: python3 tools/flash_usb.py"
 }
 
 # Boots with a disk on the controller "ide" or "ahci", types commands in the shell and waits until
@@ -228,7 +260,8 @@ smoke_one() {
         printf '%s\r' "${commands[$typed]}" >&3
         typed=$((typed + 1))
       else
-        if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file"; then
+        if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file" &&
+          grep -qF "[screen] Desktop" "$log_file"; then
           found_marker=1
         fi
         break
@@ -259,7 +292,7 @@ smoke_one() {
   if [ "$found_marker" -eq 1 ]; then
     ok "Smoke test PASSED for $arch with $controller disk ('$EXPECT_MARKER')"
   else
-    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER' or '$expected' within ${SMOKE_TIMEOUT}s)"
+    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER', '$expected' or the desktop within ${SMOKE_TIMEOUT}s)"
     exit 1
   fi
 }
@@ -323,10 +356,11 @@ case "${1:-}" in
   smoke) cmd_smoke ;;
   run)   cmd_run ;;
   gdb)   cmd_gdb ;;
+  usb)   cmd_usb ;;
   ci)    cmd_ci ;;
   clean) cmd_clean ;;
   *)
-    echo "Usage: ./delta.sh {build|check|unit|smoke|run|gdb|ci|clean}"
+    echo "Usage: ./delta.sh {build|check|unit|smoke|run|usb|gdb|ci|clean}"
     echo ""
     echo "Optional environment variables:"
     echo "  ARCH=all|x86|x86_64     Target architecture (default: all)"

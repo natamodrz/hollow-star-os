@@ -8,6 +8,8 @@ members = [
     "hal/hal-core",
     "hal/board-pc",
     "drivers/drv-ata",
+    "drivers/drv-fb",
+    "drivers/drv-ps2",
     "drivers/drv-serial",
     "fs",
     "fs/vfsd",
@@ -18,7 +20,10 @@ members = [
     "userland/selftest",
     "userland/libdelta-ui",
     "compat-arm64",
+    "userland/desktop",
     "apps/hello",
+    "apps/system",
+    "apps/terminal",
 ]
 
 [workspace.package]

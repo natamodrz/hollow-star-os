@@ -43,7 +43,35 @@ pub struct FramebufferInfo {
     pub width: u32,
     pub height: u32,
     pub bpp: u8,
-    pub fb_type: u8,
+    /// Lowest bit and number of bits of red, green and blue.
+    pub colors: [(u8, u8); 3],
+}
+
+impl FramebufferInfo {
+    /// Size of the pixel memory.
+    pub const fn bytes(&self) -> usize {
+        self.pitch as usize * self.height as usize
+    }
+
+    /// Reads the fields that both Multiboot versions store in the same order, with the color
+    /// format at `colors`. `None` for text and palette modes.
+    fn parse(fields: &[u8], colors: usize) -> Option<Self> {
+        const RGB: u8 = 1;
+        let color = |i: usize| {
+            let at = colors + i * 2;
+            Some((*fields.get(at)?, *fields.get(at + 1)?))
+        };
+        let screen = Self {
+            addr: read_u64(fields, 0)?,
+            pitch: read_u32(fields, 8)?,
+            width: read_u32(fields, 12)?,
+            height: read_u32(fields, 16)?,
+            bpp: *fields.get(20)?,
+            colors: [color(0)?, color(1)?, color(2)?],
+        };
+        let usable = screen.addr != 0 && screen.width > 0 && screen.height > 0;
+        (usable && fields.get(21) == Some(&RGB)).then_some(screen)
+    }
 }
 
 /// Hardware-independent boot metadata extracted from Multiboot1, Multiboot2, or UEFI.
@@ -56,6 +84,8 @@ pub struct BootInfo {
     pub regions: [MemoryRegion; MAX_MEMORY_REGIONS],
     pub framebuffer: Option<FramebufferInfo>,
     pub rsdp_phys: Option<u64>,
+    /// Start and size of the disk image that the bootloader put into memory.
+    pub ramdisk: Option<(u64, u64)>,
     loader_name: [u8; MAX_STR_LEN],
     loader_name_len: u8,
     cmdline: [u8; MAX_STR_LEN],
@@ -72,6 +102,7 @@ impl BootInfo {
             regions: [MemoryRegion::EMPTY; MAX_MEMORY_REGIONS],
             framebuffer: None,
             rsdp_phys: None,
+            ramdisk: None,
             loader_name: [0; MAX_STR_LEN],
             loader_name_len: 0,
             cmdline: [0; MAX_STR_LEN],
@@ -112,6 +143,15 @@ impl BootInfo {
         }
         self.regions[self.region_count] = region;
         self.region_count += 1;
+    }
+
+    /// Reads the first and the last address of a module.
+    fn set_ramdisk(&mut self, bytes: &[u8], at: usize) {
+        if let (Some(start), Some(end)) = (read_u32(bytes, at), read_u32(bytes, at + 4))
+            && end > start
+        {
+            self.ramdisk = Some((start.into(), (end - start).into()));
+        }
     }
 
     fn set_loader_name(&mut self, bytes: &[u8]) {
@@ -179,26 +219,18 @@ impl BootInfo {
                     info.set_loader_name(s);
                 }
 
-                if (flags & (1 << 12)) != 0
-                    && let (Some(fb_addr), Some(pitch), Some(w), Some(h)) = (
-                        read_u64(hdr, 0x58),
-                        read_u32(hdr, 0x60),
-                        read_u32(hdr, 0x64),
-                        read_u32(hdr, 0x68),
-                    )
+                if (flags & (1 << 3)) != 0
+                    && read_u32(hdr, 0x14).is_some_and(|count| count > 0)
+                    && let Some(list) = read_u32(hdr, 0x18)
                 {
-                    let bpp = hdr.get(0x6C).copied().unwrap_or(0);
-                    let fb_type = hdr.get(0x6D).copied().unwrap_or(0);
-                    if fb_addr != 0 && w > 0 && h > 0 {
-                        info.framebuffer = Some(FramebufferInfo {
-                            addr: fb_addr,
-                            pitch,
-                            width: w,
-                            height: h,
-                            bpp,
-                            fb_type,
-                        });
-                    }
+                    // SAFETY: the list has at least one entry of 16 bytes.
+                    let first =
+                        unsafe { core::slice::from_raw_parts(list as usize as *const u8, 16) };
+                    info.set_ramdisk(first, 0);
+                }
+
+                if (flags & (1 << 12)) != 0 {
+                    info.framebuffer = FramebufferInfo::parse(&hdr[0x58..], 0x16);
                 }
 
                 if info.region_count == 0 && info.mem_upper_kb > 0 {
@@ -285,27 +317,8 @@ impl BootInfo {
                         }
                     }
                 }
-                8 => {
-                    if let (Some(addr), Some(pitch), Some(w), Some(h)) = (
-                        read_u64(tag, 8),
-                        read_u32(tag, 16),
-                        read_u32(tag, 20),
-                        read_u32(tag, 24),
-                    ) {
-                        let bpp = tag.get(28).copied().unwrap_or(0);
-                        let fb_type = tag.get(29).copied().unwrap_or(0);
-                        if addr != 0 && w > 0 && h > 0 {
-                            info.framebuffer = Some(FramebufferInfo {
-                                addr,
-                                pitch,
-                                width: w,
-                                height: h,
-                                bpp,
-                                fb_type,
-                            });
-                        }
-                    }
-                }
+                3 if info.ramdisk.is_none() => info.set_ramdisk(tag, 8),
+                8 => info.framebuffer = FramebufferInfo::parse(&tag[8..], 24),
                 14 | 15 => {
                     if tag.len() >= 28
                         && &tag[8..16] == b"RSD PTR "
@@ -463,5 +476,39 @@ mod tests {
         assert_eq!(info.regions().len(), 1);
         assert_eq!(info.total_usable_ram_bytes(), 512 * 1024 * 1024);
         assert_eq!(info.rsdp_phys, Some(0x2000 + 64 + 8));
+    }
+
+    #[test]
+    fn parse_multiboot2_screen_and_ramdisk() {
+        let mut mb2 = [0u8; 80];
+        mb2[0..4].copy_from_slice(&80u32.to_le_bytes());
+
+        // Tag 3 (module without a name) at off=8, size=17 -> next=32
+        mb2[8..12].copy_from_slice(&3u32.to_le_bytes());
+        mb2[12..16].copy_from_slice(&17u32.to_le_bytes());
+        mb2[16..20].copy_from_slice(&0x20_0000u32.to_le_bytes());
+        mb2[20..24].copy_from_slice(&0x30_0000u32.to_le_bytes());
+
+        // Tag 8 (1024x600, 32 bits, blue in the lowest byte) at off=32, size=38 -> next=72
+        mb2[32..36].copy_from_slice(&8u32.to_le_bytes());
+        mb2[36..40].copy_from_slice(&38u32.to_le_bytes());
+        mb2[40..48].copy_from_slice(&0xE000_0000u64.to_le_bytes());
+        mb2[48..52].copy_from_slice(&4096u32.to_le_bytes());
+        mb2[52..56].copy_from_slice(&1024u32.to_le_bytes());
+        mb2[56..60].copy_from_slice(&600u32.to_le_bytes());
+        mb2[60..62].copy_from_slice(&[32, 1]);
+        mb2[64..70].copy_from_slice(&[16, 8, 8, 8, 0, 8]);
+
+        let info = BootInfo::parse_multiboot2_bytes(&mb2, None).expect("valid mb2");
+        assert_eq!(info.ramdisk, Some((0x20_0000, 0x10_0000)));
+        let screen = info.framebuffer.expect("a screen");
+        assert_eq!((screen.width, screen.height, screen.bpp), (1024, 600, 32));
+        assert_eq!(screen.colors, [(16, 8), (8, 8), (0, 8)]);
+        assert_eq!(screen.bytes(), 4096 * 600);
+
+        // Text mode is not a screen.
+        mb2[61] = 2;
+        let info = BootInfo::parse_multiboot2_bytes(&mb2, None).expect("valid mb2");
+        assert_eq!(info.framebuffer, None);
     }
 }

@@ -1,0 +1,230 @@
+//! Drawing into 32-bit pixels, limited to a rectangle.
+
+use crate::font::Font;
+use crate::{Rect, lerp_color, mono};
+
+pub struct Canvas<'a> {
+    pixels: &'a mut [u32],
+    width: i32,
+    height: i32,
+    clip: Rect,
+}
+
+impl<'a> Canvas<'a> {
+    /// Uses as many rows as `pixels` has.
+    pub fn new(pixels: &'a mut [u32], width: usize) -> Self {
+        let height = pixels.len() / width.max(1);
+        let (width, height) = (width as i32, height as i32);
+        Self {
+            pixels,
+            width,
+            height,
+            clip: Rect::new(0, 0, width, height),
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    pub fn clip(&self) -> Rect {
+        self.clip
+    }
+
+    /// Draws only inside `area` from now on.
+    pub fn set_clip(&mut self, area: Rect) {
+        self.clip = area.intersect(Rect::new(0, 0, self.width, self.height));
+    }
+
+    /// Pixels of row `y` from `x0` to `x1` that may be drawn, and where they start.
+    fn row(&mut self, y: i32, x0: i32, x1: i32) -> (i32, &mut [u32]) {
+        let clip = self.clip;
+        let (x0, x1) = (x0.max(clip.x), x1.min(clip.x + clip.w));
+        if y < clip.y || y >= clip.y + clip.h || x0 >= x1 {
+            return (x0, &mut []);
+        }
+        let start = y * self.width;
+        let pixels = &mut self.pixels[(start + x0) as usize..(start + x1) as usize];
+        (x0, pixels)
+    }
+
+    pub fn fill(&mut self, area: Rect, color: u32) {
+        let area = area.intersect(self.clip);
+        for y in area.y..area.y + area.h {
+            self.row(y, area.x, area.x + area.w).1.fill(color);
+        }
+    }
+
+    /// Covers `area` with a color. `alpha` 255 hides what was there.
+    pub fn tint(&mut self, area: Rect, color: u32, alpha: u8) {
+        let area = area.intersect(self.clip);
+        for y in area.y..area.y + area.h {
+            for pixel in self.row(y, area.x, area.x + area.w).1 {
+                *pixel = lerp_color(*pixel, color, alpha);
+            }
+        }
+    }
+
+    /// Fills a rectangle with rounded corners. `alpha` 255 hides what was there.
+    pub fn rounded(&mut self, area: Rect, radius: i32, color: u32, alpha: u8) {
+        self.rounded_parts(area, [radius; 2], color, alpha);
+    }
+
+    /// Like [`Self::rounded`], with separate radii for the corners at the top and at the bottom.
+    pub fn rounded_parts(&mut self, area: Rect, radii: [i32; 2], color: u32, alpha: u8) {
+        let visible = area.intersect(self.clip);
+        for y in visible.y..visible.y + visible.h {
+            let (from_top, from_bottom) = (y - area.y, area.y + area.h - 1 - y);
+            let (distance, radius) = if from_top < radii[0] {
+                (from_top, radii[0])
+            } else {
+                (from_bottom, radii[1])
+            };
+            if distance >= radius {
+                let (_, row) = self.row(y, area.x, area.x + area.w);
+                if alpha == 255 {
+                    row.fill(color);
+                } else {
+                    for pixel in row {
+                        *pixel = lerp_color(*pixel, color, alpha);
+                    }
+                }
+                continue;
+            }
+            let (x0, row) = self.row(y, area.x, area.x + area.w);
+            for (i, pixel) in row.iter_mut().enumerate() {
+                let x = x0 + i as i32 - area.x;
+                let coverage = corner(x.min(area.w - 1 - x), distance, radius);
+                *pixel = lerp_color(
+                    *pixel,
+                    color,
+                    (u32::from(coverage) * u32::from(alpha) / 255) as u8,
+                );
+            }
+        }
+    }
+
+    /// One pixel wide frame.
+    pub fn frame(&mut self, area: Rect, color: u32) {
+        let Rect { x, y, w, h } = area;
+        self.fill(Rect::new(x, y, w, 1), color);
+        self.fill(Rect::new(x, y + h - 1, w, 1), color);
+        self.fill(Rect::new(x, y, 1, h), color);
+        self.fill(Rect::new(x + w - 1, y, 1, h), color);
+    }
+
+    /// Copies an image that has rows of `width` pixels.
+    pub fn image(&mut self, x: i32, y: i32, pixels: &[u32], width: usize) {
+        for (i, source) in pixels.chunks_exact(width.max(1)).enumerate() {
+            let (x0, row) = self.row(y + i as i32, x, x + width as i32);
+            let skip = (x0 - x) as usize;
+            if !row.is_empty() {
+                row.copy_from_slice(&source[skip..skip + row.len()]);
+            }
+        }
+    }
+
+    /// Draws a line of text with its capital letters starting at `y`, and returns where it ends.
+    pub fn text(&mut self, font: &Font, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        let mut x = x;
+        for glyph in text.chars().filter_map(|c| font.glyph(c)) {
+            let top = y + font.capitals - glyph.top;
+            let rows = font.pixels(glyph).chunks_exact(glyph.width.max(1));
+            for (i, coverage) in rows.enumerate() {
+                let left = x + glyph.left;
+                let (x0, row) = self.row(top + i as i32, left, left + glyph.width as i32);
+                let visible = coverage.iter().skip((x0 - left) as usize);
+                for (pixel, coverage) in row.iter_mut().zip(visible) {
+                    if *coverage > 0 {
+                        *pixel = lerp_color(*pixel, color, *coverage);
+                    }
+                }
+            }
+            x += glyph.advance;
+        }
+        x
+    }
+
+    pub fn text_centered(&mut self, font: &Font, area: Rect, text: &str, color: u32) {
+        let x = area.x + (area.w - font.width(text)) / 2;
+        self.text(font, x, area.y + (area.h - font.capitals) / 2, text, color);
+    }
+
+    /// Draws a character of the monospace font.
+    pub fn mono(&mut self, x: i32, y: i32, character: char, color: u32, background: u32) {
+        for (i, bits) in mono::glyph(character).into_iter().enumerate() {
+            let (x0, row) = self.row(y + i as i32, x, x + mono::WIDTH as i32);
+            for (column, pixel) in row.iter_mut().enumerate() {
+                let set = bits >> (7 - (x0 - x) as usize - column) & 1 != 0;
+                *pixel = if set { color } else { background };
+            }
+        }
+    }
+}
+
+/// Coverage of a pixel at this distance from both sides of a rounded corner.
+fn corner(x: i32, y: i32, radius: i32) -> u8 {
+    if x >= radius {
+        return 255;
+    }
+    // Four samples in each direction, in eighths of a pixel.
+    let mut inside = 0;
+    for sample in 0..16 {
+        let dx = radius * 8 - x * 8 - 1 - sample % 4 * 2;
+        let dy = radius * 8 - y * 8 - 1 - sample / 4 * 2;
+        if dx * dx + dy * dy <= radius * radius * 64 {
+            inside += 1;
+        }
+    }
+    (inside * 255 / 16) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::font;
+
+    #[test]
+    fn drawing_stays_inside_the_clip() {
+        let mut pixels = [0; 40 * 30];
+        let mut canvas = Canvas::new(&mut pixels, 40);
+        let clip = Rect::new(10, 10, 8, 6);
+        canvas.set_clip(clip);
+        for offset in [-200, -7, 0, 3, 35, 200] {
+            let area = Rect::new(offset, offset, 60, 60);
+            canvas.fill(area, 1);
+            canvas.tint(area, 0xFF_FFFF, 90);
+            canvas.rounded(area, 8, 2, 200);
+            canvas.frame(area, 3);
+            canvas.image(offset, offset, &[4; 200], 20);
+            canvas.text(&font::TITLE, offset, offset, "Hollow Star", 5);
+            canvas.mono(offset, offset, 'X', 6, 7);
+        }
+        for (i, pixel) in pixels.iter().enumerate() {
+            let (x, y) = ((i % 40) as i32, (i / 40) as i32);
+            let inside = clip.contains(x, y);
+            assert!(inside || *pixel == 0, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn rounded_corners_are_symmetric() {
+        let mut pixels = [0; 20 * 20];
+        Canvas::new(&mut pixels, 20).rounded(Rect::new(0, 0, 20, 20), 8, 0xFF, 255);
+        let at = |x: usize, y: usize| pixels[y * 20 + x];
+        assert_eq!((at(0, 0), at(10, 0), at(10, 10)), (0, 0xFF, 0xFF));
+        for y in 0..20 {
+            for x in 0..20 {
+                assert_eq!(at(x, y), at(19 - x, y));
+                assert_eq!(at(x, y), at(x, 19 - y));
+                assert_eq!(at(x, y), at(y, x));
+            }
+        }
+    }
+}

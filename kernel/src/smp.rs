@@ -76,6 +76,7 @@ fn start_one(local: &impl LocalIrq, hw_id: u32, cpu: usize) -> bool {
 /// First Rust code of a secondary CPU.
 pub extern "C" fn ap_main(cpu: usize) -> ! {
     arch::init_secondary_tables(cpu);
+    arch::paging::init_memory_types();
     sched::init_secondary_cpu(cpu);
     if let Some(local) = board::local_irq() {
         local.init_cpu(false);

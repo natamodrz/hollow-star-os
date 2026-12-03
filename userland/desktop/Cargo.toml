@@ -1,0 +1,15 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Desktop server of Hollow Star OS (svc.desktop): windows, taskbar and Start menu"
+
+[[bin]]
+name = "desktop"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../libdelta" }
+libdelta-ui = { path = "../libdelta-ui" }

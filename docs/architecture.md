@@ -116,6 +116,19 @@ Programs use `INT 0x80`. A negative result is an error code.
 - The kernel gives `drv-ata` the controllers' I/O ports or registers (`GetSdMmioInfo`), DMA memory (`AllocDmaPage`) and interrupts. PCI interrupts of devices without a driver are turned off.
 - Standard-only additions to the ABI, with unchanged layouts: `MSG_SD_FLUSH`, the disk number in `SdIoPacket.status` of requests, `SdMmioInfo.kind`, `WAIT_NO_HANG`, and a timeout in milliseconds as third argument of `PortRecv`.
 
+### Screen, Input & Desktop (Active from M6)
+
+`program -> svc.desktop -> svc.fb (drv-fb) -> screen`, and `drv-ps2 (svc.kbd) -> svc.desktop -> program`. Programs draw into shared memory and tell the desktop which part has changed.
+
+- The boot loader sets the screen mode. Without one, the kernel uses QEMU's Bochs display at 1024x600. The kernel maps the pixels write-combining, and only `drv-fb` can reach them.
+- A service can be private: `Terminal` offers its own `svc.uart`, which only the shell it has started finds instead of the serial port.
+- A boot module becomes a RAM disk, which `drv-ata` serves as the first disk. The USB stick uses it for `/system` and `/user`.
+- Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, and `WAIT_NO_HANG` for programs started by others.
+
+### USB Stick
+
+The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `EFI/BOOT`. GRUB picks the kernel that fits the CPU.
+
 ### 32-bit `x86` Syscall Note
 - All user-visible IPC packet structs use fixed-width `u64`/`u32`/`u16`/`u8`/`i32` fields with identical byte offsets on 32-bit `i686`, 64-bit `x86_64`, and 64-bit `aarch64`.
 - On 32-bit `x86`, 64-bit `shm_id` values are constrained to `1..=u32::MAX` (or paired in `(lo, hi)` registers) so Ring-3 native binaries and `compat-arm64` processes share `Shm` buffers seamlessly across both 32-bit and 64-bit kernels.
@@ -127,7 +140,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - **Palette:** Lightened deep-slate base (`BG #131926`, `PANEL #1B2336`, `PANEL_ALT #222C42`, `BORDER #384766`) accented with **Golden Yellow (`#F4B41A`)** and **Warm Amber (`#FFD166`)** (with `#5CE1E6` reserved strictly for secondary metadata/paths).
 - **Logo vs Container Geometry:** The 5-pointed Hollow Star emblem (`draw_arc_star`) uses smooth concave Bezier arcs meeting at sharp outer points, while desktop windows, dock pills, and cards use subtle convex rounding (`6–8px`) or crisp `90°` sharp corners without inward corner bites.
 - **Blur & Easing Animations:** Pure-integer 2-pass separable box blur (`box_blur_region` / `blur_tinted_panel`) and fixed-point `Q16.16` curves (`ease_out_cubic`, `ease_in_out_quad`) deliver frosted glass panels and smooth transitions at low CPU overhead on netbooks.
-- **Dual-Input Shell Contract (`bug-no1` alignment):** `userland/shell` will read both `svc.uart` and `svc.kbd` (M6; until then only `svc.uart`), while `svc.desktop` renders an explicit Shell Mode status screen when exiting to shell.
+- **Dual-Input Shell Contract (`bug-no1` alignment):** one shell runs on the serial port, and each Terminal window runs another one with keyboard input from `svc.desktop`.
 
 ---
 

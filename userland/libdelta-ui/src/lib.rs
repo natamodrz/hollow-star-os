@@ -9,9 +9,15 @@
 //!   rounded (or crisp 90°) desktop window/card containers without inward corner bites
 //! - Fast integer frosted glass **blur** and fixed-point **easing animations**
 
+mod canvas;
+#[cfg(target_os = "none")]
+pub mod client;
+pub mod font;
 pub mod fx;
+pub mod mono;
 pub mod theme;
 
+pub use canvas::Canvas;
 pub use fx::{
     Rect, SurfaceMut, blur_tinted_panel, box_blur_region, draw_arc_sharp_panel, draw_arc_star,
     ease_in_out_quad, ease_out_cubic, lerp_color,

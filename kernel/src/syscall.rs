@@ -1,11 +1,12 @@
 //! System calls of `delta-abi`.
 
 use delta_abi::{
-    DISK_AHCI, DISK_IDE, DmaPageInfo, POWER_CMD_REBOOT, SdMmioInfo, SysCaps, SyscallId, UartKind,
-    UartMmioInfo, WAIT_NO_HANG, errno,
+    DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo, POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, ScreenInfo,
+    SdMmioInfo, SysCaps, SyscallId, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
 };
-use hal_core::{DeviceKind, PAGE_SIZE};
+use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
+use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
 use crate::{board, ipc, irq, sched, shm, smp};
@@ -61,7 +62,8 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         }
         SyscallId::ServiceRegister => {
             let mut name = [0; ipc_core::MAX_NAME];
-            ipc::register(me, read_name(me, a, b, &mut name)?, c).map(done)
+            let name = read_name(me, a, b, &mut name)?;
+            ipc::register(me, name, c, d == SERVICE_FOR_CHILDREN).map(done)
         }
         SyscallId::ServiceLookup => {
             let mut name = [0; ipc_core::MAX_NAME];
@@ -109,9 +111,13 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::VmAllocate => proc::vm_allocate(me, a),
         SyscallId::VmProtect => proc::vm_protect(me, a, b, c).map(done),
 
+        SyscallId::GetFbMmioInfo => {
+            let info = screen(me)?;
+            user::write_value(me.space, a, &info).map(done)
+        }
+
         // No process has been granted these devices yet.
-        SyscallId::GetFbMmioInfo
-        | SyscallId::MapFbPhys
+        SyscallId::MapFbPhys
         | SyscallId::GetAudioMmioInfo
         | SyscallId::GetUsbMmioInfo
         | SyscallId::GetI2cMmioInfo
@@ -148,21 +154,49 @@ fn system_info() -> SysCaps {
     caps
 }
 
+fn screen(me: Current) -> Result<ScreenInfo, isize> {
+    let devices = proc::devices(me.pid);
+    let find = |device: &Device| match device.kind {
+        DeviceKind::Screen(screen) => Some(screen),
+        _ => None,
+    };
+    let screen = devices.iter().find_map(find).ok_or(errno::EPERM)?;
+    let virt_base = proc::map_device(me, screen.addr, screen.bytes(), Access::Screen)?;
+    Ok(ScreenInfo {
+        virt_base,
+        width: screen.width,
+        height: screen.height,
+        pitch: screen.pitch,
+        bpp: screen.bpp.into(),
+        colors: screen.colors.map(|(shift, bits)| [shift, bits]),
+        _pad: [0; 2],
+    })
+}
+
 /// Number `index` of the caller's disk controllers.
 fn disk_controller(me: Current, index: usize) -> Result<SdMmioInfo, isize> {
     let devices = proc::devices(me.pid);
-    let mut disks = devices.iter().filter(|d| d.kind != DeviceKind::Serial);
-    let device = disks.nth(index).ok_or(errno::ENODEV)?;
-    let (kind, virt_base) = match device.memory {
-        Some((phys, bytes)) => (DISK_AHCI, proc::map_registers(me, phys, bytes)?),
-        None => {
+    let device = devices.iter().nth(index).ok_or(errno::ENODEV)?;
+    let map = |access| {
+        let (phys, bytes) = device.memory.ok_or(errno::ENODEV)?;
+        proc::map_device(me, phys, bytes, access)
+    };
+    let mut irq_num = device.irq.into();
+    let (kind, virt_base) = match device.kind {
+        DeviceKind::Ide => {
             let [command, control] = device.ports.map(|p| usize::from(p.start));
             (DISK_IDE, command | control << 16)
         }
+        DeviceKind::Ahci => (DISK_AHCI, map(Access::Device)?),
+        DeviceKind::RamDisk => {
+            irq_num = device.memory.map_or(0, |(_, bytes)| bytes as u32 / 512);
+            (DISK_RAM, map(Access::ReadWrite)?)
+        }
+        _ => return Err(errno::ENODEV),
     };
     Ok(SdMmioInfo {
         virt_base,
-        irq_num: device.irq.into(),
+        irq_num,
         kind,
     })
 }

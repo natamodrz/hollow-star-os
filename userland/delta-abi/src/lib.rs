@@ -128,6 +128,9 @@ pub const MSG_DESKTOP_CLIP_GET: u64 = 0x70C;
 /// Maximum clipboard size held by the compositor.
 pub const CLIPBOARD_MAX: usize = 1024;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
+/// milliseconds (Standard edition; Plus ignores it and answers at once).
+pub const DESKTOP_POLL_WAIT: u32 = 1;
 
 /// Power management sub-commands passed to [`SyscallId::PowerControl`] and [`MSG_DESKTOP_POWER`].
 pub const POWER_CMD_REBOOT: usize = 1;
@@ -347,8 +350,9 @@ pub struct UartMmioInfo {
 #[derive(Clone, Copy)]
 pub struct SdMmioInfo {
     /// Address of the registers. For [`DISK_IDE`]: command port, and control port in the upper
-    /// 16 bits.
+    /// 16 bits. For [`DISK_RAM`]: address of the data.
     pub virt_base: usize,
+    /// For [`DISK_RAM`]: number of sectors.
     pub irq_num: u32,
     /// Controller type on the Standard edition (padding on Plus).
     pub kind: u32,
@@ -358,6 +362,8 @@ pub struct SdMmioInfo {
 pub const DISK_IDE: u32 = 1;
 /// [`SdMmioInfo::kind`]: AHCI controller.
 pub const DISK_AHCI: u32 = 2;
+/// [`SdMmioInfo::kind`]: disk image in memory.
+pub const DISK_RAM: u32 = 3;
 
 /// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).
 #[repr(C, align(8))]
@@ -404,6 +410,21 @@ impl SysCaps {
 pub struct FbMmioInfo {
     pub mbox_virt_base: usize,
     pub vc_bus_offset: usize,
+}
+
+/// Pixel memory that `GetFbMmioInfo` returns to `drv-fb` on the Standard edition.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ScreenInfo {
+    pub virt_base: usize,
+    pub width: u32,
+    pub height: u32,
+    /// Bytes per row.
+    pub pitch: u32,
+    pub bpp: u32,
+    /// Lowest bit and number of bits of red, green and blue.
+    pub colors: [[u8; 2]; 3],
+    pub _pad: [u8; 2],
 }
 
 /// Non-cacheable DMA buffer descriptor returned by [`SyscallId::AllocDmaPage`].
@@ -810,8 +831,12 @@ pub struct SdIoPacket {
 
 const _: () = assert!(core::mem::size_of::<SdIoPacket>() <= IPC_MAX_DATA);
 
+/// [`SyscallId::ServiceRegister`] flag (fourth argument, Standard edition): only programs that the
+/// caller starts find the service, instead of a public one with the same name.
+pub const SERVICE_FOR_CHILDREN: usize = 1;
+
 /// [`SyscallId::WaitPid`] flag (second argument, Standard edition): returns `EAGAIN` instead of
-/// waiting for a running process.
+/// waiting for a running child, and `EPERM` for another running process.
 pub const WAIT_NO_HANG: usize = 1;
 
 /// VFS request/reply payload packed into [`IpcMessage::data`] for `svc.vfs`.

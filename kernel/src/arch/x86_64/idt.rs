@@ -113,6 +113,7 @@ unsafe extern "C" {
 
 global_asm!(
     r#"
+.section .text
 .macro ISR64_NOERR vec
 .global isr64_stub_\vec
 isr64_stub_\vec:

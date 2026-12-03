@@ -22,6 +22,7 @@ unsafe extern "C" {
 
 global_asm!(
     r#"
+.section .text
 .global switch_context
 switch_context:
     mov eax, [esp + 4]

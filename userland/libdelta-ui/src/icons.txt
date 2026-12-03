@@ -2,7 +2,8 @@
 #
 # icon <name> <sizes in pixels>
 #  <shape> <color at the top> <color at the bottom> <numbers> [opacity%]
-# Shapes: rect x y width height radius, circle x y radius, line thickness x y x y ..., poly x y x y ...
+# Shapes: rect x y width height radius, circle x y radius, line thickness x y x y ..., poly x y x y ...,
+# fade from to x y x y ... (a poly that changes its color diagonally, between two values of x + y)
 
 icon start 34
  rect 2B3858 1A2238 2 2 44 44 10
@@ -101,5 +102,5 @@ icon computer 48
  rect C5D0E2 93A3BF 11 39 26 4.5 2.2
 
 icon pointer 24
- poly 101521 101521 4 2 4 38 13.5 30 19.5 44 27 41 21 27.5 33 27
- poly FFFFFF F4B41A 7 8.5 7 31.5 14.5 25 20.8 39.7 23.4 38.5 17 24.5 26.5 24.3
+ poly 050811 050811 4 2 4 34.4 11.4 27.8 16 38 24 38 19.4 26.4 28 26.4
+ fade F4F1E8 F5C542 30 46 6 6.8 6 30 12.2 24.4 17.4 36 21 36 16.2 24.4 23.2 24.4

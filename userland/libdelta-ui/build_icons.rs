@@ -26,6 +26,8 @@ struct Layer {
     colors: [Color; 2],
     top: f32,
     height: f32,
+    /// The colors change towards the lower right corner, by `x + y` instead of `y`.
+    diagonal: bool,
 }
 
 pub fn build() {
@@ -101,6 +103,10 @@ fn parse(line: &str) -> Layer {
             let (top, bottom) = (y().fold(GRID, f32::min), y().fold(0.0, f32::max));
             (Shape::Polygon(points), top, bottom - top)
         }
+        "fade" => {
+            let points = points(&numbers[2..]);
+            (Shape::Polygon(points), numbers[0], numbers[1] - numbers[0])
+        }
         _ => panic!("unknown shape {kind}"),
     };
     Layer {
@@ -109,6 +115,7 @@ fn parse(line: &str) -> Layer {
         colors,
         top,
         height,
+        diagonal: kind == "fade",
     }
 }
 
@@ -122,7 +129,8 @@ fn draw(layers: &[Layer], side: usize) -> Vec<u8> {
         for layer in layers {
             let inside = (0.5 - layer.shape.distance([x, y]) / unit).clamp(0.0, 1.0);
             let alpha = inside * layer.opacity;
-            let part = ((y - layer.top) / layer.height).clamp(0.0, 1.0);
+            let along = if layer.diagonal { x + y } else { y };
+            let part = ((along - layer.top) / layer.height).clamp(0.0, 1.0);
             let below = total * (1.0 - alpha);
             total = alpha + below;
             if total > 0.0 {

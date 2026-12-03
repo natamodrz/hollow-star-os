@@ -25,8 +25,17 @@ const AHCI: u32 = 0x01_0601;
 /// Class and subclass.
 const AC97: u32 = 0x0401;
 const HDA: u32 = 0x0403;
+/// Class, subclass and programming interface.
+const UHCI: u32 = 0x0C_0300;
+const OHCI: u32 = 0x0C_0310;
+const EHCI: u32 = 0x0C_0320;
+
+const OHCI_BYTES: usize = 0x100;
+const EHCI_BYTES: usize = 0x100;
+
 const INTEL: u32 = 0x8086;
 const AMD: u32 = 0x1022;
+const ATI: u32 = 0x1002;
 const NVIDIA: u32 = 0x10DE;
 
 const HDA_BYTES: usize = 0x4000;
@@ -143,6 +152,80 @@ fn add_sound(device: &Function, found: &mut DeviceList) {
         memory,
         irq: 0,
     });
+}
+
+/// USB controllers for low and full speed, and the faster ones beside them. The BIOS keeps all
+/// others.
+pub fn usb_controllers() -> DeviceList {
+    let mut found = DeviceList::default();
+    find(|device| {
+        add_usb(device, &mut found);
+        false
+    });
+    found
+}
+
+fn add_usb(device: &Function, found: &mut DeviceList) {
+    let class = device.read(CLASS) >> 8;
+    let registers = u64::from(device.bar(0) & !0xF);
+    let mut ports = [PortRange::NONE; 2];
+    let (kind, memory) = match class {
+        UHCI => {
+            // Turns the keyboard emulation of the BIOS off.
+            const LEGACY: u8 = 0xC0;
+            device.write(LEGACY, device.read(LEGACY) & 0xFFFF_0000 | 0x8F00);
+            device.command(USE_PORTS | BUS_MASTER, 0);
+            ports[0] = PortRange::new(device.port_bar(4), 32);
+            (DeviceKind::Uhci, None)
+        }
+        OHCI if registers != 0 => {
+            device.command(USE_MEMORY | BUS_MASTER, 0);
+            (DeviceKind::Ohci, Some((registers, OHCI_BYTES)))
+        }
+        EHCI if registers != 0 && has_slower_controller(device) => {
+            take_from_bios(device);
+            device.command(USE_MEMORY, 0);
+            (DeviceKind::Ehci, Some((registers, EHCI_BYTES)))
+        }
+        _ => return,
+    };
+    if class == UHCI && ports[0].start == 0 {
+        return;
+    }
+    found.add(Device {
+        kind,
+        ports,
+        memory,
+        irq: 0,
+    });
+}
+
+/// Such controllers share the ports, and have lower function numbers.
+fn has_slower_controller(device: &Function) -> bool {
+    const FUNCTION: u32 = 7 << 8;
+    (0..device.0 & FUNCTION).step_by(1 << 8).any(|function| {
+        let class = Function(device.0 & !FUNCTION | function).read(CLASS) >> 8;
+        matches!(class, UHCI | OHCI)
+    })
+}
+
+fn take_from_bios(device: &Function) {
+    const BIOS: u32 = 1 << 16;
+    const SYSTEM: u32 = 1 << 24;
+    let vendor = device.read(0) & 0xFFFF;
+    let owner = if matches!(vendor, AMD | ATI) {
+        0xA0
+    } else {
+        0x68
+    };
+    if device.read(owner) & 0xFF != 1 {
+        return;
+    }
+    device.write(owner, device.read(owner) | SYSTEM);
+    // About 100 ms.
+    let _ = (0..50_000).any(|_| device.read(owner) & BIOS == 0);
+    // The BIOS is no longer called when something changes.
+    device.write(owner + 4, 0xE000_0000);
 }
 
 /// Memory of the graphics adapter that QEMU and Bochs emulate.

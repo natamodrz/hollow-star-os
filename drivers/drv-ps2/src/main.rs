@@ -12,8 +12,8 @@ mod pointer;
 use controller::Controller;
 use keyboard::Keyboard;
 use libdelta::delta_abi::{
-    IpcMessage, KbdPacket, MSG_IRQ_NOTIFY, MSG_KBD_ACK, MSG_KBD_POINTER, MSG_KBD_READ, SVC_KBD,
-    pack_msg,
+    IpcMessage, KbdPacket, MSG_IRQ_NOTIFY, MSG_KBD_ACK, MSG_KBD_POINTER, MSG_KBD_READ,
+    MSG_KBD_USB_KEY, MSG_KBD_USB_POINTER, SVC_KBD, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, irq_ack, irq_bind, port_create, port_recv, port_reply, println, service_register,
@@ -76,6 +76,7 @@ fn serve() -> Result<()> {
         "[input]  PS/2 keyboard{}",
         if report.is_some() { " and pointer" } else { "" }
     );
+    let mut usb_driver = None;
     irq_bind(port, KEYBOARD_IRQ)?;
     irq_bind(port, POINTER_IRQ)?;
 
@@ -100,6 +101,17 @@ fn serve() -> Result<()> {
                     _pad: [0; 2],
                 };
                 pack_msg(MSG_KBD_ACK, &keyboard.events.pop().unwrap_or(none))
+            }
+            MSG_KBD_USB_KEY | MSG_KBD_USB_POINTER => {
+                // The USB driver starts before all programs that could imitate it.
+                if *usb_driver.get_or_insert(msg.sender_pid) == msg.sender_pid {
+                    if msg.tag == MSG_KBD_USB_POINTER {
+                        unpack_msg(&msg).inspect(|event| pointer.add(*event));
+                    } else if let [code, pressed, ..] = *msg.payload() {
+                        keyboard.key(code & 0x7F, pressed != 0, code & 0x80 != 0);
+                    }
+                }
+                IpcMessage::new(MSG_KBD_ACK)
             }
             MSG_KBD_POINTER => pack_msg(MSG_KBD_ACK, &pointer.next()),
             _ => IpcMessage::new(MSG_KBD_ACK),

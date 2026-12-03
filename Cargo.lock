@@ -71,6 +71,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "drv-usb"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+]
+
+[[package]]
 name = "elf-core"
 version = "0.5.0"
 

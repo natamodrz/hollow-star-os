@@ -309,6 +309,15 @@ pub fn disk_controller(index: usize) -> Result<SdMmioInfo> {
 
 /// Sound controller `index` of this process. Only for sound drivers.
 pub fn sound_controller(index: usize) -> Result<ControllerInfo> {
+    controller(SyscallId::GetAudioMmioInfo, index)
+}
+
+/// Number `index` of the driver's USB controllers.
+pub fn usb_controller(index: usize) -> Result<ControllerInfo> {
+    controller(SyscallId::GetUsbMmioInfo, index)
+}
+
+fn controller(kind: SyscallId, index: usize) -> Result<ControllerInfo> {
     let mut info = ControllerInfo {
         virt_base: 0,
         kind: 0,
@@ -316,7 +325,7 @@ pub fn sound_controller(index: usize) -> Result<ControllerInfo> {
     };
     let args = [&raw mut info as usize, index, 0, 0];
     // SAFETY: the kernel writes one `ControllerInfo`.
-    unsafe { syscall(SyscallId::GetAudioMmioInfo, args) }?;
+    unsafe { syscall(kind, args) }?;
     Ok(info)
 }
 

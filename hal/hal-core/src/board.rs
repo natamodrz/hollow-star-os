@@ -60,6 +60,10 @@ pub enum DeviceKind {
     Ac97,
     /// HD Audio.
     Hda,
+    /// USB controllers.
+    Uhci,
+    Ohci,
+    Ehci,
     /// Disk image in memory.
     RamDisk,
     Screen(FramebufferInfo),
@@ -99,7 +103,7 @@ pub struct Device {
 pub struct DeviceList([Option<Device>; Self::MAX]);
 
 impl DeviceList {
-    pub const MAX: usize = 6;
+    pub const MAX: usize = 10;
     pub const NONE: Self = Self([None; Self::MAX]);
 
     /// Ignores devices that do not fit.
@@ -130,6 +134,8 @@ pub trait Board {
     /// Includes the disk image from the bootloader, as the first disk.
     fn disk_controllers(&self) -> DeviceList;
     fn sound_controllers(&self) -> DeviceList;
+    /// Takes them over from the BIOS, which then no longer presents their keyboards as PS/2 ones.
+    fn usb_controllers(&self) -> DeviceList;
     /// Switches to a graphics mode if needed and possible.
     fn screen(&self) -> Option<Device>;
     fn input_devices(&self) -> DeviceList;

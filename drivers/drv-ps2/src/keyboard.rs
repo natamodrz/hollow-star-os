@@ -85,7 +85,7 @@ impl Keyboard {
         }
     }
 
-    fn key(&mut self, code: u8, pressed: bool, extended: bool) {
+    pub fn key(&mut self, code: u8, pressed: bool, extended: bool) {
         match (code, extended) {
             (LEFT_SHIFT | RIGHT_SHIFT, false) => self.shift = pressed,
             // An extended Shift is a side effect of other keys.

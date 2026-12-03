@@ -31,6 +31,7 @@ use crate::sched::Priority;
 
 static DRV_SERIAL: &[u8] = include_bytes!(env!("PROGRAM_DRV_SERIAL"));
 static DRV_AUDIO: &[u8] = include_bytes!(env!("PROGRAM_DRV_AUDIO"));
+static DRV_USB: &[u8] = include_bytes!(env!("PROGRAM_DRV_USB"));
 static DRV_ATA: &[u8] = include_bytes!(env!("PROGRAM_DRV_ATA"));
 static DRV_FB: &[u8] = include_bytes!(env!("PROGRAM_DRV_FB"));
 static DRV_PS2: &[u8] = include_bytes!(env!("PROGRAM_DRV_PS2"));
@@ -245,6 +246,10 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
         start("display driver", DRV_FB, Priority::DISPLAY, screen);
         let input = active_board.input_devices();
         start("input driver", DRV_PS2, Priority::URGENT, input);
+        let usb = active_board.usb_controllers();
+        if usb != DeviceList::NONE {
+            start("USB driver", DRV_USB, Priority::URGENT, usb);
+        }
         start("desktop", DESKTOP, Priority::DISPLAY, DeviceList::NONE);
     }
     start("init", INIT, Priority::NORMAL, DeviceList::NONE);

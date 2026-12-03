@@ -2,8 +2,8 @@
 
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
-    POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, UartKind,
-    UartMmioInfo, WAIT_NO_HANG, errno,
+    POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
+    USB_OHCI, USB_UHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -117,14 +117,13 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             user::write_value(me.space, a, &info).map(done)
         }
 
-        SyscallId::GetAudioMmioInfo => {
-            let info = sound_controller(me, b)?;
+        SyscallId::GetAudioMmioInfo | SyscallId::GetUsbMmioInfo => {
+            let info = controller(me, b)?;
             user::write_value(me.space, a, &info).map(done)
         }
 
         // No process has been granted these devices yet.
         SyscallId::MapFbPhys
-        | SyscallId::GetUsbMmioInfo
         | SyscallId::GetI2cMmioInfo
         | SyscallId::GetV3dMmioInfo
         | SyscallId::MapGpuMem
@@ -178,8 +177,8 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
     })
 }
 
-/// Number `index` of the caller's sound controllers.
-fn sound_controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
+/// Number `index` of the caller's sound or USB controllers.
+fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
     let devices = proc::devices(me.pid);
     let device = devices.iter().nth(index).ok_or(errno::ENODEV)?;
     let (kind, virt_base) = match (device.kind, device.memory) {
@@ -187,9 +186,15 @@ fn sound_controller(me: Current, index: usize) -> Result<ControllerInfo, isize> 
             let [mixer, controller] = device.ports.map(|p| usize::from(p.start));
             (AUDIO_AC97, mixer | controller << 16)
         }
-        (DeviceKind::Hda, Some((phys, bytes))) => {
-            let address = proc::map_device(me, phys, bytes, Access::Device)?;
-            (AUDIO_HDA, address)
+        (DeviceKind::Uhci, _) => (USB_UHCI, device.ports[0].start.into()),
+        (kind, Some((phys, bytes))) => {
+            let kind = match kind {
+                DeviceKind::Hda => AUDIO_HDA,
+                DeviceKind::Ohci => USB_OHCI,
+                DeviceKind::Ehci => USB_EHCI,
+                _ => return Err(errno::ENODEV),
+            };
+            (kind, proc::map_device(me, phys, bytes, Access::Device)?)
         }
         _ => return Err(errno::ENODEV),
     };

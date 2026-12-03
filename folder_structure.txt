@@ -28,8 +28,9 @@ hollow-star-os/
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
+│   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice and hubs
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
-│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-usb)
+│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
 ├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images on the development computer
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)

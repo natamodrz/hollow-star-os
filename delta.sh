@@ -95,7 +95,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-audio vfsd hello-app selftest system files help notes settings setup sounds" \
+  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -251,9 +251,11 @@ smoke_one() {
   if [ "$controller" = "ahci" ]; then
     disk+=(-device ich9-ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0)
     disk+=(-device intel-hda -device hda-output,audiodev=sound)
+    disk+=(-device pci-ohci,id=usb -device usb-mouse,bus=usb.0)
     sound="HD Audio"
   else
     disk+=(-device ide-hd,drive=disk,bus=ide.0 -device AC97,audiodev=sound)
+    disk+=(-device piix3-usb-uhci,id=usb -device usb-mouse,bus=usb.0)
     sound="AC'97"
   fi
 
@@ -296,10 +298,11 @@ smoke_one() {
         typed=$((typed + 1))
       else
         if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file" &&
-          grep -qF "[screen] Desktop" "$log_file" && grep -qF "$sound is ready" "$log_file"; then
+          grep -qF "[screen] Desktop" "$log_file" && grep -qF "$sound is ready" "$log_file" &&
+          grep -qF "[usb]    Mouse" "$log_file"; then
           found_marker=1
+          break
         fi
-        break
       fi
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
@@ -327,7 +330,7 @@ smoke_one() {
   if [ "$found_marker" -eq 1 ]; then
     ok "Smoke test PASSED for $arch with $controller disk ('$EXPECT_MARKER')"
   else
-    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER', '$expected', the sound or the desktop within ${SMOKE_TIMEOUT}s)"
+    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER', '$expected', the sound, the USB mouse or the desktop within ${SMOKE_TIMEOUT}s)"
     exit 1
   fi
 }

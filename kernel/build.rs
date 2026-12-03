@@ -9,6 +9,7 @@ fn main() {
         "drv-serial",
         "drv-ata",
         "drv-audio",
+        "drv-usb",
         "drv-fb",
         "drv-ps2",
         "drv-rtc",

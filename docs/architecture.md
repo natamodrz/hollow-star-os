@@ -108,6 +108,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - Sound, also Standard-only: `GetAudioMmioInfo` takes the number of a controller and returns `ControllerInfo`. `AUDIO_STEREO` is a flag of `MSG_AUDIO_PLAY_PCM_SHM`, whose `freq_hz` is the sample rate (0 means 48000). `svc.sounds` accepts `MSG_SOUND_PLAY` and `MSG_SOUND_SETTINGS`.
 - `drv-audio` fills a ring of 32 KiB that the device plays forever, 64 ms ahead, with real-time priority and without interrupts.
 - Sound files are never part of the repository or of releases. `./delta.sh run` copies private ones from `~/system-sounds` to the local disk image (`SOUNDS=<folder>` changes the folder).
+- `drv-usb` gets its controllers from `GetUsbMmioInfo` (also `ControllerInfo`), looks for reports every 10 ms and sends them to `svc.kbd` (`MSG_KBD_USB_KEY`, `MSG_KBD_USB_POINTER`), which accepts them from one process only. Controllers that it cannot use stay with the BIOS, so that its PS/2 emulation keeps working.
 
 ### Disks & Files (Active from M5)
 

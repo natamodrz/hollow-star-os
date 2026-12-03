@@ -237,6 +237,10 @@ impl Board for PcBoard {
         pci::sound_controllers()
     }
 
+    fn usb_controllers(&self) -> DeviceList {
+        pci::usb_controllers()
+    }
+
     fn screen(&self) -> Option<Device> {
         let screen = self.boot_info.framebuffer.or_else(bochs::set_mode)?;
         Some(Device {

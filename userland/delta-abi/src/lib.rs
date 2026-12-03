@@ -116,6 +116,11 @@ pub const MSG_KBD_READ: u64 = 0x601;
 pub const MSG_KBD_POINTER: u64 = 0x602;
 /// Reads one line of the `drv-kbd` USB enumeration log (request/reply: [`KbdDiagPacket`]).
 pub const MSG_KBD_DIAG: u64 = 0x603;
+/// A key of a USB keyboard (Standard edition): PS/2 code with bit 7 for extended keys, then whether
+/// it is pressed. Only accepted from the USB driver.
+pub const MSG_KBD_USB_KEY: u64 = 0x680;
+/// Movement of a USB mouse (Standard edition, [`PointerPacket`]). Only accepted from the USB driver.
+pub const MSG_KBD_USB_POINTER: u64 = 0x681;
 pub const MSG_KBD_ACK: u64 = 0x6FF;
 
 /// Desktop Compositor IPC opcodes (`svc.desktop`).
@@ -474,12 +479,13 @@ pub struct DmaPageInfo {
     pub user_va: usize,
 }
 
-/// Controller of a driver: the answer to [`SyscallId::GetAudioMmioInfo`] on the Standard edition.
+/// Controller of a driver: the answer to [`SyscallId::GetAudioMmioInfo`] and
+/// [`SyscallId::GetUsbMmioInfo`] on the Standard edition.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ControllerInfo {
     /// Address of the registers. For [`AUDIO_AC97`]: first mixer port, and first controller port
-    /// in the upper 16 bits.
+    /// in the upper 16 bits. For [`USB_UHCI`]: first port.
     pub virt_base: usize,
     pub kind: u32,
     pub irq_num: u32,
@@ -488,6 +494,9 @@ pub struct ControllerInfo {
 /// [`ControllerInfo::kind`] values.
 pub const AUDIO_AC97: u32 = 1;
 pub const AUDIO_HDA: u32 = 2;
+pub const USB_UHCI: u32 = 3;
+pub const USB_OHCI: u32 = 4;
+pub const USB_EHCI: u32 = 5;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]

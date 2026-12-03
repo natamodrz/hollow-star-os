@@ -11,6 +11,7 @@ members = [
     "drivers/drv-fb",
     "drivers/drv-ps2",
     "drivers/drv-audio",
+    "drivers/drv-usb",
     "drivers/drv-rtc",
     "drivers/drv-serial",
     "fs",

@@ -7,16 +7,23 @@ mod text;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode, errno};
-use libdelta::{Result, fs, println, uptime_ms};
-use libdelta_ui::client::{self, Event, Window};
+use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode, LAUNCH_FOLDER, errno};
+use libdelta::{Result, clock, fs, println, uptime_ms};
+use libdelta_ui::client::{self, Event, MenuBar, Window};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::{ACCENT, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font};
+use libdelta_ui::{
+    ACCENT, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font, settings,
+};
 use text::{Document, LINE_HEIGHT};
 
 const HEADER: i32 = 30;
 const MARGIN: i32 = 14;
 const SAVE_MS: u64 = 1000;
+// Items of the menus that have no key.
+const OPEN: char = 'o';
+const DATE: char = 'd';
+const NORMAL: char = 'n';
+const MONO: char = 'm';
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -27,6 +34,42 @@ fn delta_main() -> usize {
             1
         }
     }
+}
+
+fn menus(bar: &mut MenuBar) {
+    bar.menu(tr("File", "Plik"))
+        .item(
+            tr("New note\tCtrl+N", "Nowa notatka\tCtrl+N"),
+            KeyCode::CtrlN,
+            '\0',
+        )
+        .item(tr("Open…", "Otwórz…"), KeyCode::MenuAction, OPEN)
+        .item(tr("Save\tCtrl+S", "Zapisz\tCtrl+S"), KeyCode::CtrlS, '\0');
+    bar.menu(tr("Edit", "Edycja"))
+        .item(tr("Cut\tCtrl+X", "Wytnij\tCtrl+X"), KeyCode::CtrlX, '\0')
+        .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
+        .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0')
+        .item(
+            tr("Select all\tCtrl+A", "Zaznacz wszystko\tCtrl+A"),
+            KeyCode::CtrlA,
+            '\0',
+        )
+        .item(
+            tr("Date and time", "Data i godzina"),
+            KeyCode::MenuAction,
+            DATE,
+        );
+    bar.menu(tr("View", "Widok"))
+        .item(
+            tr("Normal letters", "Zwykłe litery"),
+            KeyCode::MenuAction,
+            NORMAL,
+        )
+        .item(
+            tr("Letters of the same width", "Litery równej szerokości"),
+            KeyCode::MenuAction,
+            MONO,
+        );
 }
 
 struct Notes {
@@ -43,6 +86,7 @@ fn run() -> Result<()> {
     let path = Window::argument()?;
     let mut window = Window::resizable("Notes", 520, 380)?;
     window.reports_close = true;
+    window.set_menus(menus);
     let mut notes = Notes {
         path: Text::default(),
         document: Document::new()?,
@@ -50,6 +94,7 @@ fn run() -> Result<()> {
         status: Text::default(),
         top: 0,
     };
+    notes.read_settings();
     if !path.is_empty() {
         notes.open(&path);
     }
@@ -77,6 +122,45 @@ fn run() -> Result<()> {
 }
 
 impl Notes {
+    fn read_settings(&mut self) {
+        self.document.mono = settings::get(&settings::load(), "notes_font") == Some("mono");
+    }
+
+    /// Does what an item of a menu says.
+    fn choose(&mut self, item: char) {
+        match item {
+            OPEN => {
+                let _ = client::open_path(LAUNCH_FOLDER, "/user/desktop");
+            }
+            DATE => {
+                if let Some(time) = clock() {
+                    let mut text = Text::<32>::default();
+                    let (day, month, year) = (time.day, time.month, time.year);
+                    let (hour, minute) = (time.hour, time.minute);
+                    let _ = write!(text, "{day:02}.{month:02}.{year} {hour:02}:{minute:02}");
+                    if self.document.insert(&text) {
+                        self.changed.get_or_insert(uptime_ms());
+                    }
+                }
+            }
+            _ => {
+                let value = if item == MONO { "mono" } else { "text" };
+                let new = settings::set(&settings::load(), "notes_font", value);
+                // The other programs get to know it too, and so do we.
+                let _ = settings::save(&new).and_then(|()| client::settings_changed());
+                self.document.mono = item == MONO;
+            }
+        }
+    }
+
+    /// Starts an empty note, unless the text here cannot be saved.
+    fn start_new(&mut self) {
+        if self.save() {
+            self.document.load(b"");
+            (self.path, self.status, self.top) = Default::default();
+        }
+    }
+
     /// Shows another file, unless the text here cannot be saved.
     fn open(&mut self, path: &str) {
         if !self.save() {
@@ -128,6 +212,12 @@ impl Notes {
         let rows = ((canvas.height() - HEADER - MARGIN) / LINE_HEIGHT) as usize;
         if let Event::Drop { path, .. } = event {
             return self.open(&path);
+        }
+        match event {
+            Event::Key(KeyCode::MenuAction, item) => return self.choose(item),
+            Event::Key(KeyCode::CtrlN, _) => return self.start_new(),
+            Event::Settings => return self.read_settings(),
+            _ => {}
         }
         let document = &mut *self.document;
         let edited = match event {
@@ -208,6 +298,7 @@ impl Notes {
         let width = w - 2 * MARGIN;
         let y = |row: usize| HEADER + 8 + (row - self.top) as i32 * LINE_HEIGHT;
         let selection = self.document.selection();
+        let letters = self.document.font();
         let visible = (h / LINE_HEIGHT) as usize;
         let lines = self.document.lines(width).enumerate();
         for (row, line) in lines.skip(self.top).take(visible) {
@@ -215,14 +306,14 @@ impl Notes {
             let start = selection.start.clamp(line.start, line.end);
             let end = selection.end.clamp(line.start, line.end);
             if start < end {
-                let x = MARGIN + font::TEXT.width(&text[line.start..start]);
+                let x = MARGIN + letters.width(&text[line.start..start]);
                 // A selected line break is as wide as a space.
-                let w = font::TEXT.width(text[start..end].trim_end_matches('\n'));
+                let w = letters.width(text[start..end].trim_end_matches('\n'));
                 canvas.fill(Rect::new(x, y(row), w.max(4), LINE_HEIGHT), ACCENT_DIM);
             }
             let text = &text[line];
             canvas.text(
-                &font::TEXT,
+                letters,
                 MARGIN,
                 y(row) + 4,
                 text.trim_end_matches('\n'),

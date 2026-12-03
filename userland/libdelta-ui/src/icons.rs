@@ -16,4 +16,10 @@ impl Icon {
     }
 }
 
+/// Icon of 24 pixels by its name in `icons.txt`.
+pub fn small(name: &str) -> Option<&'static Icon> {
+    let found = SMALL.iter().find(|icon| icon.0 == name);
+    found.map(|icon| &icon.1)
+}
+
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));

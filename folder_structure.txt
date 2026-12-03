@@ -49,11 +49,11 @@ hollow-star-os/
 │   ├── calculator/           # Calculator with exact decimals
 │   ├── files/                # Icons on the desktop, file windows and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
-│   ├── help/                 # Window with the keys and mouse actions
+│   ├── help/                 # Pages about the system and its programs
 │   ├── mines/                # Game: find the fields without mines
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays WAV files
-│   ├── settings/             # Language, color, sounds and volume
+│   ├── settings/             # Pages with the settings of the system and its programs
 │   ├── setup/                # First start: language and first steps
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer

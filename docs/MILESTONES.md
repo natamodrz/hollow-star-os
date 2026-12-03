@@ -15,7 +15,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 | **M3** | SMP & BeOS Scheduler | **Completed** (QEMU; not yet tested on a physical netbook) | ACPI `MADT`, Local APIC, `INIT-SIPI-SIPI` start of up to 8 CPUs, kernel threads and context switch, BeOS `1..=120` scheduler with RT tier and priority inheritance |
 | **M4** | Ring 3 Isolation, Capabilities & IPC | **Completed** (QEMU; not yet tested on a physical netbook) | Isolated Ring-3 processes, `delta-abi` system calls through `INT 0x80`, `Port*` + `Shm*`, `VmAllocate`/`VmProtect` (base for `.dkex`/`.dylib`), `drv-serial`, `init`, interactive shell that starts ELF programs |
 | **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | **Completed** (QEMU; not yet tested on a physical netbook) | Ring-3 `drv-ata` for IDE and AHCI disks (`svc.blk`), `vfsd` (`DeltaFS` + `FAT32` with long names + read-only `ext2`), programs started from disk, background jobs in the shell |
-| **M6** | Netbook GUI, Multitasking & Audio | **In progress** (desktop works in QEMU) | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `F1` help, `Apps.hsapp` |
+| **M6** | Netbook GUI, Multitasking & Audio | **In progress** (desktop works in QEMU) | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `Help` program, desktop programs |
 | **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-plus` `.hsapp` bundles |
 | **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`), GitHub Releases via `gh` |
 
@@ -102,6 +102,8 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
   - `drv-usb`: USB keyboards, mice and hubs on UHCI and OHCI controllers, also plugged in while the system runs. EHCI controllers leave their ports to these.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
+  - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations and blur can be turned off for slow computers.
+  - Programs have their own menus in the top bar (File, Edit, View), with Window and Help added by the desktop.
   - Start screen with the current step. Before it, the boot menu shows how much has been read from the USB stick.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
 - **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. It had no sound and was slow while Start was open; both were changed afterwards and wait for the next test.
@@ -110,6 +112,6 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - The Player opens only uncompressed WAV files with 16 bits.
   - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.
   - The text shell speaks only English.
-  - Text can be selected in Notes with the mouse or `Ctrl+A`, not yet with Shift, and not in the Terminal.
+  - Text can be selected in Notes with the mouse or `Ctrl+A`, not yet with Shift. New output in the Terminal removes the selection there.
   - A USB stick forgets the settings at restart, so `1st Setup` comes back each time.
   - Text mode shows only the start messages, because the shell then needs a serial port.

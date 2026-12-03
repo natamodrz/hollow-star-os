@@ -7,7 +7,7 @@ use libdelta::delta_abi::{
     errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
-use libdelta_ui::client::{self, Event, drag_path, open_path};
+use libdelta_ui::client::{self, Event, MenuBar, drag_path, open_path};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
@@ -61,6 +61,35 @@ impl Action {
             Self::NewText => tr("New text file", "Nowy plik tekstowy"),
         }
     }
+}
+
+/// In the order of their numbers.
+const ACTIONS: [Action; 10] = [
+    Action::Open,
+    Action::Copy,
+    Action::Paste,
+    Action::Rename,
+    Action::ToTrash,
+    Action::Restore,
+    Action::Delete,
+    Action::EmptyTrash,
+    Action::NewFolder,
+    Action::NewText,
+];
+
+/// Menus in the top bar.
+pub fn menus(bar: &mut MenuBar) {
+    let mut add = |title, actions: &[Action]| {
+        bar.menu(title);
+        for action in actions {
+            let number = char::from(*action as u8);
+            bar.item(action.label(), KeyCode::MenuAction, number);
+        }
+    };
+    use Action::*;
+    let file = [Open, NewFolder, NewText, Rename, ToTrash, EmptyTrash];
+    add(tr("File", "Plik"), &file);
+    add(tr("Edit", "Edycja"), &[Copy, Paste]);
 }
 
 struct Menu {
@@ -317,6 +346,21 @@ impl View {
 
     fn key(&mut self, key: KeyCode, ch: char) {
         self.change_all();
+        if key == KeyCode::MenuAction {
+            let Some(action) = ACTIONS.get(ch as usize) else {
+                return;
+            };
+            (self.menu, self.name) = (None, None);
+            // The Trash can always be emptied.
+            let possible =
+                self.actions(self.selected).contains(action) || self.actions(None).contains(action);
+            if possible || *action == Action::EmptyTrash {
+                self.perform(*action);
+            } else {
+                sound::play(Sound::Exclamation);
+            }
+            return;
+        }
         if let Some(name) = &mut self.name {
             match key {
                 KeyCode::Char if ch != '/' && !ch.is_control() => {

@@ -9,7 +9,7 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::KeyCode;
 use libdelta::{fs, println};
-use libdelta_ui::client::{Event, Window};
+use libdelta_ui::client::{Event, MenuBar, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
@@ -230,6 +230,17 @@ fn row(index: usize) -> Rect {
     Rect::new(EDGE + 4, y, WIDTH - 2 * EDGE - 8, ROW)
 }
 
+fn menus(bar: &mut MenuBar) {
+    bar.menu(tr("Playback", "Odtwarzanie"))
+        .item(
+            tr("Play or pause\tSpace", "Graj lub pauza\tSpacja"),
+            KeyCode::Char,
+            ' ',
+        )
+        .item(tr("Next\t→", "Następny\t→"), KeyCode::Right, '\0')
+        .item(tr("Previous\t←", "Poprzedni\t←"), KeyCode::Left, '\0');
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let path = Window::argument().unwrap_or_default();
@@ -240,6 +251,7 @@ fn delta_main() -> usize {
             return 1;
         }
     };
+    window.set_menus(menus);
     let mut player = Player::new(&path);
     loop {
         player.tick();

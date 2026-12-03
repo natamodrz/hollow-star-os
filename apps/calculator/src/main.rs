@@ -5,9 +5,9 @@
 
 mod number;
 
-use libdelta::delta_abi::KeyCode;
+use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode};
 use libdelta::println;
-use libdelta_ui::client::{Event, Window};
+use libdelta_ui::client::{self, Event, MenuBar, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font};
 use number::Number;
@@ -96,11 +96,8 @@ impl Calculator {
         };
     }
 
-    fn draw(&self, canvas: &mut Canvas) {
-        canvas.fill(canvas.clip(), BG);
-        let display = Rect::new(EDGE, EDGE, WIDTH - 2 * EDGE, 66);
-        canvas.rounded(display, 9, PANEL, 255);
-        canvas.outline(display, 9, BORDER);
+    /// What the display shows.
+    fn shown(&self) -> Text<24> {
         let mut text = match self.result {
             _ if !self.entry.is_empty() => self.entry,
             Some(result) => result.text(),
@@ -113,6 +110,15 @@ impl Calculator {
             });
             text = polish;
         }
+        text
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.fill(canvas.clip(), BG);
+        let display = Rect::new(EDGE, EDGE, WIDTH - 2 * EDGE, 66);
+        canvas.rounded(display, 9, PANEL, 255);
+        canvas.outline(display, 9, BORDER);
+        let text = self.shown();
         // The last digits stay visible.
         let clip = canvas.clip();
         canvas.set_clip(display.grow(-8));
@@ -166,6 +172,13 @@ fn key_area(index: usize) -> Rect {
     Rect::new(x, y, CELL, CELL_HEIGHT).grow(-3)
 }
 
+fn menus(bar: &mut MenuBar) {
+    bar.menu(tr("Edit", "Edycja"))
+        .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
+        .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0')
+        .item(tr("Clear\tC", "Wyczyść\tC"), KeyCode::Char, 'c');
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let mut window = match Window::open("Calculator", WIDTH as usize, HEIGHT as usize) {
@@ -175,6 +188,7 @@ fn delta_main() -> usize {
             return 1;
         }
     };
+    window.set_menus(menus);
     let mut calculator = Calculator::default();
     calculator.press('c');
     loop {
@@ -188,6 +202,20 @@ fn delta_main() -> usize {
             }),
             Some(Event::Key(KeyCode::Enter, _)) => calculator.press('='),
             Some(Event::Key(KeyCode::Backspace, _)) => calculator.press('<'),
+            Some(Event::Key(KeyCode::CtrlC, _)) => {
+                let _ = client::copy(&calculator.shown());
+            }
+            Some(Event::Key(KeyCode::CtrlV, _)) => {
+                let mut buffer = [0; CLIPBOARD_SIZE];
+                let text = client::paste(&mut buffer).unwrap_or("");
+                for key in text.trim().chars().take(20) {
+                    match key {
+                        '0'..='9' | '.' => calculator.press(key),
+                        ',' => calculator.press('.'),
+                        _ => {}
+                    }
+                }
+            }
             Some(Event::Key(KeyCode::Esc, _)) => return 0,
             Some(Event::Click { x, y, .. }) => {
                 let keys = KEYS.into_iter().enumerate();

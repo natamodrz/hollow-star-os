@@ -1,0 +1,23 @@
+[General|Ogólne]
+icon = settings
+open = First start|Pierwsze uruchomienie; Setup Show the first steps|Pokaż pierwsze kroki
+open = Computer|Komputer; System About this computer|O tym komputerze
+[Language|Język]
+icon = language
+lang = Language|Język; en English|English; pl Polski|Polski
+[Appearance|Wygląd]
+icon = appearance
+accent = Color|Kolor
+effects = Animations and blur|Animacje i rozmycie; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
+[Keyboard|Klawiatura]
+icon = keyboard
+menu_key = F2 key|Klawisz F2; 1 ★ menu|Menu ★; 0 For programs|Dla programów
+[Sound|Dźwięk]
+icon = sound
+needs = svc.audio
+sounds = Sounds|Dźwięki
+vol = Volume|Głośność; 0 0%; 20 20%; 40 40%; 60 60%; 80 80%; 100 100%
+[Notes|Notatki]
+icon = notes
+group = programs
+notes_font = Letters|Litery; text Normal|Zwykłe; mono Same width|Równej szerokości

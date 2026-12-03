@@ -1,14 +1,23 @@
 //! Lists of commands that open next to the pointer or below the top bar.
 
-use crate::{ACCENT, BORDER, Canvas, PANEL, PANEL_ALT, Rect, TEXT, font};
+use crate::{ACCENT, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, font};
 
 const ROW: i32 = 28;
 const EDGE: i32 = 5;
 
+/// Text of an item, and its key after a tab character.
+fn parts(item: &str) -> (&str, &str) {
+    item.split_once('\t').unwrap_or((item, ""))
+}
+
 /// Place of a menu that starts at this point if it fits into `bounds`.
 pub fn area(x: i32, y: i32, items: &[&str], bounds: Rect) -> Rect {
-    let widest = items.iter().map(|item| font::TEXT.width(item)).max();
-    let w = widest.unwrap_or(0) + 48;
+    let width = |item: &&str| {
+        let (text, key) = parts(item);
+        let space = if key.is_empty() { 0 } else { 26 };
+        font::TEXT.width(text) + space + font::TEXT.width(key)
+    };
+    let w = items.iter().map(width).max().unwrap_or(0) + 48;
     let h = items.len() as i32 * ROW + 2 * EDGE;
     let x = x.min(bounds.x + bounds.w - w).max(bounds.x);
     let y = y.min(bounds.y + bounds.h - h).max(bounds.y);
@@ -35,6 +44,9 @@ pub fn draw(canvas: &mut Canvas, area: Rect, items: &[&str], selected: usize) {
             canvas.rounded(Rect::new(row.x, row.y + 6, 3, ROW - 12), 1, ACCENT, 255);
         }
         let y = row.y + (ROW - font::TEXT.capitals) / 2;
-        canvas.text(&font::TEXT, row.x + 14, y, item, TEXT);
+        let (text, key) = parts(item);
+        canvas.text(&font::TEXT, row.x + 14, y, text, TEXT);
+        let x = row.x + row.w - 12 - font::TEXT.width(key);
+        canvas.text(&font::TEXT, x, y, key, MUTED);
     }
 }

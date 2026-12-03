@@ -1,171 +1,241 @@
 #![no_std]
 #![no_main]
 
-//! Changes the settings of the user. Every change is visible and saved at once.
+//! Changes the settings of the user. Every change is visible and saved at once. Programs can add
+//! pages (see `libdelta_ui::pages`).
 
-use core::fmt::Write;
-
-use libdelta::delta_abi::{KeyCode, SVC_AUDIO};
-use libdelta::{println, service_lookup};
+use libdelta::delta_abi::KeyCode;
+use libdelta::{Result, println, service_lookup};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::{self, tr};
+use libdelta_ui::sidebar::{self, Sidebar};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{self, SCHEMES};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
-    settings,
+    pages, settings,
 };
 
-const WIDTH: i32 = 560;
-const HEIGHT: i32 = 284;
-/// Height of the settings for sound, which need a sound device.
-const SOUND_HEIGHT: i32 = 136;
-const MARGIN: i32 = 24;
-const ROOM: i32 = WIDTH - 2 * MARGIN;
+const WIDTH: i32 = 660;
+const HEIGHT: i32 = 400;
+const LEFT: i32 = sidebar::WIDTH + 24;
+const ROOM: i32 = WIDTH - LEFT - 24;
+const TOP: i32 = 56;
+const GAP: i32 = 10;
+const MAX_ROWS: usize = 6;
+const MAX_CHOICES: usize = 6;
+const DIGITS: [&str; 6] = ["0", "1", "2", "3", "4", "5"];
 
-/// Something that can be changed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Row {
-    Language,
-    Color,
-    FirstSteps,
-    MenuKey,
-    Sounds,
-    Volume,
+/// One thing that can be changed.
+#[derive(Clone, Copy)]
+struct Row<'a> {
+    key: &'a str,
+    title: &'a str,
+    /// Values and their names.
+    choices: [(Text<32>, Text<48>); MAX_CHOICES],
+    count: usize,
+    y: i32,
 }
 
-const ROWS: [Row; 6] = [
-    Row::Language,
-    Row::Color,
-    Row::FirstSteps,
-    Row::MenuKey,
-    Row::Sounds,
-    Row::Volume,
-];
-/// Volume between two choices.
-const VOLUME_STEP: u8 = 20;
+impl<'a> Row<'a> {
+    fn new(key: &'a str, text: &'a str, y: i32) -> Self {
+        let (title, choices) = text.split_once(';').unwrap_or((text, ""));
+        let mut row = Self {
+            key,
+            title,
+            choices: Default::default(),
+            count: 0,
+            y,
+        };
+        match key {
+            "accent" => {
+                for (scheme, number) in SCHEMES.iter().zip(DIGITS) {
+                    row.add(number, tr(scheme.name, scheme.polish));
+                }
+            }
+            "sounds" => {
+                for name in settings::sound_choices().iter().flatten() {
+                    let tones = &**name == "tones";
+                    row.add(name, if tones { tr("Tones", "Tony") } else { name });
+                }
+                row.add("off", tr("Off", "Wyłączone"));
+            }
+            _ => {
+                for choice in choices.split(';') {
+                    if let Some((value, name)) = choice.trim().split_once(' ') {
+                        row.add(value, pages::local(name));
+                    }
+                }
+            }
+        }
+        row
+    }
 
-impl Row {
-    fn choices(self) -> usize {
-        match self {
-            Self::Language | Self::MenuKey => 2,
-            Self::Color => SCHEMES.len(),
-            Self::FirstSteps => 1,
-            Self::Sounds => settings::sound_choices().iter().flatten().count() + 1,
-            Self::Volume => usize::from(100 / VOLUME_STEP) + 1,
+    fn add(&mut self, value: &str, name: &str) {
+        if let Some(choice) = self.choices.get_mut(self.count) {
+            *choice = (Text::from(value), Text::from(name));
+            self.count += 1;
         }
     }
 
-    fn chosen(self) -> usize {
-        match self {
-            Self::Language => usize::from(i18n::polish()),
-            Self::Color => theme::scheme(),
-            Self::FirstSteps => 0,
-            Self::MenuKey => usize::from(!settings::menu_key(&settings::load())),
-            Self::Sounds => {
-                let name = settings::sounds(&settings::load());
-                let choices = settings::sound_choices();
-                let found = choices.iter().flatten().position(|choice| *choice == name);
-                found.unwrap_or(self.choices() - 1)
-            }
-            Self::Volume => {
-                let volume = settings::get(&settings::load(), "vol").and_then(|v| v.parse().ok());
-                usize::from(volume.unwrap_or(80u8).min(100) / VOLUME_STEP)
-            }
+    fn opens(&self) -> bool {
+        self.key == "open"
+    }
+
+    /// Number of the current value. The first one is used if nothing was chosen yet.
+    fn chosen(&self) -> usize {
+        let all = settings::load();
+        let mut value = Text::<32>::from(settings::get(&all, self.key).unwrap_or(""));
+        match self.key {
+            "sounds" => value = settings::sounds(&all),
+            "accent" => return theme::scheme(),
+            "lang" => return usize::from(i18n::polish()),
+            // Other editions have more steps.
+            "vol" => return usize::from(value.parse().unwrap_or(80u8).min(100) / 20),
+            _ => {}
         }
+        let choices = self.choices[..self.count].iter();
+        choices.map(|c| c.0).position(|c| c == value).unwrap_or(0)
     }
 
     /// Place of a choice.
-    fn area(self, choice: usize) -> Rect {
-        let (y, h) = match self {
-            Self::Language => (40, 34),
-            Self::Color => (104, 62),
-            Self::FirstSteps | Self::MenuKey => (196, 34),
-            Self::Sounds => (260, 34),
-            Self::Volume => (324, 34),
+    fn area(&self, choice: usize) -> Rect {
+        let columns = match self.count {
+            5.. if matches!(self.key, "sounds" | "accent") => 3,
+            _ => self.count.max(1),
         };
-        let count = self.choices() as i32;
-        // These two share a line.
-        let (x, room) = match self {
-            Self::FirstSteps => (MARGIN, ROOM / 2 - 5),
-            Self::MenuKey => (MARGIN + ROOM / 2 + 5, ROOM / 2 - 5),
-            _ => (MARGIN, ROOM),
-        };
-        let step = (room + 10) / count;
-        Rect::new(x + choice as i32 * step, y, step - 10, h)
+        let step = (ROOM + GAP) / columns as i32;
+        let height = self.choice_height();
+        let x = LEFT + (choice % columns) as i32 * step;
+        let y = self.y + 24 + (choice / columns) as i32 * (height + GAP);
+        Rect::new(x, y, step - GAP, height)
     }
 
-    fn choose(self, choice: usize) -> libdelta::Result<()> {
-        let mut number = Text::<4>::default();
-        let _ = write!(number, "{choice}");
-        let sounds = settings::sound_choices()[..].get(choice).copied().flatten();
-        let sounds = sounds.unwrap_or(Text::from("off"));
-        if self == Self::Volume {
-            number = Text::default();
-            let _ = write!(number, "{}", choice * usize::from(VOLUME_STEP));
+    fn choice_height(&self) -> i32 {
+        if self.key == "accent" { 62 } else { 34 }
+    }
+
+    /// Where the next row starts.
+    fn end(&self) -> i32 {
+        let last = self.area(self.count.max(1) - 1);
+        last.y + last.h + 20
+    }
+
+    fn choose(&self, choice: usize) -> Result<()> {
+        let value = &*self.choices[choice].0;
+        if self.opens() {
+            return client::open_path(0, value);
         }
-        let (key, value) = match self {
-            Self::Sounds => ("sounds", &*sounds),
-            Self::Volume => ("vol", &*number),
-            Self::Language => ("lang", ["en", "pl"][choice]),
-            Self::MenuKey => ("menu_key", ["1", "0"][choice]),
-            Self::Color => ("accent", &*number),
-            Self::FirstSteps => return client::open_path(0, "Setup"),
-        };
-        settings::save(&settings::set(&settings::load(), key, value))?;
+        settings::save(&settings::set(&settings::load(), self.key, value))?;
         settings::load();
         client::settings_changed()?;
-        if matches!(self, Self::Sounds | Self::Volume) {
+        if matches!(self.key, "sounds" | "vol") {
             sound::play(Sound::Notice);
         }
         Ok(())
     }
+
+    fn draw(&self, canvas: &mut Canvas, active: bool) {
+        let color = if active { ACCENT_AMBER } else { MUTED };
+        canvas.text(&font::BOLD, LEFT, self.y, pages::local(self.title), color);
+        let chosen = self.chosen();
+        for (i, (_, name)) in self.choices[..self.count].iter().enumerate() {
+            let area = self.area(i);
+            let filled = if self.opens() { active } else { i == chosen };
+            canvas.rounded(area, 8, if filled { PANEL_ALT } else { PANEL }, 255);
+            canvas.outline(area, 8, if filled { ACCENT } else { BORDER });
+            let mut place = area;
+            if self.key == "accent" {
+                let dot = Rect::new(area.x + area.w / 2 - 12, area.y + 10, 24, 24);
+                // One bit off, because the canvas replaces exact accent colors.
+                canvas.rounded(dot, 12, SCHEMES[i].primary ^ 1, 255);
+                place = Rect::new(area.x, area.y + 40, area.w, 18);
+            }
+            let name = font::TEXT.shorten(name, area.w - 6);
+            canvas.text_centered(&font::TEXT, place, &name, TEXT);
+        }
+    }
+}
+
+/// Everything that can be changed on a page.
+fn rows<'a>(bar: &Sidebar<'a>) -> [Option<Row<'a>>; MAX_ROWS] {
+    let mut rows = [None; MAX_ROWS];
+    let mut y = TOP;
+    let entries = pages::visible(bar.pages, bar.page());
+    for (row, (key, text)) in rows.iter_mut().zip(entries) {
+        let new = Row::new(key, text, y);
+        y = new.end();
+        *row = Some(new);
+    }
+    rows
 }
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let has_sound = service_lookup(SVC_AUDIO).is_ok();
-    let rows = if has_sound { &ROWS[..] } else { &ROWS[..4] };
-    let height = HEIGHT + if has_sound { SOUND_HEIGHT } else { 0 };
-    let mut window = match Window::open("Settings", WIDTH as usize, height as usize) {
+    let wanted = Window::argument().unwrap_or_default();
+    let mut window = match Window::open("Settings", WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("No window: error {code}");
             return 1;
         }
     };
-    let mut row = 0;
-    let mut saved = true;
+    let text: Text<8192> = pages::load(pages::SETTINGS, include_str!("pages.txt"));
+    let mut bar = Sidebar {
+        pages: &text,
+        // Some pages need a device.
+        shown: |text, page| {
+            let needs = pages::property(text, page, "needs");
+            needs.is_none_or(|service| service_lookup(service).is_ok())
+        },
+        selected: 0,
+        height: window.canvas().height(),
+    };
+    let found = bar.titles().position(|page| pages::same(page, &wanted));
+    bar.selected = found.unwrap_or(0);
+    let (mut active, mut saved) = (0, true);
     loop {
-        draw(&mut window.canvas(), rows, rows[row], saved);
+        let rows = rows(&bar);
+        draw(&mut window.canvas(), &bar, &rows, active, saved);
         window.present();
-        let current = rows[row];
-        let (count, chosen) = (current.choices(), current.chosen());
+        let count = rows.iter().flatten().count();
+        let (choices, chosen) = rows[active].map_or((0, 0), |row| (row.count, row.chosen()));
+        let opens = rows[active].is_some_and(|row| row.opens());
+        let mut page = bar.selected;
         let choice = match window.event(1000) {
             Some(Event::Key(key, _)) => match key {
+                KeyCode::Tab => {
+                    page = (page + 1) % bar.count();
+                    None
+                }
                 KeyCode::Up => {
-                    row = (row + rows.len() - 1) % rows.len();
+                    active = active.saturating_sub(1);
                     None
                 }
-                KeyCode::Down | KeyCode::Tab => {
-                    row = (row + 1) % rows.len();
+                KeyCode::Down => {
+                    active = (active + 1).min(count.max(1) - 1);
                     None
                 }
-                KeyCode::Left if count > 1 => Some((chosen + count - 1) % count),
-                KeyCode::Right if count > 1 => Some((chosen + 1) % count),
-                KeyCode::Enter if count == 1 => Some(0),
+                KeyCode::Left if choices > 1 => Some((chosen + choices - 1) % choices),
+                KeyCode::Right if choices > 1 => Some((chosen + 1) % choices),
+                KeyCode::Enter if opens && choices > 0 => Some(0),
                 KeyCode::Esc => return 0,
                 _ => None,
             },
-            Some(Event::Click { x, y, .. }) => rows.iter().enumerate().find_map(|(i, other)| {
-                let hit = (0..other.choices()).find(|c| other.area(*c).contains(x, y));
-                row = if hit.is_some() { i } else { row };
-                hit
-            }),
+            Some(Event::Click { x, y, .. }) => {
+                page = bar.hit(x, y).unwrap_or(page);
+                rows.iter().flatten().enumerate().find_map(|(i, row)| {
+                    let hit = (0..row.count).find(|c| row.area(*c).contains(x, y))?;
+                    active = i;
+                    Some(hit)
+                })
+            }
             _ => None,
         };
-        if let Some(choice) = choice {
-            saved = rows[row].choose(choice).is_ok();
+        if page != bar.selected {
+            (bar.selected, active, saved) = (page, 0, true);
+        } else if let (Some(choice), Some(row)) = (choice, rows[active]) {
+            saved = row.choose(choice).is_ok();
             if !saved {
                 sound::play(Sound::Exclamation);
             }
@@ -173,70 +243,28 @@ fn delta_main() -> usize {
     }
 }
 
-fn draw(canvas: &mut Canvas, rows: &[Row], active: Row, saved: bool) {
+fn draw(
+    canvas: &mut Canvas,
+    bar: &Sidebar,
+    rows: &[Option<Row>; MAX_ROWS],
+    active: usize,
+    saved: bool,
+) {
     canvas.fill(canvas.clip(), BG);
-    for &row in rows {
-        let title = match row {
-            Row::Language => tr("Language", "Język"),
-            Row::Color => tr("Color", "Kolor"),
-            Row::Sounds => tr("Sounds", "Dźwięki"),
-            Row::Volume => tr("Volume", "Głośność"),
-            Row::MenuKey => tr("F2 key", "Klawisz F2"),
-            Row::FirstSteps => tr("First start", "Pierwsze uruchomienie"),
-        };
-        let color = if row == active { ACCENT_AMBER } else { MUTED };
-        canvas.text(&font::BOLD, row.area(0).x, row.area(0).y - 22, title, color);
-        for choice in 0..row.choices() {
-            let area = row.area(choice);
-            let chosen = choice == row.chosen() && row.choices() > 1;
-            let filled = chosen || (row == active && row.choices() == 1);
-            canvas.rounded(area, 8, if filled { PANEL_ALT } else { PANEL }, 255);
-            canvas.outline(area, 8, if filled { ACCENT } else { BORDER });
-            let (sounds, short): (Text<32>, Text<60>);
-            let mut percent = Text::<8>::default();
-            let (label, place) = match row {
-                Row::Language => (["English", "Polski"][choice], area),
-                Row::Sounds => {
-                    let names = settings::sound_choices();
-                    sounds = names.get(choice).copied().flatten().unwrap_or_default();
-                    let label = match &*sounds {
-                        "" => tr("Off", "Wyłączone"),
-                        "tones" => tr("Tones", "Tony"),
-                        name => name,
-                    };
-                    short = font::TEXT.shorten(label, area.w - 8);
-                    (&*short, area)
-                }
-                Row::Volume => {
-                    let _ = write!(percent, "{}%", choice * usize::from(VOLUME_STEP));
-                    (&*percent, area)
-                }
-                Row::MenuKey => {
-                    let labels = tr(["★ menu", "Off"], ["Menu ★", "Wyłączony"]);
-                    (labels[choice], area)
-                }
-                Row::FirstSteps => (tr("Show the first steps again", "Pokaż jeszcze raz"), area),
-                Row::Color => {
-                    let scheme = &SCHEMES[choice];
-                    let dot = Rect::new(area.x + area.w / 2 - 12, area.y + 10, 24, 24);
-                    // One bit off, because the canvas replaces exact accent colors.
-                    canvas.rounded(dot, 12, scheme.primary ^ 1, 255);
-                    let name = Rect::new(area.x, area.y + 40, area.w, 18);
-                    (tr(scheme.name, scheme.polish), name)
-                }
-            };
-            canvas.text_centered(&font::TEXT, place, label, TEXT);
-        }
+    bar.draw(canvas);
+    canvas.text(&font::TITLE, LEFT, 18, pages::local(bar.page()), TEXT);
+    for (i, row) in rows.iter().flatten().enumerate() {
+        row.draw(canvas, i == active);
     }
     let hint = match saved {
         true => tr(
-            "[Up, Down] Setting   [Left, Right] Change   [Esc] Close",
-            "[Góra, Dół] Ustawienie   [Lewo, Prawo] Zmiana   [Esc] Zamknij",
+            "[Tab] Page   [Up, Down] Setting   [Left, Right] Change",
+            "[Tab] Strona   [Góra, Dół] Ustawienie   [Lewo, Prawo] Zmiana",
         ),
         false => tr(
             "This did not work. Is there a disk with /user?",
             "To się nie udało. Czy jest dysk z /user?",
         ),
     };
-    canvas.text(&font::TEXT, MARGIN, canvas.height() - 28, hint, MUTED);
+    canvas.text(&font::TEXT, LEFT, canvas.height() - 28, hint, MUTED);
 }

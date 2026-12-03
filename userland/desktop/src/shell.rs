@@ -9,8 +9,8 @@ use libdelta_ui::client::pixels;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT,
-    Text, font,
+    ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT,
+    Rect, TEXT, Text, font,
 };
 
 use crate::window::Edge;
@@ -127,12 +127,40 @@ pub fn logo_area() -> Rect {
     Rect::new(0, 0, LOGO_WIDTH, TOPBAR_HEIGHT)
 }
 
-pub fn topbar(canvas: &mut Canvas, screen: Rect, title: &str, time: Option<ClockPacket>) {
+/// Titles of the menus in the top bar.
+pub type Tabs = [Text<20>; MAX_TABS];
+pub const MAX_TABS: usize = 6;
+
+/// Place of a menu title.
+pub fn tab_area(title: &str, tabs: &Tabs, index: usize) -> Rect {
+    let width = |text: &str| font::TEXT.width(text) + 20;
+    let space = if title.is_empty() { 0 } else { 8 };
+    let before: i32 = tabs[..index].iter().map(|tab| width(tab)).sum();
+    let x = LOGO_WIDTH + font::BOLD.width(title) + space + before;
+    Rect::new(x, 3, width(&tabs[index]), TOPBAR_HEIGHT - 7)
+}
+
+/// `open` is the number of the menu that is open.
+pub fn topbar(
+    canvas: &mut Canvas,
+    screen: Rect,
+    title: &str,
+    time: Option<ClockPacket>,
+    tabs: &Tabs,
+    open: Option<usize>,
+) {
     let bar = topbar_area(screen);
     canvas.tint(bar, PANEL, 232);
     canvas.fill(Rect::new(0, bar.h - 1, bar.w, 1), BORDER);
     canvas.text_centered(&font::TITLE, logo_area(), "★", ACCENT);
     canvas.text(&font::BOLD, LOGO_WIDTH, 10, title, TEXT);
+    for (i, tab) in tabs.iter().enumerate().filter(|tab| !tab.1.is_empty()) {
+        let area = tab_area(title, tabs, i);
+        if open == Some(i) {
+            canvas.rounded(area, 6, ACCENT_DIM, 255);
+        }
+        canvas.text(&font::TEXT, area.x + 10, 10, tab, TEXT);
+    }
     if let Some(time) = time {
         let mut text = Text::<24>::default();
         let (day, month) = (time.day, time.month);
@@ -339,6 +367,8 @@ pub fn inside(panel: Rect) -> Rect {
 pub struct Glass {
     pixels: Shm,
     area: Rect,
+    /// Otherwise nothing can be seen through the panel, which is faster.
+    pub blur: bool,
 }
 
 impl Glass {
@@ -346,6 +376,7 @@ impl Glass {
         Ok(Self {
             pixels: Shm::new((area.w * area.h * 4) as usize)?,
             area: Rect::new(0, 0, 0, 0),
+            blur: true,
         })
     }
 
@@ -361,10 +392,13 @@ impl Glass {
 
 fn panel(canvas: &mut Canvas, area: Rect, glass: &mut Glass, scratch: &mut [u32]) {
     let picture = pixels(&mut glass.pixels);
+    if !glass.blur {
+        glass.area = area;
+    }
     if glass.area != area && canvas.frost(area, PANEL, 190, picture, scratch) {
         glass.area = area;
     }
-    if glass.area == area {
+    if glass.blur && glass.area == area {
         canvas.glass(area, RADIUS, picture);
     } else {
         canvas.rounded(area, RADIUS, PANEL, 255);

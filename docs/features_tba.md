@@ -40,6 +40,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` |
 | **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia |
+| **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki |
 
 Wszystkie etapy mają status **planowany**.
 
@@ -201,3 +202,14 @@ Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, prz
 - **Na start:** zegar, kalendarz, notatka, odtwarzacz muzyki, stan komputera i bateria.
 - Każdy widżet to osobny proces z własnymi uprawnieniami (TBA-5), więc jego awaria nie psuje pulpitu. Zasłonięte widżety nie zużywają procesora.
 - **Gotowe, gdy:** użytkownik zrobi z szablonu własny widżet z przyciskiem, a ten działa na pulpicie także po restarcie.
+
+## TBA-18 — Usługa instalatora `.hspkg`
+Usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapisywać zainstalowane składniki systemu.
+- **Etap 1, sterowniki:** paczka zawiera sterownik `.dkex` dla `x86` i `x86_64` oraz listę obsługiwanych urządzeń PCI i USB. Instalator proponuje tylko sterowniki pasujące do komputera.
+- **Etap 2, dodatki:** kompozycje `.hstheme` (TBA-13), dźwięki `.stheme` i aplikacje `.hsapp`, także kilka naraz w jednej paczce.
+- **Opis paczki:** nazwa, wersja, autor, architektura, wymagane paczki, potrzebne uprawnienia (TBA-5) i suma kontrolna każdego pliku.
+- **Instalowanie:** podwójne kliknięcie w Plikach pokazuje zawartość i uprawnienia, a użytkownik potwierdza. Przerwana instalacja nie zostawia zmian.
+- **Bezpieczeństwo:** Guardian (TBA-9) sprawdza podpis. Jeśli nowy sterownik się zawiesza, system wraca do poprzedniego.
+- **Ustawienia:** lista zainstalowanych paczek z aktualizacją i usuwaniem. Paczka może dodać własne strony do Ustawień i Pomocy.
+- `./delta.sh` dostaje polecenie do pakowania `.hspkg`.
+- **Gotowe, gdy:** sterownik z paczki działa po restarcie, a po jego usunięciu system wraca do poprzedniego stanu.

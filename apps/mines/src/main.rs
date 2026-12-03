@@ -7,7 +7,7 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::{KeyCode, pointer_btn};
 use libdelta::{println, uptime_ms};
-use libdelta_ui::client::{Event, Window};
+use libdelta_ui::client::{Event, MenuBar, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
@@ -206,6 +206,12 @@ fn area(index: usize) -> Rect {
     Rect::new(EDGE + column * CELL, HEADER + row * CELL, CELL, CELL).grow(-2)
 }
 
+fn menus(bar: &mut MenuBar) {
+    bar.menu(tr("Game", "Gra"))
+        .item(tr("New game\tN", "Nowa gra\tN"), KeyCode::Char, 'n')
+        .item(tr("Flag\tF", "Flaga\tF"), KeyCode::Char, 'f');
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let mut window = match Window::open("Mines", WIDTH as usize, HEIGHT as usize) {
@@ -215,6 +221,7 @@ fn delta_main() -> usize {
             return 1;
         }
     };
+    window.set_menus(menus);
     let mut game = Game::new(0);
     loop {
         game.draw(&mut window.canvas());
@@ -228,6 +235,7 @@ fn delta_main() -> usize {
                 (KeyCode::Down, _) => game.selected = (at + SIZE) % FIELDS,
                 (KeyCode::Enter, _) | (_, ' ') => game.open(at),
                 (_, 'f' | 'F') => game.mark(at),
+                (_, 'n' | 'N') => game = Game::new(0),
                 (KeyCode::Esc, _) => return 0,
                 _ => {}
             },

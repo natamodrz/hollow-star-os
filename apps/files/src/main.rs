@@ -29,6 +29,7 @@ fn delta_main() -> usize {
             return 1;
         }
     };
+    window.set_menus(view::menus);
     let mut canvas = window.canvas();
     let mut view = View::new(canvas.width(), canvas.height(), path);
     view.draw(&mut canvas);

@@ -3,7 +3,7 @@
 use core::ops::Range;
 
 use libdelta::{Result, vm_allocate};
-use libdelta_ui::font;
+use libdelta_ui::font::{self, Font};
 
 pub const LINE_HEIGHT: i32 = 19;
 const CAPACITY: usize = 128 * 1024;
@@ -15,6 +15,8 @@ pub struct Document {
     cursor: usize,
     /// Other end of the selected text. The same as `cursor` if none is selected.
     anchor: usize,
+    /// All letters have the same width.
+    pub mono: bool,
 }
 
 impl Document {
@@ -35,6 +37,10 @@ impl Document {
         self.cursor = 0;
         self.anchor = 0;
         true
+    }
+
+    pub fn font(&self) -> &'static Font {
+        if self.mono { &font::MONO } else { &font::TEXT }
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -114,7 +120,7 @@ impl Document {
         let mut cursor = line.start;
         let mut left = 0;
         for character in self.text()[line].chars() {
-            let advance = font::TEXT.glyph(character).map_or(0, |g| g.advance);
+            let advance = self.font().glyph(character).map_or(0, |g| g.advance);
             if character == '\n' || left + advance / 2 >= x {
                 break;
             }
@@ -132,12 +138,12 @@ impl Document {
             .last();
         let (row, line) = line.unwrap_or((0, 0..0));
         let before = &self.text()[line.start..self.cursor];
-        (row, font::TEXT.width(before))
+        (row, self.font().width(before))
     }
 
     /// Lines break after spaces, or inside words that are too long.
     pub fn lines(&self, width: i32) -> impl Iterator<Item = Range<usize>> {
-        let text = self.text();
+        let (text, font) = (self.text(), self.font());
         let mut next = Some(0);
         core::iter::from_fn(move || {
             let start = next?;
@@ -148,7 +154,7 @@ impl Document {
                     next = Some(end);
                     return Some(start..end);
                 }
-                x += font::TEXT.glyph(character).map_or(0, |g| g.advance);
+                x += font.glyph(character).map_or(0, |g| g.advance);
                 if character == ' ' {
                     space = Some(end);
                 } else if x > width && i > 0 {

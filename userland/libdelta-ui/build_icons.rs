@@ -36,6 +36,7 @@ pub fn build() {
     let source = fs::read_to_string("src/icons.txt").expect("icons.txt");
     let out = PathBuf::from(env::var("OUT_DIR").expect("set by Cargo"));
     let mut code = String::new();
+    let mut small = String::new();
     let mut lines = source.lines().peekable();
     while let Some(line) = lines.next() {
         let Some(header) = line.strip_prefix("icon ") else {
@@ -52,7 +53,12 @@ pub fn build() {
             let side: usize = size.parse().expect("a size");
             let file = out.join(format!("icon-{name}-{side}"));
             fs::write(&file, draw(&layers, side)).expect("OUT_DIR is writable");
-            write!(sizes, "({side}, include_bytes!({file:?})), ").expect("writing to a string");
+            let picture = format!("({side}, include_bytes!({file:?})), ");
+            if side == 24 {
+                writeln!(small, "    ({name:?}, Icon {{ sizes: &[{picture}] }}),")
+                    .expect("writing to a string");
+            }
+            sizes.push_str(&picture);
         }
         let name = name.to_uppercase();
         writeln!(
@@ -61,6 +67,7 @@ pub fn build() {
         )
         .expect("writing to a string");
     }
+    writeln!(code, "static SMALL: &[(&str, Icon)] = &[\n{small}];").expect("writing to a string");
     fs::write(out.join("icons.rs"), code).expect("OUT_DIR is writable");
 }
 

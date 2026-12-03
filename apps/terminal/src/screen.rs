@@ -1,5 +1,6 @@
 //! Lines of text, with the older ones above.
 
+use core::ops::Range;
 use libdelta::{Result, vm_allocate};
 use libdelta_ui::{ACCENT, Canvas, Rect, TEXT, font};
 
@@ -10,6 +11,7 @@ pub const LINE_HEIGHT: usize = 17;
 /// Between the top of a line and its capital letters.
 const ABOVE: i32 = 3;
 const BACKGROUND: u32 = 0x0010_1724;
+const SELECTION: u32 = 0x0033_4468;
 const LINES: usize = 400;
 const PAGE_SIZE: usize = 4096;
 
@@ -28,6 +30,8 @@ pub struct Screen {
     /// Start of a character that takes several bytes.
     partial: [u8; 4],
     partial_len: usize,
+    /// Where selecting started and where it is now, see [`Screen::position`].
+    selection: [usize; 2],
 }
 
 impl Screen {
@@ -44,10 +48,12 @@ impl Screen {
         let rows = (height.max(0) as usize / LINE_HEIGHT).clamp(1, LINES);
         self.size = [columns, rows];
         self.scrolled = 0;
+        self.selection = [0; 2];
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
         self.scrolled = 0;
+        self.selection = [0; 2];
         for &byte in bytes {
             self.partial[self.partial_len] = byte;
             self.partial_len += 1;
@@ -95,16 +101,79 @@ impl Screen {
         self.scrolled = (self.scrolled as i32 + lines).clamp(0, most) as usize;
     }
 
+    /// Number of a place in the text. Later places have larger numbers.
+    const fn position(above: usize, column: usize) -> usize {
+        (LINES - above) * (COLUMNS + 1) + column
+    }
+
+    /// Selects text up to a point of the picture without its margin.
+    pub fn select(&mut self, x: i32, y: i32, start: bool) {
+        let last_row = self.finished.min(self.size[1] - 1);
+        let row = (y.max(0) as usize / LINE_HEIGHT).min(last_row);
+        let column = (x.max(0) as usize + CHARACTER_WIDTH / 2) / CHARACTER_WIDTH;
+        let above = last_row - row + self.scrolled;
+        let position = Self::position(above, column.min(self.size[0]));
+        self.selection[1] = position;
+        if start {
+            self.selection[0] = position;
+        }
+    }
+
+    fn selected(&self) -> Range<usize> {
+        let [a, b] = self.selection;
+        a.min(b)..a.max(b)
+    }
+
+    /// Copies the selected text to `buffer`, as much as fits.
+    pub fn selected_text<'a>(&self, buffer: &'a mut [u8]) -> &'a str {
+        let selected = self.selected();
+        let mut len = 0;
+        let mut put = |character: char| {
+            let mut bytes = [0; 4];
+            let bytes = character.encode_utf8(&mut bytes).as_bytes();
+            let space = buffer.get_mut(len..len + bytes.len());
+            space.is_some_and(|space| {
+                space.copy_from_slice(bytes);
+                len += bytes.len();
+                true
+            })
+        };
+        'lines: for above in (0..=self.finished).rev() {
+            let line = &self.lines[(self.current + LINES - above) % LINES];
+            let used = line.iter().take_while(|&&c| c != '\0').count();
+            for (column, &character) in line[..used].iter().enumerate() {
+                if selected.contains(&Self::position(above, column)) && !put(character) {
+                    break 'lines;
+                }
+            }
+            // A full line continues in the next one.
+            let end = Self::position(above, used);
+            if used < self.size[0]
+                && selected.contains(&end)
+                && selected.end >= Self::position(above, COLUMNS + 1)
+                && !put('\n')
+            {
+                break;
+            }
+        }
+        core::str::from_utf8(&buffer[..len]).unwrap_or_default()
+    }
+
     /// Draws the last lines, with `margin` pixels around them.
     pub fn draw(&self, canvas: &mut Canvas, margin: i32) {
         canvas.fill(canvas.clip(), BACKGROUND);
         let rows = self.size[1];
+        let selected = self.selected();
         for row in 0..rows.min(self.finished + 1) {
             let y = margin + (row * LINE_HEIGHT) as i32;
             let above = self.finished.min(rows - 1) - row + self.scrolled;
             let line = &self.lines[(self.current + LINES - above) % LINES];
             let place = |column: usize| margin + (column * CHARACTER_WIDTH) as i32;
-            for (column, character) in line.iter().enumerate() {
+            for (column, character) in line.iter().enumerate().take(self.size[0]) {
+                if selected.contains(&Self::position(above, column)) {
+                    let (w, h) = (CHARACTER_WIDTH as i32, LINE_HEIGHT as i32);
+                    canvas.fill(Rect::new(place(column), y, w, h), SELECTION);
+                }
                 if !matches!(character, '\0' | ' ') {
                     put(canvas, place(column), y, *character, TEXT);
                 }

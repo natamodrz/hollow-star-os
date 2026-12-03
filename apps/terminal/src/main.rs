@@ -15,6 +15,7 @@ use libdelta::{
     try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{self, Event, Window};
+use libdelta_ui::i18n::tr;
 use screen::{CHARACTER_WIDTH, LINE_HEIGHT, Screen};
 
 const MARGIN: usize = 8;
@@ -62,6 +63,11 @@ fn run() -> Result<()> {
     service_register_for_children(SVC_UART, port)?;
     let width = COLUMNS * CHARACTER_WIDTH + 2 * MARGIN;
     let mut window = Window::resizable("Terminal", width, ROWS * LINE_HEIGHT + 2 * MARGIN)?;
+    window.set_menus(|bar| {
+        bar.menu(tr("Edit", "Edycja"))
+            .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
+            .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0');
+    });
     let shell = spawn_elf("shell", SHELL)?;
 
     let screen = Screen::new()?;
@@ -138,6 +144,19 @@ fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
             let mut bytes = [0; 4];
             let character = ch.encode_utf8(&mut bytes);
             character.bytes().for_each(|byte| input.push(byte));
+        }
+        Event::Key(KeyCode::CtrlC, _) => {
+            let mut buffer = [0; CLIPBOARD_SIZE];
+            let text = screen.selected_text(&mut buffer);
+            if !text.is_empty() {
+                let _ = client::copy(text);
+            }
+        }
+        Event::Click { x, y, buttons: 1 } | Event::Drag { x, y, buttons: 1 } => {
+            let margin = MARGIN as i32;
+            let start = matches!(event, Event::Click { .. });
+            screen.select(x - margin, y - margin, start);
+            return true;
         }
         Event::Key(KeyCode::CtrlV, _) => {
             if let Ok(text) = client::paste(&mut [0; CLIPBOARD_SIZE]) {

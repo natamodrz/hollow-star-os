@@ -15,22 +15,24 @@ use libdelta::delta_abi::{
     LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER,
-    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket,
-    SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
+    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT,
+    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
     println, reboot, service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::pixels;
+use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, Glass, PINNED, START_COLUMNS, TOPBAR_HEIGHT};
-use window::{Edge, MOTION_MS, Part, TITLE_HEIGHT, Window};
+use shell::{APPS, Glass, PINNED, START_COLUMNS, TOPBAR_HEIGHT, Tabs};
+use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
 /// How long the last step of the start is shown at most.
@@ -77,6 +79,27 @@ enum Menu {
     None,
     Start(usize),
     System(usize),
+    /// One in the top bar, and the item.
+    Bar(usize, usize),
+}
+
+const MAX_LABELS: usize = 8;
+
+/// Texts of a menu.
+#[derive(Default)]
+struct Labels([Text<40>; MAX_LABELS], usize);
+
+impl Labels {
+    fn add(&mut self, text: &str) {
+        if let Some(place) = self.0.get_mut(self.1) {
+            *place = Text::from(text);
+            self.1 += 1;
+        }
+    }
+
+    fn all(&self) -> [&str; MAX_LABELS] {
+        core::array::from_fn(|i| &*self.0[i])
+    }
 }
 
 /// What happens while the left button is held.
@@ -122,6 +145,8 @@ struct Desktop {
     start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
+    /// Animations and blur.
+    effects: bool,
     /// Position, once the pointer has moved.
     pointer: Option<(i32, i32)>,
     buttons: u8,
@@ -167,6 +192,7 @@ fn serve() -> Result<()> {
         dock_glass: Glass::new(shell::dock_area(area, MAX_WINDOWS))?,
         start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
+        effects: true,
         pointer: None,
         buttons: 0,
         grab: Grab::None,
@@ -287,6 +313,16 @@ impl Desktop {
                     None => Err(errno::ENOENT),
                 }
             }
+            MSG_DESKTOP_SET_MENU => {
+                let mut windows = self.windows.iter_mut().chain([&mut self.home]).flatten();
+                let window = windows.find(|w| w.pid == sender);
+                let bar = shell::topbar_area(self.screen.area);
+                self.screen.change(bar);
+                window.ok_or(errno::ENOENT).map(|window| {
+                    window.set_menu(&packet);
+                    DesktopPacket::empty()
+                })
+            }
             MSG_DESKTOP_CLIP_SET => self.copy(&packet),
             MSG_DESKTOP_CLIP_GET => {
                 let text = &self.clipboard[..self.clipboard_len];
@@ -333,6 +369,8 @@ impl Desktop {
                 }
                 let settings = settings::load();
                 self.menu_key = settings::menu_key(&settings);
+                self.effects = settings::get(&settings, "effects") != Some("0");
+                (self.dock_glass.blur, self.start_glass.blur) = (self.effects, self.effects);
                 let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
                 // Without a place for the settings, the questions would come back every time.
                 self.setup = !finished
@@ -492,7 +530,7 @@ impl Desktop {
         for window in self.windows.iter_mut().flatten() {
             if let Some((start, _)) = window.motion {
                 self.screen.change(window.motion_area());
-                if now >= start + MOTION_MS {
+                if now >= start + MOTION_MS || !self.effects {
                     window.motion = None;
                 }
             }
@@ -508,7 +546,7 @@ impl Desktop {
         }
         if let Some(start) = self.menu_start {
             self.screen.change_top(self.menu_area(self.menu));
-            if now >= start + MOTION_MS {
+            if now >= start + MOTION_MS || !self.effects {
                 self.menu_start = None;
             }
         }
@@ -645,12 +683,127 @@ impl Desktop {
         }
     }
 
+    /// Window whose menus are in the top bar.
+    fn menu_window(&self) -> Option<&Window> {
+        match self.focus() {
+            Some(index) => self.windows[index].as_ref(),
+            None => self.home.as_ref(),
+        }
+    }
+
+    /// Titles of the menus: those of the program, then Window and Help.
+    fn tabs(&self) -> Tabs {
+        let mut tabs = Tabs::default();
+        let window = self.menu_window();
+        let menus = window.iter().flat_map(|w| w.menus.iter());
+        let own = menus.filter(|m| !m.title.is_empty()).map(|m| m.title);
+        let others = [
+            self.focus().map(|_| tr("Window", "Okno")),
+            Some(tr("Help", "Pomoc")),
+        ];
+        let others = others.into_iter().flatten().map(Text::from);
+        for (place, title) in tabs.iter_mut().zip(own.chain(others)) {
+            *place = title;
+        }
+        tabs
+    }
+
+    fn tab(&self, index: usize) -> Rect {
+        let title = self.focus().and_then(|i| self.windows[i].as_ref());
+        shell::tab_area(title.map_or("", Window::title), &self.tabs(), index)
+    }
+
+    /// What a menu in the top bar belongs to: a menu of the program, or 0 for Window and 1 for Help.
+    fn bar_menu(&self, bar: usize) -> core::result::Result<&ProgramMenu, usize> {
+        let window = self.menu_window();
+        let menus = window.iter().flat_map(|w| w.menus.iter());
+        let mut own = menus.filter(|m| !m.title.is_empty());
+        let count = own.clone().count();
+        let others = if self.focus().is_some() { 0 } else { 1 };
+        own.nth(bar).ok_or(bar.saturating_sub(count) + others)
+    }
+
+    fn labels(&self, menu: Menu) -> Labels {
+        let mut labels = Labels::default();
+        match menu {
+            Menu::System(_) => shell::system_menu().iter().for_each(|l| labels.add(l)),
+            Menu::Bar(bar, _) => match self.bar_menu(bar) {
+                Ok(own) => own.items[..own.count].iter().for_each(|i| labels.add(&i.1)),
+                Err(0) => {
+                    labels.add(tr("Close\tAlt+F4", "Zamknij\tAlt+F4"));
+                    labels.add(tr("Minimize", "Minimalizuj"));
+                    labels.add(tr("Next window\tAlt+Tab", "Następne okno\tAlt+Tab"));
+                    if self.menu_window().is_some_and(|w| w.resizable) {
+                        labels.add(tr("Fill the screen", "Cały ekran"));
+                    }
+                }
+                Err(_) => labels.add(tr("Keys and mouse", "Klawisze i mysz")),
+            },
+            _ => {}
+        }
+        labels
+    }
+
+    /// Does what an item of a menu in the top bar says.
+    fn choose_bar(&mut self, bar: usize, item: usize) {
+        match self.bar_menu(bar) {
+            Ok(own) => {
+                let number = own.items[item].0;
+                if let Some(window) = self.active() {
+                    window.send(Event::key(KeyCode::MenuAction, number));
+                }
+            }
+            Err(0) => match (item, self.focus()) {
+                (0, _) => self.close_focused(),
+                (1, Some(index)) => self.minimize(index),
+                (2, _) => self.next_window(),
+                (_, Some(index)) => self.fill(index),
+                _ => {}
+            },
+            Err(_) => {
+                let name = self.menu_window().map_or("", Window::name);
+                let name = Text::<64>::from(if self.focus().is_some() { name } else { "" });
+                if let Err(code) = self.launch("Help", &name) {
+                    println!("[screen] Help did not start: error {code}");
+                }
+            }
+        }
+    }
+
+    /// Lets a window fill the screen, or gives it its old size.
+    fn fill(&mut self, index: usize) {
+        let room = self.room();
+        if let Some(window) = &mut self.windows[index] {
+            let full = window.toggle_full(room);
+            sound::play(if full {
+                Sound::Maximize
+            } else {
+                Sound::Restore
+            });
+        }
+    }
+
+    /// The lowest window comes up, so repeating it shows all of them.
+    fn next_window(&mut self) {
+        let open = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.ready && !w.closing);
+        if let Some(lowest) = self.windows.iter().position(open) {
+            self.raise(lowest);
+        }
+    }
+
     fn menu_area(&self, menu: Menu) -> Rect {
         let screen = self.screen.area;
         match menu {
             Menu::None => Rect::new(0, 0, 0, 0),
             Menu::Start(_) => shell::start_area(screen),
-            Menu::System(_) => menu::area(6, TOPBAR_HEIGHT + 4, &shell::system_menu(), screen),
+            Menu::System(_) | Menu::Bar(..) => {
+                let x = match menu {
+                    Menu::Bar(bar, _) => self.tab(bar).x,
+                    _ => 6,
+                };
+                let labels = self.labels(menu);
+                menu::area(x, TOPBAR_HEIGHT + 4, &labels.all()[..labels.1], screen)
+            }
         }
     }
 
@@ -670,6 +823,9 @@ impl Desktop {
             sound::play(Sound::Menu);
             self.menu_start = Some(uptime_ms());
         }
+        // The title of an open menu is highlighted.
+        let bar = shell::topbar_area(self.screen.area);
+        self.screen.change_top(bar);
         self.change_dock();
         self.menu = menu;
     }
@@ -688,9 +844,13 @@ impl Desktop {
             Menu::Start(_) => (0..APPS.len())
                 .find(|i| shell::start_tile(screen, *i).contains(x, y))
                 .map(Menu::Start),
-            Menu::System(_) => {
-                menu::hit(self.menu_area(self.menu), shell::system_menu().len(), x, y)
-                    .map(Menu::System)
+            Menu::System(_) | Menu::Bar(..) => {
+                let count = self.labels(self.menu).1;
+                let item = menu::hit(self.menu_area(self.menu), count, x, y)?;
+                Some(match self.menu {
+                    Menu::Bar(bar, _) => Menu::Bar(bar, item),
+                    _ => Menu::System(item),
+                })
             }
         }
     }
@@ -703,6 +863,7 @@ impl Desktop {
             Menu::System(0) => self.open("System"),
             Menu::System(1) => self.open("Settings"),
             Menu::System(2) => self.open("Help"),
+            Menu::Bar(bar, item) => self.choose_bar(bar, item),
             _ => {
                 sound::play(Sound::Shutdown);
                 self.restart = Some(uptime_ms());
@@ -760,13 +921,30 @@ impl Desktop {
         let (selected, count) = match self.menu {
             Menu::None => (0, 0),
             Menu::Start(selected) => (selected, APPS.len()),
-            Menu::System(selected) => (selected, shell::system_menu().len()),
+            Menu::System(selected) | Menu::Bar(_, selected) => (selected, self.labels(self.menu).1),
         };
         if count > 0 {
             let columns = match self.menu {
                 Menu::Start(_) => START_COLUMNS,
                 _ => 1,
             };
+            // The menus beside this one.
+            let step = match key {
+                KeyCode::Left => -1,
+                KeyCode::Right => 1,
+                _ => 0,
+            };
+            if columns == 1 && step != 0 {
+                let current = match self.menu {
+                    Menu::Bar(bar, _) => bar as isize + 1,
+                    _ => 0,
+                };
+                let tabs = self.tabs().iter().filter(|tab| !tab.is_empty()).count() as isize;
+                return match (current + step).rem_euclid(tabs + 1) {
+                    0 => self.set_menu(Menu::System(0)),
+                    tab => self.set_menu(Menu::Bar(tab as usize - 1, 0)),
+                };
+            }
             let selected = match key {
                 KeyCode::Up if columns > 1 && selected >= columns => selected - columns,
                 KeyCode::Down if columns > 1 => (selected + columns).min(count - 1),
@@ -778,17 +956,12 @@ impl Desktop {
             };
             return self.set_menu(match self.menu {
                 Menu::System(_) => Menu::System(selected),
+                Menu::Bar(bar, _) => Menu::Bar(bar, selected),
                 _ => Menu::Start(selected),
             });
         }
         match key {
-            // The lowest window comes up, so repeating it shows all of them.
-            KeyCode::AltTab => {
-                let open = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.ready && !w.closing);
-                if let Some(lowest) = self.windows.iter().position(open) {
-                    self.raise(lowest);
-                }
-            }
+            KeyCode::AltTab => self.next_window(),
             KeyCode::CtrlQ => self.close_focused(),
             _ => {
                 if let Some(window) = self.active() {
@@ -961,6 +1134,8 @@ impl Desktop {
         if !self.setup && shell::topbar_area(screen).contains(x, y) {
             if shell::logo_area().contains(x, y) {
                 self.set_menu(Menu::System(0));
+            } else if let Some(bar) = self.tab_at(x, y) {
+                self.set_menu(Menu::Bar(bar, 0));
             }
             return;
         }
@@ -985,7 +1160,6 @@ impl Desktop {
             self.raise(index);
         }
         let Some(index) = self.focus() else { return };
-        let room = self.room();
         let Some(window) = &mut self.windows[index] else {
             return;
         };
@@ -1005,12 +1179,7 @@ impl Desktop {
                 self.title_click = (window.pid, now);
                 if window.resizable && pid == window.pid && now - time < DOUBLE_CLICK_MS {
                     self.title_click.1 = 0;
-                    let full = window.toggle_full(room);
-                    return sound::play(if full {
-                        Sound::Maximize
-                    } else {
-                        Sound::Restore
-                    });
+                    return self.fill(index);
                 }
                 let outer = window.outer();
                 self.grab = Grab::Move(x - outer.x, y - outer.y);
@@ -1031,8 +1200,30 @@ impl Desktop {
         }
     }
 
+    /// Menu title at a point.
+    fn tab_at(&self, x: i32, y: i32) -> Option<usize> {
+        let tabs = self.tabs();
+        let mut used = (0..shell::MAX_TABS).filter(|i| !tabs[*i].is_empty());
+        used.find(|i| y < TOPBAR_HEIGHT && self.tab(*i).grow(3).contains(x, y))
+    }
+
     /// Highlights what a click would choose.
     fn hover(&mut self, x: i32, y: i32) {
+        // An open menu follows the pointer along the top bar.
+        if matches!(self.menu, Menu::System(_) | Menu::Bar(..)) && y < TOPBAR_HEIGHT {
+            let system = shell::logo_area().contains(x, y);
+            let other = match self.tab_at(x, y) {
+                Some(bar) => Some(Menu::Bar(bar, 0)),
+                None => system.then_some(Menu::System(0)),
+            };
+            let place = |menu| match menu {
+                Menu::Bar(bar, _) => bar,
+                _ => shell::MAX_TABS,
+            };
+            if let Some(menu) = other.filter(|menu| place(*menu) != place(self.menu)) {
+                self.set_menu(menu);
+            }
+        }
         if let Some(entry) = self.menu_entry(x, y)
             && entry != self.menu
         {
@@ -1140,6 +1331,9 @@ impl Desktop {
             && self.menu_start.is_none()
             && self.start_glass.fits(self.menu_area(self.menu))
             && inside.intersect(area) == area;
+        let labels = self.labels(self.menu);
+        let menu_place = self.menu_area(self.menu);
+        let tabs = self.tabs();
         let scratch = pixels(&mut self.scratch);
         let mut canvas = self.screen.canvas();
         canvas.set_clip(area);
@@ -1183,7 +1377,11 @@ impl Desktop {
         if !self.setup && !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());
             let title = title.map_or("", Window::title);
-            shell::topbar(&mut canvas, screen, title, self.time);
+            let open = match self.menu {
+                Menu::Bar(bar, _) => Some(bar),
+                _ => None,
+            };
+            shell::topbar(&mut canvas, screen, title, self.time, &tabs, open);
         }
         if !self.setup && !shell::dock_area(screen, others).intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));
@@ -1218,9 +1416,9 @@ impl Desktop {
                     scratch,
                 );
             }
-            Menu::System(selected) => {
-                let area = menu::area(6, TOPBAR_HEIGHT + 4, &shell::system_menu(), screen);
-                menu::draw(&mut canvas, area, &shell::system_menu(), selected);
+            Menu::System(selected) | Menu::Bar(_, selected) => {
+                let labels = &labels.all()[..labels.1];
+                menu::draw(&mut canvas, menu_place, labels, selected);
             }
         }
         if let Some(start) = self.menu_start {

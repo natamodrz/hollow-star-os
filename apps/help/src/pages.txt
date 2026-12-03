@@ -1,0 +1,42 @@
+[Desktop|Pulpit]
+icon = computer
+Windows key|Klawisz Windows = Open Start|Otwórz Start
+F2 = Open the ★ menu|Otwórz menu ★
+Arrows, Enter|Strzałki, Enter = Choose and open|Wybierz i otwórz
+Esc = Close a menu|Zamknij menu
+Right click|Prawy przycisk = Menu of a file or the desktop|Menu pliku lub pulpitu
+[Windows|Okna]
+icon = windows
+Alt + Tab = Next window|Następne okno
+Alt + F4, Ctrl + Q = Close the window|Zamknij okno
+Mouse|Mysz = Drag windows and their edges|Przeciągaj okna i ich krawędzie
+2 clicks on a title|2 kliknięcia tytułu = Fill the screen|Okno na cały ekran
+Top bar|Górny pasek = Menus of the program|Menu programu
+[Typing|Pisanie]
+icon = keyboard
+Right Alt + letter|Prawy Alt + litera = Type a Polish letter|Wpisz polską literę
+Ctrl + C, X, V = Copy, cut, paste|Kopiuj, wytnij, wklej
+Ctrl + A = Select all|Zaznacz wszystko
+[Files|Pliki]
+icon = files
+group = programs
+Double-click|Dwa kliknięcia = Open|Otwórz
+Tab = Menu of the chosen file|Menu wybranego pliku
+Mouse|Mysz = Drag files to any window|Przeciągaj pliki do okien
+.stheme = Double-click installs the sounds|Dwa kliknięcia instalują dźwięki
+[Notes|Notatki]
+icon = notes
+Ctrl + N = New note|Nowa notatka
+Ctrl + S = Save now|Zapisz teraz
+[Calculator|Kalkulator]
+icon = calculator
+Enter, = = Result|Wynik
+Backspace = Delete a digit|Usuń cyfrę
+[Player|Odtwarzacz]
+icon = player
+Space|Spacja = Play or pause|Graj lub pauza
+Left, Right|Lewo, prawo = Other file|Inny plik
+[Mines|Saper]
+icon = mines
+Click, Space|Kliknięcie, Spacja = Open a field|Odkryj pole
+Right click, F|Prawy przycisk, F = Flag|Flaga

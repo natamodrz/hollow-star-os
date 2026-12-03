@@ -48,6 +48,18 @@ pub enum Part {
 pub const MOTION_MS: u64 = 170;
 const MOTION_PIXELS: i32 = 18;
 
+/// Menu of a program in the top bar.
+#[derive(Clone, Copy, Default)]
+pub struct ProgramMenu {
+    pub title: Text<20>,
+    /// Their numbers for the program, and texts.
+    pub items: [(u8, Text<40>); MAX_ITEMS],
+    pub count: usize,
+}
+
+pub const MAX_ITEMS: usize = 8;
+const MAX_MENUS: usize = 4;
+
 pub struct Window {
     pub pid: u64,
     /// Newer windows have higher numbers.
@@ -86,6 +98,7 @@ pub struct Window {
     pub motion: Option<(u64, bool)>,
     /// Path for the next [`KeyCode::Drop`].
     pub dropped: Text<64>,
+    pub menus: [ProgramMenu; MAX_MENUS],
 }
 
 impl Window {
@@ -113,7 +126,32 @@ impl Window {
             restore: None,
             motion: None,
             dropped: Text::default(),
+            menus: Default::default(),
         }
+    }
+
+    /// Changes the menus as Plus does: removes all, starts one, or adds an item.
+    pub fn set_menu(&mut self, packet: &DesktopPacket) {
+        let Some(index) = packet.reserved.checked_sub(1) else {
+            self.menus = Default::default();
+            return;
+        };
+        let Some(menu) = self.menus.get_mut(usize::from(index)) else {
+            return;
+        };
+        let text = packet.text_str();
+        if packet.key_kind == 1 {
+            *menu = ProgramMenu::default();
+            menu.title = Text::from(text);
+        } else if let Some(item) = menu.items.get_mut(menu.count) {
+            *item = (packet.arg as u8, Text::from(text));
+            menu.count += 1;
+        }
+    }
+
+    /// Title as the program has given it.
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len]).unwrap_or("")
     }
 
     pub fn title(&self) -> &str {

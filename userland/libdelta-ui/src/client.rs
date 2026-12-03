@@ -4,7 +4,8 @@ use libdelta::delta_abi::{
     CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
     DesktopPacket, KeyCode, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
     MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -54,8 +55,49 @@ pub enum Event {
     Close,
 }
 
+/// Menus of a program in the top bar.
+#[derive(Clone, Copy)]
+pub struct MenuBar {
+    port: usize,
+    menus: u8,
+    /// Keys that the items stand for.
+    keys: [(KeyCode, char); 32],
+    count: usize,
+}
+
+impl MenuBar {
+    fn send(&self, title: bool, item: usize, text: &str) {
+        let mut request = DesktopPacket::with_text(text.as_bytes());
+        request.reserved = self.menus;
+        request.key_kind = title.into();
+        request.arg = item as u64;
+        let _ = call(self.port, MSG_DESKTOP_SET_MENU, 0, &request);
+    }
+
+    /// Starts the next menu. There can be four.
+    pub fn menu(&mut self, title: &str) -> &mut Self {
+        self.menus += 1;
+        self.send(true, 0, title);
+        self
+    }
+
+    /// Adds an item that does the same as a key. Use [`KeyCode::MenuAction`] with any character if
+    /// there is no such key. The text can end with a tab character and the name of the key.
+    pub fn item(&mut self, text: &str, key: KeyCode, character: char) -> &mut Self {
+        if let Some(place) = self.keys.get_mut(self.count) {
+            *place = (key, character);
+            self.send(false, self.count, text);
+            self.count += 1;
+        }
+        self
+    }
+}
+
 pub struct Window {
     port: usize,
+    menu_bar: MenuBar,
+    /// Fills the menus, also when the language has changed.
+    menus: Option<fn(&mut MenuBar)>,
     frame: Shm,
     width: usize,
     flags: u32,
@@ -95,7 +137,23 @@ impl Window {
             width,
             flags,
             reports_close: false,
+            menu_bar: MenuBar {
+                port,
+                menus: 0,
+                keys: [(KeyCode::None, '\0'); 32],
+                count: 0,
+            },
+            menus: None,
         })
+    }
+
+    /// Adds menus to the top bar.
+    pub fn set_menus(&mut self, menus: fn(&mut MenuBar)) {
+        self.menus = Some(menus);
+        let bar = &mut self.menu_bar;
+        (bar.menus, bar.count) = (0, 0);
+        bar.send(false, 0, "");
+        menus(bar);
     }
 
     /// Gives the desktop a picture of about this size. Returns it and its width.
@@ -167,6 +225,9 @@ impl Window {
             }),
             KeyCode::Settings => {
                 settings::load();
+                if let Some(menus) = self.menus {
+                    self.set_menus(menus);
+                }
                 Some(Event::Settings)
             }
             KeyCode::Resize => {
@@ -176,6 +237,10 @@ impl Window {
                 let canvas = self.canvas();
                 let (width, height) = (canvas.width(), canvas.height());
                 Some(Event::Resize { width, height })
+            }
+            KeyCode::MenuAction => {
+                let key = self.menu_bar.keys.get(usize::from(reply.key_ch));
+                key.map(|(key, character)| Event::Key(*key, *character))
             }
             KeyCode::Scroll => Some(Event::Scroll(reply.key_ch as i8)),
             key => Some(Event::Key(key, i18n::character(reply.key_ch))),

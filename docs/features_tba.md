@@ -29,7 +29,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe |
 | **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała |
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii |
-| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash | M5 | Programy z kodu źródłowego jako `.hsapp` dla `x86` i `x86_64` |
+| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` |
 | **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` |
 | **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall i skaner integralności |
 | **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet |
@@ -37,7 +37,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Plusem |
 | **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji |
-| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6 | Gotowe programy z Linuksa na pulpicie Hollow Star OS |
+| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` |
 
 Wszystkie etapy mają status **planowany**.
@@ -104,13 +104,17 @@ W Plusie aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej,
 - **Procesor:** niższe taktowanie przy bezczynności (SpeedStep, PowerNow!) i kontrola temperatury.
 - **Gotowe, gdy:** przy 256 MiB RAM można otworzyć więcej okien, niż mieści pamięć, a dźwięk się nie zacina.
 
-## TBA-7 — Portowanie z Linuksa, BusyBox i Bash
+## TBA-7 — Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.
 - BusyBox lub Toybox oraz Bash w Terminalu.
 - Warstwa podobna do SDL dla prostych gier i programów graficznych w oknie.
+- **Wayland:** serwer w Ring 3, który zamienia każde okno programu na zwykłe okno w `svc.desktop`, z naszym paskiem tytułu, dockiem i `Alt+Tab`. Obsługuje klawiaturę, mysz, schowek i zmianę rozmiaru. Na początku obraz rysuje procesor.
+- **X11:** Xwayland działa jako klient tego serwera, dzięki czemu starsze programy też dostają osobne okna. Startuje dopiero, gdy jakiś program go potrzebuje.
+- Wymaga to w `libdelta-posix` gniazd lokalnych i przekazywania pamięci współdzielonej między programami.
+- Biblioteki GTK, Qt i SDL korzystają potem z Waylanda lub X11 bez przepisywania programów.
 - Kompilacja dla `i686` i `x86_64`. Paczka może zawierać obie wersje i wersję ARM64.
 - Chodzi o kompilację ze źródeł. Gotowe pliki binarne z Linuksa to osobny etap, TBA-15.
-- **Gotowe, gdy:** skrypt Bash z potokami działa w Terminalu, a jeden program graficzny z Linuksa działa jako `.hsapp`.
+- **Gotowe, gdy:** skrypt Bash z potokami działa w Terminalu, a po jednym programie dla Waylanda i X11 działa w osobnym oknie jako `.hsapp`.
 
 ## TBA-8 — Receptury budowania
 - Jedno polecenie na macOS i Linuksie buduje jądro, aplikacje i obrazy `.iso` dla obu architektur.
@@ -169,7 +173,7 @@ Pomysł pochodzi z [xnulinux](https://github.com/AFK-surf/xnulinux), który uruc
 - **Jądro Linuksa w Ring 3:** działa jako zwykły, odizolowany proces, a nie moduł w Ring 0. Awaria Linuksa nie zatrzymuje systemu. Podobnie działają L4Linux i User-Mode Linux.
 - **Bez VT-x:** większość netbooków go nie ma. Delta Kernel dostaje mały mechanizm, dzięki któremu proces gościa zarządza pamięcią swoich programów i obsługuje ich wywołania systemowe.
 - **Urządzenia:** dysk, sieć, dźwięk i wejście przechodzą przez istniejące serwery Hollow Star OS.
-- **Okna zamiast drugiego pulpitu:** w Linuksie działa mały serwer Wayland, a Xwayland obsługuje starsze programy. Każde okno trafia przez `Shm` do `svc.desktop` jako osobne okno z naszym paskiem tytułu, pozycją na pasku zadań i `Alt+Tab`.
+- **Okna zamiast drugiego pulpitu:** mały pośrednik w Linuksie przekazuje programy Wayland i X11 do serwera z TBA-7. Każde okno trafia przez `Shm` do `svc.desktop` jako osobne okno z naszym paskiem tytułu, pozycją na pasku zadań i `Alt+Tab`.
 - Wspólny schowek i katalog na pliki. Programy z Linuksa pojawiają się w menu Start.
 - Linux startuje przy pierwszym użyciu i oddaje pamięć po zamknięciu ostatniego programu.
 - Jądro Linuksa (GPL-2.0) jest osobnym programem, pobieranym i budowanym z receptury (TBA-8).

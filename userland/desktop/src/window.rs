@@ -3,13 +3,24 @@
 use libdelta::delta_abi::{DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg};
 use libdelta::{Shm, port_reply};
 use libdelta_ui::client::pixels;
-use libdelta_ui::{ACCENT, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, WARN_RED, font};
+use libdelta_ui::{Canvas, Rect, font};
 
 use crate::queue::{Event, Queue};
 
-pub const TITLE_HEIGHT: i32 = 30;
-const BUTTON_WIDTH: i32 = 34;
-const RADIUS: i32 = 8;
+pub const TITLE_HEIGHT: i32 = 26;
+const BUTTON_WIDTH: i32 = 27;
+const BUTTON_HEIGHT: i32 = 20;
+/// Between the close button and the edge of the window.
+const BUTTON_GAP: i32 = 4;
+
+// The title bar looks like the one of KolibriOS. Gradients run from top to bottom.
+const EDGE: u32 = 0x005A_5A5A;
+const HIGHLIGHT: u32 = 0x00E1_E1E1;
+const BAR: [u32; 2] = [0x00CF_CFCF, 0x00B0_B0B0];
+const BUTTON: [u32; 2] = [0x00D6_D6D6, 0x00BA_BABA];
+const CLOSE: [u32; 2] = [0x00D0_9DA0, 0x00B8_696C];
+const DARK: u32 = 0x0020_2020;
+const FADED: u32 = 0x0070_7070;
 pub const SHADOW: i32 = 7;
 
 /// What lies under the pointer.
@@ -85,9 +96,9 @@ impl Window {
         let from_right = outer.x + outer.w - x;
         Some(if y >= self.content.y {
             Part::Content
-        } else if from_right <= BUTTON_WIDTH {
+        } else if from_right <= BUTTON_GAP + BUTTON_WIDTH {
             Part::Close
-        } else if from_right <= 2 * BUTTON_WIDTH {
+        } else if from_right <= BUTTON_GAP + 2 * BUTTON_WIDTH {
             Part::Minimize
         } else {
             Part::Title
@@ -101,42 +112,43 @@ impl Window {
             let area = Rect::new(area.x, area.y + 2, area.w, area.h);
             shadow_ring(canvas, area, (SHADOW + 1 - ring) as u8 * 6);
         }
-        let edge = if focused { ACCENT } else { BORDER };
-        canvas.rounded_parts(outer, [RADIUS, 0], edge, 255);
-        let inner = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, TITLE_HEIGHT - 1);
-        let fill = if focused { PANEL_ALT } else { PANEL };
-        canvas.rounded_parts(inner, [RADIUS - 1, 0], fill, 255);
+        canvas.fill(outer, EDGE);
+        let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, TITLE_HEIGHT - 2);
+        gradient(canvas, bar, BAR);
+        canvas.fill(Rect::new(bar.x, bar.y, bar.w, 1), HIGHLIGHT);
 
-        let right = outer.x + outer.w;
+        // Neighbouring buttons share an edge.
         let button = |index| {
-            Rect::new(
-                right - index * BUTTON_WIDTH,
-                outer.y + 1,
-                BUTTON_WIDTH - 1,
-                TITLE_HEIGHT - 1,
-            )
+            let x = outer.x + outer.w - BUTTON_GAP - index * BUTTON_WIDTH;
+            Rect::new(x, bar.y, BUTTON_WIDTH - 1, BUTTON_HEIGHT)
         };
         let (close, minimize) = (button(1), button(2));
-        if hovered == Some(Part::Close) {
-            canvas.rounded_parts(close, [RADIUS - 1, 0], WARN_RED, 200);
+        canvas.fill(
+            Rect::new(
+                minimize.x - 1,
+                bar.y,
+                2 * BUTTON_WIDTH + 1,
+                BUTTON_HEIGHT + 1,
+            ),
+            EDGE,
+        );
+        gradient(canvas, minimize, BUTTON);
+        gradient(canvas, close, if focused { CLOSE } else { BUTTON });
+        match hovered {
+            Some(Part::Close) => canvas.tint(close, 0x00FF_0000, 70),
+            Some(Part::Minimize) => canvas.tint(minimize, 0x00FF_FFFF, 110),
+            _ => {}
         }
-        if hovered == Some(Part::Minimize) {
-            canvas.tint(minimize, TEXT, 30);
-        }
-        let color = if focused { TEXT } else { MUTED };
-        canvas.text_centered(&font::TITLE, close, "×", color);
-        let (x, y) = (minimize.x + minimize.w / 2, minimize.y + minimize.h / 2);
-        canvas.fill(Rect::new(x - 5, y, 10, 1), color);
+        let color = if focused { DARK } else { FADED };
+        let cross = if focused { 0x00FF_FFFF } else { FADED };
+        canvas.text_centered(&font::TITLE, close, "×", cross);
+        let x = minimize.x + minimize.w / 2 - 4;
+        canvas.fill(Rect::new(x, minimize.y + 12, 8, 2), color);
 
         let clip = canvas.clip();
-        let room = Rect::new(
-            outer.x + 12,
-            outer.y,
-            minimize.x - outer.x - 16,
-            TITLE_HEIGHT,
-        );
+        let room = Rect::new(bar.x + 6, bar.y, minimize.x - bar.x - 12, bar.h);
         canvas.set_clip(clip.intersect(room));
-        canvas.text(&font::BOLD, room.x, outer.y + 10, self.title(), color);
+        canvas.text(&font::TEXT, room.x, outer.y + 8, self.title(), color);
         canvas.set_clip(clip.intersect(self.content));
         let Rect { x, y, w, .. } = self.content;
         canvas.image(x, y, pixels(&mut self.frame), w as usize);
@@ -169,6 +181,17 @@ impl Window {
     pub fn close(&mut self) {
         self.closing = true;
         self.send(Event::key(KeyCode::SessionEnd, 0));
+    }
+}
+
+fn gradient(canvas: &mut Canvas, area: Rect, [top, bottom]: [u32; 2]) {
+    for row in 0..area.h {
+        let part = |shift: u32| {
+            let [from, to] = [top, bottom].map(|color| (color >> shift & 0xFF) as i32);
+            ((from + (to - from) * row / (area.h - 1)) as u32) << shift
+        };
+        let line = Rect::new(area.x, area.y + row, area.w, 1);
+        canvas.fill(line, part(16) | part(8) | part(0));
     }
 }
 

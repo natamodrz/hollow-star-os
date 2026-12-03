@@ -139,6 +139,7 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 
 - **Palette:** Lightened deep-slate base (`BG #131926`, `PANEL #1B2336`, `PANEL_ALT #222C42`, `BORDER #384766`) accented with **Golden Yellow (`#F4B41A`)** and **Warm Amber (`#FFD166`)** (with `#5CE1E6` reserved strictly for secondary metadata/paths).
 - **Logo vs Container Geometry:** The 5-pointed Hollow Star emblem (`draw_arc_star`) uses smooth concave Bezier arcs meeting at sharp outer points, while desktop windows, dock pills, and cards use subtle convex rounding (`6–8px`) or crisp `90°` sharp corners without inward corner bites.
+- **Window Title Bars:** light grey gradient, square corners and a pink close button, like KolibriOS, with the system's smooth font.
 - **Blur & Easing Animations:** Pure-integer 2-pass separable box blur (`box_blur_region` / `blur_tinted_panel`) and fixed-point `Q16.16` curves (`ease_out_cubic`, `ease_in_out_quad`) deliver frosted glass panels and smooth transitions at low CPU overhead on netbooks.
 - **Dual-Input Shell Contract (`bug-no1` alignment):** one shell runs on the serial port, and each Terminal window runs another one with keyboard input from `svc.desktop`.
 

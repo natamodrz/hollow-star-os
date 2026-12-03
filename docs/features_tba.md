@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS (Standard, PC i netbooki)
 
-Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument powstał z `hollow-star-os-plus/docs/features_tba.md` i zachowuje tę samą numerację, więc `TBA-5` oznacza tu to samo co w Plusie. Treść jest dostosowana do komputerów `x86` i `x86_64`.
+Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument powstał z `hollow-star-os-plus/docs/features_tba.md` i zachowuje tę samą numerację, więc `TBA-5` oznacza tu to samo co w Plusie. Etapy od `TBA-14` są na razie tylko w tej edycji. Treść jest dostosowana do komputerów `x86` i `x86_64`.
 
 > Zasady bez zmian: żadnych adresów sprzętu w `kernel/`, sterowniki w Ring 3, zgodność z kanonicznym `delta-abi` i przechodzące `./delta.sh ci` na obu architekturach. Wersje według `MAJOR.MINOR.PATCH`: etap `TBA-*` podnosi `MINOR`, poprawka podnosi `PATCH`.
 >
@@ -36,6 +36,9 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI |
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Plusem |
+| **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji |
+| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6 | Gotowe programy z Linuksa na pulpicie Hollow Star OS |
+| **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` |
 
 Wszystkie etapy mają status **planowany**.
 
@@ -106,7 +109,7 @@ W Plusie aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej,
 - BusyBox lub Toybox oraz Bash w Terminalu.
 - Warstwa podobna do SDL dla prostych gier i programów graficznych w oknie.
 - Kompilacja dla `i686` i `x86_64`. Paczka może zawierać obie wersje i wersję ARM64.
-- Chodzi o kompilację ze źródeł. Gotowych plików binarnych z Linuksa system nie uruchamia.
+- Chodzi o kompilację ze źródeł. Gotowe pliki binarne z Linuksa to osobny etap, TBA-15.
 - **Gotowe, gdy:** skrypt Bash z potokami działa w Terminalu, a jeden program graficzny z Linuksa działa jako `.hsapp`.
 
 ## TBA-8 — Receptury budowania
@@ -144,3 +147,41 @@ W Plusie aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej,
 - Dodatkowo na PC: wygląd ramek okien i tapety dla różnych proporcji ekranu.
 - Na słabszych komputerach motyw bez rozmycia i przezroczystości.
 - **Gotowe, gdy:** zmiana motywu od razu zmienia wszystkie otwarte okna i przetrwa restart.
+
+## TBA-14 — Dokumentacja dla ludzi i agentów AI
+Trzy poradniki w `docs/guides/`:
+- **Portowanie sterowników:** skąd wziąć opis sprzętu, jak przenieść sterownik z Linuksa do Ring 3, dostęp do portów, MMIO, DMA i przerwań, testy w QEMU i na prawdziwym komputerze.
+- **Tworzenie aplikacji:** od pustego katalogu do okna na pulpicie i paczki `.hsapp`.
+- **Portowanie aplikacji z Linuksa:** kompilacja z `libdelta-posix`, typowe błędy i brakujące funkcje.
+
+Każdy poradnik ma dwie części o tej samej treści technicznej:
+- **Dla ludzi:** wyjaśnienia, rysunki i przykład prowadzony krok po kroku.
+- **Dla agentów AI:** krótka instrukcja z dokładnymi poleceniami, listą plików do zmiany, zakazami i sposobem sprawdzenia wyniku. `AGENTS.md` wskazuje, kiedy którą przeczytać.
+
+Dodatkowe zasady:
+- Przykłady są prawdziwym kodem w repozytorium i budują się w `./delta.sh ci`, więc się nie dezaktualizują.
+- Przy portowaniu trzeba sprawdzić licencję. Kodu na samej GPL-2.0, czyli większości sterowników Linuksa, nie wolno wkleić do projektu na GPL-3. Taki sterownik pisze się od nowa na podstawie dokumentacji sprzętu.
+- **Gotowe, gdy:** nowa osoba i agent AI, korzystając tylko z poradników, przeniosą po jednym prostym sterowniku i jednej aplikacji.
+
+## TBA-15 — Programy z Linuksa w oknach
+Pomysł pochodzi z [xnulinux](https://github.com/AFK-surf/xnulinux), który uruchamia jądro macOS wewnątrz Linuksa jako moduł. Tutaj gospodarzem jest Delta Kernel, a gościem jądro Linuksa.
+
+- **Jądro Linuksa w Ring 3:** działa jako zwykły, odizolowany proces, a nie moduł w Ring 0. Awaria Linuksa nie zatrzymuje systemu. Podobnie działają L4Linux i User-Mode Linux.
+- **Bez VT-x:** większość netbooków go nie ma. Delta Kernel dostaje mały mechanizm, dzięki któremu proces gościa zarządza pamięcią swoich programów i obsługuje ich wywołania systemowe.
+- **Urządzenia:** dysk, sieć, dźwięk i wejście przechodzą przez istniejące serwery Hollow Star OS.
+- **Okna zamiast drugiego pulpitu:** w Linuksie działa mały serwer Wayland, a Xwayland obsługuje starsze programy. Każde okno trafia przez `Shm` do `svc.desktop` jako osobne okno z naszym paskiem tytułu, pozycją na pasku zadań i `Alt+Tab`.
+- Wspólny schowek i katalog na pliki. Programy z Linuksa pojawiają się w menu Start.
+- Linux startuje przy pierwszym użyciu i oddaje pamięć po zamknięciu ostatniego programu.
+- Jądro Linuksa (GPL-2.0) jest osobnym programem, pobieranym i budowanym z receptury (TBA-8).
+- **Etapy:** 15.1 powłoka Linuksa w Terminalu, 15.2 jedno okno Wayland, 15.3 Xwayland, dźwięk i schowek, 15.4 akceleracja grafiki.
+- **Gotowe, gdy:** niezmieniony program graficzny z Linuksa działa w oknie obok Terminala Hollow Star OS na `x86` i `x86_64`.
+
+## TBA-16 — Programy z macOS w oknach
+Ten sam mechanizm co w TBA-15, ale gościem jest XNU, czyli jądro macOS. To etap badawczy i może się nie udać.
+
+- **Kodu xnulinux nie da się użyć wprost:** działa tylko na ARM64, a jego wymagania to 16 GB RAM. Dla PC trzeba przygotować XNU w wersji `x86_64`.
+- **Tylko `x86_64`:** ostatnią wersją macOS dla procesorów Intel jest macOS 26. Starsze komputery wymagają starszych wersji. Netbooki 32-bitowe odpadają.
+- **Okna:** macOS sam składa cały pulpit w jeden obraz. Mały program wewnątrz macOS musi przechwytywać każde okno osobno, przekazywać je do `svc.desktop` i odsyłać kliknięcia oraz klawisze. Dock i pulpit macOS pozostają ukryte.
+- **Licencje:** użytkownik dostarcza własną instalację macOS, a projekt nie rozpowszechnia plików Apple. Licencja macOS pozwala na instalację tylko na komputerach Apple. XNU (APSL-2.0) pozostaje osobnym programem.
+- **Etapy:** 16.1 start XNU do konsoli, 16.2 pulpit macOS w jednym oknie do testów, 16.3 osobne okna programów.
+- **Gotowe, gdy:** TextEdit z macOS działa w osobnym oknie na pulpicie Hollow Star OS.

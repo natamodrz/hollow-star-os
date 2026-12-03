@@ -1,0 +1,15 @@
+[package]
+name = "files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Files and icons on the desktop and in windows, and the Trash"
+
+[[bin]]
+name = "files"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

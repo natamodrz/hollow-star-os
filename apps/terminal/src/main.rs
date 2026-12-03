@@ -14,8 +14,7 @@ use libdelta::{
     try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Event, Window};
-use libdelta_ui::mono;
-use screen::{COLUMNS, ROWS, Screen};
+use screen::{CHARACTER_WIDTH, COLUMNS, LINE_HEIGHT, ROWS, Screen};
 
 const MARGIN: usize = 8;
 
@@ -58,8 +57,8 @@ impl Input {
 fn run() -> Result<()> {
     let port = port_create(16)?;
     service_register_for_children(SVC_UART, port)?;
-    let width = COLUMNS * mono::WIDTH + 2 * MARGIN;
-    let mut window = Window::open("Terminal", width, ROWS * mono::HEIGHT + 2 * MARGIN)?;
+    let width = COLUMNS * CHARACTER_WIDTH + 2 * MARGIN;
+    let mut window = Window::open("Terminal", width, ROWS * LINE_HEIGHT + 2 * MARGIN)?;
     let shell = spawn_elf("shell", SHELL)?;
 
     let screen = Screen::new()?;
@@ -68,6 +67,12 @@ fn run() -> Result<()> {
         len: 0,
         reader: None,
     };
+    let program = Window::argument()?;
+    if !program.is_empty() {
+        for byte in "run ".bytes().chain(program.bytes()).chain(*b"\r") {
+            input.push(byte);
+        }
+    }
     let mut changed = true;
     let mut last_look = 0;
     loop {

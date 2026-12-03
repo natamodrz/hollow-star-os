@@ -34,7 +34,7 @@ pub enum Part {
 
 pub struct Window {
     pub pid: u64,
-    /// Windows appear in this order in the taskbar.
+    /// Windows appear in this order in the dock.
     pub number: u32,
     title: [u8; 64],
     title_len: usize,
@@ -51,6 +51,8 @@ pub struct Window {
     reader: Option<(IpcMessage, u64)>,
     /// Program that waits until its picture is on the screen.
     pub presenter: Option<IpcMessage>,
+    /// Also gets movements without a button.
+    pub hovers: bool,
 }
 
 impl Window {
@@ -68,6 +70,7 @@ impl Window {
             events: Queue::new(),
             reader: None,
             presenter: None,
+            hovers: false,
         }
     }
 
@@ -149,6 +152,13 @@ impl Window {
         let room = Rect::new(bar.x + 6, bar.y, minimize.x - bar.x - 12, bar.h);
         canvas.set_clip(clip.intersect(room));
         canvas.text(&font::TEXT, room.x, outer.y + 8, self.title(), color);
+        canvas.set_clip(clip);
+        self.draw_content(canvas);
+    }
+
+    /// Draws only the picture from the program.
+    pub fn draw_content(&mut self, canvas: &mut Canvas) {
+        let clip = canvas.clip();
         canvas.set_clip(clip.intersect(self.content));
         let Rect { x, y, w, .. } = self.content;
         canvas.image(x, y, pixels(&mut self.frame), w as usize);

@@ -50,6 +50,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "drv-rtc"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+]
+
+[[package]]
 name = "drv-serial"
 version = "0.5.0"
 dependencies = [
@@ -59,6 +66,14 @@ dependencies = [
 [[package]]
 name = "elf-core"
 version = "0.5.0"
+
+[[package]]
+name = "files"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
+]
 
 [[package]]
 name = "hal-core"
@@ -110,6 +125,14 @@ name = "libdelta-ui"
 version = "0.5.0"
 dependencies = [
  "libdelta",
+]
+
+[[package]]
+name = "notes"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
 ]
 
 [[package]]

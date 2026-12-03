@@ -1,12 +1,13 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    DESKTOP_POLL_WAIT, DesktopPacket, KeyCode, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DesktopPacket, KeyCode,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_PRESENT, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
-use crate::{Canvas, Rect};
+use crate::{Canvas, Rect, Text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -23,6 +24,11 @@ pub enum Event {
         y: i32,
         buttons: u8,
     },
+    /// Moved without a button.
+    Hover {
+        x: i32,
+        y: i32,
+    },
     Release {
         x: i32,
         y: i32,
@@ -30,30 +36,54 @@ pub enum Event {
     },
     /// Positive = up.
     Scroll(i8),
+    /// The program must end now. Only sent if [`Window::reports_close`] is set.
+    Close,
 }
 
 pub struct Window {
     port: usize,
     frame: Shm,
     width: usize,
+    pub reports_close: bool,
 }
 
 impl Window {
     /// Opens a window for a picture of about this size. The desktop may choose a smaller one.
     pub fn open(title: &str, width: usize, height: usize) -> Result<Self> {
+        Self::connect(title, width, height, 0)
+    }
+
+    /// Path that the desktop has started this program for, before it opens a window.
+    pub fn argument() -> Result<Text<64>> {
+        let port = service_lookup(SVC_DESKTOP)?;
+        let reply = call(port, MSG_DESKTOP_CONNECT, 0, &DesktopPacket::empty())?;
+        Ok(Text::from(reply.text_str()))
+    }
+
+    /// Opens the picture behind all windows. Only one program may do this.
+    pub fn background() -> Result<Self> {
+        Self::connect("Desktop", 0, 0, DESKTOP_BACKGROUND)
+    }
+
+    fn connect(title: &str, width: usize, height: usize, flags: u32) -> Result<Self> {
         let port = service_lookup(SVC_DESKTOP)?;
         let mut request = DesktopPacket::with_text(title.as_bytes());
         request.width = width as u32;
         request.height = height as u32;
-        let granted = call(port, MSG_DESKTOP_CONNECT, 0, &request)?;
+        let granted = call(port, MSG_DESKTOP_CONNECT, flags, &request)?;
         request.width = granted.width;
         request.height = granted.height;
         let width = granted.width as usize;
         let frame = Shm::new(width * granted.height as usize * 4)?;
         frame.allow(port)?;
         request.shm_id = frame.id() as u64;
-        call(port, MSG_DESKTOP_CONNECT, 0, &request)?;
-        Ok(Self { port, frame, width })
+        call(port, MSG_DESKTOP_CONNECT, flags, &request)?;
+        Ok(Self {
+            port,
+            frame,
+            width,
+            reports_close: false,
+        })
     }
 
     pub fn canvas(&mut self) -> Canvas<'_> {
@@ -81,7 +111,8 @@ impl Window {
     pub fn event(&self, ms: u32) -> Option<Event> {
         let mut request = DesktopPacket::empty();
         request.arg = ms.into();
-        let flags = if ms > 0 { DESKTOP_POLL_WAIT } else { 0 };
+        let wait = if ms > 0 { DESKTOP_POLL_WAIT } else { 0 };
+        let flags = wait | DESKTOP_POLL_HOVER;
         let Ok(reply) = call(self.port, MSG_DESKTOP_POLL_KEY, flags, &request) else {
             exit(0)
         };
@@ -89,8 +120,10 @@ impl Window {
         let (x, y, buttons) = (x as i32, y as i32, reply.key_ch);
         match KeyCode::from_u8(reply.key_kind) {
             KeyCode::None => None,
+            KeyCode::SessionEnd if self.reports_close => Some(Event::Close),
             KeyCode::SessionEnd => exit(0),
             KeyCode::PointerClick => Some(Event::Click { x, y, buttons }),
+            KeyCode::PointerDrag if buttons == 0 => Some(Event::Hover { x, y }),
             KeyCode::PointerDrag => Some(Event::Drag { x, y, buttons }),
             KeyCode::PointerRelease => Some(Event::Release { x, y, buttons }),
             KeyCode::Scroll => Some(Event::Scroll(reply.key_ch as i8)),
@@ -104,6 +137,19 @@ impl Drop for Window {
         let request = DesktopPacket::empty();
         let _ = call(self.port, MSG_DESKTOP_EXIT_TO_SHELL, 0, &request);
     }
+}
+
+/// Starts the program for `path`. `kind` is one of the `LAUNCH_*` values.
+pub fn open_path(kind: u64, path: &str) -> Result<()> {
+    let mut request = DesktopPacket::with_text(path.as_bytes());
+    request.arg = kind;
+    call(
+        service_lookup(SVC_DESKTOP)?,
+        MSG_DESKTOP_LAUNCH,
+        0,
+        &request,
+    )
+    .map(drop)
 }
 
 /// Shared memory as pixels.

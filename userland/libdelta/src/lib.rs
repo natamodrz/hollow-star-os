@@ -13,9 +13,9 @@ use core::fmt;
 
 pub use delta_abi;
 use delta_abi::{
-    DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_REBOOT,
-    SERVICE_FOR_CHILDREN, SVC_UART, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT,
-    UartMmioInfo, WAIT_NO_HANG,
+    ClockPacket, DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_CLOCK_READ, MSG_UART_READ,
+    MSG_UART_WRITE, POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, SVC_CLOCK, SVC_UART, ScreenInfo,
+    SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG, unpack_msg,
 };
 pub use shm::Shm;
 
@@ -91,6 +91,12 @@ pub fn try_wait_pid(pid: usize) -> Result<usize> {
 }
 
 /// Milliseconds since the kernel started.
+/// Date and time. `None` if the PC has no working clock.
+pub fn clock() -> Option<ClockPacket> {
+    let port = service_lookup(SVC_CLOCK).ok()?;
+    unpack_msg(&port_call(port, &IpcMessage::new(MSG_CLOCK_READ)).ok()?)
+}
+
 pub fn uptime_ms() -> u64 {
     sys_caps().map_or(0, |caps| caps.uptime_ms)
 }

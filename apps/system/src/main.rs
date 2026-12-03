@@ -8,7 +8,7 @@ use core::fmt::{self, Write};
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, fs, println, sys_caps};
 use libdelta_ui::client::{Event, Window};
-use libdelta_ui::{ACCENT, BG, Canvas, MUTED, PANEL_ALT, Rect, TEXT, font};
+use libdelta_ui::{ACCENT, BG, Canvas, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
 
 const WIDTH: usize = 440;
 const HEIGHT: usize = 330;
@@ -44,10 +44,10 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
 
     let mut y = 62;
     let mut line = |canvas: &mut Canvas, name: &str, value: fmt::Arguments, used: Option<u64>| {
-        let mut text = Text::default();
+        let mut text = Text::<80>::default();
         let _ = text.write_fmt(value);
         canvas.text(&font::TEXT, MARGIN, y, name, MUTED);
-        canvas.text(&font::TEXT, VALUES, y, text.get(), TEXT);
+        canvas.text(&font::TEXT, VALUES, y, &text, TEXT);
         y += 24;
         if let Some(percent) = used {
             let bar = Rect::new(VALUES, y - 5, canvas.width() - VALUES - MARGIN, 6);
@@ -96,34 +96,4 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
         line(canvas, disk.path, text, usage(free, total));
     });
     Ok(())
-}
-
-/// Short text without a heap. Cuts off what does not fit.
-struct Text {
-    bytes: [u8; 80],
-    len: usize,
-}
-
-impl Default for Text {
-    fn default() -> Self {
-        Self {
-            bytes: [0; 80],
-            len: 0,
-        }
-    }
-}
-
-impl Text {
-    fn get(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
-    }
-}
-
-impl Write for Text {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        let place = self.bytes.get_mut(self.len..self.len + text.len());
-        place.ok_or(fmt::Error)?.copy_from_slice(text.as_bytes());
-        self.len += text.len();
-        Ok(())
-    }
 }

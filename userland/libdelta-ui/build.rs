@@ -1,4 +1,7 @@
-//! Draws the proportional font from `src/glyphs.txt`.
+//! Draws the fonts from `src/glyphs.txt` and the icons from `src/icons.txt`.
+
+#[path = "build_icons.rs"]
+mod icons;
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -17,32 +20,52 @@ struct Size {
     small_letters: f32,
     /// Thickness of the pen.
     pen: f32,
+    /// Width of all characters in a monospace font.
+    cell: Option<f32>,
 }
 
-const SIZES: [Size; 4] = [
+const SIZES: [Size; 6] = [
     Size {
         name: "TEXT",
         capitals: 10.0,
         small_letters: 7.0,
         pen: 1.35,
+        cell: None,
     },
     Size {
         name: "BOLD",
         capitals: 10.0,
         small_letters: 7.0,
         pen: 1.8,
+        cell: None,
     },
     Size {
         name: "TITLE",
         capitals: 17.0,
         small_letters: 12.0,
         pen: 2.1,
+        cell: None,
     },
     Size {
         name: "EMBLEM",
         capitals: 120.0,
         small_letters: 82.0,
         pen: 5.0,
+        cell: None,
+    },
+    Size {
+        name: "CLOCK",
+        capitals: 54.0,
+        small_letters: 37.0,
+        pen: 5.0,
+        cell: None,
+    },
+    Size {
+        name: "MONO",
+        capitals: 10.0,
+        small_letters: 7.0,
+        pen: 1.3,
+        cell: Some(8.0),
     },
 ];
 
@@ -65,6 +88,9 @@ fn main() {
         }
         let character = match name {
             "space" => ' ',
+            _ if name.starts_with("mono:") => {
+                name.chars().nth(5).and_then(mono_shape).expect("ASCII")
+            }
             _ => name.chars().next().expect("a character"),
         };
         let outline = parse(rest, &outlines);
@@ -78,11 +104,22 @@ fn main() {
         let mut glyphs = String::new();
         let mut pixels = Vec::new();
         for &character in &characters {
-            if size.name == "EMBLEM" && character != '★' {
+            let needed = match size.name {
+                "EMBLEM" => character == '★',
+                "CLOCK" => matches!(character, '0'..=':'),
+                _ => !is_mono_shape(character),
+            };
+            if !needed {
                 continue;
             }
-            let (left, top, width, data) = draw(&outlines[&character], size);
-            let advance = (outlines[&character].advance * size.capitals / CAPITALS).round();
+            let mut outline = &outlines[&character];
+            let mut advance = (outline.advance * size.capitals / CAPITALS).round();
+            if let Some(cell) = size.cell {
+                advance = cell;
+                let own = mono_shape(character).and_then(|shape| outlines.get(&shape));
+                outline = own.unwrap_or(outline);
+            }
+            let (left, top, width, data) = draw(outline, size);
             let offset = pixels.len();
             let height = data.len() / width.max(1);
             writeln!(
@@ -102,6 +139,19 @@ fn main() {
     }
     let target = Path::new(&env::var("OUT_DIR").expect("set by Cargo")).join("font.rs");
     fs::write(target, code).expect("OUT_DIR is writable");
+    icons::build();
+}
+
+/// Place of a shape that only the monospace font uses, such as a wider `i`.
+fn mono_shape(character: char) -> Option<char> {
+    let code = u32::from(character);
+    (code < 128)
+        .then(|| char::from_u32(0xE000 + code))
+        .flatten()
+}
+
+fn is_mono_shape(character: char) -> bool {
+    ('\u{E000}'..='\u{E07F}').contains(&character)
 }
 
 fn parse(text: &str, known: &HashMap<char, Outline>) -> Outline {
@@ -184,6 +234,16 @@ fn fit(value: f32, anchors: &[(f32, f32)], scale: f32) -> f32 {
 fn draw(outline: &Outline, size: Size) -> (i32, i32, usize, Vec<u8>) {
     let scale = size.capitals / CAPITALS;
     let radius = size.pen / 2.0;
+    // In a monospace font, wide characters become narrower and all are centered.
+    let (across, shift) = match size.cell {
+        Some(cell) => {
+            let x = || outline.strokes.iter().flatten().map(|p| p.0);
+            let (low, high) = (x().fold(f32::MAX, f32::min), x().fold(f32::MIN, f32::max));
+            let across = scale.min((cell - size.pen - 0.6) / (high - low).max(1.0));
+            (across, (cell - (low + high) * across) / 2.0)
+        }
+        None => (scale, 0.0),
+    };
     let vertical = [
         (0.0, radius),
         (SMALL_LETTERS, size.small_letters - radius),
@@ -200,17 +260,17 @@ fn draw(outline: &Outline, size: Size) -> (i32, i32, usize, Vec<u8>) {
     horizontal.dedup();
     let mut horizontal: Vec<Point> = horizontal
         .into_iter()
-        .map(|x| (x, (x * scale - radius).round() + radius))
+        .map(|x| (x, (x * across + shift - radius).round() + radius))
         .collect();
     if horizontal.is_empty() {
-        horizontal.push((0.0, 0.0));
+        horizontal.push((0.0, shift));
     }
 
     let strokes: Vec<Vec<Point>> = outline
         .strokes
         .iter()
         .map(|stroke| {
-            let place = |&(x, y): &Point| (fit(x, &horizontal, scale), fit(y, &vertical, scale));
+            let place = |&(x, y): &Point| (fit(x, &horizontal, across), fit(y, &vertical, scale));
             stroke.iter().map(place).collect()
         })
         .collect();

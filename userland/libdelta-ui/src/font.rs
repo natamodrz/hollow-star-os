@@ -1,4 +1,4 @@
-//! Proportional font, drawn by `build.rs`.
+//! Proportional and monospace fonts, drawn by `build.rs`.
 
 pub struct Font {
     /// Height of capital letters.
@@ -48,7 +48,7 @@ mod tests {
     #[test]
     fn all_needed_characters_exist() {
         let polish = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ";
-        for font in [&TEXT, &BOLD, &TITLE] {
+        for font in [&TEXT, &BOLD, &TITLE, &MONO] {
             for c in (' '..='~').chain(polish.chars()) {
                 let glyph = font.glyph(c).expect("a glyph");
                 assert_eq!(glyph.character, c);
@@ -59,6 +59,7 @@ mod tests {
                 );
             }
         }
+        assert_eq!(MONO.width("iW."), 24);
         assert_eq!(TEXT.width("ab"), TEXT.width("a") + TEXT.width("b"));
     }
 }

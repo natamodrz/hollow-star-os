@@ -539,6 +539,26 @@ impl FileSystem for DeltaFs {
         *self = change.commit()?;
         Ok(())
     }
+
+    fn rename(&mut self, disk: &mut dyn Disk, from: &str, to: &str) -> Result<()> {
+        let (parent, name) = self.parent(disk, from)?;
+        let (id, (block, offset)) = self.find(disk, &parent, name)?.ok_or(Error::NotFound)?;
+        let (target, new_name) = self.parent(disk, to)?;
+        if self.find(disk, &target, new_name)?.is_some() {
+            return Err(Error::Exists);
+        }
+        // A directory cannot be moved into itself.
+        let parts = |path| str::split(path, '/').filter(|n| !n.is_empty());
+        if parts(from).eq(parts(to).take(parts(from).count())) {
+            return Err(Error::BadName);
+        }
+        let inode = self.inode(disk, id)?;
+        let mut change = Change::new(*self, disk);
+        change.block(block)?[offset..offset + NAME_BYTES].fill(0);
+        change.add_name(target, &inode, new_name)?;
+        *self = change.commit()?;
+        Ok(())
+    }
 }
 
 /// Metadata blocks of one change, written together.

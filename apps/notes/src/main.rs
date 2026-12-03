@@ -1,0 +1,179 @@
+#![no_std]
+#![no_main]
+
+//! Text editor. Saves by itself while the user types.
+
+mod text;
+
+use core::fmt::Write;
+
+use libdelta::delta_abi::KeyCode;
+use libdelta::{Result, fs, println, uptime_ms};
+use libdelta_ui::client::{Event, Window};
+use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font};
+use text::{Document, LINE_HEIGHT};
+
+const HEADER: i32 = 30;
+const MARGIN: i32 = 14;
+const SAVE_MS: u64 = 1000;
+
+#[unsafe(no_mangle)]
+fn delta_main() -> usize {
+    match run() {
+        Ok(()) => 0,
+        Err(code) => {
+            println!("Notes ended: error {code}");
+            1
+        }
+    }
+}
+
+struct Notes {
+    path: Text<64>,
+    document: &'static mut Document,
+    /// When the first unsaved change was made.
+    changed: Option<u64>,
+    status: Text<40>,
+    /// First visible line.
+    top: usize,
+}
+
+fn run() -> Result<()> {
+    let path = Window::argument()?;
+    let mut window = Window::open("Notes", 520, 380)?;
+    window.reports_close = true;
+    let mut notes = Notes {
+        path,
+        document: Document::new()?,
+        changed: None,
+        status: Text::default(),
+        top: 0,
+    };
+    if !notes.path.is_empty() {
+        let data = fs::read(&notes.path)?;
+        if !notes.document.load(&data) {
+            notes.status = Text::from("Not a text, or too long");
+            notes.path = Text::default();
+        }
+    }
+    loop {
+        notes.draw(&mut window.canvas());
+        window.present();
+        loop {
+            let event = window.event(250);
+            if event == Some(Event::Close) {
+                notes.save();
+                return Ok(());
+            }
+            let due = notes.changed.is_some_and(|t| uptime_ms() - t >= SAVE_MS);
+            if due {
+                notes.save();
+            }
+            if let Some(event) = event {
+                notes.react(event, &window.canvas());
+            }
+            if due || event.is_some() {
+                break;
+            }
+        }
+    }
+}
+
+impl Notes {
+    fn save(&mut self) {
+        if self.changed.take().is_none() {
+            return;
+        }
+        if self.path.is_empty() {
+            let free = (1..1000).find_map(|number| {
+                let mut path = Text::<64>::default();
+                let _ = write!(path, "/user/desktop/Note {number}.txt");
+                fs::stat(&path).is_err().then_some(path)
+            });
+            self.path = free.unwrap_or_default();
+        }
+        self.status = match fs::write(&self.path, self.document.bytes()) {
+            Ok(()) => Text::from("Saved"),
+            Err(_) => Text::from("Cannot be saved here"),
+        };
+    }
+
+    fn react(&mut self, event: Event, canvas: &Canvas) {
+        let width = canvas.width() - 2 * MARGIN;
+        let rows = ((canvas.height() - HEADER - MARGIN) / LINE_HEIGHT) as usize;
+        let document = &mut *self.document;
+        let edited = match event {
+            Event::Key(KeyCode::Char, ch) => document.insert(ch),
+            Event::Key(KeyCode::Enter, _) => document.insert(b'\n'),
+            Event::Key(KeyCode::Tab, _) => document.insert(b' ') && document.insert(b' '),
+            Event::Key(KeyCode::Backspace, _) => document.erase(),
+            Event::Key(KeyCode::CtrlS, _) => {
+                self.changed.get_or_insert(0);
+                return self.save();
+            }
+            Event::Key(key, _) => {
+                match key {
+                    KeyCode::Left => document.step(false),
+                    KeyCode::Right => document.step(true),
+                    KeyCode::Up => document.step_line(width, -1),
+                    KeyCode::Down => document.step_line(width, 1),
+                    _ => return,
+                }
+                false
+            }
+            Event::Click { x, y, .. } | Event::Drag { x, y, .. } => {
+                let row = (y - HEADER - 8).max(0) / LINE_HEIGHT;
+                document.place(width, self.top + row as usize, x - MARGIN);
+                false
+            }
+            Event::Scroll(steps) => {
+                let last = document.lines(width).count().saturating_sub(1);
+                let top = self.top as i32 - i32::from(steps) * 3;
+                self.top = top.clamp(0, last as i32) as usize;
+                return;
+            }
+            _ => return,
+        };
+        if edited {
+            self.changed.get_or_insert(uptime_ms());
+            self.status = Text::from("Editing");
+        }
+        let (row, _) = document.position(width);
+        self.top = self.top.clamp((row + 1).saturating_sub(rows), row);
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        let (w, h) = (canvas.width(), canvas.height());
+        canvas.fill(Rect::new(0, 0, w, h), BG);
+        canvas.fill(Rect::new(0, 0, w, HEADER), PANEL);
+        canvas.fill(Rect::new(0, HEADER - 1, w, 1), BORDER);
+        let name = if self.path.is_empty() {
+            "New note"
+        } else {
+            &self.path
+        };
+        canvas.text(&font::TEXT, MARGIN, 10, name, MUTED);
+        let x = w - MARGIN - font::TEXT.width(&self.status);
+        canvas.text(&font::TEXT, x, 10, &self.status, ACCENT);
+
+        canvas.set_clip(Rect::new(0, HEADER, w, h - HEADER));
+        let width = w - 2 * MARGIN;
+        let y = |row: usize| HEADER + 8 + (row - self.top) as i32 * LINE_HEIGHT;
+        let visible = (h / LINE_HEIGHT) as usize;
+        let lines = self.document.lines(width).enumerate();
+        for (row, line) in lines.skip(self.top).take(visible) {
+            let text = &self.document.text()[line];
+            canvas.text(
+                &font::TEXT,
+                MARGIN,
+                y(row) + 4,
+                text.trim_end_matches('\n'),
+                TEXT,
+            );
+        }
+        let (row, x) = self.document.position(width);
+        if row >= self.top {
+            canvas.fill(Rect::new(MARGIN + x, y(row) + 1, 2, 16), ACCENT);
+        }
+    }
+}

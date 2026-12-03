@@ -61,6 +61,8 @@ pub enum DeviceKind {
     Screen(FramebufferInfo),
     /// Keyboard or pointing device.
     Input,
+    /// Date and time.
+    Clock,
 }
 
 /// Consecutive I/O ports.
@@ -126,5 +128,6 @@ pub trait Board {
     /// Switches to a graphics mode if needed and possible.
     fn screen(&self) -> Option<Device>;
     fn input_devices(&self) -> DeviceList;
+    fn clock(&self) -> Device;
     fn halt_forever(&self) -> !;
 }

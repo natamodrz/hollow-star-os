@@ -1,0 +1,132 @@
+//! Contents of directories, and what can be done with them.
+
+use core::fmt::Write;
+
+use libdelta::delta_abi::errno;
+use libdelta::{Result, fs};
+use libdelta_ui::Text;
+use libdelta_ui::icons::{self, Icon};
+
+pub type Path = Text<64>;
+
+pub const DESKTOP: &str = "/user/desktop";
+pub const TRASH: &str = "/user/trash";
+const WELCOME: &str = "Welcome to Hollow Star OS!\n\n\
+    Files on the desktop are in /user/desktop.\n\
+    Double-click a file to open it, or click it with the right button to see what else you can do.\n\
+    Drag files to the Trash to throw them away.\n\n\
+    This text is yours. Changes are saved while you type.\n";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Computer,
+    Folder,
+    App,
+    Text,
+    File,
+    Trash,
+}
+
+#[derive(Clone, Copy)]
+pub struct Item {
+    pub kind: Kind,
+    pub name: Text<60>,
+}
+
+impl Item {
+    pub fn icon(&self, trash_full: bool) -> &'static Icon {
+        match self.kind {
+            Kind::Computer => &icons::COMPUTER,
+            Kind::Folder => &icons::FOLDER,
+            Kind::App => &icons::APP,
+            Kind::Text => &icons::TEXT,
+            Kind::File => &icons::FILE,
+            Kind::Trash if trash_full => &icons::TRASH_FULL,
+            Kind::Trash => &icons::TRASH,
+        }
+    }
+
+    /// Understands a line of a directory, such as `[DIR]  notes/` or `[FILE] a.md (12 B)`.
+    pub fn parse(line: &str) -> Option<Self> {
+        let (tag, name) = line.split_once(']')?;
+        let name = name.trim_start();
+        let name = match tag {
+            "[FILE" => name.rsplit_once(" (").map_or(name, |n| n.0),
+            _ => name.trim_end_matches('/'),
+        };
+        let ending = name.rsplit_once('.').map_or("", |n| n.1);
+        let kind = match (tag, ending) {
+            (_, "hsapp" | "elf") => Kind::App,
+            ("[DIR", _) => Kind::Folder,
+            ("[PROC", _) | (_, "txt" | "md" | "cfg" | "log" | "toml" | "plist" | "") => Kind::Text,
+            _ => Kind::File,
+        };
+        Some(Self {
+            kind,
+            name: Text::from(name),
+        })
+    }
+}
+
+/// Creates the directories that the desktop needs.
+pub fn prepare() {
+    if fs::stat(DESKTOP).is_err() && fs::make_dir(DESKTOP).is_ok() {
+        let _ = fs::write("/user/desktop/Welcome.txt", WELCOME.as_bytes());
+    }
+    let _ = fs::make_dir(TRASH);
+}
+
+pub fn join(dir: &str, name: &str) -> Result<Path> {
+    let mut path = Path::default();
+    let dir = dir.trim_end_matches('/');
+    if dir.len() + 1 + name.len() > 64 {
+        return Err(errno::EINVAL);
+    }
+    let _ = write!(path, "{dir}/{name}");
+    Ok(path)
+}
+
+/// First free name like `Letter.txt`, `Letter 2.txt`, and so on.
+pub fn free_path(dir: &str, name: &str) -> Result<Path> {
+    let (stem, ending) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut path = join(dir, name)?;
+    for number in 2..1000 {
+        if fs::stat(&path).is_err() {
+            return Ok(path);
+        }
+        let mut name = Text::<80>::default();
+        let _ = write!(name, "{stem} {number}{ending}");
+        path = join(dir, &name)?;
+    }
+    Err(errno::EINVAL)
+}
+
+/// Moves something into a directory, with another name if necessary.
+pub fn move_to(path: &str, dir: &str) -> Result<()> {
+    let name = path.rsplit_once('/').map_or(path, |p| p.1);
+    fs::rename(path, &free_path(dir, name)?)
+}
+
+/// Removes a file, or a directory with everything in it.
+pub fn delete(path: &str) -> Result<()> {
+    if fs::stat(path)?.is_dir {
+        empty(path)?;
+    }
+    fs::remove(path)
+}
+
+pub fn empty(dir: &str) -> Result<()> {
+    let list = fs::list(dir)?;
+    let lines = core::str::from_utf8(&list).unwrap_or("").lines();
+    for item in lines.filter_map(Item::parse) {
+        delete(&join(dir, &item.name)?)?;
+    }
+    Ok(())
+}
+
+pub fn is_empty(dir: &str) -> bool {
+    fs::list(dir).is_ok_and(|list| list.is_empty())
+}

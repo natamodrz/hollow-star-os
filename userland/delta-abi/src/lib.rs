@@ -33,6 +33,8 @@ pub const SVC_DESKTOP: &str = "svc.desktop";
 pub const SVC_POWER: &str = "svc.power";
 /// Service name registered by the VideoCore IV GPU server (`drv-v3d`).
 pub const SVC_GPU: &str = "svc.gpu";
+/// Date and time (Standard edition).
+pub const SVC_CLOCK: &str = "svc.clock";
 
 /// IPC message tag asking `drv-uart` / `drv-serial` to write payload bytes.
 pub const MSG_UART_WRITE: u64 = 1;
@@ -69,6 +71,9 @@ pub const MSG_VFS_EXPAND_USER: u64 = 0x308;
 pub const MSG_VFS_USER_GROW_INFO: u64 = 0x309;
 /// Whole-card layout for diagnostics: request is a [`VfsPacket`], reply an [`SdLayoutPacket`].
 pub const MSG_VFS_SD_LAYOUT: u64 = 0x30A;
+/// Renames or moves `path` inside its partition. The new path is in the `Shm` (`size` bytes).
+/// Standard edition.
+pub const MSG_VFS_RENAME: u64 = 0x380;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -131,6 +136,21 @@ pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Plus ignores it and answers at once).
 pub const DESKTOP_POLL_WAIT: u32 = 1;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: also report movements without a button, as
+/// [`KeyCode::PointerDrag`] with `ch` 0 (Standard edition).
+pub const DESKTOP_POLL_HOVER: u32 = 2;
+/// `flags` value for [`MSG_DESKTOP_CONNECT`]: the picture behind all windows (Standard edition).
+pub const DESKTOP_BACKGROUND: u32 = 1;
+/// `arg` values for [`MSG_DESKTOP_LAUNCH`] when `text` is a path instead of a program (Standard
+/// edition). The started program gets the path as `text` in the reply to
+/// [`MSG_DESKTOP_CONNECT`].
+pub const LAUNCH_FOLDER: u64 = 1;
+pub const LAUNCH_TEXT: u64 = 2;
+pub const LAUNCH_PROGRAM: u64 = 3;
+
+/// Any request to [`SVC_CLOCK`]. The reply is a [`ClockPacket`], or empty without a clock.
+pub const MSG_CLOCK_READ: u64 = 0xA01;
+pub const MSG_CLOCK_ACK: u64 = 0xAFF;
 
 /// Power management sub-commands passed to [`SyscallId::PowerControl`] and [`MSG_DESKTOP_POWER`].
 pub const POWER_CMD_REBOOT: usize = 1;
@@ -666,6 +686,19 @@ pub struct PointerPacket {
 }
 
 const _: () = assert!(core::mem::size_of::<PointerPacket>() <= IPC_MAX_DATA);
+
+/// Date and time as set in the PC's firmware (Standard edition).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockPacket {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub _pad: u8,
+}
 
 /// Desktop Compositor IPC request/reply payload (`svc.desktop`).
 #[repr(C)]

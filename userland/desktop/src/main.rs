@@ -10,47 +10,53 @@ mod shell;
 mod window;
 
 use libdelta::delta_abi::{
-    DESKTOP_POLL_WAIT, DesktopPacket, IpcMessage, KbdPacket, KeyCode, MSG_DESKTOP_ACK,
+    ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DesktopPacket,
+    IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, MSG_DESKTOP_ACK,
     MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY,
     MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_KBD_POINTER, MSG_KBD_READ,
     POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_DESKTOP, SVC_KBD, errno, pack_msg,
     pointer_btn, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, port_call, port_create, port_recv_timeout, port_reply, println, reboot,
+    Result, Shm, clock, port_call, port_create, port_recv_timeout, port_reply, println, reboot,
     service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
 };
-use libdelta_ui::Rect;
+use libdelta_ui::icons::{self, Icon};
+use libdelta_ui::{Rect, Text, menu, wallpaper};
 use queue::Event;
 use screen::Screen;
+use shell::{APPS, SYSTEM_MENU, TILES, TOPBAR_HEIGHT};
 use window::{Part, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
 const MAX_CHILDREN: usize = 16;
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
+/// Argument of the program that shows the icons behind all windows.
+const HOME: &str = "desktop";
 
 static TERMINAL: &[u8] = include_bytes!(env!("PROGRAM_TERMINAL"));
 static SYSTEM: &[u8] = include_bytes!(env!("PROGRAM_SYSTEM"));
 
-/// Start menu. The last entry restarts the computer.
-const ENTRIES: [shell::Entry; 3] = [
-    shell::Entry {
-        icon: "▣",
-        name: "Terminal",
-        description: "Files, programs and commands",
-    },
-    shell::Entry {
-        icon: "ⓘ",
-        name: "System",
-        description: "Computer, memory and disks",
-    },
-    shell::Entry {
-        icon: "⏻",
-        name: "Restart",
-        description: "Restart the computer",
-    },
-];
+static FILES: &[u8] = include_bytes!(env!("PROGRAM_FILES"));
+static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
+
+/// Program started by the desktop.
+#[derive(Clone, Copy)]
+struct Child {
+    pid: usize,
+    icon: &'static Icon,
+    /// What it shall open.
+    argument: Text<64>,
+}
+
+/// Open menu and its selected entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    None,
+    Start(usize),
+    System(usize),
+}
 
 /// What happens while the left button is held.
 #[derive(Clone, Copy)]
@@ -58,7 +64,7 @@ enum Grab {
     None,
     /// Moves the top window, held at this point.
     Move(i32, i32),
-    /// The top window gets the movements.
+    /// The active window gets the movements.
     Content,
 }
 
@@ -67,10 +73,14 @@ struct Desktop {
     /// From the lowest to the top one.
     windows: [Option<Window>; MAX_WINDOWS],
     last_number: u32,
-    children: [Option<usize>; MAX_CHILDREN],
+    /// Picture behind all windows, with the icons.
+    home: Option<Window>,
+    /// The icons get the keys, not the top window.
+    home_active: bool,
+    children: [Option<Child>; MAX_CHILDREN],
     running: bool,
-    /// Selected entry of the open Start menu.
-    menu: Option<usize>,
+    time: Option<ClockPacket>,
+    menu: Menu,
     help: bool,
     /// Position, once the pointer has moved.
     pointer: Option<(i32, i32)>,
@@ -78,6 +88,8 @@ struct Desktop {
     grab: Grab,
     /// Title button under the pointer.
     hovered: Option<(u64, Part)>,
+    /// Dock slot under the pointer.
+    slot: Option<usize>,
 }
 
 #[unsafe(no_mangle)]
@@ -92,14 +104,18 @@ fn serve() -> Result<()> {
         screen: Screen::open()?,
         windows: [const { None }; MAX_WINDOWS],
         last_number: 0,
+        home: None,
+        home_active: false,
         children: [None; MAX_CHILDREN],
         running: false,
-        menu: None,
+        time: None,
+        menu: Menu::None,
         help: false,
         pointer: None,
         buttons: 0,
         grab: Grab::None,
         hovered: None,
+        slot: None,
     };
     let area = desktop.screen.area;
     println!("[screen] Desktop with {}x{} pixels", area.w, area.h);
@@ -124,7 +140,8 @@ fn serve() -> Result<()> {
             desktop.cleanup();
         }
         desktop.draw();
-        for window in desktop.windows.iter_mut().flatten() {
+        let windows = desktop.windows.iter_mut().chain([&mut desktop.home]);
+        for window in windows.flatten() {
             window.answer_reader(now);
             if let Some(request) = window.presenter.take() {
                 answer(&request, Ok(DesktopPacket::empty()));
@@ -147,10 +164,10 @@ impl Desktop {
         let packet = unpack_msg::<DesktopPacket>(msg).unwrap_or(DesktopPacket::empty());
         let sender = msg.sender_pid;
         let result = match msg.tag {
-            MSG_DESKTOP_CONNECT => self.connect(sender, &packet),
+            MSG_DESKTOP_CONNECT => self.connect(sender, msg.flags, &packet),
             MSG_DESKTOP_PRESENT | MSG_DESKTOP_POLL_KEY => {
                 let screen = &mut self.screen;
-                let mut windows = self.windows.iter_mut().flatten();
+                let mut windows = self.windows.iter_mut().chain([&mut self.home]).flatten();
                 match windows.find(|w| w.pid == sender) {
                     Some(window) if msg.tag == MSG_DESKTOP_PRESENT => {
                         let Rect { x, y, w, h } = window.content;
@@ -178,6 +195,7 @@ impl Desktop {
                         } else {
                             0
                         };
+                        window.hovers = msg.flags & DESKTOP_POLL_HOVER != 0;
                         let now = uptime_ms();
                         window.read(*msg, now + wait);
                         return window.answer_reader(now);
@@ -189,12 +207,23 @@ impl Desktop {
                 self.remove(sender);
                 Ok(DesktopPacket::empty())
             }
-            MSG_DESKTOP_LAUNCH => self.launch(packet.text_str()),
+            MSG_DESKTOP_LAUNCH => {
+                let text = packet.text_str();
+                let started = match packet.arg {
+                    0 => self.launch(text, ""),
+                    LAUNCH_FOLDER => self.launch("Files", text),
+                    LAUNCH_TEXT => self.launch("Notes", text),
+                    LAUNCH_PROGRAM => self.launch("Terminal", text),
+                    _ => Err(errno::EINVAL),
+                };
+                started.map(|()| DesktopPacket::empty())
+            }
             MSG_DESKTOP_POWER if packet.arg == POWER_CMD_REBOOT as u64 => {
                 reboot().map(|_| DesktopPacket::empty())
             }
             MSG_DESKTOP_REFRESH_CFG => {
                 self.running = true;
+                self.start_home();
                 self.screen.change(self.screen.area);
                 Ok(DesktopPacket::empty())
             }
@@ -204,15 +233,21 @@ impl Desktop {
     }
 
     /// The first request tells the size of a window, and the second one brings its picture.
-    fn connect(&mut self, pid: u64, request: &DesktopPacket) -> Result<DesktopPacket> {
+    fn connect(&mut self, pid: u64, flags: u32, request: &DesktopPacket) -> Result<DesktopPacket> {
         let screen = self.screen.area;
-        let room = Rect::new(
-            1,
-            TITLE_HEIGHT,
-            screen.w - 2,
-            screen.h - TITLE_HEIGHT - shell::TASKBAR_HEIGHT - 1,
-        );
-        let mut reply = DesktopPacket::empty();
+        let child = self.child(pid);
+        let argument = child.map_or(Text::default(), |c| c.argument);
+        let background = flags & DESKTOP_BACKGROUND != 0;
+        if background && &*argument != HOME {
+            return Err(errno::EPERM);
+        }
+        let top = TOPBAR_HEIGHT + TITLE_HEIGHT;
+        let room = if background {
+            screen
+        } else {
+            Rect::new(1, top, screen.w - 2, screen.h - top - shell::DOCK_SPACE - 1)
+        };
+        let mut reply = DesktopPacket::with_text(argument.as_bytes());
         let fit = |wanted: u32, most: i32| match wanted {
             0 => most,
             wanted => wanted.min(most as u32) as i32,
@@ -227,6 +262,11 @@ impl Desktop {
             return Err(errno::EINVAL);
         }
         self.remove(pid);
+        if background {
+            self.home = Some(Window::new(pid, 0, request, frame, screen));
+            return Ok(reply);
+        }
+        self.home_active = false;
         self.last_number += 1;
         let free = self.windows.iter_mut().find(|w| w.is_none());
         let free = free.ok_or(errno::ENOMEM)?;
@@ -240,18 +280,44 @@ impl Desktop {
         Ok(reply)
     }
 
-    fn launch(&mut self, name: &str) -> Result<DesktopPacket> {
+    fn child(&self, pid: u64) -> Option<&Child> {
+        let mut children = self.children.iter().flatten();
+        children.find(|c| c.pid as u64 == pid)
+    }
+
+    fn launch(&mut self, name: &str, argument: &str) -> Result<()> {
         let program = match name {
             "Terminal" => TERMINAL,
+            "Notes" => NOTES,
+            "Files" => FILES,
             "System" => SYSTEM,
             _ => return Err(errno::ENOENT),
         };
+        let icon = APPS.iter().find(|app| app.name == name);
         let free = self.children.iter_mut().find(|c| c.is_none());
-        *free.ok_or(errno::ENOMEM)? = Some(spawn_elf(name, program)?);
-        Ok(DesktopPacket::empty())
+        *free.ok_or(errno::ENOMEM)? = Some(Child {
+            pid: spawn_elf(name, program)?,
+            icon: icon.map_or(&icons::APP, |app| app.icon),
+            argument: Text::from(argument),
+        });
+        Ok(())
+    }
+
+    /// Starts the program behind all windows unless it runs.
+    fn start_home(&mut self) {
+        let mut children = self.children.iter().flatten();
+        if !children.any(|c| &*c.argument == HOME)
+            && let Err(code) = self.launch("Files", HOME)
+        {
+            println!("[screen] The icons did not start: error {code}");
+        }
     }
 
     fn remove(&mut self, pid: u64) {
+        if self.home.as_ref().is_some_and(|home| home.pid == pid) {
+            self.home = None;
+            self.screen.change(self.screen.area);
+        }
         let found = self.windows.iter().flatten().position(|w| w.pid == pid);
         if let Some(i) = found {
             self.windows[i] = None;
@@ -265,7 +331,7 @@ impl Desktop {
     fn cleanup(&mut self) {
         let ended = |pid| !matches!(try_wait_pid(pid), Err(errno::EAGAIN | errno::EPERM));
         for i in 0..MAX_CHILDREN {
-            if let Some(pid) = self.children[i]
+            if let Some(pid) = self.children[i].map(|child| child.pid)
                 && ended(pid)
             {
                 self.children[i] = None;
@@ -274,16 +340,28 @@ impl Desktop {
         }
         for i in (0..MAX_WINDOWS).rev() {
             if let Some(pid) = self.windows[i].as_ref().map(|w| w.pid)
-                && !self.children.contains(&Some(pid as usize))
+                && self.child(pid).is_none()
                 && ended(pid as usize)
             {
                 self.remove(pid);
             }
         }
+        if self.running {
+            self.start_home();
+            let time = clock();
+            let minute = |t: Option<ClockPacket>| t.map(|t| (t.day, t.hour, t.minute));
+            if minute(time) != minute(self.time) {
+                self.screen.change(shell::topbar_area(self.screen.area));
+            }
+            self.time = time;
+        }
     }
 
-    /// Top window that can be seen.
+    /// Top window that can be seen. `None` if the icons on the desktop are active.
     fn focus(&self) -> Option<usize> {
+        if self.home_active {
+            return None;
+        }
         let visible = |w: &Option<Window>| w.as_ref().is_some_and(Window::visible);
         self.windows.iter().rposition(visible)
     }
@@ -293,8 +371,17 @@ impl Desktop {
         self.windows[index].as_mut()
     }
 
+    /// Gets keys and clicks.
+    fn active(&mut self) -> Option<&mut Window> {
+        match self.focus() {
+            Some(index) => self.windows[index].as_mut(),
+            None => self.home.as_mut(),
+        }
+    }
+
     /// Shows window `index` above all others.
     fn raise(&mut self, index: usize) {
+        self.home_active = false;
         if let Some(window) = &mut self.windows[index] {
             window.minimized = false;
         }
@@ -303,7 +390,7 @@ impl Desktop {
         self.screen.change(self.screen.area);
     }
 
-    /// Number of taskbar buttons, and the window behind button `position`.
+    /// Number of window buttons in the dock, and the window behind button `position`.
     fn task(&self, position: usize) -> (usize, Option<usize>) {
         let mut numbers = [u32::MAX; MAX_WINDOWS];
         let mut count = 0;
@@ -319,11 +406,40 @@ impl Desktop {
         (count, self.windows.iter().position(find))
     }
 
-    fn set_menu(&mut self, selected: Option<usize>) {
-        self.menu = selected;
-        let menu = shell::menu_area(self.screen.area, ENTRIES.len());
-        self.screen.change(menu);
-        self.screen.change(shell::taskbar_area(self.screen.area));
+    fn menu_area(&self, menu: Menu) -> Rect {
+        let screen = self.screen.area;
+        match menu {
+            Menu::None => Rect::new(0, 0, 0, 0),
+            Menu::Start(_) => shell::start_area(screen),
+            Menu::System(_) => menu::area(6, TOPBAR_HEIGHT + 4, &SYSTEM_MENU, screen),
+        }
+    }
+
+    fn set_menu(&mut self, menu: Menu) {
+        self.screen.change(self.menu_area(self.menu));
+        self.screen.change(self.menu_area(menu));
+        self.change_dock();
+        self.menu = menu;
+    }
+
+    fn change_dock(&mut self) {
+        let screen = self.screen.area;
+        let dock = shell::dock_area(screen, self.task(0).0);
+        self.screen.change(dock);
+    }
+
+    /// Menu entry at a point.
+    fn menu_entry(&self, x: i32, y: i32) -> Option<Menu> {
+        let screen = self.screen.area;
+        match self.menu {
+            Menu::None => None,
+            Menu::Start(_) => (0..TILES)
+                .find(|i| shell::start_tile(screen, *i).contains(x, y))
+                .map(Menu::Start),
+            Menu::System(_) => {
+                menu::hit(self.menu_area(self.menu), SYSTEM_MENU.len(), x, y).map(Menu::System)
+            }
+        }
     }
 
     fn set_help(&mut self, open: bool) {
@@ -331,15 +447,20 @@ impl Desktop {
         self.screen.change(shell::help_area(self.screen.area));
     }
 
-    fn choose(&mut self, entry: usize) {
-        self.set_menu(None);
-        let name = ENTRIES[entry].name;
-        let result = if name == "Restart" {
-            reboot().map(drop)
-        } else {
-            self.launch(name).map(drop)
-        };
-        if let Err(code) = result {
+    fn choose(&mut self, menu: Menu) {
+        self.set_menu(Menu::None);
+        match menu {
+            Menu::Start(index) if index < APPS.len() => self.open(APPS[index].name),
+            Menu::System(0) => self.open("System"),
+            Menu::System(1) => self.set_help(true),
+            _ => {
+                let _ = reboot();
+            }
+        }
+    }
+
+    fn open(&mut self, name: &str) {
+        if let Err(code) = self.launch(name, "") {
             println!("[screen] {name} did not start: error {code}");
         }
     }
@@ -368,21 +489,33 @@ impl Desktop {
         }
         match key {
             KeyCode::F1 => return self.set_help(true),
-            KeyCode::Super => return self.set_menu(self.menu.is_none().then_some(0)),
+            KeyCode::Super => {
+                let open = matches!(self.menu, Menu::Start(_));
+                return self.set_menu(if open { Menu::None } else { Menu::Start(0) });
+            }
+            KeyCode::F2 => {
+                let open = matches!(self.menu, Menu::System(_));
+                return self.set_menu(if open { Menu::None } else { Menu::System(0) });
+            }
             _ => {}
         }
-        if let Some(selected) = self.menu {
-            let last = ENTRIES.len() - 1;
-            match key {
-                KeyCode::Up => self.set_menu(Some(selected.checked_sub(1).unwrap_or(last))),
-                KeyCode::Down | KeyCode::Tab => {
-                    self.set_menu(Some(if selected == last { 0 } else { selected + 1 }));
-                }
-                KeyCode::Enter => self.choose(selected),
-                KeyCode::Esc => self.set_menu(None),
-                _ => {}
-            }
-            return;
+        let (selected, count) = match self.menu {
+            Menu::None => (0, 0),
+            Menu::Start(selected) => (selected, TILES),
+            Menu::System(selected) => (selected, SYSTEM_MENU.len()),
+        };
+        if count > 0 {
+            let selected = match key {
+                KeyCode::Up | KeyCode::Left => selected.checked_sub(1).unwrap_or(count - 1),
+                KeyCode::Down | KeyCode::Right | KeyCode::Tab => (selected + 1) % count,
+                KeyCode::Enter => return self.choose(self.menu),
+                KeyCode::Esc => return self.set_menu(Menu::None),
+                _ => return,
+            };
+            return self.set_menu(match self.menu {
+                Menu::System(_) => Menu::System(selected),
+                _ => Menu::Start(selected),
+            });
         }
         match key {
             // The lowest window comes up, so repeating it shows all of them.
@@ -393,11 +526,11 @@ impl Desktop {
                 }
             }
             KeyCode::CtrlQ => self.close_focused(),
-            _ => match self.focused() {
-                Some(window) => window.send(Event::key(key, ch)),
-                None if matches!(key, KeyCode::Enter | KeyCode::Esc) => self.set_menu(Some(0)),
-                None => {}
-            },
+            _ => {
+                if let Some(window) = self.active() {
+                    window.send(Event::key(key, ch));
+                }
+            }
         }
     }
 
@@ -427,6 +560,12 @@ impl Desktop {
             Grab::Content if (x, y) != (old_x, old_y) => {
                 self.send_pointer(KeyCode::PointerDrag, report.buttons, x, y);
             }
+            Grab::None if (x, y) != (old_x, old_y) && self.menu == Menu::None => {
+                let under = self.window_at(x, y);
+                if under == self.focus() && self.active().is_some_and(|w| w.hovers) {
+                    self.send_pointer(KeyCode::PointerDrag, 0, x, y);
+                }
+            }
             _ => {}
         }
         if released != 0 {
@@ -439,8 +578,10 @@ impl Desktop {
             self.press(pressed, x, y);
         }
         if report.wheel != 0
-            && let Some(index) = self.window_at(x, y)
-            && let Some(window) = &mut self.windows[index]
+            && let Some(window) = match self.window_at(x, y) {
+                Some(index) => self.windows[index].as_mut(),
+                None => self.home.as_mut(),
+            }
         {
             window.send(Event::key(KeyCode::Scroll, report.wheel as u8));
         }
@@ -453,8 +594,8 @@ impl Desktop {
         let Some(window) = self.focused() else { return };
         let old = window.outer();
         window.content.x = x.clamp(80 - old.w, screen.w - 80) + 1;
-        let lowest = screen.h - shell::TASKBAR_HEIGHT - TITLE_HEIGHT;
-        window.content.y = y.clamp(0, lowest) + TITLE_HEIGHT;
+        let lowest = screen.h - shell::DOCK_SPACE - TITLE_HEIGHT;
+        window.content.y = y.clamp(TOPBAR_HEIGHT, lowest) + TITLE_HEIGHT;
         let new = window.outer();
         if old != new {
             let both = old.union(new).grow(window::SHADOW + 2);
@@ -463,7 +604,7 @@ impl Desktop {
     }
 
     fn send_pointer(&mut self, kind: KeyCode, buttons: u8, x: i32, y: i32) {
-        if let Some(window) = self.focused() {
+        if let Some(window) = self.active() {
             let (x, y) = (x - window.content.x, y - window.content.y);
             let ch = buttons;
             window.send(Event { kind, ch, x, y });
@@ -483,35 +624,40 @@ impl Desktop {
         if self.help {
             return self.set_help(false);
         }
-        if self.menu.is_some() {
-            let menu = shell::menu_area(screen, ENTRIES.len());
-            let hit = (0..ENTRIES.len()).find(|i| shell::menu_row(menu, *i).contains(x, y));
-            return match hit {
+        if self.menu != Menu::None {
+            return match self.menu_entry(x, y) {
                 Some(entry) => self.choose(entry),
-                None if menu.contains(x, y) => {}
-                None => self.set_menu(None),
+                None if self.menu_area(self.menu).contains(x, y) => {}
+                None => self.set_menu(Menu::None),
             };
         }
-        if shell::taskbar_area(screen).contains(x, y) {
-            let (count, _) = self.task(0);
-            if shell::start_button(screen).contains(x, y) {
-                self.set_menu(Some(0));
+        if shell::topbar_area(screen).contains(x, y) {
+            if shell::logo_area().contains(x, y) {
+                self.set_menu(Menu::System(0));
             } else if shell::help_button(screen).contains(x, y) {
                 self.set_help(true);
-            } else if let Some(position) =
-                (0..count).find(|i| shell::task_button(screen, *i, count).contains(x, y))
-                && let Some(index) = self.task(position).1
-            {
-                if self.focus() == Some(index) {
-                    self.minimize(index);
-                } else {
-                    self.raise(index);
-                }
+            }
+            return;
+        }
+        let (count, _) = self.task(0);
+        if shell::dock_area(screen, count).contains(x, y) {
+            let task = (0..count).find(|i| shell::task_button(screen, *i, count).contains(x, y));
+            match (self.slot, task.and_then(|i| self.task(i).1)) {
+                (Some(0), _) => self.set_menu(Menu::Start(0)),
+                (Some(slot), _) => self.open(APPS[slot - 1].name),
+                (_, Some(index)) if self.focus() == Some(index) => self.minimize(index),
+                (_, Some(index)) => self.raise(index),
+                _ => {}
             }
             return;
         }
         let Some(index) = self.window_at(x, y) else {
-            return;
+            if self.focus().is_some() {
+                self.screen.change(screen);
+            }
+            self.home_active = true;
+            self.grab = Grab::Content;
+            return self.send_pointer(KeyCode::PointerClick, buttons, x, y);
         };
         if self.focus() != Some(index) {
             self.raise(index);
@@ -545,12 +691,20 @@ impl Desktop {
 
     /// Highlights what a click would choose.
     fn hover(&mut self, x: i32, y: i32) {
-        if self.menu.is_some() {
-            let menu = shell::menu_area(self.screen.area, ENTRIES.len());
-            let hit = (0..ENTRIES.len()).find(|i| shell::menu_row(menu, *i).contains(x, y));
-            if hit.is_some() && hit != self.menu {
-                self.set_menu(hit);
+        if let Some(entry) = self.menu_entry(x, y)
+            && entry != self.menu
+        {
+            self.set_menu(entry);
+        }
+        let screen = self.screen.area;
+        let slot = |i: &usize| shell::dock_slot(screen, *i).grow(5).contains(x, y);
+        let slot = (0..=APPS.len()).find(slot);
+        if slot != self.slot {
+            for slot in [slot, self.slot].into_iter().flatten() {
+                self.screen.change(shell::dock_label_area(screen, slot));
             }
+            self.change_dock();
+            self.slot = slot;
         }
         let window = self.window_at(x, y).and_then(|i| self.windows[i].as_ref());
         let hovered = window.and_then(|w| match w.part(x, y)? {
@@ -594,12 +748,10 @@ impl Desktop {
         let mut canvas = self.screen.canvas();
         canvas.set_clip(area);
         if lowest.is_none() {
-            let hint = match (self.running, count) {
-                (false, _) => "Starting…",
-                (true, 0) => "Press the Windows key or Enter to open Start",
-                _ => "",
-            };
-            shell::wallpaper(&mut canvas, screen, hint);
+            match self.home.as_mut().filter(|home| home.ready) {
+                Some(home) => home.draw_content(&mut canvas),
+                None => wallpaper::draw(&mut canvas, screen),
+            }
         }
         let windows = self.windows.iter_mut().enumerate();
         for (i, window) in windows.skip(lowest.unwrap_or(0)) {
@@ -612,20 +764,35 @@ impl Desktop {
         if !self.running {
             return;
         }
-        let taskbar = shell::taskbar_area(screen);
-        if !taskbar.intersect(area).is_empty() {
-            shell::taskbar(&mut canvas, screen, self.menu.is_some());
+        if !shell::topbar_area(screen).intersect(area).is_empty() {
+            let title = focus.and_then(|i| self.windows[i].as_ref());
+            let title = title.map_or("Hollow Star OS", Window::title);
+            shell::topbar(&mut canvas, screen, title, self.time);
+        }
+        if !shell::dock_area(screen, count).intersect(area).is_empty() {
+            let start = matches!(self.menu, Menu::Start(_));
+            shell::dock(&mut canvas, screen, count, start, self.slot);
             for (i, index) in tasks.into_iter().take(count).enumerate() {
                 if let Some(window) = index.and_then(|i| self.windows[i].as_ref()) {
                     let button = shell::task_button(screen, i, count);
-                    let focused = focus == index;
-                    let minimized = window.minimized;
-                    shell::task(&mut canvas, button, window.title(), focused, minimized);
+                    let mut children = self.children.iter().flatten();
+                    let child = children.find(|c| c.pid as u64 == window.pid);
+                    let icon = child.map_or(&icons::APP, |c| c.icon);
+                    let (focused, small) = (focus == index, window.minimized);
+                    shell::task(&mut canvas, button, icon, window.title(), focused, small);
                 }
             }
         }
-        if let Some(selected) = self.menu {
-            shell::menu(&mut canvas, screen, &ENTRIES, selected);
+        if let Some(slot) = self.slot {
+            shell::dock_label(&mut canvas, screen, slot);
+        }
+        match self.menu {
+            Menu::None => {}
+            Menu::Start(selected) => shell::start(&mut canvas, screen, selected),
+            Menu::System(selected) => {
+                let area = menu::area(6, TOPBAR_HEIGHT + 4, &SYSTEM_MENU, screen);
+                menu::draw(&mut canvas, area, &SYSTEM_MENU, selected);
+            }
         }
         if self.help {
             shell::help(&mut canvas, screen);

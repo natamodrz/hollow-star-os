@@ -1,10 +1,15 @@
 //! Lines of text, with the older ones above.
 
 use libdelta::{Result, vm_allocate};
-use libdelta_ui::{Canvas, PANEL, TEXT, mono};
+use libdelta_ui::{ACCENT, Canvas, Rect, TEXT, font};
 
 pub const COLUMNS: usize = 80;
 pub const ROWS: usize = 25;
+pub const CHARACTER_WIDTH: usize = 8;
+pub const LINE_HEIGHT: usize = 17;
+/// Between the top of a line and its capital letters.
+const ABOVE: i32 = 3;
+const BACKGROUND: u32 = 0x0010_1724;
 const LINES: usize = 400;
 const PAGE_SIZE: usize = 4096;
 
@@ -82,26 +87,33 @@ impl Screen {
 
     /// Draws the last lines, with `margin` pixels around them.
     pub fn draw(&self, canvas: &mut Canvas, margin: i32) {
-        canvas.fill(canvas.clip(), PANEL);
-        let rows = (canvas.height() - 2 * margin) as usize / mono::HEIGHT;
+        canvas.fill(canvas.clip(), BACKGROUND);
+        let rows = (canvas.height() - 2 * margin) as usize / LINE_HEIGHT;
         for row in 0..rows.min(self.finished + 1) {
-            let y = margin + (row * mono::HEIGHT) as i32;
+            let y = margin + (row * LINE_HEIGHT) as i32;
             let above = self.finished.min(rows - 1) - row + self.scrolled;
             let line = &self.lines[(self.current + LINES - above) % LINES];
-            let place = |column: usize| margin + (column * mono::WIDTH) as i32;
+            let place = |column: usize| margin + (column * CHARACTER_WIDTH) as i32;
             for (column, character) in line.iter().enumerate() {
                 if !matches!(character, '\0' | ' ') {
-                    canvas.mono(place(column), y, *character, TEXT, PANEL);
+                    put(canvas, place(column), y, *character, TEXT);
                 }
             }
             if above == 0 && self.column < COLUMNS {
-                let under = if line[self.column] == '\0' {
-                    ' '
-                } else {
-                    line[self.column]
-                };
-                canvas.mono(place(self.column), y, under, PANEL, TEXT);
+                let cursor = place(self.column);
+                let (w, h) = (CHARACTER_WIDTH as i32, LINE_HEIGHT as i32);
+                canvas.fill(Rect::new(cursor, y, w, h - 1), ACCENT);
+                let under = line[self.column];
+                if under != '\0' {
+                    put(canvas, cursor, y, under, BACKGROUND);
+                }
             }
         }
     }
+}
+
+fn put(canvas: &mut Canvas, x: i32, y: i32, character: char, color: u32) {
+    let mut bytes = [0; 4];
+    let text = character.encode_utf8(&mut bytes);
+    canvas.text(&font::MONO, x, y + ABOVE, text, color);
 }

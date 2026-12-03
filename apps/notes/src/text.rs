@@ -1,0 +1,140 @@
+//! Text with a cursor, shown in lines of limited width.
+
+use core::ops::Range;
+
+use libdelta::{Result, vm_allocate};
+use libdelta_ui::font;
+
+pub const LINE_HEIGHT: i32 = 19;
+const CAPACITY: usize = 128 * 1024;
+const PAGE_SIZE: usize = 4096;
+
+pub struct Document {
+    bytes: [u8; CAPACITY],
+    len: usize,
+    cursor: usize,
+}
+
+impl Document {
+    /// Allocates an empty document, which is too large for the stack.
+    pub fn new() -> Result<&'static mut Self> {
+        let memory = vm_allocate(size_of::<Self>().div_ceil(PAGE_SIZE))?;
+        // SAFETY: nobody else uses the new pages, and all fields may be zero.
+        Ok(unsafe { &mut *memory.cast::<Self>() })
+    }
+
+    /// Returns whether `data` is text that fits.
+    pub fn load(&mut self, data: &[u8]) -> bool {
+        if data.len() > CAPACITY || core::str::from_utf8(data).is_err() {
+            return false;
+        }
+        self.bytes[..data.len()].copy_from_slice(data);
+        self.len = data.len();
+        true
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    pub fn text(&self) -> &str {
+        core::str::from_utf8(self.bytes()).unwrap_or("")
+    }
+
+    /// Returns whether there was room.
+    pub fn insert(&mut self, character: u8) -> bool {
+        if self.len == CAPACITY || !character.is_ascii() {
+            return false;
+        }
+        let cursor = self.cursor;
+        self.bytes.copy_within(cursor..self.len, cursor + 1);
+        self.bytes[cursor] = character;
+        self.len += 1;
+        self.cursor += 1;
+        true
+    }
+
+    /// Removes the character before the cursor, if there is one.
+    pub fn erase(&mut self) -> bool {
+        let end = self.cursor;
+        self.step(false);
+        self.bytes.copy_within(end..self.len, self.cursor);
+        self.len -= end - self.cursor;
+        end > self.cursor
+    }
+
+    /// Moves the cursor by one character.
+    pub fn step(&mut self, forward: bool) {
+        let (before, after) = self.text().split_at(self.cursor);
+        if forward {
+            self.cursor += after.chars().next().map_or(0, char::len_utf8);
+        } else {
+            self.cursor -= before.chars().next_back().map_or(0, char::len_utf8);
+        }
+    }
+
+    /// Moves the cursor up or down.
+    pub fn step_line(&mut self, width: i32, rows: isize) {
+        let (row, x) = self.position(width);
+        if let Some(row) = row.checked_add_signed(rows) {
+            self.place(width, row, x);
+        }
+    }
+
+    /// Moves the cursor to the character closest to a point.
+    pub fn place(&mut self, width: i32, row: usize, x: i32) {
+        let Some(line) = self.lines(width).nth(row) else {
+            self.cursor = self.len;
+            return;
+        };
+        let mut cursor = line.start;
+        let mut left = 0;
+        for character in self.text()[line].chars() {
+            let advance = font::TEXT.glyph(character).map_or(0, |g| g.advance);
+            if character == '\n' || left + advance / 2 >= x {
+                break;
+            }
+            left += advance;
+            cursor += character.len_utf8();
+        }
+        self.cursor = cursor;
+    }
+
+    /// Line of the cursor, and its distance from the left edge.
+    pub fn position(&self, width: i32) -> (usize, i32) {
+        let lines = self.lines(width).enumerate();
+        let line = lines
+            .take_while(|(_, line)| line.start <= self.cursor)
+            .last();
+        let (row, line) = line.unwrap_or((0, 0..0));
+        let before = &self.text()[line.start..self.cursor];
+        (row, font::TEXT.width(before))
+    }
+
+    /// Lines break after spaces, or inside words that are too long.
+    pub fn lines(&self, width: i32) -> impl Iterator<Item = Range<usize>> {
+        let text = self.text();
+        let mut next = Some(0);
+        core::iter::from_fn(move || {
+            let start = next?;
+            let (mut x, mut space) = (0, None);
+            for (i, character) in text[start..].char_indices() {
+                let end = start + i + character.len_utf8();
+                if character == '\n' {
+                    next = Some(end);
+                    return Some(start..end);
+                }
+                x += font::TEXT.glyph(character).map_or(0, |g| g.advance);
+                if character == ' ' {
+                    space = Some(end);
+                } else if x > width && i > 0 {
+                    let end = space.unwrap_or(start + i);
+                    next = Some(end);
+                    return Some(start..end);
+                }
+            }
+            next = None;
+            Some(start..text.len())
+        })
+    }
+}

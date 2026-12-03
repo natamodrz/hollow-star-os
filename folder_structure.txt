@@ -27,6 +27,7 @@ hollow-star-os/
 │   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI and RAM disks (svc.blk)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
+│   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-audio, drv-usb)
 ├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images on the development computer
@@ -37,13 +38,15 @@ hollow-star-os/
 │   ├── init/                 # First process: starts the file server, the self-test and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Interactive text shell (serial port and Terminal)
-│   ├── desktop/              # Windows, taskbar, Start menu and help (svc.desktop)
+│   ├── desktop/              # Windows, top bar, dock, Start and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
-│   └── libdelta-ui/          # Desktop theme, fonts, drawing and the window client for programs
+│   └── libdelta-ui/          # Desktop theme, fonts, icons, drawing and the window client for programs
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
 ├── apps/
+│   ├── files/                # Icons on the desktop, file windows and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
+│   ├── notes/                # Text editor
 │   ├── system/               # Window with facts about the computer
 │   └── terminal/             # Window with a shell
 └── tools/

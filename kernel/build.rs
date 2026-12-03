@@ -10,6 +10,7 @@ fn main() {
         "drv-ata",
         "drv-fb",
         "drv-ps2",
+        "drv-rtc",
         "desktop",
         "init",
     ]);

@@ -131,6 +131,28 @@ fn exercise(disk: &mut Ram, mount: &dyn Fn(&mut dyn Disk) -> Box<dyn FileSystem>
 }
 
 #[test]
+fn deltafs_moves_files_and_directories() {
+    let mut disk = Ram::new(16);
+    let disk = &mut disk;
+    DeltaFs::format(disk, ROLE_USER, "USER").unwrap();
+    let fs = &mut DeltaFs::mount(disk).unwrap();
+    for dir in ["a", "a/b", "c"] {
+        fs.make_dir(disk, dir).unwrap();
+    }
+    fs.write(disk, "a/b/file", b"text").unwrap();
+    fs.write(disk, "c/other", b"").unwrap();
+    let free = fs.free_bytes(disk).unwrap();
+    fs.rename(disk, "a/b/file", "a/b/new name").unwrap();
+    fs.rename(disk, "a/b", "c/d").unwrap();
+    assert_eq!(content(fs, disk, "c/d/new name").unwrap(), b"text");
+    assert_eq!(names(fs, disk, "a"), [""; 0]);
+    assert_eq!(fs.rename(disk, "c", "c/d/e"), Err(Error::BadName));
+    assert_eq!(fs.rename(disk, "c/d", "c/other"), Err(Error::Exists));
+    assert_eq!(fs.rename(disk, "c/none", "a/x"), Err(Error::NotFound));
+    assert_eq!(fs.free_bytes(disk).unwrap(), free);
+}
+
+#[test]
 fn deltafs_files() {
     let mut disk = Ram::new(16);
     DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();

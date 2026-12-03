@@ -16,6 +16,7 @@ pub enum Error {
     NoSpace,
     BadName,
     ReadOnly,
+    Exists,
 }
 
 impl Error {
@@ -26,6 +27,7 @@ impl Error {
             Self::NotFound => errno::ENOENT,
             Self::NotDir | Self::BadName => errno::EINVAL,
             Self::IsDir => -21,
+            Self::Exists => -17,
             Self::NoSpace => -28,
             Self::ReadOnly => -30,
             Self::NotEmpty => -39,

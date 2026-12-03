@@ -28,7 +28,7 @@
 |  compat-arm64/  Transparent EM_AARCH64 (.hsapp) Binary Translation Runtime  |
 |                 (A64 decoder/interpreter + svc #0 -> delta-abi + Shm map)   |
 +-----------------------------------------------------------------------------+
-|  userland/      libdelta, libdelta-ui (Calibri + 8x14 Mono), init, shell    |
+|  userland/      libdelta, libdelta-ui (smooth fonts + icons), init, shell    |
 +-----------------------------------------------------------------------------+
 |  drivers/ & fs/ Ring-3 Isolated Driver & VFS Servers                        |
 |                 drv-serial, drv-fb, drv-ps2, drv-ata, drv-audio, vfsd       |
@@ -123,7 +123,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - The boot loader sets the screen mode. Without one, the kernel uses QEMU's Bochs display at 1024x600. The kernel maps the pixels write-combining, and only `drv-fb` can reach them.
 - A service can be private: `Terminal` offers its own `svc.uart`, which only the shell it has started finds instead of the serial port.
 - A boot module becomes a RAM disk, which `drv-ata` serves as the first disk. The USB stick uses it for `/system` and `/user`.
-- Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, and `WAIT_NO_HANG` for programs started by others.
+- Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, `DESKTOP_POLL_HOVER`, `DESKTOP_BACKGROUND`, the `LAUNCH_*` values, `MSG_VFS_RENAME`, `svc.clock`, and `WAIT_NO_HANG` for programs started by others.
 
 ### USB Stick
 
@@ -134,6 +134,13 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - On 32-bit `x86`, 64-bit `shm_id` values are constrained to `1..=u32::MAX` (or paired in `(lo, hi)` registers) so Ring-3 native binaries and `compat-arm64` processes share `Shm` buffers seamlessly across both 32-bit and 64-bit kernels.
 
 ---
+
+### Icons, Files & Trash
+
+- `apps/files` draws the picture behind all windows, including the wallpaper, so a slow disk never stops the pointer. The desktop restarts it if it ends. The same program shows folders in windows.
+- Files on the desktop are in `/user/desktop`. The Trash is `/user/trash`; moving a file there only changes its directory entry (`MSG_VFS_RENAME`, DeltaFS only).
+- The desktop hands a path to the programs it starts in the reply to `MSG_DESKTOP_CONNECT`.
+- Icons are vector shapes in `libdelta-ui/src/icons.txt`. The build script draws them in every size that is needed, with smooth edges.
 
 ## 5. Desktop UI Design System (`userland/libdelta-ui`)
 

@@ -14,14 +14,18 @@ mod canvas;
 pub mod client;
 pub mod font;
 pub mod fx;
-pub mod mono;
+pub mod icons;
+pub mod menu;
+mod text;
 pub mod theme;
+pub mod wallpaper;
 
 pub use canvas::Canvas;
 pub use fx::{
     Rect, SurfaceMut, blur_tinted_panel, box_blur_region, draw_arc_sharp_panel, draw_arc_star,
     ease_in_out_quad, ease_out_cubic, lerp_color,
 };
+pub use text::Text;
 pub use theme::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, ACCENT_GOLD_DIM, ACCENT_YELLOW, ArcSharpStyle, BG, BORDER,
     CYAN, CornerStyle, MUTED, OK_GREEN, PANEL, PANEL_ALT, TEXT, WARN_RED,

@@ -258,6 +258,15 @@ impl Board for PcBoard {
         devices
     }
 
+    fn clock(&self) -> Device {
+        Device {
+            kind: DeviceKind::Clock,
+            ports: [PortRange::new(0x70, 2), PortRange::NONE],
+            memory: None,
+            irq: 0,
+        }
+    }
+
     fn halt_forever(&self) -> ! {
         loop {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

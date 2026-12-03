@@ -1,9 +1,9 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno,
-    pack_msg, unpack_msg,
+    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
+    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket,
+    VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -71,6 +71,14 @@ pub fn make_dir(path: &str) -> Result<()> {
 /// Removes a file or an empty directory.
 pub fn remove(path: &str) -> Result<()> {
     request(MSG_VFS_REMOVE, path, None).map(drop)
+}
+
+/// Renames or moves a file or directory inside its partition. The new name must be free.
+pub fn rename(from: &str, to: &str) -> Result<()> {
+    let mut name = Shm::new(to.len())?;
+    name.truncate(to.len());
+    name.copy_from_slice(to.as_bytes());
+    request(MSG_VFS_RENAME, from, Some(&name)).map(drop)
 }
 
 /// Calls `visit` for each mounted partition. Waits until the disks have been checked.

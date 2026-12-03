@@ -71,6 +71,11 @@ pub trait FileSystem {
     fn remove(&mut self, _: &mut dyn Disk, _path: &str) -> Result<()> {
         Err(Error::ReadOnly)
     }
+
+    /// Moves a file or directory to a path that is free.
+    fn rename(&mut self, _: &mut dyn Disk, _from: &str, _to: &str) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
 }
 
 /// Splits a path into the parent directory and the last name.
@@ -266,6 +271,18 @@ impl<D: Disk> Vfs<D> {
 
     pub fn remove(&mut self, path: &str) -> Result<()> {
         self.on(path, |fs, disk, path| fs.remove(disk, path))
+    }
+
+    /// Moves a file or directory to a free path on the same partition.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        let split = |path| str::split_once(str::trim_start_matches(path, '/'), '/');
+        let (Some((source, _)), Some((target, to))) = (split(from), split(to)) else {
+            return Err(Error::BadName);
+        };
+        if source != target {
+            return Err(Error::ReadOnly);
+        }
+        self.on(from, |fs, disk, path| fs.rename(disk, path, to))
     }
 
     /// Calls `visit` for each mounted partition.

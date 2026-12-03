@@ -1,0 +1,14 @@
+[package]
+name = "drv-rtc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 clock driver server for Hollow Star OS (svc.clock)"
+
+[[bin]]
+name = "drv-rtc"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }

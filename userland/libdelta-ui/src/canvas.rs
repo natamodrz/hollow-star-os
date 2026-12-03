@@ -1,7 +1,8 @@
 //! Drawing into 32-bit pixels, limited to a rectangle.
 
 use crate::font::Font;
-use crate::{Rect, lerp_color, mono};
+use crate::icons::Icon;
+use crate::{Rect, lerp_color};
 
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
@@ -117,6 +118,28 @@ impl<'a> Canvas<'a> {
         self.fill(Rect::new(x + w - 1, y, 1, h), color);
     }
 
+    /// One pixel wide frame with rounded corners.
+    pub fn outline(&mut self, area: Rect, radius: i32, color: u32) {
+        let Rect { x, y, w, h } = area;
+        self.fill(Rect::new(x + radius, y, w - 2 * radius, 1), color);
+        self.fill(Rect::new(x + radius, y + h - 1, w - 2 * radius, 1), color);
+        self.fill(Rect::new(x, y + radius, 1, h - 2 * radius), color);
+        self.fill(Rect::new(x + w - 1, y + radius, 1, h - 2 * radius), color);
+        for i in 0..radius * radius {
+            let (dx, dy) = (i % radius, i / radius);
+            let inner = match (dx, dy) {
+                (0, _) | (_, 0) => 0,
+                _ => corner(dx - 1, dy - 1, radius - 1),
+            };
+            let coverage = corner(dx, dy, radius).saturating_sub(inner);
+            for x in [x + dx, x + w - 1 - dx] {
+                for y in [y + dy, y + h - 1 - dy] {
+                    self.tint(Rect::new(x, y, 1, 1), color, coverage);
+                }
+            }
+        }
+    }
+
     /// Copies an image that has rows of `width` pixels.
     pub fn image(&mut self, x: i32, y: i32, pixels: &[u32], width: usize) {
         for (i, source) in pixels.chunks_exact(width.max(1)).enumerate() {
@@ -154,15 +177,31 @@ impl<'a> Canvas<'a> {
         self.text(font, x, area.y + (area.h - font.capitals) / 2, text, color);
     }
 
-    /// Draws a character of the monospace font.
-    pub fn mono(&mut self, x: i32, y: i32, character: char, color: u32, background: u32) {
-        for (i, bits) in mono::glyph(character).into_iter().enumerate() {
-            let (x0, row) = self.row(y + i as i32, x, x + mono::WIDTH as i32);
-            for (column, pixel) in row.iter_mut().enumerate() {
-                let set = bits >> (7 - (x0 - x) as usize - column) & 1 != 0;
-                *pixel = if set { color } else { background };
+    /// Draws an icon with the given height, which must be one of its sizes.
+    pub fn icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32) {
+        self.faded_icon(icon, x, y, size, 255);
+    }
+
+    /// Like [`Self::icon`]. `alpha` 0 shows nothing.
+    pub fn faded_icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32, alpha: u8) {
+        let pixels = icon.pixels(size);
+        for (i, source) in pixels.chunks_exact(size.max(1) as usize).enumerate() {
+            let (x0, row) = self.row(y + i as i32, x, x + size);
+            let visible = source.iter().skip((x0 - x) as usize);
+            for (pixel, [red, green, blue, coverage]) in row.iter_mut().zip(visible) {
+                let coverage = (u32::from(*coverage) * u32::from(alpha) / 255) as u8;
+                if coverage > 0 {
+                    let color = u32::from_be_bytes([0, *red, *green, *blue]);
+                    *pixel = lerp_color(*pixel, color, coverage);
+                }
             }
         }
+    }
+
+    /// Draws text with a soft shadow, for pictures as background.
+    pub fn shadowed(&mut self, font: &Font, x: i32, y: i32, text: &str, color: u32) {
+        self.text(font, x + 1, y + 1, text, 0);
+        self.text(font, x, y, text, color);
     }
 }
 
@@ -202,9 +241,10 @@ mod tests {
             canvas.tint(area, 0xFF_FFFF, 90);
             canvas.rounded(area, 8, 2, 200);
             canvas.frame(area, 3);
+            canvas.outline(area, 9, 3);
             canvas.image(offset, offset, &[4; 200], 20);
             canvas.text(&font::TITLE, offset, offset, "Hollow Star", 5);
-            canvas.mono(offset, offset, 'X', 6, 7);
+            canvas.icon(&crate::icons::FOLDER, offset, offset, 48);
         }
         for (i, pixel) in pixels.iter().enumerate() {
             let (x, y) = ((i % 40) as i32, (i / 40) as i32);

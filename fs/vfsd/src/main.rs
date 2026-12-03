@@ -11,7 +11,7 @@ use core::cell::RefCell;
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
     IpcMessage, MSG_VFS_ACK, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
-    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket,
+    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket,
     VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
@@ -102,6 +102,12 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
         }
         MSG_VFS_MKDIR => files.make_dir(path).map_err(Error::errno)?,
         MSG_VFS_REMOVE => files.remove(path).map_err(Error::errno)?,
+        MSG_VFS_RENAME => {
+            let memory = memory()?;
+            let target = memory.get(..size).ok_or(errno::EINVAL)?;
+            let target = core::str::from_utf8(target).map_err(|_| errno::EINVAL)?;
+            files.rename(path, target).map_err(Error::errno)?;
+        }
         MSG_VFS_STATFS => {
             let mut memory = memory()?;
             const ENTRY: usize = size_of::<VfsPartitionStat>();

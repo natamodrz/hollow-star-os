@@ -7,6 +7,12 @@
 //! running inside `compat-arm64` share identical syscall IDs, service names,
 //! 128-byte `IpcMessage`, `Shm` semantics, and packet structs.
 
+pub mod gpu;
+pub mod hid;
+mod layout;
+pub mod power;
+pub mod sd;
+
 /// Service name registered by the userspace serial/UART server (`drv-serial`).
 pub const SVC_UART: &str = "svc.uart";
 /// Service name registered by the userspace block storage driver (`drv-sd` / `drv-ata` / `drv-ahci`).
@@ -23,6 +29,10 @@ pub const SVC_AUDIO: &str = "svc.audio";
 pub const SVC_KBD: &str = "svc.kbd";
 /// Service name registered by the modular Ring-3 Desktop Window Compositor (`compositor`).
 pub const SVC_DESKTOP: &str = "svc.desktop";
+/// Service name registered by the UPS / battery fuel-gauge server (`drv-power`).
+pub const SVC_POWER: &str = "svc.power";
+/// Service name registered by the VideoCore IV GPU server (`drv-v3d`).
+pub const SVC_GPU: &str = "svc.gpu";
 
 /// IPC message tag asking `drv-uart` / `drv-serial` to write payload bytes.
 pub const MSG_UART_WRITE: u64 = 1;
@@ -49,11 +59,31 @@ pub const MSG_VFS_MKDIR: u64 = 0x305;
 pub const MSG_VFS_REMOVE: u64 = 0x306;
 pub const MSG_VFS_STATFS: u64 = 0x307;
 pub const MSG_VFS_EXPAND_USER: u64 = 0x308;
+/// `/user` growth query. Reply: `offset` = SD card size in sectors, `shm_id` = end LBA
+/// (exclusive) of the `/user` partition (`0` if not mounted).
+pub const MSG_VFS_USER_GROW_INFO: u64 = 0x309;
+/// Whole-card layout for diagnostics: request is a [`VfsPacket`], reply an [`SdLayoutPacket`].
+pub const MSG_VFS_SD_LAYOUT: u64 = 0x30A;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
 pub const MSG_FB_GET_INFO: u64 = 0x401;
 pub const MSG_FB_PRESENT: u64 = 0x402;
+pub const MSG_FB_SET_MODE: u64 = 0x403;
+/// Powers the V3D GPU block on through the firmware mailbox (`drv-v3d` -> `drv-fb`). Reply:
+/// `status` `0` = powered, negative = not available; `width` = V3D clock in MHz (`0` = unknown).
+pub const MSG_FB_V3D_POWER: u64 = 0x404;
+/// Allocates and locks contiguous VideoCore memory for the GPU (`drv-v3d` -> `drv-fb`, firmware
+/// tags `MEM_ALLOC 0x3000C` + `MEM_LOCK 0x3000D`). Request: `shm_bytes` = size, `pitch` =
+/// alignment. Reply: `status` `0` = ok, `shm_id` = firmware handle, `width` = bus address
+/// (`0xC000_0000` uncached alias; physical = `bus & 0x3FFF_FFFF`), `shm_bytes` = size (TBA-2.2).
+pub const MSG_FB_GPU_MEM_ALLOC: u64 = 0x405;
+/// Where the GPU must draw to be on screen (`drv-v3d` -> `drv-fb`). Reply: `status` `0` = ok,
+/// `width` / `height` / `pitch`, `shm_id` = framebuffer bus address, `shm_bytes` = offset that
+/// turns an ARM physical address into a VideoCore bus address (TBA-2.3b).
+pub const MSG_FB_GPU_TARGET: u64 = 0x406;
+/// Largest region `SyscallId::MapGpuMem` maps (4 MiB).
+pub const GPU_MEM_MAP_MAX: usize = 4 * 1024 * 1024;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 
 /// Audio server IPC opcodes (`svc.audio`).
@@ -67,6 +97,10 @@ pub const MSG_AUDIO_ACK: u64 = 0x5FF;
 
 /// Keyboard server IPC opcodes (`svc.kbd`).
 pub const MSG_KBD_READ: u64 = 0x601;
+/// Reads one accumulated USB HID pointer (mouse / tablet) report from `svc.kbd` (reply: [`PointerPacket`]).
+pub const MSG_KBD_POINTER: u64 = 0x602;
+/// Reads one line of the `drv-kbd` USB enumeration log (request/reply: [`KbdDiagPacket`]).
+pub const MSG_KBD_DIAG: u64 = 0x603;
 pub const MSG_KBD_ACK: u64 = 0x6FF;
 
 /// Desktop Compositor IPC opcodes (`svc.desktop`).
@@ -76,7 +110,23 @@ pub const MSG_DESKTOP_POLL_KEY: u64 = 0x703;
 pub const MSG_DESKTOP_LAUNCH: u64 = 0x704;
 pub const MSG_DESKTOP_EXIT_TO_SHELL: u64 = 0x705;
 pub const MSG_DESKTOP_REFRESH_CFG: u64 = 0x706;
+pub const MSG_DESKTOP_SET_MODE: u64 = 0x707;
+pub const MSG_DESKTOP_POWER: u64 = 0x708;
+pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
+pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
+/// Writes one chunk of the system clipboard (`arg` = byte offset, `width` = total length,
+/// `text[..text_len]` = chunk). Offset `0` starts a new clip.
+pub const MSG_DESKTOP_CLIP_SET: u64 = 0x70B;
+/// Reads one chunk of the system clipboard (`arg` = byte offset). Reply: `width` = total length,
+/// `text[..text_len]` = chunk at `arg`.
+pub const MSG_DESKTOP_CLIP_GET: u64 = 0x70C;
+/// Maximum clipboard size held by the compositor.
+pub const CLIPBOARD_MAX: usize = 1024;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
+
+/// Power management sub-commands passed to [`SyscallId::PowerControl`] and [`MSG_DESKTOP_POWER`].
+pub const POWER_CMD_REBOOT: usize = 1;
+pub const POWER_CMD_SHUTDOWN: usize = 2;
 
 /// Maximum inline payload size inside [`IpcMessage`].
 pub const IPC_MAX_DATA: usize = 96;
@@ -101,6 +151,7 @@ pub enum SyscallId {
     SpawnElf = 3,
     WaitPid = 4,
     GetSysCaps = 5,
+    PowerControl = 6,
     PortCreate = 10,
     PortSend = 11,
     PortRecv = 12,
@@ -117,10 +168,20 @@ pub enum SyscallId {
     AllocDmaPage = 36,
     GetAudioMmioInfo = 37,
     GetUsbMmioInfo = 38,
+    GetI2cMmioInfo = 39,
     ShmCreate = 40,
     ShmAllowPort = 41,
     ShmMap = 42,
     ShmUnmap = 43,
+    GetV3dMmioInfo = 44,
+    /// Maps firmware-allocated VideoCore memory (`MSG_FB_GPU_MEM_ALLOC`) into `drv-v3d`:
+    /// `x0 = phys_addr, x1 = size_bytes`; returns the user VA. Bounded to the VideoCore RAM
+    /// window, at most `GPU_MEM_MAP_MAX` bytes, once per process (TBA-2.2).
+    MapGpuMem = 45,
+    /// Physical base of a shared surface for the GPU: `x0 = shm_id, x1 = bytes needed`. Only
+    /// for `drv-v3d`, only for regions it was authorised on, only when physically contiguous
+    /// (TBA-2.3b).
+    GpuShmPhys = 46,
     /// Mach-like dynamic virtual page allocator (`mach_vm_allocate`): `arg0 = num_pages`.
     VmAllocate = 50,
     /// Mach-like W^X page protection updater (`mach_vm_protect`): `arg0 = va, arg1 = pages, arg2 = vm_prot`.
@@ -137,6 +198,7 @@ impl SyscallId {
             3 => Some(Self::SpawnElf),
             4 => Some(Self::WaitPid),
             5 => Some(Self::GetSysCaps),
+            6 => Some(Self::PowerControl),
             10 => Some(Self::PortCreate),
             11 => Some(Self::PortSend),
             12 => Some(Self::PortRecv),
@@ -153,6 +215,10 @@ impl SyscallId {
             36 => Some(Self::AllocDmaPage),
             37 => Some(Self::GetAudioMmioInfo),
             38 => Some(Self::GetUsbMmioInfo),
+            39 => Some(Self::GetI2cMmioInfo),
+            44 => Some(Self::GetV3dMmioInfo),
+            45 => Some(Self::MapGpuMem),
+            46 => Some(Self::GpuShmPhys),
             40 => Some(Self::ShmCreate),
             41 => Some(Self::ShmAllowPort),
             42 => Some(Self::ShmMap),
@@ -182,6 +248,10 @@ pub mod errno {
     pub const EAGAIN: isize = -11;
     pub const ENOMEM: isize = -12;
     pub const EFAULT: isize = -14;
+    /// Resource already in use (e.g. a one-shot mapping was already made).
+    pub const EBUSY: isize = -16;
+    /// No such device (e.g. GPU block not powered / not emulated).
+    pub const ENODEV: isize = -19;
     pub const EINVAL: isize = -22;
     pub const ENOSYS: isize = -38;
 }
@@ -273,7 +343,7 @@ pub struct SdMmioInfo {
 }
 
 /// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct SysCaps {
     pub ram_total_bytes: u64,
@@ -340,6 +410,21 @@ pub struct UsbMmioInfo {
     pub _pad: u32,
 }
 
+/// VideoCore IV V3D register page returned to `drv-v3d`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct V3dMmioInfo {
+    pub virt_base: usize,
+}
+
+/// HAT I2C controller + GPIO block capability returned to `drv-power`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct I2cMmioInfo {
+    pub bsc_virt_base: usize,
+    pub gpio_virt_base: usize,
+}
+
 /// Normalized keyboard event code used across input drivers, `compositor`, and `.hsapp` clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -362,6 +447,30 @@ pub enum KeyCode {
     CtrlN = 15,
     CtrlF = 16,
     AltTab = 17,
+    /// Action dispatched from a Topbar contextual app menu item (`ch = action_id`).
+    MenuAction = 18,
+    /// Pointer button press inside the app surface (`ch` = [`pointer_btn`] mask,
+    /// screen coordinates packed in [`DesktopPacket::arg`], see [`DesktopPacket::pointer_xy`]).
+    PointerClick = 19,
+    /// Mouse wheel step (`ch` = signed `i8` delta as `u8`; positive = scroll up / away from user).
+    Scroll = 20,
+    /// Paste from clipboard.
+    CtrlV = 21,
+    /// Cut to clipboard.
+    CtrlX = 22,
+    /// Select all.
+    CtrlA = 23,
+    /// Pointer moved while a button pressed inside the app is held (`ch` = held [`pointer_btn`]
+    /// bits, coordinates in [`DesktopPacket::arg`]). Only sent between `PointerClick` and
+    /// `PointerRelease` of the same press.
+    PointerDrag = 24,
+    /// Button released after a `PointerClick` delivered to the app (`ch` = released bits).
+    PointerRelease = 25,
+    /// Compositor -> app: the session is over (system menu "Return to Desktop", Setup wizard,
+    /// ...). The app must exit; `libdelta-ui` exits the process inside `poll_event`.
+    SessionEnd = 26,
+    /// The SUPER (Windows / GUI) key was pressed and released on its own: open Start.
+    Super = 27,
 }
 
 impl KeyCode {
@@ -384,6 +493,16 @@ impl KeyCode {
             15 => Self::CtrlN,
             16 => Self::CtrlF,
             17 => Self::AltTab,
+            18 => Self::MenuAction,
+            19 => Self::PointerClick,
+            20 => Self::Scroll,
+            21 => Self::CtrlV,
+            22 => Self::CtrlX,
+            23 => Self::CtrlA,
+            24 => Self::PointerDrag,
+            25 => Self::PointerRelease,
+            26 => Self::SessionEnd,
+            27 => Self::Super,
             _ => Self::None,
         }
     }
@@ -399,6 +518,113 @@ pub struct KbdPacket {
 }
 
 const _: () = assert!(core::mem::size_of::<KbdPacket>() <= IPC_MAX_DATA);
+
+/// [`KbdDiagPacket::flags`]: a HID keyboard is bound.
+pub const KBD_DIAG_KEYBOARD: u8 = 1 << 0;
+/// [`KbdDiagPacket::flags`]: a HID pointing device is bound.
+pub const KBD_DIAG_POINTER: u8 = 1 << 1;
+/// [`KbdDiagPacket::flags`]: at least one enumeration pass has completed.
+pub const KBD_DIAG_PROBED: u8 = 1 << 2;
+
+/// One line of the USB enumeration diagnostic log (`MSG_KBD_DIAG`): the request sets `line`,
+/// the reply carries `count` total lines, binding `flags` and the text of line `line`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KbdDiagPacket {
+    pub line: u8,
+    pub count: u8,
+    pub len: u8,
+    pub flags: u8,
+    pub text: [u8; 80],
+}
+
+impl KbdDiagPacket {
+    pub const fn empty() -> Self {
+        Self {
+            line: 0,
+            count: 0,
+            len: 0,
+            flags: 0,
+            text: [0; 80],
+        }
+    }
+
+    pub fn text_str(&self) -> &str {
+        core::str::from_utf8(&self.text[..usize::from(self.len).min(80)]).unwrap_or("")
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<KbdDiagPacket>() <= IPC_MAX_DATA);
+
+/// Role of an MBR slot reported in [`SdPartEntry::role`].
+pub mod sd_role {
+    pub const UNUSED: u8 = 0;
+    pub const BOOT: u8 = 1;
+    pub const SYSTEM: u8 = 2;
+    pub const USER: u8 = 3;
+    pub const EXT2: u8 = 4;
+    /// A partition the VFS did not mount.
+    pub const OTHER: u8 = 5;
+}
+
+/// One primary MBR slot (`sectors == 0` = empty slot).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SdPartEntry {
+    pub start_lba: u32,
+    pub sectors: u32,
+    pub part_type: u8,
+    pub role: u8,
+    pub _pad: [u8; 2],
+}
+
+/// Reply to `MSG_VFS_SD_LAYOUT`: card size, `MSG_SD_INFO` flags (`sd::SD_INFO_*`) and MBR slots.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SdLayoutPacket {
+    pub card_sectors: u64,
+    pub card_flags: u32,
+    pub status: i32,
+    pub parts: [SdPartEntry; 4],
+}
+
+const _: () = assert!(core::mem::size_of::<SdLayoutPacket>() <= IPC_MAX_DATA);
+
+/// Pointer button bits used by [`PointerPacket::buttons`] and [`KeyCode::PointerClick`].
+pub mod pointer_btn {
+    pub const LEFT: u8 = 1 << 0;
+    pub const RIGHT: u8 = 1 << 1;
+    pub const MIDDLE: u8 = 1 << 2;
+}
+
+/// [`PointerPacket::flags`]: a pointing device is enumerated and bound.
+pub const POINTER_FLAG_PRESENT: u8 = 1 << 0;
+/// [`PointerPacket::flags`]: `x`/`y` are absolute (`0..=POINTER_ABS_MAX`, e.g. QEMU `usb-tablet`).
+pub const POINTER_FLAG_ABSOLUTE: u8 = 1 << 1;
+/// [`PointerPacket::flags`]: this packet carries a fresh HID report (otherwise it is an idle status reply).
+pub const POINTER_FLAG_REPORT: u8 = 1 << 2;
+/// Normalized absolute coordinate range delivered by `svc.kbd` for absolute pointing devices.
+pub const POINTER_ABS_MAX: i32 = 0x7FFF;
+
+/// One USB HID pointer report returned by `svc.kbd` (`MSG_KBD_POINTER`).
+///
+/// Relative devices (HID Boot Mouse) report deltas in `x`/`y`; absolute devices
+/// (tablets / touch) report positions normalized to `0..=POINTER_ABS_MAX`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerPacket {
+    pub x: i16,
+    pub y: i16,
+    /// Vertical wheel delta (positive = away from the user / scroll up).
+    pub wheel: i8,
+    /// Currently held [`pointer_btn`] bits.
+    pub buttons: u8,
+    /// `POINTER_FLAG_*` bits.
+    pub flags: u8,
+    pub _pad: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<PointerPacket>() <= IPC_MAX_DATA);
 
 /// Desktop Compositor IPC request/reply payload (`svc.desktop`).
 #[repr(C)]
@@ -446,6 +672,30 @@ impl DesktopPacket {
         let n = (self.text_len as usize).min(64);
         core::str::from_utf8(&self.text[..n]).unwrap_or("")
     }
+
+    /// Packs pointer screen coordinates into `arg` (`x` in bits `0..32`, `y` in bits `32..64`).
+    pub fn set_pointer_xy(&mut self, x: u32, y: u32) {
+        self.arg = u64::from(x) | (u64::from(y) << 32);
+    }
+
+    /// Unpacks pointer screen coordinates packed by [`Self::set_pointer_xy`].
+    pub fn pointer_xy(&self) -> (u32, u32) {
+        (self.arg as u32, (self.arg >> 32) as u32)
+    }
+
+    /// `MSG_DESKTOP_PRESENT` damage rectangle: origin in `arg` (as [`Self::set_pointer_xy`]),
+    /// size in `width` / `height`. A zero size (legacy `present()`) means the whole frame.
+    pub fn set_damage(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        self.set_pointer_xy(x, y);
+        self.width = w;
+        self.height = h;
+    }
+
+    /// Damage rectangle `(x, y, w, h)` set by [`Self::set_damage`], if any.
+    pub fn damage(&self) -> Option<(u32, u32, u32, u32)> {
+        let (x, y) = self.pointer_xy();
+        (self.width > 0 && self.height > 0).then_some((x, y, self.width, self.height))
+    }
 }
 
 /// Display status/present payload packed into [`IpcMessage::data`] for `svc.fb`.
@@ -463,12 +713,35 @@ pub struct FbPacket {
     pub hw_active: u8,
     pub _pad: [u8; 2],
     pub status: i32,
+    /// `MSG_FB_PRESENT` damage rectangle `[x, y, w, h]` in pixels; `w == 0 || h == 0` presents
+    /// the whole frame. Appended in `v0.7.10-rc.3`: `drv-fb` zero-fills it for shorter (older) packets.
+    pub dirty: [u16; 4],
 }
 
 const _: () = assert!(core::mem::size_of::<FbPacket>() <= IPC_MAX_DATA);
 
+impl FbPacket {
+    /// All-zero packet (`dirty` = whole frame).
+    pub const fn empty() -> Self {
+        Self {
+            shm_id: 0,
+            width: 0,
+            height: 0,
+            pitch: 0,
+            bpp: 0,
+            shm_bytes: 0,
+            soc_temp_mc: 0,
+            brightness: 100,
+            hw_active: 0,
+            _pad: [0; 2],
+            status: 0,
+            dirty: [0; 4],
+        }
+    }
+}
+
 /// Real-time audio command/status payload packed into [`IpcMessage::data`] for `svc.audio`.
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct AudioPacket {
     pub shm_id: u64,
@@ -516,7 +789,7 @@ pub struct SdIoPacket {
 const _: () = assert!(core::mem::size_of::<SdIoPacket>() <= IPC_MAX_DATA);
 
 /// VFS request/reply payload packed into [`IpcMessage::data`] for `svc.vfs`.
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct VfsPacket {
     pub shm_id: u64,
@@ -590,12 +863,21 @@ mod tests {
     #[test]
     fn syscall_ids_round_trip() {
         for raw in [
-            0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 20, 21, 30, 38, 40, 43, 50, 51,
+            0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 20, 21, 30, 31, 32, 33, 34, 35, 36, 37, 38,
+            39, 40, 41, 42, 43, 44, 45, 46, 50, 51,
         ] {
             let id = SyscallId::from_raw(raw).expect("valid syscall id");
             assert_eq!(id as usize, raw);
         }
         assert!(SyscallId::from_raw(999).is_none());
+    }
+
+    #[test]
+    fn key_codes_round_trip() {
+        for raw in 1..=27 {
+            assert_eq!(KeyCode::from_u8(raw) as u8, raw);
+        }
+        assert_eq!(KeyCode::from_u8(28), KeyCode::None);
     }
 
     #[test]

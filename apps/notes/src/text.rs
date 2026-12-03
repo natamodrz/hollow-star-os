@@ -30,6 +30,7 @@ impl Document {
         }
         self.bytes[..data.len()].copy_from_slice(data);
         self.len = data.len();
+        self.cursor = 0;
         true
     }
 

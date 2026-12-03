@@ -128,6 +128,7 @@ fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
         Event::Key(KeyCode::Char, ch) => input.push(ch),
         Event::Key(KeyCode::Enter, _) => input.push(b'\r'),
         Event::Key(KeyCode::Backspace, _) => input.push(8),
+        Event::Drop { path, .. } => path.bytes().for_each(|byte| input.push(byte)),
         Event::Scroll(steps) => {
             screen.scroll(i32::from(steps) * 3);
             return true;

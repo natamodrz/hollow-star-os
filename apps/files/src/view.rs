@@ -6,7 +6,7 @@ use libdelta::delta_abi::{
     ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
-use libdelta_ui::client::{Event, open_path};
+use libdelta_ui::client::{Event, drag_path, open_path};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
     menu, wallpaper,
@@ -74,8 +74,6 @@ struct Press {
     item: usize,
     x: i32,
     y: i32,
-    /// Where the pointer has moved the item.
-    moved: Option<(i32, i32)>,
 }
 
 pub struct View {
@@ -289,7 +287,8 @@ impl View {
                     self.change(area);
                 }
             }
-            Event::Release { x, y, .. } => self.release(x, y),
+            Event::Release { .. } => self.press = None,
+            Event::Drop { x, y, path } => self.receive(x, y, &path),
             Event::Scroll(steps) if !self.home => {
                 let rows = (self.count as i32 - 1) / self.columns();
                 self.scroll = (self.scroll - i32::from(steps)).clamp(0, rows);
@@ -394,43 +393,45 @@ impl View {
             return self.perform(Action::Open);
         }
         self.last_click = (item, now);
-        let moved = None;
-        self.press = Some(Press { item, x, y, moved });
+        self.press = Some(Press { item, x, y });
     }
 
+    /// Lets the desktop move the item, so that it can leave this window.
     fn drag(&mut self, x: i32, y: i32) {
-        let Some(press) = &mut self.press else { return };
-        let far = (x - press.x).abs().max((y - press.y).abs()) >= DRAG_START;
-        let fixed = match self.items[press.item] {
-            Some(item) => matches!(item.kind, Kind::Computer | Kind::Trash),
-            None => true,
-        };
-        if fixed || (press.moved.is_none() && !far) {
+        let Some(press) = &self.press else { return };
+        if (x - press.x).abs().max((y - press.y).abs()) < DRAG_START {
             return;
         }
-        let old = press.moved.replace((x, y));
-        self.change(ghost(x, y));
-        if let Some((x, y)) = old {
-            self.change(ghost(x, y));
-        }
+        let index = press.item;
+        self.press = None;
+        let kind = match self.item(Some(index)).map(|item| item.kind) {
+            None | Some(Kind::Computer | Kind::Trash) => return,
+            Some(Kind::Folder) => LAUNCH_FOLDER,
+            Some(Kind::App) => LAUNCH_PROGRAM,
+            Some(Kind::Text) => LAUNCH_TEXT,
+            Some(Kind::File) => 0,
+        };
+        let result = self.path(index).and_then(|path| drag_path(kind, &path));
+        self.report(result);
     }
 
-    fn release(&mut self, x: i32, y: i32) {
-        let Some(press) = self.press.take() else {
-            return;
-        };
-        if press.moved.is_none() {
-            return;
-        }
+    /// Puts a dropped file into the folder at this point, or into the open one.
+    fn receive(&mut self, x: i32, y: i32, path: &str) {
         self.change_all();
-        let target = self.hit(x, y).filter(|i| *i != press.item);
+        let target = self.hit(x, y);
         let dir = match self.item(target) {
             Some(item) if item.kind == Kind::Trash => Ok(Path::from(TRASH)),
             Some(item) if item.kind == Kind::Folder => items::join(&self.dir, &item.name),
-            _ => return,
+            _ => Ok(self.dir),
         };
-        let path = self.path(press.item);
-        let result = path.and_then(|path| items::move_to(&path, &dir?));
+        let result = dir.and_then(|dir| {
+            let parent = path.rsplit_once('/').map_or("", |p| p.0);
+            // Dropped where it was.
+            if &*dir == path || *dir == *parent {
+                return Ok(());
+            }
+            items::transfer(path, &dir)
+        });
         self.report(result);
         self.reload();
     }
@@ -575,12 +576,6 @@ impl View {
             canvas.outline(area, 8, ACCENT);
             canvas.text_centered(&font::TEXT, area, &self.notice, TEXT);
         }
-        if let Some((press, (x, y))) = self.press.as_ref().and_then(|p| Some((p, p.moved?)))
-            && let Some(item) = self.items[press.item]
-        {
-            let area = ghost(x, y);
-            canvas.faded_icon(item.icon(false), area.x, area.y, ICON, 180);
-        }
         if let Some(menu) = &self.menu {
             let mut labels = [""; 4];
             let labels = labels_of(menu.actions, &mut labels);
@@ -688,11 +683,6 @@ impl View {
 
 fn up_button() -> Rect {
     Rect::new(8, 7, 30, 26)
-}
-
-/// Place of an icon that is being dragged.
-fn ghost(x: i32, y: i32) -> Rect {
-    Rect::new(x - ICON / 2, y - ICON / 2, ICON, ICON)
 }
 
 fn labels_of<'a>(actions: &[Action], labels: &'a mut [&'static str; 4]) -> &'a [&'static str] {

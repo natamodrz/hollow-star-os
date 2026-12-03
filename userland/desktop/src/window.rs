@@ -3,7 +3,7 @@
 use libdelta::delta_abi::{DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg};
 use libdelta::{Shm, port_reply};
 use libdelta_ui::client::pixels;
-use libdelta_ui::{Canvas, Rect, font};
+use libdelta_ui::{Canvas, Rect, Text, font};
 
 use crate::queue::{Event, Queue};
 
@@ -53,6 +53,8 @@ pub struct Window {
     pub presenter: Option<IpcMessage>,
     /// Also gets movements without a button.
     pub hovers: bool,
+    /// Path for the next [`KeyCode::Drop`].
+    pub dropped: Text<64>,
 }
 
 impl Window {
@@ -71,6 +73,7 @@ impl Window {
             reader: None,
             presenter: None,
             hovers: false,
+            dropped: Text::default(),
         }
     }
 
@@ -188,7 +191,13 @@ impl Window {
         if event.is_some() || now >= wait_until {
             self.reader = None;
             let event = event.unwrap_or(Event::key(KeyCode::None, 0));
-            let _ = port_reply(&request, &pack_msg(MSG_DESKTOP_ACK, &event.packet()));
+            let mut packet = event.packet();
+            if event.kind == KeyCode::Drop {
+                let path = self.dropped.as_bytes();
+                packet.text[..path.len()].copy_from_slice(path);
+                packet.text_len = path.len() as u8;
+            }
+            let _ = port_reply(&request, &pack_msg(MSG_DESKTOP_ACK, &packet));
         }
     }
 

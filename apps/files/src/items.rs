@@ -110,6 +110,29 @@ pub fn move_to(path: &str, dir: &str) -> Result<()> {
     fs::rename(path, &free_path(dir, name)?)
 }
 
+/// Moves something into a directory, or copies it if that is on another partition.
+pub fn transfer(path: &str, dir: &str) -> Result<()> {
+    let partition = |path: &str| path.split('/').nth(1).map(Text::<64>::from);
+    if partition(path) == partition(dir) || dir.starts_with(TRASH) {
+        return move_to(path, dir);
+    }
+    let name = path.rsplit_once('/').map_or(path, |p| p.1);
+    copy(path, &free_path(dir, name)?)
+}
+
+fn copy(from: &str, to: &str) -> Result<()> {
+    if !fs::stat(from)?.is_dir {
+        return fs::write(to, &fs::read(from)?);
+    }
+    fs::make_dir(to)?;
+    let list = fs::list(from)?;
+    let lines = core::str::from_utf8(&list).unwrap_or("").lines();
+    for item in lines.filter_map(Item::parse) {
+        copy(&join(from, &item.name)?, &join(to, &item.name)?)?;
+    }
+    Ok(())
+}
+
 /// Removes a file, or a directory with everything in it.
 pub fn delete(path: &str) -> Result<()> {
     if fs::stat(path)?.is_dir {

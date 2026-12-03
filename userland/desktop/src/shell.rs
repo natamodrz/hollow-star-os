@@ -238,6 +238,16 @@ fn panel(canvas: &mut Canvas, area: Rect) {
     canvas.outline(area, 12, ACCENT);
 }
 
+/// Place of the icon of a file that is being dragged.
+pub fn dragged_area(x: i32, y: i32) -> Rect {
+    Rect::new(x - 24, y - 24, 48, 48)
+}
+
+pub fn dragged(canvas: &mut Canvas, icon: &Icon, x: i32, y: i32) {
+    let area = dragged_area(x, y);
+    canvas.faded_icon(icon, area.x, area.y, area.w, 190);
+}
+
 pub fn pointer_area(x: i32, y: i32) -> Rect {
     Rect::new(x - 2, y - 1, 24, 24)
 }

@@ -94,7 +94,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Done:**
   - `drv-fb` shows frames on the screen the boot loader has set up, in any size and with 15 to 32 bits per pixel. `drv-ps2` reads the keyboard, mouse and touchpad.
   - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Plus: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4` and `F1` help. Programs: Terminal, Notes, Files and System.
-  - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). `drv-rtc` reads date and time.
+  - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
 - **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. Not yet tested on a physical netbook.

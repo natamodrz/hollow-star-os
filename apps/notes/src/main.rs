@@ -7,7 +7,7 @@ mod text;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::KeyCode;
+use libdelta::delta_abi::{KeyCode, errno};
 use libdelta::{Result, fs, println, uptime_ms};
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font};
@@ -43,18 +43,14 @@ fn run() -> Result<()> {
     let mut window = Window::open("Notes", 520, 380)?;
     window.reports_close = true;
     let mut notes = Notes {
-        path,
+        path: Text::default(),
         document: Document::new()?,
         changed: None,
         status: Text::default(),
         top: 0,
     };
-    if !notes.path.is_empty() {
-        let data = fs::read(&notes.path)?;
-        if !notes.document.load(&data) {
-            notes.status = Text::from("Not a text, or too long");
-            notes.path = Text::default();
-        }
+    if !path.is_empty() {
+        notes.open(&path);
     }
     loop {
         notes.draw(&mut window.canvas());
@@ -80,9 +76,28 @@ fn run() -> Result<()> {
 }
 
 impl Notes {
-    fn save(&mut self) {
-        if self.changed.take().is_none() {
+    /// Shows another file, unless the text here cannot be saved.
+    fn open(&mut self, path: &str) {
+        if !self.save() {
             return;
+        }
+        let text = fs::stat(path).and_then(|stat| match stat.is_dir {
+            true => Err(errno::EINVAL),
+            false => fs::read(path),
+        });
+        if text.is_ok_and(|text| self.document.load(&text)) {
+            self.path = Text::from(path);
+            self.status = Text::default();
+            self.top = 0;
+        } else {
+            self.status = Text::from("Not a text, or too long");
+        }
+    }
+
+    /// Returns whether nothing is left to save.
+    fn save(&mut self) -> bool {
+        if self.changed.is_none() {
+            return true;
         }
         if self.path.is_empty() {
             let free = (1..1000).find_map(|number| {
@@ -92,15 +107,23 @@ impl Notes {
             });
             self.path = free.unwrap_or_default();
         }
-        self.status = match fs::write(&self.path, self.document.bytes()) {
-            Ok(()) => Text::from("Saved"),
-            Err(_) => Text::from("Cannot be saved here"),
-        };
+        let saved = fs::write(&self.path, self.document.bytes()).is_ok();
+        // Tries again later if it failed.
+        self.changed = (!saved).then(uptime_ms);
+        self.status = Text::from(if saved {
+            "Saved"
+        } else {
+            "Cannot be saved here"
+        });
+        saved
     }
 
     fn react(&mut self, event: Event, canvas: &Canvas) {
         let width = canvas.width() - 2 * MARGIN;
         let rows = ((canvas.height() - HEADER - MARGIN) / LINE_HEIGHT) as usize;
+        if let Event::Drop { path, .. } = event {
+            return self.open(&path);
+        }
         let document = &mut *self.document;
         let edited = match event {
             Event::Key(KeyCode::Char, ch) => document.insert(ch),
@@ -109,7 +132,8 @@ impl Notes {
             Event::Key(KeyCode::Backspace, _) => document.erase(),
             Event::Key(KeyCode::CtrlS, _) => {
                 self.changed.get_or_insert(0);
-                return self.save();
+                self.save();
+                return;
             }
             Event::Key(key, _) => {
                 match key {

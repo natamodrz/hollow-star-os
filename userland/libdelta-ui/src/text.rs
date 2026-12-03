@@ -4,7 +4,7 @@ use core::fmt;
 use core::ops::Deref;
 
 /// Holds up to `N` bytes. Longer text is cut off.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Text<const N: usize> {
     bytes: [u8; N],
     len: usize,
@@ -18,6 +18,14 @@ impl<const N: usize> Default for Text<N> {
         }
     }
 }
+
+impl<const N: usize> PartialEq for Text<N> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<const N: usize> Eq for Text<N> {}
 
 impl<const N: usize> From<&str> for Text<N> {
     fn from(text: &str) -> Self {

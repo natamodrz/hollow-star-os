@@ -12,15 +12,16 @@ mod window;
 use libdelta::delta_abi::{
     ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DesktopPacket,
     IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, MSG_DESKTOP_ACK,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY,
-    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_KBD_POINTER, MSG_KBD_READ,
-    POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_DESKTOP, SVC_KBD, errno, pack_msg,
-    pointer_btn, unpack_msg,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket,
+    SVC_DESKTOP, SVC_KBD, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, port_call, port_create, port_recv_timeout, port_reply, println, reboot,
     service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
 };
+use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{Rect, Text, menu, wallpaper};
 use queue::Event;
 use screen::Screen;
@@ -66,6 +67,8 @@ enum Grab {
     Move(i32, i32),
     /// The active window gets the movements.
     Content,
+    /// A file is dragged to a window.
+    File(Text<64>, &'static Icon),
 }
 
 struct Desktop {
@@ -203,6 +206,7 @@ impl Desktop {
                     None => Err(errno::ENOENT),
                 }
             }
+            MSG_DESKTOP_DRAG => self.drag_file(sender, &packet),
             MSG_DESKTOP_EXIT_TO_SHELL => {
                 self.remove(sender);
                 Ok(DesktopPacket::empty())
@@ -534,6 +538,10 @@ impl Desktop {
         if self.help {
             return self.set_help(false);
         }
+        if matches!(self.grab, Grab::File(..)) && key == KeyCode::Esc {
+            self.grab = Grab::None;
+            return self.screen.change(self.screen.area);
+        }
         match key {
             KeyCode::F1 => return self.set_help(true),
             KeyCode::Super => {
@@ -607,6 +615,10 @@ impl Desktop {
             Grab::Content if (x, y) != (old_x, old_y) => {
                 self.send_pointer(KeyCode::PointerDrag, report.buttons, x, y);
             }
+            Grab::File(..) => {
+                self.screen.change(shell::dragged_area(old_x, old_y));
+                self.screen.change(shell::dragged_area(x, y));
+            }
             Grab::None if (x, y) != (old_x, old_y) && self.menu == Menu::None => {
                 let under = self.window_at(x, y);
                 if under == self.focus() && self.active().is_some_and(|w| w.hovers) {
@@ -616,10 +628,11 @@ impl Desktop {
             _ => {}
         }
         if released != 0 {
-            if matches!(self.grab, Grab::Content) {
-                self.send_pointer(KeyCode::PointerRelease, released, x, y);
+            match core::mem::replace(&mut self.grab, Grab::None) {
+                Grab::Content => self.send_pointer(KeyCode::PointerRelease, released, x, y),
+                Grab::File(path, _) => self.drop_file(path, x, y),
+                _ => {}
             }
-            self.grab = Grab::None;
         }
         if pressed != 0 {
             self.press(pressed, x, y);
@@ -633,6 +646,49 @@ impl Desktop {
             window.send(Event::key(KeyCode::Scroll, report.wheel as u8));
         }
         self.hover(x, y);
+    }
+
+    fn drag_file(&mut self, sender: u64, request: &DesktopPacket) -> Result<DesktopPacket> {
+        let (x, y) = self.pointer.ok_or(errno::EPERM)?;
+        if self.active().is_none_or(|window| window.pid != sender) {
+            return Err(errno::EPERM);
+        }
+        let icon = match request.arg {
+            LAUNCH_FOLDER => &icons::FOLDER,
+            LAUNCH_TEXT => &icons::TEXT,
+            LAUNCH_PROGRAM => &icons::APP,
+            _ => &icons::FILE,
+        };
+        let path = Text::from(request.text_str());
+        if self.buttons & pointer_btn::LEFT == 0 {
+            // The button was released before the program has asked.
+            self.drop_file(path, x, y);
+        } else {
+            self.grab = Grab::File(path, icon);
+            self.screen.change(shell::dragged_area(x, y));
+        }
+        Ok(DesktopPacket::empty())
+    }
+
+    /// Gives the file to the window at this point, or to the icons on the desktop.
+    fn drop_file(&mut self, path: Text<64>, x: i32, y: i32) {
+        self.screen.change(shell::dragged_area(x, y));
+        let screen = self.screen.area;
+        let dock = shell::dock_area(screen, self.other(0).0);
+        if dock.contains(x, y) || shell::topbar_area(screen).contains(x, y) {
+            return;
+        }
+        match self.window_at(x, y) {
+            Some(index) => self.raise(index),
+            None => {
+                self.home_active = true;
+                self.screen.change(screen);
+            }
+        }
+        if let Some(window) = self.active() {
+            window.dropped = path;
+            self.send_pointer(KeyCode::Drop, 0, x, y);
+        }
     }
 
     /// Moves the top window so that its title bar starts here.
@@ -840,6 +896,9 @@ impl Desktop {
             shell::help(&mut canvas, screen);
         }
         if let Some((x, y)) = self.pointer {
+            if let Grab::File(_, icon) = self.grab {
+                shell::dragged(&mut canvas, icon, x, y);
+            }
             shell::pointer(&mut canvas, x, y);
         }
     }

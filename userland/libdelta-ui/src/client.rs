@@ -2,8 +2,8 @@
 
 use libdelta::delta_abi::{
     DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DesktopPacket, KeyCode,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY,
-    MSG_DESKTOP_PRESENT, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -36,6 +36,12 @@ pub enum Event {
     },
     /// Positive = up.
     Scroll(i8),
+    /// A file was dropped here.
+    Drop {
+        x: i32,
+        y: i32,
+        path: Text<64>,
+    },
     /// The program must end now. Only sent if [`Window::reports_close`] is set.
     Close,
 }
@@ -126,6 +132,11 @@ impl Window {
             KeyCode::PointerDrag if buttons == 0 => Some(Event::Hover { x, y }),
             KeyCode::PointerDrag => Some(Event::Drag { x, y, buttons }),
             KeyCode::PointerRelease => Some(Event::Release { x, y, buttons }),
+            KeyCode::Drop => Some(Event::Drop {
+                x,
+                y,
+                path: Text::from(reply.text_str()),
+            }),
             KeyCode::Scroll => Some(Event::Scroll(reply.key_ch as i8)),
             key => Some(Event::Key(key, reply.key_ch)),
         }
@@ -150,6 +161,13 @@ pub fn open_path(kind: u64, path: &str) -> Result<()> {
         &request,
     )
     .map(drop)
+}
+
+/// Lets the user drag a file to any window. `kind` is the `LAUNCH_*` value for its icon, or 0.
+pub fn drag_path(kind: u64, path: &str) -> Result<()> {
+    let mut request = DesktopPacket::with_text(path.as_bytes());
+    request.arg = kind;
+    call(service_lookup(SVC_DESKTOP)?, MSG_DESKTOP_DRAG, 0, &request).map(drop)
 }
 
 /// Shared memory as pixels.

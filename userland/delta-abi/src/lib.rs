@@ -132,6 +132,10 @@ pub const MSG_DESKTOP_CLIP_SET: u64 = 0x70B;
 pub const MSG_DESKTOP_CLIP_GET: u64 = 0x70C;
 /// Maximum clipboard size held by the compositor.
 pub const CLIPBOARD_MAX: usize = 1024;
+/// Starts dragging the file `text` from the active window while a button is held. `arg` is a
+/// `LAUNCH_*` value for its icon, or 0. The window where it is dropped gets [`KeyCode::Drop`].
+/// Standard edition.
+pub const MSG_DESKTOP_DRAG: u64 = 0x780;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Plus ignores it and answers at once).
@@ -532,6 +536,9 @@ pub enum KeyCode {
     SessionEnd = 26,
     /// The SUPER (Windows / GUI) key was pressed and released on its own: open Start.
     Super = 27,
+    /// A file was dropped on the window (`text` = path, position in [`DesktopPacket::arg`]).
+    /// Standard edition.
+    Drop = 64,
 }
 
 impl KeyCode {
@@ -564,6 +571,7 @@ impl KeyCode {
             25 => Self::PointerRelease,
             26 => Self::SessionEnd,
             27 => Self::Super,
+            64 => Self::Drop,
             _ => Self::None,
         }
     }

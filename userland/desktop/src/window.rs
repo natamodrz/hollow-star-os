@@ -185,18 +185,19 @@ impl Window {
         self.from_left = from_left;
     }
 
-    /// Fills `room`, or goes back to the size before.
-    pub fn toggle_full(&mut self, room: Rect) {
+    /// Fills `room`, or goes back to the size before. Returns whether it is full now.
+    pub fn toggle_full(&mut self, room: Rect) -> bool {
         self.start_resize(false);
         let old = self.restore;
         let new = old.unwrap_or(room);
         if (new.w, new.h) == (self.content.w, self.content.h) {
-            return;
+            return true;
         }
         let content = self.content;
         self.place = Some((new.x, new.y));
         self.resize(new.w, new.h);
         self.restore = old.is_none().then_some(content);
+        old.is_none()
     }
 
     pub fn set_next(&mut self, frame: Shm, width: i32, height: i32) {

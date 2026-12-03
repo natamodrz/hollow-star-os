@@ -8,6 +8,7 @@ fn main() {
     build_support::embed(&[
         "drv-serial",
         "drv-ata",
+        "drv-audio",
         "drv-fb",
         "drv-ps2",
         "drv-rtc",

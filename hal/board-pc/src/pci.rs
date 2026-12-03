@@ -22,6 +22,14 @@ const NO_INTERRUPTS: u32 = 1 << 10;
 const IDE: u32 = 0x0101;
 const AHCI: u32 = 0x01_0601;
 
+/// Class and subclass.
+const AC97: u32 = 0x0401;
+const HDA: u32 = 0x0403;
+const INTEL: u32 = 0x8086;
+const AMD: u32 = 0x1022;
+const NVIDIA: u32 = 0x10DE;
+
+const HDA_BYTES: usize = 0x4000;
 /// Registers of all 32 ports an AHCI controller can have.
 const AHCI_BYTES: usize = 0x1100;
 
@@ -37,7 +45,7 @@ impl Function {
     }
 
     fn write(&self, offset: u8, value: u32) {
-        // SAFETY: only used for the command register, with bits that the driver model relies on.
+        // SAFETY: only used for settings that the driver model relies on.
         unsafe {
             outl(CONFIG_ADDRESS, self.0 | u32::from(offset));
             outl(CONFIG_DATA, value);
@@ -86,6 +94,54 @@ pub fn disk_controllers(found: &mut DeviceList) {
     find(|device| {
         add(device, found);
         false
+    });
+}
+
+/// Call after [`disk_controllers`], which silences these devices. Their drivers do not need
+/// interrupts.
+pub fn sound_controllers() -> DeviceList {
+    let mut found = DeviceList::default();
+    find(|device| {
+        add_sound(device, &mut found);
+        false
+    });
+    found
+}
+
+fn add_sound(device: &Function, found: &mut DeviceList) {
+    let class = device.read(CLASS) >> 16;
+    let vendor = device.read(0) & 0xFFFF;
+    let none = [PortRange::NONE; 2];
+    let (kind, ports, memory) = if class == HDA {
+        let address = device.bar(0);
+        let high = if address & 4 != 0 { device.bar(1) } else { 0 };
+        let address = address & !0xF;
+        if address == 0 || high != 0 {
+            return;
+        }
+        let memory = Some((u64::from(address), HDA_BYTES));
+        device.command(USE_MEMORY | BUS_MASTER, 0);
+        (DeviceKind::Hda, none, memory)
+    } else if class == AC97 && matches!(vendor, INTEL | AMD | NVIDIA) {
+        if vendor == INTEL {
+            // Newer chipsets have these ports only if asked.
+            device.write(0x40, device.read(0x40) | 1 << 8);
+        }
+        let (mixer, controller) = (device.port_bar(0), device.port_bar(1));
+        if mixer == 0 || controller == 0 {
+            return;
+        }
+        let ports = [PortRange::new(mixer, 128), PortRange::new(controller, 64)];
+        device.command(USE_PORTS | BUS_MASTER, 0);
+        (DeviceKind::Ac97, ports, None)
+    } else {
+        return;
+    };
+    found.add(Device {
+        kind,
+        ports,
+        memory,
+        irq: 0,
     });
 }
 

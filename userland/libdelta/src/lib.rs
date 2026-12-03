@@ -6,16 +6,19 @@
 //! A program defines `#[unsafe(no_mangle)] fn delta_main() -> usize` and returns its exit code.
 
 pub mod fs;
+pub mod io;
 mod shm;
 
 use core::arch::asm;
 use core::fmt;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub use delta_abi;
 use delta_abi::{
-    ClockPacket, DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_CLOCK_READ, MSG_UART_READ,
-    MSG_UART_WRITE, POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, SVC_CLOCK, SVC_UART, ScreenInfo,
-    SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG, unpack_msg,
+    ClockPacket, ControllerInfo, DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_CLOCK_READ,
+    MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, SVC_CLOCK, SVC_UART,
+    ScreenInfo, SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG,
+    unpack_msg,
 };
 pub use shm::Shm;
 
@@ -134,6 +137,20 @@ pub fn port_recv_timeout(port: usize, ms: usize) -> Result<IpcMessage> {
     // SAFETY: the kernel writes one message.
     unsafe { syscall(SyscallId::PortRecv, [port, &raw mut msg as usize, ms, 0]) }?;
     Ok(msg)
+}
+
+/// Waits about `ms` milliseconds.
+pub fn sleep(ms: usize) {
+    /// Port that never gets messages, plus one.
+    static PORT: AtomicUsize = AtomicUsize::new(0);
+    if PORT.load(Ordering::Relaxed) == 0 {
+        let port = port_create(1).map_or(0, |port| port + 1);
+        PORT.store(port, Ordering::Relaxed);
+    }
+    match PORT.load(Ordering::Relaxed) {
+        0 => yield_now(),
+        port => drop(port_recv_timeout(port - 1, ms.max(1))),
+    }
 }
 
 /// Sends a request and waits for the answer.
@@ -287,6 +304,19 @@ pub fn disk_controller(index: usize) -> Result<SdMmioInfo> {
     let args = [&raw mut info as usize, index, 0, 0];
     // SAFETY: the kernel writes one `SdMmioInfo`.
     unsafe { syscall(SyscallId::GetSdMmioInfo, args) }?;
+    Ok(info)
+}
+
+/// Sound controller `index` of this process. Only for sound drivers.
+pub fn sound_controller(index: usize) -> Result<ControllerInfo> {
+    let mut info = ControllerInfo {
+        virt_base: 0,
+        kind: 0,
+        irq_num: 0,
+    };
+    let args = [&raw mut info as usize, index, 0, 0];
+    // SAFETY: the kernel writes one `ControllerInfo`.
+    unsafe { syscall(SyscallId::GetAudioMmioInfo, args) }?;
     Ok(info)
 }
 

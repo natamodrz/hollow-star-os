@@ -297,6 +297,12 @@ pub fn help(canvas: &mut Canvas, screen: Rect) {
     }
 }
 
+pub fn restarting(canvas: &mut Canvas, screen: Rect) {
+    canvas.tint(screen, 0, 150);
+    let text = tr("Restarting…", "Uruchamianie ponownie…");
+    canvas.text_centered(&font::TITLE, screen, text, TEXT);
+}
+
 fn panel(canvas: &mut Canvas, area: Rect) {
     canvas.rounded(area, 12, PANEL, 236);
     canvas.outline(area, 12, ACCENT);

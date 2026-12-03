@@ -21,7 +21,7 @@ case "$ARCH" in
       ARCH=x86 ./delta.sh build
     fi
     echo "[qemu] Starting qemu-system-i386 ($KERNEL_IMG). Quit: Ctrl+A then X"
-    exec qemu-system-i386 -M pc -m 256M -smp "${CPUS:-1}" -display "$QEMU_DISPLAY" -serial mon:stdio -no-reboot -rtc base=localtime ${DISK[@]+"${DISK[@]}"} -kernel "$KERNEL_IMG"
+    exec qemu-system-i386 -M pc -m 256M -smp "${CPUS:-1}" -display "$QEMU_DISPLAY" -serial mon:stdio -no-reboot -rtc base=localtime ${DISK[@]+"${DISK[@]}"} -device intel-hda -device hda-output -kernel "$KERNEL_IMG"
     ;;
   x86_64)
     KERNEL_IMG="${1:-target/kernel-x86_64.mb.elf}"
@@ -29,7 +29,7 @@ case "$ARCH" in
       ARCH=x86_64 ./delta.sh build
     fi
     echo "[qemu] Starting qemu-system-x86_64 ($KERNEL_IMG). Quit: Ctrl+A then X"
-    exec qemu-system-x86_64 -M pc -m 512M -smp "${CPUS:-1}" -display "$QEMU_DISPLAY" -serial mon:stdio -no-reboot -rtc base=localtime ${DISK[@]+"${DISK[@]}"} -kernel "$KERNEL_IMG"
+    exec qemu-system-x86_64 -M pc -m 512M -smp "${CPUS:-1}" -display "$QEMU_DISPLAY" -serial mon:stdio -no-reboot -rtc base=localtime ${DISK[@]+"${DISK[@]}"} -device intel-hda -device hda-output -kernel "$KERNEL_IMG"
     ;;
   *)
     echo "Unsupported ARCH='$ARCH' (use x86 or x86_64)" >&2

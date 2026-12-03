@@ -10,6 +10,7 @@ members = [
     "drivers/drv-ata",
     "drivers/drv-fb",
     "drivers/drv-ps2",
+    "drivers/drv-audio",
     "drivers/drv-rtc",
     "drivers/drv-serial",
     "fs",
@@ -27,6 +28,7 @@ members = [
     "apps/notes",
     "apps/settings",
     "apps/setup",
+    "apps/sounds",
     "apps/system",
     "apps/terminal",
 ]

@@ -1,0 +1,15 @@
+[package]
+name = "sounds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Plays the sounds of the desktop (svc.sounds)"
+
+[[bin]]
+name = "sounds"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

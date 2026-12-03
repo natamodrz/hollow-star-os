@@ -95,7 +95,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc vfsd hello-app selftest system files notes settings setup" \
+  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-audio vfsd hello-app selftest system files notes settings setup sounds" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -153,13 +153,45 @@ cmd_unit() {
   ok "All host unit tests passed"
 }
 
+# Sounds of the desktop from a private folder. They are not ours, so they must never get into Git
+# or a release: only `run` uses the folder by itself.
+sound_files() {
+  local scheme name file line
+  [ -n "${SOUNDS:-}" ] && [ -d "$SOUNDS" ] || return 0
+  while IFS='|' read -r scheme name file; do
+    line="$SOUNDS/$scheme/$file.wav"
+    [ -f "$line" ] && echo "$line=/system/sounds/$scheme/$name.wav"
+  done <<'EOF'
+Longhorn|startup|SSStartup
+Longhorn|shutdown|bubble_SSShutdown
+Longhorn|error|SSError
+Longhorn|notice|SSDing
+Longhorn|trash|SSRecycle
+Longhorn|folder|SSNavigating
+Utopia|startup|Utopia Windows Start
+Utopia|shutdown|Utopia Windows Exit
+Utopia|error|Utopia Critical Stop
+Utopia|notice|Utopia Default
+Utopia|trash|Utopia Recycle
+Utopia|menu|Utopia Menu Popup
+Utopia|open|Utopia Open
+Utopia|close|Utopia Close
+Utopia|minimize|Utopia Minimize
+Utopia|maximize|Utopia Maximize
+Utopia|restore|Utopia Restore Up
+EOF
+  return 0
+}
+
 # Creates a disk image with the programs of one architecture. Passes other arguments to `mkdisk`.
 make_disk() {
-  local arch="$1" image="$2" host_target
+  local arch="$1" image="$2" host_target sounds=()
   shift 2
+  while IFS= read -r line; do sounds+=("$line"); done < <(sound_files)
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
-    "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec"
+    "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec" \
+    ${sounds[@]+"${sounds[@]}"}
 }
 
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
@@ -198,7 +230,7 @@ smoke_one() {
   local arch="$1" controller="$2" expected="$3"
   shift 3
   local commands=("$@")
-  local qemu_bin kernel_img mem_mb log_file
+  local qemu_bin kernel_img mem_mb log_file sound
   if [ "$arch" = "x86" ]; then
     qemu_bin="qemu-system-i386"
     kernel_img="target/kernel-x86.elf"
@@ -215,11 +247,14 @@ smoke_one() {
     exit 1
   fi
 
-  local disk=(-drive "file=target/smoke-$arch.img,format=raw,if=none,id=disk")
+  local disk=(-drive "file=target/smoke-$arch.img,format=raw,if=none,id=disk" -audiodev none,id=sound)
   if [ "$controller" = "ahci" ]; then
     disk+=(-device ich9-ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0)
+    disk+=(-device intel-hda -device hda-output,audiodev=sound)
+    sound="HD Audio"
   else
-    disk+=(-device ide-hd,drive=disk,bus=ide.0)
+    disk+=(-device ide-hd,drive=disk,bus=ide.0 -device AC97,audiodev=sound)
+    sound="AC'97"
   fi
 
   info "Running QEMU smoke test ($qemu_bin, $controller disk, timeout=${SMOKE_TIMEOUT}s, marker='$EXPECT_MARKER')..."
@@ -261,7 +296,7 @@ smoke_one() {
         typed=$((typed + 1))
       else
         if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file" &&
-          grep -qF "[screen] Desktop" "$log_file"; then
+          grep -qF "[screen] Desktop" "$log_file" && grep -qF "$sound is ready" "$log_file"; then
           found_marker=1
         fi
         break
@@ -292,7 +327,7 @@ smoke_one() {
   if [ "$found_marker" -eq 1 ]; then
     ok "Smoke test PASSED for $arch with $controller disk ('$EXPECT_MARKER')"
   else
-    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER', '$expected' or the desktop within ${SMOKE_TIMEOUT}s)"
+    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER', '$expected', the sound or the desktop within ${SMOKE_TIMEOUT}s)"
     exit 1
   fi
 }
@@ -316,7 +351,13 @@ cmd_run() {
   build_one "$ARCH"
   # The disk keeps its files. Delete the image to start again.
   local disk="target/disk-$ARCH.img"
-  [ -f "$disk" ] || make_disk "$ARCH" "$disk"
+  export SOUNDS="${SOUNDS-$HOME/system-sounds}"
+  if [ ! -f "$disk" ]; then
+    make_disk "$ARCH" "$disk"
+  elif [ ! -f "$disk.sounds" ] && [ -d "$SOUNDS" ]; then
+    make_disk "$ARCH" "$disk" --add
+  fi
+  touch "$disk.sounds"
   ARCH="$ARCH" QEMU_DISPLAY="$QEMU_DISPLAY" ./run-qemu.sh
 }
 

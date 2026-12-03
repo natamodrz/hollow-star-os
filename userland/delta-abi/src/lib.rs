@@ -35,6 +35,8 @@ pub const SVC_POWER: &str = "svc.power";
 pub const SVC_GPU: &str = "svc.gpu";
 /// Date and time (Standard edition).
 pub const SVC_CLOCK: &str = "svc.clock";
+/// Sounds of the desktop (Standard edition).
+pub const SVC_SOUNDS: &str = "svc.sounds";
 
 /// IPC message tag asking `drv-uart` / `drv-serial` to write payload bytes.
 pub const MSG_UART_WRITE: u64 = 1;
@@ -103,6 +105,9 @@ pub const MSG_AUDIO_SET_ROUTE: u64 = 0x503;
 pub const MSG_AUDIO_STOP: u64 = 0x504;
 pub const MSG_AUDIO_STATUS: u64 = 0x505;
 pub const MSG_AUDIO_PLAY_PCM_SHM: u64 = 0x506;
+/// `flags` value for [`MSG_AUDIO_PLAY_PCM_SHM`]: samples for left and right alternate. The sample
+/// rate is in `freq_hz`, 0 means 48000 (Standard edition).
+pub const AUDIO_STEREO: u32 = 1;
 pub const MSG_AUDIO_ACK: u64 = 0x5FF;
 
 /// Keyboard server IPC opcodes (`svc.kbd`).
@@ -156,6 +161,11 @@ pub const DESKTOP_RESIZABLE: u32 = 2;
 pub const LAUNCH_FOLDER: u64 = 1;
 pub const LAUNCH_TEXT: u64 = 2;
 pub const LAUNCH_PROGRAM: u64 = 3;
+
+/// Plays a sound of the desktop, whose number is in the first byte. No reply.
+pub const MSG_SOUND_PLAY: u64 = 0xB01;
+/// The settings of [`SVC_SOUNDS`] have changed. No reply.
+pub const MSG_SOUND_SETTINGS: u64 = 0xB02;
 
 /// Any request to [`SVC_CLOCK`]. The reply is a [`ClockPacket`], or empty without a clock.
 pub const MSG_CLOCK_READ: u64 = 0xA01;
@@ -463,6 +473,21 @@ pub struct DmaPageInfo {
     pub phys_addr: usize,
     pub user_va: usize,
 }
+
+/// Controller of a driver: the answer to [`SyscallId::GetAudioMmioInfo`] on the Standard edition.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ControllerInfo {
+    /// Address of the registers. For [`AUDIO_AC97`]: first mixer port, and first controller port
+    /// in the upper 16 bits.
+    pub virt_base: usize,
+    pub kind: u32,
+    pub irq_num: u32,
+}
+
+/// [`ControllerInfo::kind`] values.
+pub const AUDIO_AC97: u32 = 1;
+pub const AUDIO_HDA: u32 = 2;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]
@@ -851,6 +876,23 @@ pub struct AudioPacket {
     pub rt_priority: u8,
     pub _pad: [u8; 3],
     pub status: i32,
+}
+
+impl AudioPacket {
+    pub const EMPTY: Self = Self {
+        shm_id: 0,
+        frames_mixed: 0,
+        sample_count: 0,
+        freq_hz: 0,
+        duration_ms: 0,
+        volume: 0,
+        route: 0,
+        playing: 0,
+        jack_plugged: 0,
+        rt_priority: 0,
+        _pad: [0; 3],
+        status: 0,
+    };
 }
 
 const _: () = assert!(core::mem::size_of::<AudioPacket>() <= IPC_MAX_DATA);

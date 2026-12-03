@@ -28,9 +28,11 @@ mod file {
     use libdelta::{Result, fs};
 
     use super::{Settings, get};
-    use crate::{i18n, theme};
+    use crate::{Text, i18n, theme};
 
     const FILE: &str = "/user/config/os.cfg";
+    /// Directory with the sounds of the desktop. Each directory in it is a choice.
+    pub const SOUNDS: &str = "/system/sounds";
 
     /// Reads the settings and uses their language and color. They are empty if there are none yet.
     pub fn load() -> Settings {
@@ -46,6 +48,28 @@ mod file {
         settings
     }
 
+    /// Chosen sounds of the desktop: `off`, `tones` or a directory in [`SOUNDS`].
+    pub fn sounds(settings: &str) -> Text<32> {
+        match get(settings, "sounds") {
+            Some(name) => Text::from(name),
+            None => sound_choices()[1].unwrap_or(Text::from("tones")),
+        }
+    }
+
+    /// `tones` first, and then the directories in [`SOUNDS`].
+    pub fn sound_choices() -> [Option<Text<32>>; 4] {
+        let list = fs::list(SOUNDS);
+        let text = list.as_deref().map_or(Ok(""), core::str::from_utf8);
+        let mut names = text.unwrap_or("").lines().filter_map(|line| {
+            let name = line.strip_prefix("[DIR]")?.trim();
+            Some(Text::from(name.trim_end_matches('/')))
+        });
+        core::array::from_fn(|i| match i {
+            0 => Some(Text::from("tones")),
+            _ => names.next(),
+        })
+    }
+
     pub fn save(settings: &str) -> Result<()> {
         let _ = fs::make_dir("/user/config");
         fs::write(FILE, settings.as_bytes())
@@ -53,7 +77,7 @@ mod file {
 }
 
 #[cfg(target_os = "none")]
-pub use file::{load, save};
+pub use file::{SOUNDS, load, save, sound_choices, sounds};
 
 #[cfg(test)]
 mod tests {

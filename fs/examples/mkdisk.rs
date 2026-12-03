@@ -1,6 +1,7 @@
 //! Creates a disk image on the development computer:
-//! `mkdisk [--live | --usb <GRUB folder>] <image> [<file>=</system/path>]...`
+//! `mkdisk [--add | --live | --usb <GRUB folder>] <image> [<file>=</system/path>]...`
 //!
+//! `--add` puts files on a disk that exists.
 //! `--live` makes a small disk that fits into memory, for a system started from a USB stick.
 //! `--usb` makes the USB stick, which starts on PCs with BIOS or UEFI.
 
@@ -59,6 +60,7 @@ impl Disk for Image {
 
 fn main() {
     let mut arguments = std::env::args().skip(1).peekable();
+    let add = arguments.next_if_eq("--add").is_some();
     let live = arguments.next_if_eq("--live").is_some();
     let usb = arguments.next_if_eq("--usb").is_some();
     let grub = usb.then(|| arguments.next().expect("GRUB folder"));
@@ -69,14 +71,18 @@ fn main() {
     };
     let path = arguments
         .next()
-        .expect("usage: mkdisk [--live | --usb <GRUB folder>] <image> [<file>=<path>]...");
+        .expect("usage: mkdisk [--add | --live | --usb <GRUB folder>] <image> [<file>=<path>]...");
     let file = File::options()
         .read(true)
         .write(true)
         .create(true)
-        .truncate(true)
+        .truncate(!add)
         .open(&path);
     let file = file.expect("the image can be created");
+    if add {
+        let sectors = file.metadata().expect("the image exists").len() / SECTOR as u64;
+        return add_files(Image { file, sectors }, arguments);
+    }
     let sectors = partitions.last().map_or(0, |last| last.1 + last.2).into();
     file.set_len(sectors * SECTOR as u64).expect("enough space");
     let mut image = Image { file, sectors };
@@ -111,13 +117,16 @@ fn main() {
     }
     image.write(0, &table).expect("the image is writable");
 
+    add_files(image, arguments);
+}
+
+fn add_files(image: Image, arguments: impl Iterator<Item = String>) {
     let mut files = Vfs::mount([Some(image), None, None, None]);
     for argument in arguments {
         let (source, target) = argument.split_once('=').expect("<file>=<path>");
         for (i, _) in target.match_indices('/').skip(2) {
-            files
-                .make_dir(&target[..i])
-                .expect("the directory can be created");
+            // It may exist already.
+            let _ = files.make_dir(&target[..i]);
         }
         let data = fs::read(source).expect("the file is readable");
         files.write(target, &data).expect("the file fits");

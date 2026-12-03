@@ -36,6 +36,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "drv-audio"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+]
+
+[[package]]
 name = "drv-fb"
 version = "0.5.0"
 dependencies = [
@@ -170,6 +177,14 @@ name = "shell"
 version = "0.5.0"
 dependencies = [
  "libdelta",
+]
+
+[[package]]
+name = "sounds"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
 ]
 
 [[package]]

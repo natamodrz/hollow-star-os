@@ -1,0 +1,114 @@
+//! Sounds of the desktop, and sound files.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sound {
+    Startup,
+    Shutdown,
+    Error,
+    Notice,
+    Trash,
+    Folder,
+    Menu,
+    Open,
+    Close,
+    Minimize,
+    Maximize,
+    Restore,
+}
+
+impl Sound {
+    /// With the names of their files.
+    pub const ALL: [(Self, &str); 12] = [
+        (Self::Startup, "startup"),
+        (Self::Shutdown, "shutdown"),
+        (Self::Error, "error"),
+        (Self::Notice, "notice"),
+        (Self::Trash, "trash"),
+        (Self::Folder, "folder"),
+        (Self::Menu, "menu"),
+        (Self::Open, "open"),
+        (Self::Close, "close"),
+        (Self::Minimize, "minimize"),
+        (Self::Maximize, "maximize"),
+        (Self::Restore, "restore"),
+    ];
+}
+
+/// Samples of 16 bits in a WAV file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Wav {
+    /// Place of the samples in the file.
+    pub start: usize,
+    pub bytes: usize,
+    pub channels: u16,
+    pub rate: u16,
+}
+
+impl Wav {
+    /// `None` if the file has another format.
+    pub fn parse(file: &[u8]) -> Option<Self> {
+        let word = |at: usize| Some(u16::from_le_bytes(file.get(at..at + 2)?.try_into().ok()?));
+        let long = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?));
+        if file.get(..4)? != b"RIFF" || file.get(8..12)? != b"WAVE" {
+            return None;
+        }
+        let (mut at, mut format) = (12, None);
+        loop {
+            let (kind, start) = (file.get(at..at + 4)?, at + 8);
+            let bytes = long(at + 4)? as usize;
+            if kind == b"fmt " {
+                let pcm = word(start)? == 1 && word(start + 14)? == 16;
+                let rate = u16::try_from(long(start + 4)?).ok()?;
+                let channels = word(start + 2)?;
+                format = (pcm && matches!(channels, 1 | 2)).then_some((channels, rate));
+            } else if kind == b"data" {
+                let (channels, rate) = format?;
+                return Some(Self {
+                    start,
+                    bytes: bytes.min(file.len() - start),
+                    channels,
+                    rate,
+                });
+            }
+            // Parts start at even places.
+            at = start.checked_add(bytes)?.checked_add(bytes % 2)?;
+        }
+    }
+}
+
+/// Plays a sound while the program goes on.
+#[cfg(target_os = "none")]
+pub fn play(sound: Sound) {
+    use libdelta::delta_abi::{IpcMessage, MSG_SOUND_PLAY, SVC_SOUNDS};
+    if let Ok(port) = libdelta::service_lookup(SVC_SOUNDS) {
+        let msg = IpcMessage::from_bytes(MSG_SOUND_PLAY, &[sound as u8]);
+        let _ = libdelta::port_send(port, &msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_samples() {
+        let mut file = [0; 60];
+        file[..4].copy_from_slice(b"RIFF");
+        file[8..16].copy_from_slice(b"WAVEfmt ");
+        file[16] = 16;
+        (file[20], file[22], file[34]) = (1, 2, 16);
+        file[24..26].copy_from_slice(&44_100u16.to_le_bytes());
+        file[36..40].copy_from_slice(b"data");
+        file[40] = 200;
+        let wav = Wav {
+            start: 44,
+            bytes: 16,
+            channels: 2,
+            rate: 44_100,
+        };
+        assert_eq!(Wav::parse(&file), Some(wav));
+        file[34] = 8;
+        assert_eq!(Wav::parse(&file), None);
+        assert_eq!(Wav::parse(&file[..30]), None);
+    }
+}

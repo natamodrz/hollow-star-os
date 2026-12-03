@@ -25,10 +25,11 @@ hollow-star-os/
 │   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, PCI disk controllers, CPUID, ACPI RSDP/MADT, linker script)
 ├── drivers/
 │   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI and RAM disks (svc.blk)
+│   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
-│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-audio, drv-usb)
+│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-usb)
 ├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images on the development computer
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)
@@ -47,8 +48,9 @@ hollow-star-os/
 │   ├── files/                # Icons on the desktop, file windows and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── notes/                # Text editor
-│   ├── settings/             # Language and color
+│   ├── settings/             # Language, color, sounds and volume
 │   ├── setup/                # First start: language and first steps
+│   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
 │   └── terminal/             # Window with a shell
 └── tools/

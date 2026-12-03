@@ -30,6 +30,7 @@ use crate::mem::{HIGHER_HALF_OFFSET, KernelLayout, pmm};
 use crate::sched::Priority;
 
 static DRV_SERIAL: &[u8] = include_bytes!(env!("PROGRAM_DRV_SERIAL"));
+static DRV_AUDIO: &[u8] = include_bytes!(env!("PROGRAM_DRV_AUDIO"));
 static DRV_ATA: &[u8] = include_bytes!(env!("PROGRAM_DRV_ATA"));
 static DRV_FB: &[u8] = include_bytes!(env!("PROGRAM_DRV_FB"));
 static DRV_PS2: &[u8] = include_bytes!(env!("PROGRAM_DRV_PS2"));
@@ -231,6 +232,10 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     start("serial driver", DRV_SERIAL, Priority::URGENT, serial);
     let disks = active_board.disk_controllers();
     start("disk driver", DRV_ATA, Priority::URGENT, disks);
+    let sound = active_board.sound_controllers();
+    if sound != DeviceList::NONE {
+        start("sound driver", DRV_AUDIO, Priority::AUDIO, sound);
+    }
     let mut clock = DeviceList::NONE;
     clock.add(active_board.clock());
     start("clock driver", DRV_RTC, Priority::URGENT, clock);

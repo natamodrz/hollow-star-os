@@ -1,8 +1,9 @@
 //! System calls of `delta-abi`.
 
 use delta_abi::{
-    DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo, POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, ScreenInfo,
-    SdMmioInfo, SysCaps, SyscallId, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
+    AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
+    POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, UartKind,
+    UartMmioInfo, WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -116,9 +117,13 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             user::write_value(me.space, a, &info).map(done)
         }
 
+        SyscallId::GetAudioMmioInfo => {
+            let info = sound_controller(me, b)?;
+            user::write_value(me.space, a, &info).map(done)
+        }
+
         // No process has been granted these devices yet.
         SyscallId::MapFbPhys
-        | SyscallId::GetAudioMmioInfo
         | SyscallId::GetUsbMmioInfo
         | SyscallId::GetI2cMmioInfo
         | SyscallId::GetV3dMmioInfo
@@ -170,6 +175,28 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
         bpp: screen.bpp.into(),
         colors: screen.colors.map(|(shift, bits)| [shift, bits]),
         _pad: [0; 2],
+    })
+}
+
+/// Number `index` of the caller's sound controllers.
+fn sound_controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
+    let devices = proc::devices(me.pid);
+    let device = devices.iter().nth(index).ok_or(errno::ENODEV)?;
+    let (kind, virt_base) = match (device.kind, device.memory) {
+        (DeviceKind::Ac97, _) => {
+            let [mixer, controller] = device.ports.map(|p| usize::from(p.start));
+            (AUDIO_AC97, mixer | controller << 16)
+        }
+        (DeviceKind::Hda, Some((phys, bytes))) => {
+            let address = proc::map_device(me, phys, bytes, Access::Device)?;
+            (AUDIO_HDA, address)
+        }
+        _ => return Err(errno::ENODEV),
+    };
+    Ok(ControllerInfo {
+        virt_base,
+        kind,
+        irq_num: device.irq.into(),
     })
 }
 

@@ -8,7 +8,7 @@ use crate::mem::{phys_to_virt, pmm};
 use crate::proc::{Current, SHM_AREA};
 use crate::sync::IrqSpinLock;
 
-const MAX_REGIONS: usize = 32;
+const MAX_REGIONS: usize = 96;
 /// Processes per region.
 const MAX_PEERS: usize = 8;
 /// 8 MiB, enough for a 1920x1080 screen.

@@ -97,10 +97,11 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
   - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Plus.
   - Windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Plus.
+  - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or files in `/system/sounds/<name>/`. Volume and sounds are in Settings.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
 - **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. Not yet tested on a physical netbook.
-- **To do:** other apps, blur and animations, `drv-usb`, `drv-audio`.
+- **To do:** other apps, blur and animations, `drv-usb`.
 - **Limits:**
   - USB keyboards and mice work only if the BIOS presents them as PS/2 devices.
   - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.

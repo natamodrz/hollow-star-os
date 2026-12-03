@@ -1,0 +1,14 @@
+[package]
+name = "drv-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 sound driver server for Hollow Star OS (svc.audio)"
+
+[[bin]]
+name = "drv-audio"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }

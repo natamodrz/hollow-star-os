@@ -105,6 +105,9 @@ Programs use `INT 0x80`. A negative result is an error code.
 - Calls for hardware no driver has been granted return `EPERM`.
 - When a server exits, callers waiting for its answer get `EIO`. A service name is free again only after its owner exits.
 - Standard-only additions to the ABI, with unchanged layouts: `SYSCALL_VECTOR`, `UART_READ_WAIT` (a read that waits for a key) and `UartMmioInfo.irq_num`.
+- Sound, also Standard-only: `GetAudioMmioInfo` takes the number of a controller and returns `ControllerInfo`. `AUDIO_STEREO` is a flag of `MSG_AUDIO_PLAY_PCM_SHM`, whose `freq_hz` is the sample rate (0 means 48000). `svc.sounds` accepts `MSG_SOUND_PLAY` and `MSG_SOUND_SETTINGS`.
+- `drv-audio` fills a ring of 32 KiB that the device plays forever, 64 ms ahead, with real-time priority and without interrupts.
+- Sound files are never part of the repository or of releases. `./delta.sh run` copies private ones from `~/system-sounds` to the local disk image (`SOUNDS=<folder>` changes the folder).
 
 ### Disks & Files (Active from M5)
 

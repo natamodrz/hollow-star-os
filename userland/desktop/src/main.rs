@@ -10,19 +10,21 @@ mod shell;
 mod window;
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT,
-    DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER,
-    LAUNCH_PROGRAM, LAUNCH_TEXT, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket,
-    SVC_DESKTOP, SVC_KBD, errno, pack_msg, pointer_btn, unpack_msg,
+    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER,
+    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KbdPacket, KeyCode,
+    LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
+    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_KBD_POINTER, MSG_KBD_READ,
+    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO,
+    SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, println, reboot,
-    service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
+    Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
+    println, reboot, service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
 };
 use libdelta_ui::icons::{self, Icon};
+use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
@@ -33,6 +35,9 @@ const MAX_WINDOWS: usize = 12;
 const MAX_CHILDREN: usize = 16;
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
+/// The sound has started after the first time, and is cut off after the second one.
+const RESTART_MIN_MS: u64 = 700;
+const RESTART_MAX_MS: u64 = 6000;
 const DOUBLE_CLICK_MS: u64 = 450;
 const MIN_WIDTH: i32 = 240;
 const MIN_HEIGHT: i32 = 140;
@@ -46,6 +51,7 @@ static SYSTEM: &[u8] = include_bytes!(env!("PROGRAM_SYSTEM"));
 static SETUP_PROGRAM: &[u8] = include_bytes!(env!("PROGRAM_SETUP"));
 static FILES: &[u8] = include_bytes!(env!("PROGRAM_FILES"));
 static SETTINGS: &[u8] = include_bytes!(env!("PROGRAM_SETTINGS"));
+static SOUNDS: &[u8] = include_bytes!(env!("PROGRAM_SOUNDS"));
 static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 
 /// Program started by the desktop.
@@ -91,6 +97,8 @@ struct Desktop {
     home_active: bool,
     children: [Option<Child>; MAX_CHILDREN],
     running: bool,
+    /// When the user has chosen to restart.
+    restart: Option<u64>,
     /// First start: only its window can be used.
     setup: bool,
     time: Option<ClockPacket>,
@@ -128,6 +136,7 @@ fn serve() -> Result<()> {
         home_active: false,
         children: [None; MAX_CHILDREN],
         running: false,
+        restart: None,
         setup: false,
         time: None,
         menu: Menu::None,
@@ -157,7 +166,12 @@ fn serve() -> Result<()> {
             continue;
         }
         last_frame = now;
-        if desktop.running {
+        if let Some(start) = desktop.restart {
+            let waited = now - start;
+            if waited > RESTART_MAX_MS || (waited > RESTART_MIN_MS && !sounds_play()) {
+                let _ = reboot();
+            }
+        } else if desktop.running {
             desktop.read_input();
         }
         if now - last_cleanup >= CLEANUP_MS {
@@ -173,6 +187,15 @@ fn serve() -> Result<()> {
             }
         }
     }
+}
+
+fn sounds_play() -> bool {
+    let status = |port| port_call(port, &IpcMessage::new(MSG_AUDIO_STATUS));
+    let reply = service_lookup(SVC_AUDIO).and_then(status);
+    let packet = reply
+        .ok()
+        .and_then(|reply| unpack_msg::<AudioPacket>(&reply));
+    packet.is_some_and(|packet| packet.playing != 0)
 }
 
 fn answer(request: &IpcMessage, result: Result<DesktopPacket>) {
@@ -202,6 +225,9 @@ impl Desktop {
                         }
                         let Rect { x, y, w, h } = window.content;
                         let whole = !core::mem::replace(&mut window.ready, true);
+                        if whole && window.number > 0 {
+                            sound::play(Sound::Open);
+                        }
                         let changed = match packet.damage() {
                             Some((left, top, width, height)) if !whole => {
                                 let [left, top, width, height] =
@@ -261,7 +287,12 @@ impl Desktop {
                 reboot().map(|_| DesktopPacket::empty())
             }
             MSG_DESKTOP_REFRESH_CFG => {
-                self.running = true;
+                if !core::mem::replace(&mut self.running, true) {
+                    self.open("Sounds");
+                }
+                if let Ok(port) = service_lookup(SVC_SOUNDS) {
+                    let _ = port_send(port, &IpcMessage::new(MSG_SOUND_SETTINGS));
+                }
                 let settings = settings::load();
                 let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
                 // Without a place for the settings, the questions would come back every time.
@@ -365,6 +396,7 @@ impl Desktop {
             "Files" => FILES,
             "System" => SYSTEM,
             "Settings" => SETTINGS,
+            "Sounds" => SOUNDS,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
         };
@@ -544,6 +576,9 @@ impl Desktop {
     fn set_menu(&mut self, menu: Menu) {
         self.screen.change(self.menu_area(self.menu));
         self.screen.change(self.menu_area(menu));
+        if self.menu == Menu::None && menu != Menu::None {
+            sound::play(Sound::Menu);
+        }
         self.change_dock();
         self.menu = menu;
     }
@@ -582,7 +617,9 @@ impl Desktop {
             Menu::System(1) => self.open("Settings"),
             Menu::System(2) => self.set_help(true),
             _ => {
-                let _ = reboot();
+                sound::play(Sound::Shutdown);
+                self.restart = Some(uptime_ms());
+                self.screen.change(self.screen.area);
             }
         }
     }
@@ -675,6 +712,7 @@ impl Desktop {
     fn close_focused(&mut self) {
         if let Some(window) = self.focused() {
             window.close();
+            sound::play(Sound::Close);
             self.screen.change(self.screen.area);
         }
     }
@@ -881,7 +919,12 @@ impl Desktop {
                 self.title_click = (window.pid, now);
                 if window.resizable && pid == window.pid && now - time < DOUBLE_CLICK_MS {
                     self.title_click.1 = 0;
-                    return window.toggle_full(room);
+                    let full = window.toggle_full(room);
+                    return sound::play(if full {
+                        Sound::Maximize
+                    } else {
+                        Sound::Restore
+                    });
                 }
                 let outer = window.outer();
                 self.grab = Grab::Move(x - outer.x, y - outer.y);
@@ -896,6 +939,7 @@ impl Desktop {
     fn minimize(&mut self, index: usize) {
         if let Some(window) = &mut self.windows[index] {
             window.minimized = true;
+            sound::play(Sound::Minimize);
             self.screen.change(self.screen.area);
         }
     }
@@ -986,6 +1030,9 @@ impl Desktop {
         }
         if !self.running {
             return;
+        }
+        if self.restart.is_some() {
+            return shell::restarting(&mut canvas, screen);
         }
         if !self.setup && !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());

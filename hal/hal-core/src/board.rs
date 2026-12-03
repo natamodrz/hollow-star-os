@@ -56,6 +56,10 @@ pub enum DeviceKind {
     /// Ports: command block, then control block.
     Ide,
     Ahci,
+    /// Ports: mixer, then controller.
+    Ac97,
+    /// HD Audio.
+    Hda,
     /// Disk image in memory.
     RamDisk,
     Screen(FramebufferInfo),
@@ -125,6 +129,7 @@ pub trait Board {
     fn serial_device(&self) -> Device;
     /// Includes the disk image from the bootloader, as the first disk.
     fn disk_controllers(&self) -> DeviceList;
+    fn sound_controllers(&self) -> DeviceList;
     /// Switches to a graphics mode if needed and possible.
     fn screen(&self) -> Option<Device>;
     fn input_devices(&self) -> DeviceList;

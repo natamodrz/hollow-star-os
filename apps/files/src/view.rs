@@ -9,6 +9,7 @@ use libdelta::delta_abi::{
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, drag_path, open_path};
 use libdelta_ui::i18n::tr;
+use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
     menu, wallpaper,
@@ -466,6 +467,7 @@ impl View {
     fn report(&mut self, result: Result<()>) {
         self.notice = Text::default();
         if let Err(code) = result {
+            sound::play(Sound::Error);
             let reason = match code {
                 -30 => tr("This place cannot be changed", "Tu nie można nic zmienić"),
                 -28 => tr("The disk is full", "Dysk jest pełny"),
@@ -484,6 +486,7 @@ impl View {
     }
 
     fn go_to(&mut self, dir: Path) {
+        sound::play(Sound::Folder);
         self.dir = dir;
         self.selected = None;
         self.scroll = 0;
@@ -506,7 +509,7 @@ impl View {
             Action::ToTrash => path.and_then(|path| items::move_to(&path, TRASH)),
             Action::Restore => path.and_then(|path| items::move_to(&path, DESKTOP)),
             Action::Delete => path.and_then(|path| items::delete(&path)),
-            Action::EmptyTrash => items::empty(TRASH),
+            Action::EmptyTrash => items::empty(TRASH).inspect(|()| sound::play(Sound::Trash)),
             Action::NewFolder => self.create(tr("New folder", "Nowy folder"), fs::make_dir),
             Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
                 fs::write(path, b"")

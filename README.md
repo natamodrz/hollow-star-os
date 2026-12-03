@@ -86,6 +86,9 @@ ARCH=x86_64 ./delta.sh smoke
 # Files are kept in target/disk-<arch>.img; delete it to start with an empty disk
 ARCH=x86 ./delta.sh run
 ARCH=x86_64 ./delta.sh run
+
+# Desktop in a QEMU window
+./run-gui.sh
 ```
 
 ### Try it from a USB stick

@@ -113,33 +113,47 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Like [`Self::rounded`], but what is below looks blurred, as behind frosted glass. The whole
-    /// area must have been drawn. `scratch` needs room for it twice.
-    pub fn glass(&mut self, area: Rect, radius: i32, color: u32, alpha: u8, scratch: &mut [u32]) {
+    /// Picture of frosted glass for [`Self::glass`], made from what is below, which must have been
+    /// drawn. Both buffers need room for the area. Returns whether that worked.
+    pub fn frost(
+        &self,
+        area: Rect,
+        color: u32,
+        alpha: u8,
+        glass: &mut [u32],
+        scratch: &mut [u32],
+    ) -> bool {
         const BLUR: usize = 7;
         let size = (area.w * area.h) as usize;
         let whole = area.intersect(Rect::new(0, 0, self.width, self.height)) == area;
-        if !whole || scratch.len() < 2 * size {
-            return self.rounded(area, radius, color, alpha);
-        }
-        let (copy, rest) = scratch.split_at_mut(size);
-        self.save(area, copy);
-        blur(copy, rest, area.w as usize, BLUR);
+        let Some(glass) = glass.get_mut(..size).filter(|_| whole) else {
+            return false;
+        };
+        self.save(area, glass);
+        blur(glass, scratch, area.w as usize, BLUR);
         let color = chosen(color);
+        for pixel in glass {
+            *pixel = lerp_color(*pixel, color, alpha);
+        }
+        true
+    }
+
+    /// Draws the picture of [`Self::frost`] with round corners.
+    pub fn glass(&mut self, area: Rect, radius: i32, glass: &[u32]) {
         let visible = area.intersect(self.clip);
         for y in visible.y..visible.y + visible.h {
             let distance = (y - area.y).min(area.y + area.h - 1 - y);
             let start = ((y - area.y) * area.w + visible.x - area.x) as usize;
             let (x0, row) = self.row(y, area.x, area.x + area.w);
-            for (i, (pixel, below)) in row.iter_mut().zip(&copy[start..]).enumerate() {
+            let source = &glass[start..start + row.len()];
+            if distance >= radius {
+                row.copy_from_slice(source);
+                continue;
+            }
+            for (i, (pixel, new)) in row.iter_mut().zip(source).enumerate() {
                 let x = x0 + i as i32 - area.x;
-                let new = lerp_color(*below, color, alpha);
-                *pixel = match distance < radius {
-                    true => {
-                        lerp_color(*pixel, new, corner(x.min(area.w - 1 - x), distance, radius))
-                    }
-                    false => new,
-                };
+                let coverage = corner(x.min(area.w - 1 - x), distance, radius);
+                *pixel = lerp_color(*pixel, *new, coverage);
             }
         }
     }

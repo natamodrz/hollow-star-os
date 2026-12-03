@@ -12,6 +12,8 @@ pub struct Screen {
     pub area: Rect,
     /// Only the rectangles with a size count.
     changes: [Rect; 4],
+    /// Contains everything that changed below the dock and Start.
+    below: Rect,
 }
 
 impl Screen {
@@ -31,6 +33,7 @@ impl Screen {
             frame,
             area: Rect::new(0, 0, info.width as i32, info.height as i32),
             changes: [Rect::new(0, 0, 0, 0); 4],
+            below: Rect::new(0, 0, 0, 0),
         })
     }
 
@@ -40,6 +43,12 @@ impl Screen {
 
     /// Marks an area to be drawn again.
     pub fn change(&mut self, area: Rect) {
+        self.below = self.below.union(area.intersect(self.area));
+        self.change_top(area);
+    }
+
+    /// Like [`Self::change`], if only panels, menus and the pointer changed there.
+    pub fn change_top(&mut self, area: Rect) {
         let area = area.intersect(self.area);
         if area.is_empty() {
             return;
@@ -52,6 +61,10 @@ impl Screen {
         } else {
             self.changes[0] = self.changes[0].union(area);
         }
+    }
+
+    pub fn take_below(&mut self) -> Rect {
+        core::mem::replace(&mut self.below, Rect::new(0, 0, 0, 0))
     }
 
     pub fn take_changes(&mut self) -> [Rect; 4] {

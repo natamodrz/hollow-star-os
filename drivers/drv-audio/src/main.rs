@@ -48,6 +48,14 @@ impl Output {
         }
     }
 
+    /// Codec (0 for AC'97) and number of outputs.
+    fn description(&self) -> (u32, u16) {
+        match self {
+            Self::Ac97(_) => (0, 1),
+            Self::Hda(device) => (device.codec, device.outputs() as u16),
+        }
+    }
+
     /// Returns whether headphones are plugged in, and silences the speakers if so.
     fn check_jack(&mut self) -> bool {
         match self {
@@ -93,6 +101,9 @@ fn serve() -> Result<()> {
                     packet.frames_mixed = mixer.frames;
                     packet.jack_plugged = headphones.into();
                     packet.rt_priority = 110;
+                    if msg.tag == MSG_AUDIO_STATUS {
+                        (packet.sample_count, packet.duration_ms) = output.description();
+                    }
                     pack_msg(MSG_AUDIO_ACK, &packet)
                 }
                 None => IpcMessage::new(MSG_AUDIO_ACK),
@@ -142,7 +153,8 @@ fn open(pages: &Pages, control: DmaPageInfo) -> Result<Output> {
                     Output::Ac97(_) => "AC'97",
                     Output::Hda(_) => "HD Audio",
                 };
-                println!("[sound]  {name} is ready");
+                let (codec, outputs) = output.description();
+                println!("[sound]  {name} is ready (codec {codec:08x}, {outputs} outputs)");
                 return Ok(output);
             }
             Err(code) => println!("[sound]  Controller failed: error {code}"),

@@ -5,14 +5,16 @@
 
 use core::fmt::{self, Write};
 
-use libdelta::delta_abi::KeyCode;
-use libdelta::{Result, fs, println, sys_caps};
+use libdelta::delta_abi::{
+    AudioPacket, IpcMessage, KeyCode, MSG_AUDIO_STATUS, SVC_AUDIO, errno, unpack_msg,
+};
+use libdelta::{Result, fs, port_call, println, service_lookup, sys_caps};
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{ACCENT, BG, Canvas, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
 
 const WIDTH: usize = 440;
-const HEIGHT: usize = 330;
+const HEIGHT: usize = 354;
 const MARGIN: i32 = 22;
 const VALUES: i32 = 130;
 
@@ -34,6 +36,14 @@ fn delta_main() -> usize {
             return 0;
         }
     }
+}
+
+fn sound_status() -> Result<AudioPacket> {
+    let reply = port_call(
+        service_lookup(SVC_AUDIO)?,
+        &IpcMessage::new(MSG_AUDIO_STATUS),
+    )?;
+    unpack_msg(&reply).ok_or(errno::EIO)
 }
 
 fn draw(canvas: &mut Canvas) -> Result<()> {
@@ -92,6 +102,29 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
     let usage = |free: u64, total: u64| Some(100 - free.min(total) * 100 / total.max(1));
     let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));
     line(canvas, tr("Memory", "Pamięć"), text, usage(free, total));
+    let mut sound = Text::<48>::default();
+    let _ = match sound_status() {
+        Ok(AudioPacket {
+            sample_count: 0, ..
+        }) => sound.write_str("AC'97"),
+        Ok(status) => {
+            let outputs = tr("outputs", "wyjścia");
+            let (codec, count) = (status.sample_count, status.duration_ms);
+            write!(
+                sound,
+                "HD Audio {:04X}:{:04X}, {outputs}: {count}",
+                codec >> 16,
+                codec & 0xFFFF
+            )
+        }
+        Err(_) => sound.write_str(tr("none", "brak")),
+    };
+    line(
+        canvas,
+        tr("Sound", "Dźwięk"),
+        format_args!("{}", &*sound),
+        None,
+    );
     let _ = fs::partitions(|disk| {
         let (free, total) = (disk.free_bytes, disk.total_bytes);
         let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));

@@ -102,9 +102,10 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
   - `drv-usb`: USB keyboards, mice and hubs on UHCI and OHCI controllers, also plugged in while the system runs. EHCI controllers leave their ports to these.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
+  - Start screen with the current step. Before it, the boot menu shows how much has been read from the USB stick.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
-- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. Not yet tested on a physical netbook.
-- **To do:** test on a physical netbook. USB keyboards depend on the BIOS on computers that only have EHCI or xHCI controllers.
+- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. It had no sound and was slow while Start was open; both were changed afterwards and wait for the next test.
+- **To do:** repeat the test on the netbook. USB keyboards depend on the BIOS on computers that only have EHCI or xHCI controllers.
 - **Limits:**
   - The Player opens only uncompressed WAV files with 16 bits.
   - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.

@@ -231,6 +231,14 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let mut serial = DeviceList::NONE;
     serial.add(active_board.serial_device());
     start("serial driver", DRV_SERIAL, Priority::URGENT, serial);
+    // The screen comes first, because it shows how far the start is.
+    let screen = active_board.screen();
+    if let Some(device) = screen {
+        let mut screen = DeviceList::NONE;
+        screen.add(device);
+        start("display driver", DRV_FB, Priority::DISPLAY, screen);
+        start("desktop", DESKTOP, Priority::DISPLAY, DeviceList::NONE);
+    }
     let disks = active_board.disk_controllers();
     start("disk driver", DRV_ATA, Priority::URGENT, disks);
     let sound = active_board.sound_controllers();
@@ -240,17 +248,13 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let mut clock = DeviceList::NONE;
     clock.add(active_board.clock());
     start("clock driver", DRV_RTC, Priority::URGENT, clock);
-    if let Some(device) = active_board.screen() {
-        let mut screen = DeviceList::NONE;
-        screen.add(device);
-        start("display driver", DRV_FB, Priority::DISPLAY, screen);
+    if screen.is_some() {
         let input = active_board.input_devices();
         start("input driver", DRV_PS2, Priority::URGENT, input);
         let usb = active_board.usb_controllers();
         if usb != DeviceList::NONE {
             start("USB driver", DRV_USB, Priority::URGENT, usb);
         }
-        start("desktop", DESKTOP, Priority::DISPLAY, DeviceList::NONE);
     }
     start("init", INIT, Priority::NORMAL, DeviceList::NONE);
     sched::exit()

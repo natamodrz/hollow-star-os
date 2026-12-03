@@ -103,6 +103,8 @@ pub const MSG_AUDIO_PLAY_TONE: u64 = 0x501;
 pub const MSG_AUDIO_SET_VOL: u64 = 0x502;
 pub const MSG_AUDIO_SET_ROUTE: u64 = 0x503;
 pub const MSG_AUDIO_STOP: u64 = 0x504;
+/// Standard edition: the answer also has the HD Audio codec in `sample_count` (0: AC'97) and the
+/// number of outputs in `duration_ms`.
 pub const MSG_AUDIO_STATUS: u64 = 0x505;
 pub const MSG_AUDIO_PLAY_PCM_SHM: u64 = 0x506;
 /// `flags` value for [`MSG_AUDIO_PLAY_PCM_SHM`]: samples for left and right alternate. The sample
@@ -150,6 +152,9 @@ pub const CLIPBOARD_SIZE: usize = 16 * 1024;
 /// `LAUNCH_*` value for its icon, or 0. The window where it is dropped gets [`KeyCode::Drop`].
 /// Standard edition.
 pub const MSG_DESKTOP_DRAG: u64 = 0x780;
+/// The start of the system has reached step `arg` (Standard edition). Only accepted until the first
+/// [`MSG_DESKTOP_REFRESH_CFG`].
+pub const MSG_DESKTOP_START_STEP: u64 = 0x781;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Plus ignores it and answers at once).

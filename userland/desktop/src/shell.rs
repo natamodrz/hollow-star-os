@@ -1,12 +1,16 @@
 //! Top bar, dock, Start and pointer.
 
+use core::cmp::Ordering;
 use core::fmt::Write;
 
 use libdelta::delta_abi::ClockPacket;
+use libdelta::{Result, Shm};
+use libdelta_ui::client::pixels;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, CYAN, Canvas, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+    ACCENT, ACCENT_AMBER, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT,
+    Text, font,
 };
 
 use crate::window::Edge;
@@ -21,6 +25,8 @@ const DOCK_ICON: i32 = 34;
 const DOCK_STEP: i32 = DOCK_ICON + 10;
 const DOCK_EDGE: i32 = 12;
 const DIVIDER: i32 = 14;
+/// Round corners of panels.
+const RADIUS: i32 = 12;
 
 const TILE_WIDTH: i32 = 88;
 const TILE_HEIGHT: i32 = 94;
@@ -167,10 +173,11 @@ pub fn dock(
     others: &[&Icon],
     start: bool,
     hovered: Option<usize>,
+    glass: &mut Glass,
     scratch: &mut [u32],
 ) {
     let area = dock_area(screen, others.len());
-    panel(canvas, area, scratch);
+    panel(canvas, area, glass, scratch);
     let divider = dock_slot(screen, 1).x - DIVIDER / 2 - 5;
     canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
     for slot in 0..=PINNED + others.len() {
@@ -229,9 +236,15 @@ pub fn start_tile(screen: Rect, index: usize) -> Rect {
     Rect::new(x, y, TILE_WIDTH - 8, TILE_HEIGHT - 8)
 }
 
-pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize, scratch: &mut [u32]) {
+pub fn start(
+    canvas: &mut Canvas,
+    screen: Rect,
+    selected: usize,
+    glass: &mut Glass,
+    scratch: &mut [u32],
+) {
     let area = start_area(screen);
-    panel(canvas, area, scratch);
+    panel(canvas, area, glass, scratch);
     canvas.text(&font::TITLE, area.x + 16, area.y + 14, "★", ACCENT);
     let x = area.x + 44;
     canvas.text(
@@ -244,6 +257,9 @@ pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize, scratch: &mut [
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
     for (i, app) in APPS.iter().enumerate() {
         let tile = start_tile(screen, i);
+        if tile.intersect(canvas.clip()).is_empty() {
+            continue;
+        }
         let chosen = i == selected;
         canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, 220);
         canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
@@ -264,15 +280,96 @@ pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize, scratch: &mut [
     canvas.text_centered(&font::TEXT, footer, hint, CYAN);
 }
 
+const START_STEPS: i32 = 4;
+
+pub fn boot_area(screen: Rect) -> Rect {
+    Rect::new((screen.w - 360) / 2, (screen.h - 300) / 2, 360, 300)
+}
+
+/// Shows how far the start of the system is.
+pub fn boot(canvas: &mut Canvas, screen: Rect, step: i32) {
+    canvas.fill(screen, BG);
+    let area = boot_area(screen);
+    let star = Rect::new(area.x, area.y, area.w, 110);
+    canvas.text_centered(&font::EMBLEM, star, "★", ACCENT);
+    let name = Rect::new(area.x, area.y + 110, area.w, 30);
+    canvas.text_centered(&font::TITLE, name, "Hollow Star OS", TEXT);
+    let bar = Rect::new(area.x + 30, area.y + 154, area.w - 60, 6);
+    canvas.rounded(bar, 3, PANEL_ALT, 255);
+    let part = (bar.w * (step + 1) / (START_STEPS + 1)).min(bar.w);
+    canvas.rounded(Rect::new(bar.x, bar.y, part, bar.h), 3, ACCENT, 255);
+    let steps = tr(
+        [
+            "Starting the drivers",
+            "Reading the disks",
+            "Checking the protection of programs",
+            "Starting the desktop",
+        ],
+        [
+            "Uruchamianie sterowników",
+            "Odczytywanie dysków",
+            "Sprawdzanie ochrony programów",
+            "Uruchamianie pulpitu",
+        ],
+    );
+    for (i, text) in (0..).zip(steps) {
+        let y = area.y + 178 + i * 26;
+        let (dot, color) = match i.cmp(&step) {
+            Ordering::Less => (OK_GREEN, MUTED),
+            Ordering::Equal => (ACCENT, TEXT),
+            Ordering::Greater => (BORDER, MUTED),
+        };
+        canvas.rounded(Rect::new(area.x + 34, y + 3, 8, 8), 4, dot, 255);
+        canvas.text(&font::TEXT, area.x + 54, y, text, color);
+    }
+}
+
 pub fn restarting(canvas: &mut Canvas, screen: Rect) {
     canvas.tint(screen, 0, 150);
     let text = tr("Restarting…", "Uruchamianie ponownie…");
     canvas.text_centered(&font::TITLE, screen, text, TEXT);
 }
 
-fn panel(canvas: &mut Canvas, area: Rect, scratch: &mut [u32]) {
-    canvas.glass(area, 12, PANEL, 190, scratch);
-    canvas.outline(area, 12, ACCENT);
+/// Part of a panel that is not next to a round corner.
+pub fn inside(panel: Rect) -> Rect {
+    Rect::new(panel.x, panel.y + RADIUS, panel.w, panel.h - 2 * RADIUS)
+}
+
+/// Blurred background of a panel. Making it takes long, so it is kept.
+pub struct Glass {
+    pixels: Shm,
+    area: Rect,
+}
+
+impl Glass {
+    pub fn new(area: Rect) -> Result<Self> {
+        Ok(Self {
+            pixels: Shm::new((area.w * area.h * 4) as usize)?,
+            area: Rect::new(0, 0, 0, 0),
+        })
+    }
+
+    pub fn fits(&self, area: Rect) -> bool {
+        self.area == area
+    }
+
+    /// The next picture needs all that is below.
+    pub fn forget(&mut self) {
+        self.area = Rect::new(0, 0, 0, 0);
+    }
+}
+
+fn panel(canvas: &mut Canvas, area: Rect, glass: &mut Glass, scratch: &mut [u32]) {
+    let picture = pixels(&mut glass.pixels);
+    if glass.area != area && canvas.frost(area, PANEL, 190, picture, scratch) {
+        glass.area = area;
+    }
+    if glass.area == area {
+        canvas.glass(area, RADIUS, picture);
+    } else {
+        canvas.rounded(area, RADIUS, PANEL, 255);
+    }
+    canvas.outline(area, RADIUS, ACCENT);
 }
 
 /// Place of the icon of a file that is being dragged.

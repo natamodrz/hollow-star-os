@@ -107,6 +107,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - Standard-only additions to the ABI, with unchanged layouts: `SYSCALL_VECTOR`, `UART_READ_WAIT` (a read that waits for a key) and `UartMmioInfo.irq_num`.
 - Sound, also Standard-only: `GetAudioMmioInfo` takes the number of a controller and returns `ControllerInfo`. `AUDIO_STEREO` is a flag of `MSG_AUDIO_PLAY_PCM_SHM`, whose `freq_hz` is the sample rate (0 means 48000). `svc.sounds` accepts `MSG_SOUND_PLAY` and `MSG_SOUND_SETTINGS`.
 - `drv-audio` fills a ring of 32 KiB that the device plays forever, 64 ms ahead, with real-time priority and without interrupts.
+- HD Audio codecs of Realtek get their speaker amplifier turned on through registers of the vendor (`start_amplifiers` in `hda.rs`). The System program shows the codec and the number of outputs.
 - `AUDIO_QUEUE` is another flag of `MSG_AUDIO_PLAY_PCM_SHM`: the sound starts when the previous one of the same program ends. `apps/player` streams files with it.
 - A sound theme (`.stheme`, at most 8 MiB) is `HSTHEME1`, the number of sounds (`u32`), one entry of 24 bytes per sound (name in 16 bytes, start and length as `u32`), then the WAV files (16 bits). `libdelta_ui::sound::Sound` lists the names; a theme may leave sounds out. Themes are in `/system/sounds` and `/user/sounds`, and `sounds=` in the settings selects one.
 - Sound files are never part of the repository or of releases. `./delta.sh run` copies private ones from `~/system-sounds` to the local disk image (`SOUNDS=<folder>` changes the folder).
@@ -129,7 +130,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - The boot loader sets the screen mode. Without one, the kernel uses QEMU's Bochs display at 1024x600. The kernel maps the pixels write-combining, and only `drv-fb` can reach them.
 - A service can be private: `Terminal` offers its own `svc.uart`, which only the shell it has started finds instead of the serial port.
 - A boot module becomes a RAM disk, which `drv-ata` serves as the first disk. The USB stick uses it for `/system` and `/user`.
-- Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, `DESKTOP_POLL_HOVER`, `DESKTOP_BACKGROUND`, the `LAUNCH_*` values, `MSG_VFS_RENAME`, `MSG_DESKTOP_DRAG`, `KeyCode::Drop`, `svc.clock`, and `WAIT_NO_HANG` for programs started by others.
+- Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, `DESKTOP_POLL_HOVER`, `DESKTOP_BACKGROUND`, the `LAUNCH_*` values, `MSG_VFS_RENAME`, `MSG_DESKTOP_DRAG`, `MSG_DESKTOP_START_STEP` (`init` tells the desktop how far the start is), `KeyCode::Drop`, `svc.clock`, and `WAIT_NO_HANG` for programs started by others.
 
 ### USB Stick
 

@@ -6,8 +6,8 @@
 mod checks;
 
 use libdelta::delta_abi::{
-    DesktopPacket, IpcMessage, MSG_DESKTOP_CONNECT, MSG_DESKTOP_REFRESH_CFG, SVC_DESKTOP, SVC_UART,
-    SVC_VFS, pack_msg,
+    DesktopPacket, IpcMessage, MSG_DESKTOP_CONNECT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_START_STEP, SVC_DESKTOP, SVC_UART, SVC_VFS, pack_msg,
 };
 use libdelta::{
     fs, port_call, println, service_lookup, spawn_elf, sys_caps, wait_for_service, wait_pid,
@@ -20,16 +20,19 @@ static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
 fn delta_main() -> usize {
     wait_for_service(SVC_UART);
     println!("[init]   Serial driver is running in Ring 3");
-    start_files();
     // Wait until the desktop has its memory, because the checks compare free memory.
     let desktop = service_lookup(SVC_DESKTOP);
     if let Ok(port) = desktop {
         let size = pack_msg(MSG_DESKTOP_CONNECT, &DesktopPacket::empty());
         let _ = port_call(port, &size);
     }
+    show_step(1);
+    start_files();
+    show_step(2);
     checks::run();
     let cpus = sys_caps().map_or(0, |caps| caps.cpu_count);
     println!("[status] Milestone M5 OK ({cpus} CPUs)");
+    show_step(3);
     if let Ok(port) = desktop {
         let _ = port_call(port, &IpcMessage::new(MSG_DESKTOP_REFRESH_CFG));
     }
@@ -41,6 +44,15 @@ fn delta_main() -> usize {
                 return 1;
             }
         }
+    }
+}
+
+/// Tells the user how far the start is.
+fn show_step(step: u64) {
+    if let Ok(port) = service_lookup(SVC_DESKTOP) {
+        let mut packet = DesktopPacket::empty();
+        packet.arg = step;
+        let _ = port_call(port, &pack_msg(MSG_DESKTOP_START_STEP, &packet));
     }
 }
 

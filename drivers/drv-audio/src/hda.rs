@@ -6,6 +6,7 @@ use libdelta::Result;
 use libdelta::delta_abi::{DmaPageInfo, errno};
 
 use crate::{PAGE, PAGES, Pages, RING, wait};
+use libdelta::sleep;
 
 // Controller registers.
 const CAPABILITIES: usize = 0x00;
@@ -53,11 +54,18 @@ const POWER: u32 = 0x70500;
 const SET_STREAM: u32 = 0x70600;
 const SET_PIN: u32 = 0x70700;
 const SET_AMPLIFIER: u32 = 0x70C00;
+const SET_GPIO: u32 = 0x71500;
+const ENABLE_GPIO: u32 = 0x71600;
+const GPIO_IS_OUTPUT: u32 = 0x71700;
 // Commands with 16 bits of data.
 const SET_FORMAT: u32 = 0x20000;
 const SET_GAIN: u32 = 0x30000;
+const SET_VENDOR_DATA: u32 = 0x40000;
+const CHOOSE_VENDOR_DATA: u32 = 0x50000;
+const GET_VENDOR_DATA: u32 = 0xC0000;
 
 // What `GET` can ask for.
+const ID: u32 = 0x00;
 const CHILDREN: u32 = 0x04;
 const GROUP_TYPE: u32 = 0x05;
 const WIDGET: u32 = 0x09;
@@ -68,6 +76,8 @@ const OUTPUT_GAIN: u32 = 0x12;
 
 const OUTPUT_ENABLED: u32 = 0x40;
 const HEADPHONE_AMPLIFIER: u32 = 0x80;
+/// Part of Realtek codecs with the registers of the vendor.
+const VENDOR_NODE: u32 = 0x20;
 const MAX_OUTPUTS: usize = 8;
 const MAX_DEPTH: usize = 6;
 
@@ -90,6 +100,8 @@ pub struct Device {
     answer: u16,
     outputs: [Option<Output>; MAX_OUTPUTS],
     headphones: bool,
+    /// Vendor and model of the first codec with outputs.
+    pub codec: u32,
 }
 
 impl Device {
@@ -101,12 +113,22 @@ impl Device {
             answer: 0,
             outputs: [None; MAX_OUTPUTS],
             headphones: false,
+            codec: 0,
         };
         device.start()?;
         let codecs = device.read_16(CODECS);
-        for codec in (0..15).filter(|codec| codecs & 1 << codec != 0) {
-            // Codecs for HDMI have no outputs that we can use.
-            let _ = device.find_outputs(codec);
+        // Some BIOSes describe the sockets wrongly. Then anything that can play is used.
+        for trust in [true, false] {
+            for codec in (0..15).filter(|codec| codecs & 1 << codec != 0) {
+                // Codecs for HDMI have no outputs that we can use.
+                let _ = device.find_outputs(codec, trust);
+                if device.codec == 0 && device.outputs[0].is_some() {
+                    device.codec = device.call(codec, 0, GET | ID)?;
+                }
+            }
+            if device.outputs[0].is_some() {
+                break;
+            }
         }
         if device.outputs[0].is_none() {
             return Err(errno::ENODEV);
@@ -144,9 +166,12 @@ impl Device {
     fn start(&mut self) -> Result<()> {
         self.write_32(GLOBAL_CONTROL, 0);
         wait(100, || self.read_32(GLOBAL_CONTROL) & 1 == 0)?;
+        // Codecs need some time in the reset, and after it to report themselves.
+        sleep(10);
         self.write_32(GLOBAL_CONTROL, 1);
         wait(100, || self.read_32(GLOBAL_CONTROL) & 1 != 0)?;
         wait(200, || self.read_16(CODECS) != 0)?;
+        sleep(10);
         self.write_32(INTERRUPTS, 0);
 
         self.write_8(COMMANDS_CONTROL, 0);
@@ -179,17 +204,22 @@ impl Device {
         // SAFETY: inside the control page. The controller reads it after the next line.
         unsafe { write_volatile(place as *mut u32, codec << 28 | node << 20 | command) };
         self.write_16(COMMANDS_WRITTEN, next);
-        let wanted = (self.answer + 1) % ENTRIES;
-        let arrived = || self.read_16(ANSWERS_WRITTEN) % ENTRIES == wanted;
-        // Codecs answer within microseconds.
-        if !(0..2000).any(|_| arrived()) {
-            wait(100, arrived)?;
+        loop {
+            let arrived = || self.read_16(ANSWERS_WRITTEN) % ENTRIES != self.answer;
+            // Codecs answer within microseconds.
+            if !(0..2000).any(|_| arrived()) {
+                wait(100, arrived)?;
+            }
+            self.answer = (self.answer + 1) % ENTRIES;
+            self.write_8(ANSWERS_STATUS, 5);
+            let place = self.control.user_va + ANSWERS_OFFSET + usize::from(self.answer) * 8;
+            // SAFETY: inside the control page, and the controller has written it.
+            let [answer, origin] = unsafe { read_volatile(place as *const [u32; 2]) };
+            // Codecs can also report something that nobody asked for.
+            if origin & 1 << 4 == 0 {
+                return Ok(answer);
+            }
         }
-        self.answer = wanted;
-        self.write_8(ANSWERS_STATUS, 5);
-        let place = self.control.user_va + ANSWERS_OFFSET + usize::from(wanted) * 8;
-        // SAFETY: inside the control page, and the controller has written it.
-        Ok(unsafe { read_volatile(place as *const u32) })
     }
 
     /// First child of a node and their number.
@@ -199,12 +229,75 @@ impl Device {
         Ok(first..first + (answer & 0xFF))
     }
 
-    fn find_outputs(&mut self, codec: u32) -> Result<()> {
+    /// Turns on amplifiers that are not part of the way to an output.
+    fn start_amplifiers(&mut self, codec: u32, group: u32) -> Result<()> {
+        for node in self.children(codec, group)? {
+            let widget = self.call(codec, node, GET | WIDGET)?;
+            if widget >> 20 & 0xF == 4 && self.call(codec, node, GET | PIN)? & 1 << 16 != 0 {
+                self.call(codec, node, SET_AMPLIFIER | 2)?;
+            }
+        }
+        // Codecs of Realtek, which most netbooks have, control the amplifier of the speakers with
+        // a register of their own: number, bits to clear, bits to set.
+        let id = self.call(codec, 0, GET | ID)?;
+        let (register, clear, set) = match id {
+            0x10EC_0262 => (0x7, 0, 1 << 5),
+            0x10EC_0267 | 0x10EC_0268 => (0x7, 0, 1 << 13),
+            0x10EC_0269 | 0x10EC_0662 => {
+                let version = self.vendor_data(codec, 0)? >> 4 & 0xF;
+                match (id & 0xFFFF, version) {
+                    (0x269, 1) => (0xD, 0, 1 << 14),
+                    (0x269, 2) => (0x4, 1 << 15, 0),
+                    (0x269, 3) => (0x10, 1 << 9, 0),
+                    (0x662, 3) => (0x4, 1 << 10, 0),
+                    _ => return Ok(()),
+                }
+            }
+            0x10EC_0272 | 0x10EC_0273 | 0x10EC_0663 | 0x10EC_0665 | 0x10EC_0670..=0x10EC_0672 => {
+                (0xD, 0, 1 << 14)
+            }
+            _ => return Ok(()),
+        };
+        let value = self.vendor_data(codec, register)? & !clear | set;
+        self.call(codec, VENDOR_NODE, CHOOSE_VENDOR_DATA | register)?;
+        self.call(codec, VENDOR_NODE, SET_VENDOR_DATA | value)?;
+
+        // An unused pin can tell that a signal of the codec switches the amplifier.
+        let hint = self.call(codec, 0x1D, GET_PIN_USE)?;
+        let sum = (hint & 0xFFFE).count_ones();
+        if hint & 1 != 0 && hint >> 30 == 1 && hint >> 16 & 0xF == sum {
+            let signal = match hint >> 3 & 7 {
+                1 => 1,
+                3 => 2,
+                7 => 4,
+                _ => return Ok(()),
+            };
+            for command in [ENABLE_GPIO, GPIO_IS_OUTPUT, SET_GPIO] {
+                self.call(codec, group, command | signal)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn vendor_data(&mut self, codec: u32, register: u32) -> Result<u32> {
+        self.call(codec, VENDOR_NODE, CHOOSE_VENDOR_DATA | register)?;
+        Ok(self.call(codec, VENDOR_NODE, GET_VENDOR_DATA)? & 0xFFFF)
+    }
+
+    pub fn outputs(&self) -> usize {
+        self.outputs.iter().flatten().count()
+    }
+
+    /// `trust`: use only what is connected according to the BIOS.
+    fn find_outputs(&mut self, codec: u32, trust: bool) -> Result<()> {
         for group in self.children(codec, 0)? {
             if self.call(codec, group, GET | GROUP_TYPE)? & 0xFF != 1 {
                 continue;
             }
             self.call(codec, group, POWER)?;
+            // Codecs need a moment to wake up.
+            sleep(10);
+            self.start_amplifiers(codec, group)?;
             for node in self.children(codec, group)? {
                 let widget = self.call(codec, node, GET | WIDGET)?;
                 let digital = widget & 1 << 9 != 0;
@@ -216,7 +309,7 @@ impl Device {
                 // Line output, speaker or headphones, unless nothing is connected.
                 let kind = how >> 20 & 0xF;
                 let can_output = pin & 1 << 4 != 0;
-                if how >> 30 == 1 || kind > 2 || !can_output {
+                if !can_output || (trust && (how >> 30 == 1 || kind > 2)) {
                     continue;
                 }
                 let free = self.outputs.iter().position(Option::is_none);

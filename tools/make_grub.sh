@@ -31,7 +31,7 @@ modules() {
   fi
 }
 
-MODULES=(part_msdos fat search search_fs_file configfile normal test echo cpuid gzio multiboot2 reboot all_video)
+MODULES=(part_msdos fat search search_fs_file configfile normal test echo cpuid gzio multiboot2 reboot all_video progress)
 
 make_image() {
   local platform="$1" package="$2" file="$3" folder

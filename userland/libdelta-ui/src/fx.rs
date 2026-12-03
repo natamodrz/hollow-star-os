@@ -81,12 +81,12 @@ impl Rect {
 /// Linearly interpolates between `c0` and `c1` (`XRGB8888`), where `t` is `0..=255`.
 #[inline]
 pub const fn lerp_color(c0: u32, c1: u32, t: u8) -> u32 {
-    let t32 = t as u32;
-    let inv = 255 - t32;
-    let r = ((((c0 >> 16) & 0xFF) * inv) + (((c1 >> 16) & 0xFF) * t32) + 127) / 255;
-    let g = ((((c0 >> 8) & 0xFF) * inv) + (((c1 >> 8) & 0xFF) * t32) + 127) / 255;
-    let b = (((c0 & 0xFF) * inv) + ((c1 & 0xFF) * t32) + 127) / 255;
-    (r << 16) | (g << 8) | b
+    // Red and blue together. 256 instead of 255 parts need no division.
+    let part = t as u32 + (t as u32 >> 7);
+    let rest = 256 - part;
+    let red_blue = ((c0 & 0xFF_00FF) * rest + (c1 & 0xFF_00FF) * part + 0x80_0080) >> 8;
+    let green = ((c0 & 0xFF00) * rest + (c1 & 0xFF00) * part + 0x8000) >> 8;
+    (red_blue & 0xFF_00FF) | (green & 0xFF00)
 }
 
 /// Cubic ease-out animation curve (`1 - (1 - t)^3`) in `0..=65536` fixed-point.

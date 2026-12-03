@@ -130,6 +130,10 @@ fn add_sound(device: &Function, found: &mut DeviceList) {
         }
         let memory = Some((u64::from(address), HDA_BYTES));
         device.command(USE_MEMORY | BUS_MASTER, 0);
+        if vendor == INTEL {
+            // Normal priority on the bus. Some BIOSes leave another one, which disturbs the sound.
+            device.write(0x44, device.read(0x44) & !7);
+        }
         (DeviceKind::Hda, none, memory)
     } else if class == AC97 && matches!(vendor, INTEL | AMD | NVIDIA) {
         if vendor == INTEL {

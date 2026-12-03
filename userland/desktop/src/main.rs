@@ -15,9 +15,9 @@ use libdelta::delta_abi::{
     LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO,
-    SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER,
+    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket,
+    SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -29,10 +29,12 @@ use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, PINNED, START_COLUMNS, TOPBAR_HEIGHT};
+use shell::{APPS, Glass, PINNED, START_COLUMNS, TOPBAR_HEIGHT};
 use window::{Edge, MOTION_MS, Part, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
+/// How long the last step of the start is shown at most.
+const BOOT_MAX_MS: u64 = 10_000;
 const MAX_CHILDREN: usize = 16;
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
@@ -102,6 +104,8 @@ struct Desktop {
     home_active: bool,
     children: [Option<Child>; MAX_CHILDREN],
     running: bool,
+    /// Step of the start that is shown until there is something else to see, and since when.
+    boot: Option<(i32, u64)>,
     /// When the user has chosen to restart.
     restart: Option<u64>,
     /// First start: only its window can be used.
@@ -114,6 +118,8 @@ struct Desktop {
     now: u64,
     /// For effects: as many pixels as the screen.
     scratch: Shm,
+    dock_glass: Glass,
+    start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
     /// Position, once the pointer has moved.
@@ -150,6 +156,7 @@ fn serve() -> Result<()> {
         home_active: false,
         children: [None; MAX_CHILDREN],
         running: false,
+        boot: Some((0, 0)),
         restart: None,
         setup: false,
         time: None,
@@ -157,6 +164,8 @@ fn serve() -> Result<()> {
         menu_start: None,
         now: 0,
         scratch: Shm::new((area.w * area.h * 4) as usize)?,
+        dock_glass: Glass::new(shell::dock_area(area, MAX_WINDOWS))?,
+        start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
         pointer: None,
         buttons: 0,
@@ -256,6 +265,7 @@ impl Desktop {
                             _ => Rect::new(x, y, w, h),
                         };
                         if whole {
+                            self.boot = None;
                             screen.change(screen.area);
                         } else if window.visible() {
                             screen.change(changed);
@@ -304,6 +314,15 @@ impl Desktop {
             }
             MSG_DESKTOP_POWER if packet.arg == POWER_CMD_REBOOT as u64 => {
                 reboot().map(|_| DesktopPacket::empty())
+            }
+            MSG_DESKTOP_START_STEP if !self.running => {
+                // The language is known as soon as the disks are.
+                if packet.arg > 1 {
+                    settings::load();
+                }
+                self.boot = Some((packet.arg as i32, uptime_ms()));
+                self.screen.change(shell::boot_area(self.screen.area));
+                Ok(DesktopPacket::empty())
             }
             MSG_DESKTOP_REFRESH_CFG => {
                 if !core::mem::replace(&mut self.running, true) {
@@ -478,8 +497,17 @@ impl Desktop {
                 }
             }
         }
+        // In case the icons do not start.
+        if self.running
+            && self
+                .boot
+                .is_some_and(|(_, start)| now > start + BOOT_MAX_MS)
+        {
+            self.boot = None;
+            self.screen.change(self.screen.area);
+        }
         if let Some(start) = self.menu_start {
-            self.screen.change(self.menu_area(self.menu));
+            self.screen.change_top(self.menu_area(self.menu));
             if now >= start + MOTION_MS {
                 self.menu_start = None;
             }
@@ -627,8 +655,17 @@ impl Desktop {
     }
 
     fn set_menu(&mut self, menu: Menu) {
-        self.screen.change(self.menu_area(self.menu));
-        self.screen.change(self.menu_area(menu));
+        if let (Menu::Start(old), Menu::Start(new)) = (self.menu, menu) {
+            for tile in [old, new] {
+                let tile = shell::start_tile(self.screen.area, tile);
+                self.screen.change_top(tile);
+            }
+            self.menu = menu;
+            return;
+        }
+        self.start_glass.forget();
+        self.screen.change_top(self.menu_area(self.menu));
+        self.screen.change_top(self.menu_area(menu));
         if self.menu == Menu::None && menu != Menu::None {
             sound::play(Sound::Menu);
             self.menu_start = Some(uptime_ms());
@@ -640,7 +677,7 @@ impl Desktop {
     fn change_dock(&mut self) {
         let screen = self.screen.area;
         let dock = shell::dock_area(screen, self.other(0).0);
-        self.screen.change(dock);
+        self.screen.change_top(dock);
     }
 
     /// Menu entry at a point.
@@ -776,8 +813,8 @@ impl Desktop {
         let x = (old_x + i32::from(report.x)).clamp(0, screen.w - 1);
         let y = (old_y + i32::from(report.y)).clamp(0, screen.h - 1);
         if self.pointer != Some((x, y)) {
-            self.screen.change(shell::pointer_area(old_x, old_y));
-            self.screen.change(shell::pointer_area(x, y));
+            self.screen.change_top(shell::pointer_area(old_x, old_y));
+            self.screen.change_top(shell::pointer_area(x, y));
             self.pointer = Some((x, y));
         }
         let pressed = report.buttons & !self.buttons;
@@ -1036,6 +1073,11 @@ impl Desktop {
     }
 
     fn draw(&mut self) {
+        // Start keeps its background while it is open, because that can hardly be seen through it.
+        let dock = shell::dock_area(self.screen.area, self.other(0).0);
+        if !self.screen.take_below().intersect(dock).is_empty() {
+            self.dock_glass.forget();
+        }
         for area in self.screen.take_changes() {
             if !area.is_empty() {
                 let area = self.with_glass(area);
@@ -1045,12 +1087,17 @@ impl Desktop {
         }
     }
 
-    /// Adds the panels that this area touches, because the blur needs all that is below them.
+    /// Adds the panels that this area touches and that need a new background, which is made from
+    /// all that is below them.
     fn with_glass(&self, mut area: Rect) -> Rect {
         let dock = shell::dock_area(self.screen.area, self.other(0).0);
-        let panels = [dock, self.menu_area(self.menu)];
-        for panel in panels.iter().chain(&panels) {
-            if !panel.intersect(area).is_empty() {
+        let start = match self.menu {
+            Menu::Start(_) => self.menu_area(self.menu),
+            _ => Rect::new(0, 0, 0, 0),
+        };
+        let panels = [(dock, &self.dock_glass), (start, &self.start_glass)];
+        for (panel, glass) in panels.iter().chain(&panels) {
+            if !glass.fits(*panel) && !panel.intersect(area).is_empty() {
                 area = area.union(*panel);
             }
         }
@@ -1087,17 +1134,31 @@ impl Desktop {
             visible if visible.is_empty() => Rect::new(0, 0, 0, 0),
             visible => visible,
         };
+        // Start hides everything, except at its round corners.
+        let inside = shell::inside(self.menu_area(self.menu));
+        let hidden = matches!(self.menu, Menu::Start(_))
+            && self.menu_start.is_none()
+            && self.start_glass.fits(self.menu_area(self.menu))
+            && inside.intersect(area) == area;
         let scratch = pixels(&mut self.scratch);
         let mut canvas = self.screen.canvas();
         canvas.set_clip(area);
-        if lowest.is_none() {
+        if let Some((step, _)) = self.boot {
+            return shell::boot(&mut canvas, screen, step);
+        }
+        if lowest.is_none() && !hidden {
             match self.home.as_mut().filter(|home| home.ready) {
                 Some(home) => home.draw_content(&mut canvas),
                 None => wallpaper::draw(&mut canvas, screen),
             }
         }
         let windows = self.windows.iter_mut().enumerate();
-        for (i, window) in windows.skip(lowest.unwrap_or(0)) {
+        let first = if hidden {
+            MAX_WINDOWS
+        } else {
+            lowest.unwrap_or(0)
+        };
+        for (i, window) in windows.skip(first) {
             let Some(window) = window.as_mut().filter(|w| w.drawn()) else {
                 continue;
             };
@@ -1132,6 +1193,7 @@ impl Desktop {
                 &icons[..others],
                 start,
                 self.slot,
+                &mut self.dock_glass,
                 scratch,
             );
             for (slot, _) in dots.iter().enumerate().filter(|dot| *dot.1) {
@@ -1147,7 +1209,15 @@ impl Desktop {
         }
         match self.menu {
             Menu::None => {}
-            Menu::Start(selected) => shell::start(&mut canvas, screen, selected, scratch),
+            Menu::Start(selected) => {
+                shell::start(
+                    &mut canvas,
+                    screen,
+                    selected,
+                    &mut self.start_glass,
+                    scratch,
+                );
+            }
             Menu::System(selected) => {
                 let area = menu::area(6, TOPBAR_HEIGHT + 4, &shell::system_menu(), screen);
                 menu::draw(&mut canvas, area, &shell::system_menu(), selected);

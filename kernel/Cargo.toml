@@ -12,5 +12,6 @@ bench = false
 
 [dependencies]
 delta-abi = { path = "../userland/delta-abi" }
+sched-core = { path = "sched-core" }
 hal-core = { path = "../hal/hal-core" }
 board-pc = { path = "../hal/board-pc" }

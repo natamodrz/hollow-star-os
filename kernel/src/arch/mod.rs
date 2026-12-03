@@ -4,11 +4,24 @@ use hal_core::{MemoryRegion, PhysAddr, VirtAddr};
 
 use crate::mem::KernelLayout;
 
+pub mod ap_boot;
+
 #[cfg(target_arch = "x86")]
 pub mod x86;
 
 #[cfg(target_arch = "x86_64")]
 pub mod x86_64;
+
+#[cfg(target_arch = "x86")]
+use x86 as imp;
+#[cfg(target_arch = "x86_64")]
+use x86_64 as imp;
+
+pub use imp::ap::control_regs;
+pub use imp::context::{prepare_stack, switch_context};
+pub use imp::gdt::cpu_index;
+pub use imp::init_secondary_tables;
+pub use imp::mmu::map_device_page;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ArchTableInfo {
@@ -113,7 +126,7 @@ pub fn enable_irqs() {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     // SAFETY: Caller enables maskable hardware interrupts after IDT & PIC setup.
     unsafe {
-        core::arch::asm!("sti", options(nomem, nostack));
+        core::arch::asm!("sti", options(nostack));
     }
 }
 
@@ -122,6 +135,6 @@ pub fn wait_for_interrupt() {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     // SAFETY: Halts CPU until next interrupt arrives.
     unsafe {
-        core::arch::asm!("hlt", options(nomem, nostack));
+        core::arch::asm!("hlt", options(nostack));
     }
 }

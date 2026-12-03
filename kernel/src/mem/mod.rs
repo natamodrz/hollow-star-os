@@ -7,6 +7,17 @@ pub const HIGHER_HALF_OFFSET: usize = 0xC000_0000;
 #[cfg(not(target_arch = "x86"))]
 pub const HIGHER_HALF_OFFSET: usize = 0xFFFF_8000_0000_0000;
 
+/// RAM reachable through the higher-half physmap.
+#[cfg(target_arch = "x86")]
+pub const DIRECT_MAP_BYTES: u64 = 768 * 1024 * 1024;
+#[cfg(not(target_arch = "x86"))]
+pub const DIRECT_MAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Kernel address of physical memory below [`DIRECT_MAP_BYTES`].
+pub const fn phys_to_virt(phys: usize) -> usize {
+    HIGHER_HALF_OFFSET + phys
+}
+
 unsafe extern "C" {
     static __kernel_start: u8;
     static __text_start: u8;

@@ -3,6 +3,7 @@
 use crate::console::SerialConsole;
 use crate::irq::InterruptController;
 use crate::mem::MemoryRegion;
+use crate::smp::CpuTopology;
 use crate::timer::Timer;
 
 /// Target CPU execution mode for this kernel build.
@@ -58,6 +59,7 @@ pub trait Board {
     fn console(&mut self) -> &mut Self::Console;
     fn irq_controller(&mut self) -> &mut Self::Irq;
     fn timer(&mut self) -> &mut Self::Tim;
+    fn cpus(&self) -> CpuTopology;
     fn memory_regions(&self) -> &[MemoryRegion];
     fn halt_forever(&self) -> !;
 }

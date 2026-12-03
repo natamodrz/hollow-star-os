@@ -1,0 +1,114 @@
+//! Secondary CPU start-up and cross-CPU rescheduling.
+
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+use hal_core::{CpuTopology, LocalIrq, MAX_CPUS};
+
+use crate::arch::ap_boot;
+use crate::{arch, board, irq, sched};
+
+/// Ticks to wait for a CPU to come up before giving up on it.
+const START_TIMEOUT_TICKS: u64 = 20;
+const CALIBRATION_TICKS: u64 = 5;
+
+/// Hardware IDs by CPU number, for interrupts between CPUs.
+static HW_IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+static ONLINE: AtomicUsize = AtomicUsize::new(1);
+static TIMER_PERIOD: AtomicU32 = AtomicU32::new(0);
+
+/// Number of running CPUs. Their numbers are `0..online()`.
+pub fn online() -> usize {
+    ONLINE.load(Ordering::Acquire)
+}
+
+/// Starts all CPUs in `cpus`. Needs the scheduler and the running 100 Hz board timer.
+pub fn start(cpus: &CpuTopology) {
+    let Some(virt) = cpus.local_irq_phys.and_then(arch::map_device_page) else {
+        return;
+    };
+    // SAFETY: `map_device_page` returned a permanent uncached mapping of that page.
+    unsafe { board::set_local_irq_base(virt) };
+    let Some(local) = board::local_irq() else {
+        return;
+    };
+    HW_IDS[0].store(cpus.hw_ids()[0], Ordering::Relaxed);
+    local.init_cpu(true);
+
+    wait_ticks(1);
+    local.calibration_start();
+    wait_ticks(CALIBRATION_TICKS);
+    let period = local.calibration_elapsed() / CALIBRATION_TICKS as u32;
+    TIMER_PERIOD.store(period.max(1), Ordering::Relaxed);
+
+    ap_boot::install_trampoline(arch::control_regs());
+    for &hw_id in &cpus.hw_ids()[1..] {
+        // A CPU that fails to start leaves no gap in the numbering.
+        let cpu = online();
+        let Some(stack_top) = sched::alloc_boot_stack() else {
+            return;
+        };
+        HW_IDS[cpu].store(hw_id, Ordering::Relaxed);
+        ap_boot::set_target(cpu, stack_top);
+        if !start_one(&local, hw_id, cpu) {
+            // Park it, so that a late start cannot use the next CPU's stack.
+            with_irqs_off(|| local.reset_cpu(hw_id));
+        }
+    }
+}
+
+fn start_one(local: &impl LocalIrq, hw_id: u32, cpu: usize) -> bool {
+    with_irqs_off(|| local.reset_cpu(hw_id));
+    wait_ticks(2);
+    // Intel asks for a second start request; a CPU that is already running ignores it.
+    for _ in 0..2 {
+        with_irqs_off(|| local.start_cpu(hw_id, ap_boot::TRAMPOLINE_PHYS));
+        let deadline = irq::timer_ticks() + START_TIMEOUT_TICKS / 2;
+        while irq::timer_ticks() < deadline {
+            if online() > cpu {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    false
+}
+
+/// First Rust code of a secondary CPU.
+pub extern "C" fn ap_main(cpu: usize) -> ! {
+    arch::init_secondary_tables(cpu);
+    sched::init_secondary_cpu(cpu);
+    if let Some(local) = board::local_irq() {
+        local.init_cpu(false);
+        local.start_timer(
+            irq::VECTOR_LOCAL_TIMER,
+            TIMER_PERIOD.load(Ordering::Relaxed),
+        );
+    }
+    ONLINE.store(cpu + 1, Ordering::Release);
+    arch::enable_irqs();
+    sched::idle_loop()
+}
+
+/// Makes `cpu` reschedule as soon as it accepts interrupts. Call with interrupts disabled.
+/// Without a per-CPU interrupt controller, the next timer tick does it.
+pub fn kick(cpu: Option<usize>) {
+    if let Some(cpu) = cpu
+        && let Some(local) = board::local_irq()
+    {
+        local.send_ipi(HW_IDS[cpu].load(Ordering::Relaxed), irq::VECTOR_RESCHEDULE);
+    }
+}
+
+/// Keeps an interrupt handler's own [`kick`] out of a half-written command.
+fn with_irqs_off(action: impl FnOnce()) {
+    let flags = arch::save_flags_disable_irqs();
+    action();
+    arch::restore_flags(flags);
+}
+
+fn wait_ticks(ticks: u64) {
+    let end = irq::timer_ticks() + ticks;
+    while irq::timer_ticks() < end {
+        core::hint::spin_loop();
+    }
+}

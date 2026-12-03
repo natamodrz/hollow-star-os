@@ -5,6 +5,7 @@
 
 pub mod acpi;
 pub mod cpuid;
+pub mod lapic;
 pub mod pic8259;
 pub mod pit8254;
 pub mod port;
@@ -14,8 +15,9 @@ pub mod vga_text;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use core::arch::asm;
 
-use hal_core::{ArchKind, Board, BoardInfo, BootInfo, MemoryRegion, SerialConsole};
+use hal_core::{ArchKind, Board, BoardInfo, BootInfo, CpuTopology, MemoryRegion, SerialConsole};
 
+use crate::lapic::LocalApic;
 use crate::pic8259::Pic8259;
 use crate::pit8254::Pit8254;
 use crate::uart16550::{COM1_PORT, Uart16550};
@@ -67,6 +69,7 @@ pub struct PcBoard {
     pic: Pic8259,
     pit: Pit8254,
     info: BoardInfo,
+    cpus: CpuTopology,
     boot_info: BootInfo,
 }
 
@@ -105,11 +108,14 @@ impl PcBoard {
             has_bluetooth: false,
         };
 
+        let cpus = probe_cpus(rsdp_phys);
+
         Self {
             console,
             pic,
             pit,
             info,
+            cpus,
             boot_info,
         }
     }
@@ -128,9 +134,28 @@ impl PcBoard {
         Pic8259::new()
     }
 
+    /// Per-CPU interrupt controller, `None` on PCs without a usable Local APIC.
+    pub fn local_irq() -> Option<LocalApic> {
+        LocalApic::get()
+    }
+
     pub fn timer_handle() -> Pit8254 {
         Pit8254::new()
     }
+}
+
+/// Lists the CPUs from ACPI. Runs before the kernel enables its own page tables.
+fn probe_cpus(rsdp_phys: Option<u64>) -> CpuTopology {
+    let boot_hw_id = cpuid::boot_apic_id();
+    if !cpuid::has_usable_lapic() {
+        return CpuTopology::single(boot_hw_id);
+    }
+    rsdp_phys
+        // SAFETY: `find_rsdp` validated the RSDP, and during `PcBoard::init` memory below 4 GiB
+        // is readable at its physical address on both architectures.
+        .and_then(|rsdp| unsafe { acpi::find_table(rsdp, b"APIC") })
+        .and_then(|madt| acpi::parse_madt(madt, boot_hw_id))
+        .unwrap_or(CpuTopology::single(boot_hw_id))
 }
 
 impl Board for PcBoard {
@@ -152,6 +177,10 @@ impl Board for PcBoard {
 
     fn timer(&mut self) -> &mut Self::Tim {
         &mut self.pit
+    }
+
+    fn cpus(&self) -> CpuTopology {
+        self.cpus
     }
 
     fn memory_regions(&self) -> &[MemoryRegion] {

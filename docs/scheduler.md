@@ -17,6 +17,9 @@ The **Delta Scheduler** brings a **BeOS-inspired preemptive SMP thread scheduler
 
 ## Preemption, SMP & Priority Inheritance
 
-1. **SMP Discovery (M3):** Parses ACPI `MADT` (`APIC` table) to discover all logical processors (including Atom Hyper-Threading and Core 2 Duo SMP cores) and wakes secondary CPUs via `LAPIC` `INIT-SIPI-SIPI`.
-2. **Preemptive Tick (`100–250 Hz`):** `LAPIC Timer` (with `PIT` / `HPET` calibration) triggers preemptive rescheduling so CPU-bound foreground or ARM64-translated processes never starve other windows or audio playback.
-3. **IPC Priority Inheritance (PI):** During synchronous `PortCall`, if a higher-priority caller (e.g. `Display` or `Real-Time`) blocks waiting on a lower-priority server (`vfsd`, `drv-ata`), the kernel temporarily boosts the server thread to the caller's effective priority until `PortReply` completes.
+1. **CPU discovery:** the ACPI `MADT` lists all logical processors, including Hyper-Threading siblings. The boot CPU wakes the others with `INIT-SIPI-SIPI`; a CPU that does not answer is skipped.
+2. **Preemptive tick (100 Hz):** the PIT drives the boot CPU, the Local APIC timer drives the others. Threads of equal priority take turns every 4 ticks (2 ticks from `Display` up). Real-Time threads have no time limit.
+3. **Wakeups:** a thread that becomes ready goes to an idle CPU, or to the CPU doing the least important work, which is interrupted at once. Without a Local APIC the next tick does it (up to 10 ms).
+4. **Priority inheritance:** a client raises its server to its own priority (`boost_priority`) until the server calls `restore_priority`. M4 does this inside `PortCall` / `PortReply`.
+
+Priorities are strict: on a single CPU a thread that never blocks starves everything below it. Code that waits must block instead of spinning.

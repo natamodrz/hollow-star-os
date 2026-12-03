@@ -1,5 +1,7 @@
 //! ACPI Root System Description Pointer (RSDP) discovery for PC / netbooks.
 
+use hal_core::CpuTopology;
+
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
 
 /// Validates an ACPI v1 (20-byte) or v2 (36-byte) RSDP candidate in physical memory.
@@ -59,4 +61,138 @@ pub fn find_rsdp(boot_hint: Option<u64>) -> Option<u64> {
     }
 
     None
+}
+
+const SDT_HEADER_LEN: usize = 36;
+/// Larger tables than this are treated as corrupt.
+const MAX_SDT_LEN: usize = 256 * 1024;
+
+/// Reads the ACPI table at `phys` if its length and checksum are valid.
+///
+/// # Safety
+///
+/// Physical memory below 4 GiB must be readable at its physical address.
+unsafe fn read_sdt(phys: u64) -> Option<&'static [u8]> {
+    if phys == 0 || phys + MAX_SDT_LEN as u64 > 0x1_0000_0000 {
+        return None;
+    }
+    let base = phys as usize as *const u8;
+    // SAFETY: Caller guarantees readable memory; the range check above keeps it below 4 GiB.
+    let len = unsafe { core::ptr::read_unaligned(base.add(4).cast::<u32>()) } as usize;
+    if !(SDT_HEADER_LEN..=MAX_SDT_LEN).contains(&len) {
+        return None;
+    }
+    // SAFETY: as above, for `len <= MAX_SDT_LEN` bytes that firmware never changes.
+    let table = unsafe { core::slice::from_raw_parts(base, len) };
+    let sum = table.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    (sum == 0).then_some(table)
+}
+
+/// Finds the ACPI table with `signature` through the RSDT, or the XSDT if there is no RSDT.
+///
+/// # Safety
+///
+/// `rsdp_phys` must come from [`find_rsdp`], with physical memory below 4 GiB readable at its
+/// physical address (before `x86` paging, or under an identity map).
+pub unsafe fn find_table(rsdp_phys: u64, signature: &[u8; 4]) -> Option<&'static [u8]> {
+    let rsdp = rsdp_phys as usize as *const u8;
+    // SAFETY: `find_rsdp` validated the RSDP; the XSDT field exists from revision 2 on.
+    let (rsdt, xsdt) = unsafe {
+        let rsdt = core::ptr::read_unaligned(rsdp.add(16).cast::<u32>());
+        let xsdt = if *rsdp.add(15) >= 2 {
+            core::ptr::read_unaligned(rsdp.add(24).cast::<u64>())
+        } else {
+            0
+        };
+        (u64::from(rsdt), xsdt)
+    };
+    for (root, entry_len) in [(rsdt, 4), (xsdt, 8)] {
+        // SAFETY: guaranteed by the caller.
+        let Some(root) = (unsafe { read_sdt(root) }) else {
+            continue;
+        };
+        for entry in root[SDT_HEADER_LEN..].chunks_exact(entry_len) {
+            let mut phys = [0u8; 8];
+            phys[..entry_len].copy_from_slice(entry);
+            // SAFETY: guaranteed by the caller.
+            if let Some(table) = unsafe { read_sdt(u64::from_le_bytes(phys)) }
+                && &table[..4] == signature
+            {
+                return Some(table);
+            }
+        }
+    }
+    None
+}
+
+/// Builds the CPU list from a MADT (`APIC` table). The boot CPU becomes CPU `0`.
+pub fn parse_madt(madt: &[u8], boot_hw_id: u32) -> Option<CpuTopology> {
+    const ENTRY_LOCAL_APIC: u8 = 0;
+    const ENTRY_LOCAL_APIC_ADDRESS: u8 = 5;
+    const LOCAL_APIC_ENABLED: u8 = 1 << 0;
+
+    let mut cpus = CpuTopology::single(boot_hw_id);
+    let lapic = madt.get(SDT_HEADER_LEN..SDT_HEADER_LEN + 4)?;
+    let mut lapic_phys = u64::from(u32::from_le_bytes(lapic.try_into().ok()?));
+
+    let mut rest = madt.get(SDT_HEADER_LEN + 8..)?;
+    while let [kind, len, ..] = *rest {
+        let len = usize::from(len);
+        if len < 2 || len > rest.len() {
+            break;
+        }
+        let entry = &rest[..len];
+        if kind == ENTRY_LOCAL_APIC && len >= 8 && entry[4] & LOCAL_APIC_ENABLED != 0 {
+            cpus.add(u32::from(entry[3]));
+        } else if kind == ENTRY_LOCAL_APIC_ADDRESS && len >= 12 {
+            lapic_phys = u64::from_le_bytes(entry[4..12].try_into().ok()?);
+        }
+        rest = &rest[len..];
+    }
+    cpus.local_irq_phys = Some(lapic_phys);
+    Some(cpus)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn madt(entries: &[&[u8]]) -> Vec<u8> {
+        let mut t = vec![0u8; SDT_HEADER_LEN];
+        t.extend(0xFEE0_0000u32.to_le_bytes());
+        t.extend([1, 0, 0, 0]);
+        entries.iter().for_each(|e| t.extend(*e));
+        t
+    }
+
+    #[test]
+    fn boot_cpu_is_first_and_unusable_cpus_are_skipped() {
+        let t = madt(&[
+            &[0, 8, 0, 0, 1, 0, 0, 0],
+            &[1, 12, 9, 0, 0, 0, 0xC0, 0xFE, 0, 0, 0, 0], // IOAPIC
+            &[0, 8, 1, 2, 1, 0, 0, 0],
+            &[0, 8, 2, 4, 0, 0, 0, 0], // disabled
+            &[0, 8, 3, 2, 1, 0, 0, 0], // duplicate
+        ]);
+        let cpus = parse_madt(&t, 2).unwrap();
+        assert_eq!(cpus.hw_ids(), &[2, 0]);
+        assert_eq!(cpus.local_irq_phys, Some(0xFEE0_0000));
+    }
+
+    #[test]
+    fn truncated_entries_do_not_panic_or_loop() {
+        assert_eq!(parse_madt(&madt(&[&[0, 0]]), 0).unwrap().hw_ids(), &[0]);
+        assert_eq!(parse_madt(&madt(&[&[0, 8, 1]]), 0).unwrap().hw_ids(), &[0]);
+        assert!(parse_madt(&[0; 10], 0).is_none());
+    }
+
+    #[test]
+    fn cpu_list_is_capped() {
+        let cpus: Vec<[u8; 8]> = (0..20).map(|i| [0, 8, i, i, 1, 0, 0, 0]).collect();
+        let refs: Vec<&[u8]> = cpus.iter().map(|c| &c[..]).collect();
+        assert_eq!(
+            parse_madt(&madt(&refs), 0).unwrap().hw_ids().len(),
+            hal_core::MAX_CPUS
+        );
+    }
 }

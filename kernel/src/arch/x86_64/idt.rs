@@ -105,12 +105,11 @@ extern "C" fn rust_exception_handler_x64(frame: &TrapFrame64) -> ! {
 
 #[unsafe(no_mangle)]
 extern "C" fn rust_irq_handler_x64(frame: &TrapFrame64) {
-    let irq = frame.vector.saturating_sub(32) as u8;
-    crate::irq::handle_irq(irq);
+    crate::irq::handle_vector(frame.vector as u8);
 }
 
 unsafe extern "C" {
-    static isr64_stub_table: [usize; 49];
+    static isr64_stub_table: [usize; 52];
 }
 
 global_asm!(
@@ -187,6 +186,12 @@ IRQ64_STUB 44
 IRQ64_STUB 45
 IRQ64_STUB 46
 IRQ64_STUB 47
+IRQ64_STUB 240
+IRQ64_STUB 241
+
+/* Spurious Local APIC interrupt: must not be acknowledged. */
+isr64_stub_spurious:
+    iretq
 
 .global isr64_stub_default
 isr64_stub_default:
@@ -325,6 +330,9 @@ isr64_stub_table:
     .quad isr64_stub_46
     .quad isr64_stub_47
     .quad isr64_stub_default
+    .quad isr64_stub_240
+    .quad isr64_stub_241
+    .quad isr64_stub_spurious
 "#
 );
 
@@ -334,14 +342,25 @@ pub fn init() {
         let idt = &raw mut IDT64;
         let mut vec = 0usize;
         while vec < 256 {
-            let addr = if vec < 48 {
-                isr64_stub_table[vec]
-            } else {
-                isr64_stub_table[48]
+            let stub = match vec {
+                0..=47 => vec,
+                240 => 49,
+                241 => 50,
+                255 => 51,
+                _ => 48,
             };
+            let addr = isr64_stub_table[stub];
             (*idt).entries[vec] = IdtEntry64::interrupt_gate(addr);
             vec += 1;
         }
+    }
+    load();
+}
+
+/// Loads the shared IDT on the calling CPU.
+pub fn load() {
+    // SAFETY: `init` filled the table before any CPU calls this.
+    unsafe {
         let ptr = IdtPtr64 {
             limit: (core::mem::size_of::<IdtTable64>() - 1) as u16,
             base: (&raw const IDT64) as u64,

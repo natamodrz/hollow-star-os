@@ -11,8 +11,11 @@ ARCH="${ARCH:-all}"                         # x86 | x86_64 | all
 PROFILE="${PROFILE:-debug}"                 # debug | release
 QEMU_DISPLAY="${QEMU_DISPLAY:-none}"        # none | default
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-10}"
-EXPECT_MARKER="${EXPECT_MARKER:-Milestone M2 OK}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core delta-abi libdelta-ui vfs-core compat-arm64}"
+SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
+SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
+SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
+EXPECT_MARKER="${EXPECT_MARKER:-Milestone M3 OK ($SMOKE_CPUS/$SMOKE_CPUS CPUs)}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core delta-abi libdelta-ui vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -187,7 +190,9 @@ smoke_one() {
 
   "$qemu_bin" \
     -M pc \
-    -m "$mem_mb" \
+    -m "${SMOKE_MEM:-$mem_mb}" \
+    -smp "$SMOKE_CPUS" \
+    ${SMOKE_CPU_MODEL:+-cpu "$SMOKE_CPU_MODEL"} \
     -display "$QEMU_DISPLAY" \
     -serial stdio \
     -no-reboot \
@@ -274,6 +279,8 @@ cmd_ci() {
   cmd_check
   cmd_unit
   cmd_smoke
+  # Many target PCs have one CPU, where a busy thread can starve everything below it.
+  SMOKE_CPUS=1 EXPECT_MARKER="" "$0" smoke
   ok "Full dual-arch CI suite passed!"
 }
 
@@ -301,6 +308,9 @@ case "${1:-}" in
     echo "  QEMU_DISPLAY=none|...   QEMU display mode (default: none)"
     echo "  EXPECT_MARKER='...'     Expected serial smoke marker"
     echo "  SMOKE_TIMEOUT=10        Smoke timeout in seconds"
+    echo "  SMOKE_CPUS=4            CPUs in the smoke test"
+    echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
+    echo "  SMOKE_MEM=2048M         RAM in the smoke test"
     exit 1
     ;;
 esac

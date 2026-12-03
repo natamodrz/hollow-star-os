@@ -1,0 +1,131 @@
+use super::*;
+
+/// Scheduler with `cpus` idle CPUs.
+fn idle_system(cpus: usize) -> Scheduler {
+    let mut s = Scheduler::new();
+    for cpu in 0..cpus {
+        s.adopt_idle(cpu).unwrap();
+    }
+    s
+}
+
+/// Reschedules `cpu` as the kernel does and returns the thread now running.
+fn run(s: &mut Scheduler, cpu: usize, yielding: bool) -> ThreadId {
+    if s.schedule(cpu, yielding).is_some() {
+        s.finish_switch(cpu);
+    }
+    s.current(cpu).unwrap()
+}
+
+#[test]
+fn higher_priority_preempts_and_lower_waits() {
+    let mut s = idle_system(1);
+    let low = s.spawn(Priority::LOW, None, 0).unwrap();
+    assert_eq!(run(&mut s, 0, false), low);
+    let audio = s.spawn(Priority::AUDIO, None, 0).unwrap();
+    assert_eq!(run(&mut s, 0, false), audio);
+    for _ in 0..1000 {
+        s.tick(0);
+        assert_eq!(
+            run(&mut s, 0, true),
+            audio,
+            "real-time threads are never timed out"
+        );
+    }
+}
+
+#[test]
+fn equal_priorities_take_turns_when_the_quantum_ends() {
+    let mut s = idle_system(1);
+    let a = s.spawn(Priority::NORMAL, None, 0).unwrap();
+    let b = s.spawn(Priority::NORMAL, None, 0).unwrap();
+    assert_eq!(run(&mut s, 0, false), a);
+    let mut order = Vec::new();
+    for _ in 0..12 {
+        s.tick(0);
+        order.push(run(&mut s, 0, false));
+    }
+    assert_eq!(order, [a, a, a, b, b, b, b, a, a, a, a, b]);
+    assert_eq!(
+        run(&mut s, 0, true),
+        a,
+        "yield does not wait for the quantum"
+    );
+}
+
+#[test]
+fn wakeup_before_block_is_not_lost() {
+    let mut s = idle_system(1);
+    let t = s.spawn(Priority::NORMAL, None, 0).unwrap();
+    run(&mut s, 0, false);
+    s.wake(t);
+    assert!(!s.block(0));
+    assert!(s.block(0));
+    assert_ne!(run(&mut s, 0, false), t);
+    assert_eq!(s.wake(t), Some(0));
+    assert_eq!(run(&mut s, 0, false), t);
+}
+
+#[test]
+fn thread_cannot_resume_elsewhere_until_its_switch_finishes() {
+    let mut s = idle_system(2);
+    let t = s.spawn(Priority::NORMAL, None, 0).unwrap();
+    run(&mut s, 0, false);
+    assert!(s.block(0));
+    s.schedule(0, false).unwrap();
+    assert_eq!(s.wake(t), None, "CPU 0 still uses the stack");
+    assert_eq!(s.schedule(1, false), None);
+    let kick = s.finish_switch(0).kick.unwrap();
+    assert_eq!(run(&mut s, kick, false), t);
+}
+
+#[test]
+fn new_work_goes_to_an_idle_then_to_the_least_important_cpu() {
+    let mut s = idle_system(2);
+    let a = s.spawn(Priority::NORMAL, None, 0).unwrap();
+    assert_eq!(s.kick_for(a), Some(0));
+    run(&mut s, 0, false);
+    let b = s.spawn(Priority::LOW, None, 0).unwrap();
+    assert_eq!(s.kick_for(b), Some(1));
+    run(&mut s, 1, false);
+    let c = s.spawn(Priority::URGENT, None, 0).unwrap();
+    assert_eq!(s.kick_for(c), Some(1));
+    let d = s.spawn(Priority::LOW, None, 0).unwrap();
+    assert_eq!(s.kick_for(d), None);
+    let pinned = s.spawn(Priority::URGENT, Some(0), 0).unwrap();
+    assert_eq!(s.kick_for(pinned), Some(0));
+}
+
+#[test]
+fn priority_inheritance_lets_the_server_pass_the_hog() {
+    let mut s = idle_system(1);
+    let server = s.spawn(Priority::LOW, None, 0).unwrap();
+    let hog = s.spawn(Priority::NORMAL, None, 0).unwrap();
+    assert_eq!(run(&mut s, 0, false), hog);
+    assert_eq!(s.boost(server, Priority::URGENT), Some(0));
+    assert_eq!(run(&mut s, 0, false), server);
+    s.restore(server);
+    assert_eq!(run(&mut s, 0, false), hog);
+}
+
+#[test]
+fn exit_frees_the_stack_and_invalidates_the_handle() {
+    let mut s = idle_system(1);
+    let t = s.spawn(Priority::NORMAL, None, 0x1000).unwrap();
+    run(&mut s, 0, false);
+    s.exit(0);
+    s.schedule(0, false).unwrap();
+    assert_eq!(s.finish_switch(0).free_stack, Some(0x1000));
+    let reused = s.spawn(Priority::NORMAL, None, 0x2000).unwrap();
+    assert_eq!(reused.slot(), t.slot());
+    assert_eq!(s.wake(t), None);
+    run(&mut s, 0, false);
+    assert!(s.block(0), "the stale handle left no wakeup behind");
+}
+
+#[test]
+fn full_table_is_reported() {
+    let mut s = idle_system(1);
+    while s.spawn(Priority::LOW, None, 0).is_some() {}
+    assert_eq!(run(&mut s, 0, false).slot(), 1);
+}

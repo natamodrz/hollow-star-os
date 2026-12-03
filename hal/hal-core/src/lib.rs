@@ -12,6 +12,7 @@ pub mod boot;
 pub mod console;
 pub mod irq;
 pub mod mem;
+pub mod smp;
 pub mod timer;
 
 pub use board::{ArchKind, Board, BoardInfo};
@@ -19,4 +20,5 @@ pub use boot::{BootInfo, BootParseError, BootProtocol, FramebufferInfo};
 pub use console::{ConsoleWriter, SerialConsole};
 pub use irq::InterruptController;
 pub use mem::{MemoryKind, MemoryRegion, PAGE_SHIFT, PAGE_SIZE, PhysAddr, VirtAddr};
+pub use smp::{CpuTopology, LocalIrq, MAX_CPUS};
 pub use timer::Timer;

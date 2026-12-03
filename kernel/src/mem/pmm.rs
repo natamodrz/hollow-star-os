@@ -3,7 +3,7 @@
 use hal_core::mem::{align_down, align_up};
 use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr};
 
-use crate::mem::KernelLayout;
+use crate::mem::{DIRECT_MAP_BYTES, KernelLayout};
 use crate::sync::IrqSpinLock;
 
 /// Maximum physical address tracked by the static bitmap (4 GiB).
@@ -120,6 +120,26 @@ impl BitmapAllocator {
         None
     }
 
+    /// First-fit search for `count` adjacent frames.
+    fn alloc_contiguous_below(
+        &mut self,
+        count: usize,
+        max_phys_exclusive: u64,
+    ) -> Option<PhysAddr> {
+        let max_frames = (max_phys_exclusive.min(MAX_PHYS_BYTES) / PAGE_SIZE as u64) as usize;
+        let mut run = 0;
+        for frame in 0..max_frames {
+            run = if self.is_used(frame) { 0 } else { run + 1 };
+            if run == count {
+                let first = frame + 1 - count;
+                (first..=frame).for_each(|f| self.set_used(f));
+                self.free_frames -= count;
+                return Some(PhysAddr::from_frame_index(first));
+            }
+        }
+        None
+    }
+
     fn free_frame(&mut self, phys: PhysAddr) -> Result<(), PmmError> {
         let raw = phys.as_u64();
         if !raw.is_multiple_of(PAGE_SIZE as u64) {
@@ -173,6 +193,11 @@ pub fn alloc_frame() -> Option<PhysAddr> {
 
 pub fn alloc_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
     PMM.lock().alloc_frame_below(max_phys_exclusive)
+}
+
+/// Allocates `count` physically adjacent frames that the kernel can reach with `phys_to_virt`.
+pub fn alloc_contiguous(count: usize) -> Option<PhysAddr> {
+    PMM.lock().alloc_contiguous_below(count, DIRECT_MAP_BYTES)
 }
 
 /// Allocates a zero-initialized 4 KiB frame within the direct-mapped physical window.

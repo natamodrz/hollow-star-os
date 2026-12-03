@@ -13,16 +13,18 @@ hollow-star-os/
 ├── docs/
 │   ├── architecture.md       # Microkernel, memory/GDT/IDT, delta-abi, DeltaFS, and ARM64 .hsapp translation spec
 │   ├── scheduler.md          # BeOS-inspired SMP priority scheduler (1..=120, RT tier, IPC priority inheritance)
-│   └── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
-├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU, PMM, IRQ dispatch, sync)
+│   ├── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
+│   └── features_tba.md       # Planned features TBA-0..13, adapted from Plus to PCs (Polish)
+├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context, PMM, IRQ, threads, SMP, boot self-test)
+│   └── sched-core/           # Scheduling policy (priorities, quanta, wakeups) with host tests
 ├── hal/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
-│   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, CPUID, ACPI RSDP, linker scripts)
+│   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, CPUID, ACPI RSDP/MADT, linker scripts)
 ├── drivers/
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-fb, drv-ps2, drv-ata, drv-ahci, drv-audio, drv-usb)
 ├── fs/                       # VFS core & DeltaFS WAL / FAT32 / ext2 / MBR partition support (vfsd, svc.vfs)
 ├── userland/
-│   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned 1:1 with hollow-star-os-plus
+│   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-plus (+ HID, power, SD, GPU packets, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, and VFS client library (future: init, shell)
 │   └── libdelta-ui/          # Desktop theme (#131926 slate, #F4B41A/#FFD166 yellow-gold), rounded/sharp panels, Bezier logo, blur & animations
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge

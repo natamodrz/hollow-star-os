@@ -52,6 +52,10 @@
 
 ## 3. Dual-Arch Boot & M1 Hardware Abstraction
 
+### Secondary CPUs (Active from M3)
+- The trampoline at physical `0x8000` enters protected mode and jumps to `ap_entry32`, which copies the boot CPU's control registers. Each CPU has its own TSS, and `cpu_index()` reads the CPU number from the task register.
+- Device registers are mapped uncached through `map_device_page`: a window at `0xF000_0000` on `x86`, the physmap on `x86_64`.
+
 ### Boot Entry Contract (`_start32` at `0x0010_0000`)
 - Both `x86` (`i686`) and `x86_64` kernels embed **both Multiboot1 (`0x1BADB002`) and Multiboot2 (`0xE85250D6`)** headers inside `.multiboot` at the start of the `0x0010_0000` (1 MiB) load image:
   - **`x86` (`i686`):** Bootloader enters `_start32` in 32-bit Protected Mode -> clears `.bss` -> sets 16-byte aligned kernel stack -> passes `(boot_magic, boot_info_addr)` to `kernel_main`.
@@ -70,7 +74,11 @@
 
 ## 4. Canonical `delta-abi` & Cross-Edition Compatibility
 
-`userland/delta-abi` mirrors `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` verbatim for all user-visible syscall IDs (`0..=43` plus Mach-like `VmAllocate=50` and `VmProtect=51` with `vm_prot` W^X enforcement), error codes (`errno`), capability rights (`SEND`, `RECEIVE`, `MANAGE`), `128`-byte `IpcMessage`, service names (`svc.uart`, `svc.sd`/`svc.blk`, `svc.vfs`, `svc.fb`, `svc.audio`, `svc.kbd`, `svc.desktop`), and packet layouts (`DesktopPacket`, `VfsPacket`, `AudioPacket`, `FbPacket`, `KbdPacket`, `SysCaps`, `VfsPartitionStat`, `SdIoPacket`), as well as the OS X / Mach-inspired `/system/Library/Extensions/*.dkex/` driver bundle and `/system/lib/*.dylib` shared library hierarchy.
+`userland/delta-abi` mirrors `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` verbatim for all user-visible syscall IDs (`0..=46` plus Mach-like `VmAllocate=50` and `VmProtect=51` with `vm_prot` W^X enforcement), error codes (`errno`), capability rights (`SEND`, `RECEIVE`, `MANAGE`), `128`-byte `IpcMessage`, service names (`svc.uart`, `svc.sd`/`svc.blk`, `svc.vfs`, `svc.fb`, `svc.audio`, `svc.kbd`, `svc.desktop`), and packet layouts (`DesktopPacket`, `VfsPacket`, `AudioPacket`, `FbPacket`, `KbdPacket`, `SysCaps`, `VfsPartitionStat`, `SdIoPacket`), as well as the OS X / Mach-inspired `/system/Library/Extensions/*.dkex/` driver bundle and `/system/lib/*.dylib` shared library hierarchy.
+
+### Sync State & Layout Guard
+- Synced with `hollow-star-os-plus` `f5efc10`. `hid.rs`, `power.rs` and `sd.rs` are verbatim copies; `gpu.rs` mirrors only the `svc.gpu` packets, not the VideoCore IV encoders.
+- `layout.rs` checks the size and field offsets of every wire packet at compile time on each target. `i686` aligns `u64` to 4 bytes, so `SysCaps`, `AudioPacket` and `VfsPacket` use `repr(C, align(8))` to keep their AArch64 size.
 
 ### 32-bit `x86` Syscall Note
 - All user-visible IPC packet structs use fixed-width `u64`/`u32`/`u16`/`u8`/`i32` fields with identical byte offsets on 32-bit `i686`, 64-bit `x86_64`, and 64-bit `aarch64`.

@@ -20,7 +20,7 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
   - Dual-architecture support for **`x86` (32-bit `i686`)** and **`x86_64` (64-bit AMD64)** with Multiboot1/Multiboot2 (and upcoming UEFI) boot support, GDT/IDT fault diagnostics, `CR3` per-process virtual address spaces, and `W^X` protection.
   - **BeOS-Inspired SMP Multitasking (`M3`):** Preemptive SMP scheduler with priority tiers `1..=120`, a dedicated **Real-Time tier (`100..=120`)** for glitch-free background audio, and IPC Priority Inheritance.
 - **ARM64 `.hsapp` Compatibility Layer (`compat-arm64/`, `M7`):**
-  - Shares the canonical **`delta-abi`** (`userland/delta-abi`) syscall numbers (`0..=43`), `128`-byte `IpcMessage`, `Shm`, `svc.desktop` / `svc.vfs` / `svc.audio` packet formats, **DeltaFS** WAL filesystem, and `<AppName>.hsapp/` bundle layout with `hollow-star-os-plus`.
+  - Shares the canonical **`delta-abi`** (`userland/delta-abi`) syscall numbers (`0..=51`), `128`-byte `IpcMessage`, `Shm`, `svc.desktop` / `svc.vfs` / `svc.audio` packet formats, **DeltaFS** WAL filesystem, and `<AppName>.hsapp/` bundle layout with `hollow-star-os-plus`.
   - Dispatches native `EM_386`/`EM_X86_64` executables directly in Ring 3 and runs unmodified `EM_AARCH64` `.hsapp` apps inside an isolated Ring-3 ARM64 translator bridging `svc #0` and `Shm` onto native syscalls.
 - **Modular Netbook Desktop & UX (`userland/libdelta-ui`, `M6`):**
   - **Desktop Visual System:** Lightened deep-slate theme (`#131926` / `#1B2336`) accented with **Golden Yellow (`#F4B41A`)** and **Amber (`#FFD166`)**, concave-arc sharp-tip Hollow Star branding alongside clean convex-rounded / sharp `90°` window silhouettes (no inward corner bites), integer **frosted glass blur**, and smooth fixed-point **animations**.
@@ -34,8 +34,8 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
 
 | Architecture | Target / CPU Class | Boot / Firmware | Status |
 | :--- | :--- | :--- | :--- |
-| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future IA-32 UEFI) | **M2 verified** (`qemu-system-i386`) |
-| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future x86_64 UEFI) | **M2 verified** (`qemu-system-x86_64`) |
+| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future IA-32 UEFI) | **M3 verified** (`qemu-system-i386`) |
+| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future x86_64 UEFI) | **M3 verified** (`qemu-system-x86_64`) |
 
 ---
 
@@ -94,6 +94,7 @@ ARCH=x86_64 ./run-qemu.sh
 - [Architecture Specification](docs/architecture.md)
 - [Delta Scheduler Design (BeOS-Inspired)](docs/scheduler.md)
 - [Milestone Roadmap (M1–M7 & v1.0.0)](docs/MILESTONES.md)
+- [Planned features (TBA, in Polish)](docs/features_tba.md)
 - [Planned Repository Layout](folder_structure.txt)
 
 ---

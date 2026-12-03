@@ -8,6 +8,9 @@ mod arch;
 mod board;
 mod irq;
 mod mem;
+mod sched;
+mod selftest;
+mod smp;
 mod sync;
 
 use core::fmt::Write;
@@ -194,17 +197,43 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
             core::mem::size_of::<delta_abi::IpcMessage>(),
             delta_abi::SVC_DESKTOP
         );
+    }
+
+    // M3: threads on the boot CPU, then the remaining CPUs.
+    sched::init_boot_cpu();
+    let cpus = active_board.cpus();
+    smp::start(&cpus);
+    {
+        let mut out = active_board.console().writer();
         let _ = writeln!(
             out,
-            "[status] Milestone M2 OK (PMM, W^X Paging & 100 Hz Timer IRQ ready)"
+            "[smp]    {} of {} CPUs online",
+            smp::online(),
+            cpus.hw_ids().len()
+        );
+    }
+    selftest::run();
+    {
+        let mut out = active_board.console().writer();
+        let _ = writeln!(
+            out,
+            "[sched]  Preemption, wakeups & priority inheritance OK ({} switches)",
+            sched::switches()
+        );
+        let _ = writeln!(
+            out,
+            "[status] Milestone M3 OK ({}/{} CPUs)",
+            smp::online(),
+            cpus.hw_ids().len()
         );
     }
 
-    active_board.halt_forever();
+    sched::exit()
 }
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
+    let _ = arch::save_flags_disable_irqs();
     let mut console = board::emergency_console();
     let mut out = console.writer();
     let _ = writeln!(out, "\nKERNEL PANIC: {info}");

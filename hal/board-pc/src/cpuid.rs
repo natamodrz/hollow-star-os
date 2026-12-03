@@ -94,3 +94,37 @@ pub fn probe_cpu_identity() -> ([u8; 12], [u8; 48], u8) {
 
     (vendor, brand, brand_len)
 }
+
+/// Local APIC ID of the calling CPU.
+pub fn boot_apic_id() -> u32 {
+    cpuid(1, 0).ebx >> 24
+}
+
+/// `true` when the Local APIC exists, is enabled by the firmware and uses MMIO (not x2APIC).
+pub fn has_usable_lapic() -> bool {
+    const FEATURE_MSR: u32 = 1 << 5;
+    const FEATURE_APIC: u32 = 1 << 9;
+    const APIC_BASE_X2APIC: u32 = 1 << 10;
+    const APIC_BASE_ENABLED: u32 = 1 << 11;
+
+    let needed = FEATURE_MSR | FEATURE_APIC;
+    cpuid(1, 0).edx & needed == needed
+        && read_apic_base() & (APIC_BASE_X2APIC | APIC_BASE_ENABLED) == APIC_BASE_ENABLED
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn read_apic_base() -> u32 {
+    const IA32_APIC_BASE: u32 = 0x1B;
+    let low: u32;
+    // SAFETY: CPUID reported MSR and APIC support, so `IA32_APIC_BASE` exists (P6 and later).
+    unsafe {
+        asm!("rdmsr", in("ecx") IA32_APIC_BASE, out("eax") low, out("edx") _,
+             options(nomem, nostack, preserves_flags));
+    }
+    low
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+fn read_apic_base() -> u32 {
+    0
+}

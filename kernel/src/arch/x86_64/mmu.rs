@@ -2,13 +2,14 @@
 
 use core::arch::asm;
 
-use hal_core::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr};
+use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr};
 
 use crate::arch::MmuConfig;
-use crate::mem::{KernelLayout, pmm};
+use crate::mem::{KernelLayout, phys_to_virt, pmm};
 
 const PTE_PRESENT: u64 = 1 << 0;
 const PTE_WRITABLE: u64 = 1 << 1;
+const PTE_UNCACHED: u64 = (1 << 3) | (1 << 4); // write-through + cache disable
 const PTE_HUGE: u64 = 1 << 7;
 const PTE_NX: u64 = 1 << 63;
 
@@ -84,7 +85,13 @@ fn enable_nxe() -> u64 {
     PTE_NX
 }
 
-pub fn init(_regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig> {
+/// Kernel address of device registers at `phys`. The physmap already covers the low 4 GiB and
+/// maps everything without RAM as uncached.
+pub fn map_device_page(phys: u64) -> Option<usize> {
+    (phys < DIRECT_MAP_4G).then(|| phys_to_virt(phys as usize))
+}
+
+pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig> {
     let nx_bit = enable_nxe();
     let pml4_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
     let pdpt_low_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
@@ -123,8 +130,13 @@ pub fn init(_regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfi
             let phys_base = ((gb as u64) * 512 + idx as u64) * PAGE_2M;
             let phys_end = phys_base + PAGE_2M;
 
+            let has_ram = regions.iter().any(|r| {
+                r.kind == MemoryKind::UsableRam && r.base.as_u64() < phys_end && r.end() > phys_base
+            });
+            let cache = if has_ram { 0 } else { PTE_UNCACHED };
+
             // Higher-half direct physmap (`0xFFFF_8000_0000_0000 + phys`) mapped with 2 MiB NX blocks.
-            hh_pd[idx] = phys_base | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE | nx_bit;
+            hh_pd[idx] = phys_base | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE | cache | nx_bit;
             blocks_mapped_2m += 1;
 
             let overlaps_kernel =
@@ -148,7 +160,7 @@ pub fn init(_regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfi
                 }
                 low_pd[idx] = pt_phys.as_u64() | PTE_PRESENT | PTE_WRITABLE;
             } else {
-                low_pd[idx] = phys_base | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE | nx_bit;
+                low_pd[idx] = phys_base | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE | cache | nx_bit;
                 blocks_mapped_2m += 1;
             }
         }

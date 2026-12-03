@@ -1,0 +1,375 @@
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+//! Scheduling policy of the Delta Kernel, without locks, registers or interrupts.
+//!
+//! The kernel keeps one [`Scheduler`] behind a lock and performs the context switches it asks
+//! for. A thread that was switched out stays `on_cpu` until [`Scheduler::finish_switch`], so no
+//! other CPU can resume it while its stack is still in use.
+
+mod priority;
+
+use hal_core::MAX_CPUS;
+pub use priority::Priority;
+
+pub const MAX_THREADS: usize = 64;
+
+/// Thread handle. The generation makes handles of finished threads harmless.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThreadId {
+    slot: usize,
+    generation: u32,
+}
+
+impl ThreadId {
+    /// Index below [`MAX_THREADS`], unique among live threads.
+    pub const fn slot(self) -> usize {
+        self.slot
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Unused,
+    Ready,
+    Running,
+    Blocked,
+    Exited,
+}
+
+#[derive(Clone, Copy)]
+struct Thread {
+    generation: u32,
+    state: State,
+    base: Priority,
+    effective: Priority,
+    /// Remaining ticks, `None` = unlimited.
+    quantum: Option<u8>,
+    affinity: Option<usize>,
+    /// Queue position among equal priorities.
+    seq: u64,
+    idle: bool,
+    on_cpu: bool,
+    /// Wakeup that arrived while the thread was not blocked.
+    wake_token: bool,
+    stack: Option<usize>,
+}
+
+impl Thread {
+    const UNUSED: Self = Self {
+        generation: 0,
+        state: State::Unused,
+        base: Priority::IDLE,
+        effective: Priority::IDLE,
+        quantum: None,
+        affinity: None,
+        seq: 0,
+        idle: false,
+        on_cpu: false,
+        wake_token: false,
+        stack: None,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct Cpu {
+    current: Option<usize>,
+    idle: Option<usize>,
+    /// Thread being switched out, until `finish_switch`.
+    leaving: Option<usize>,
+}
+
+/// Context switch the kernel must perform now (thread slots).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Follow-up work after a context switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Finished {
+    /// Stack of an exited thread, now safe to free.
+    pub free_stack: Option<usize>,
+    /// CPU that should reschedule.
+    pub kick: Option<usize>,
+}
+
+pub struct Scheduler {
+    threads: [Thread; MAX_THREADS],
+    cpus: [Cpu; MAX_CPUS],
+    next_generation: u32,
+    next_seq: u64,
+    switches: u64,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scheduler {
+    pub const fn new() -> Self {
+        Self {
+            threads: [Thread::UNUSED; MAX_THREADS],
+            cpus: [Cpu {
+                current: None,
+                idle: None,
+                leaving: None,
+            }; MAX_CPUS],
+            next_generation: 1,
+            next_seq: 1,
+            switches: 0,
+        }
+    }
+
+    /// Turns the code already running on `cpu` into a thread.
+    pub fn adopt(&mut self, cpu: usize, priority: Priority) -> Option<ThreadId> {
+        let id = self.insert(priority, None, None)?;
+        let t = &mut self.threads[id.slot];
+        t.state = State::Running;
+        t.on_cpu = true;
+        self.cpus[cpu].current = Some(id.slot);
+        Some(id)
+    }
+
+    /// Like [`Self::adopt`], but the running code becomes the idle thread of `cpu`.
+    pub fn adopt_idle(&mut self, cpu: usize) -> Option<ThreadId> {
+        let id = self.adopt(cpu, Priority::IDLE)?;
+        self.make_idle(cpu, id);
+        Some(id)
+    }
+
+    /// Adds a separate idle thread for `cpu`.
+    pub fn spawn_idle(&mut self, cpu: usize, stack: usize) -> Option<ThreadId> {
+        let id = self.insert(Priority::IDLE, Some(cpu), Some(stack))?;
+        self.make_idle(cpu, id);
+        Some(id)
+    }
+
+    /// Adds a ready thread, restricted to CPU `affinity` if given.
+    pub fn spawn(
+        &mut self,
+        priority: Priority,
+        affinity: Option<usize>,
+        stack: usize,
+    ) -> Option<ThreadId> {
+        self.insert(priority, affinity, Some(stack))
+    }
+
+    /// CPU that should reschedule because `id` became ready.
+    pub fn kick_for(&self, id: ThreadId) -> Option<usize> {
+        self.get(id).and_then(|slot| self.kick_target(slot))
+    }
+
+    pub fn current(&self, cpu: usize) -> Option<ThreadId> {
+        self.cpus[cpu].current.map(|slot| self.id(slot))
+    }
+
+    pub fn switches(&self) -> u64 {
+        self.switches
+    }
+
+    /// Charges one timer tick to the thread running on `cpu`.
+    pub fn tick(&mut self, cpu: usize) {
+        if let Some(slot) = self.cpus[cpu].current
+            && let Some(left) = &mut self.threads[slot].quantum
+        {
+            *left = left.saturating_sub(1);
+        }
+    }
+
+    /// Chooses what `cpu` runs next. `None` means keep going. With `yielding`, equal-priority
+    /// threads get their turn even if the quantum is not used up.
+    pub fn schedule(&mut self, cpu: usize, yielding: bool) -> Option<Switch> {
+        let from = self.cpus[cpu].current?;
+        let cur = self.threads[from];
+        let candidate = self.best_ready(cpu);
+
+        let to = if cur.state == State::Running {
+            let expired = yielding || cur.quantum == Some(0);
+            let better = candidate.filter(|&slot| {
+                let p = self.threads[slot].effective;
+                cur.idle || p > cur.effective || (p == cur.effective && expired)
+            });
+            let Some(slot) = better else {
+                if cur.quantum == Some(0) {
+                    self.threads[from].quantum = cur.effective.quantum();
+                }
+                return None;
+            };
+            self.make_ready(from);
+            slot
+        } else {
+            candidate.or(self.cpus[cpu].idle)?
+        };
+
+        let next = &mut self.threads[to];
+        next.state = State::Running;
+        next.on_cpu = true;
+        next.quantum = next.effective.quantum();
+        self.cpus[cpu].current = Some(to);
+        self.cpus[cpu].leaving = Some(from);
+        self.switches += 1;
+        Some(Switch { from, to })
+    }
+
+    /// Must run on `cpu` right after each context switch, on the new thread's stack.
+    pub fn finish_switch(&mut self, cpu: usize) -> Finished {
+        let Some(slot) = self.cpus[cpu].leaving.take() else {
+            return Finished::default();
+        };
+        let prev = &mut self.threads[slot];
+        prev.on_cpu = false;
+        if prev.state == State::Exited {
+            let free_stack = prev.stack;
+            *prev = Thread::UNUSED;
+            return Finished {
+                free_stack,
+                kick: None,
+            };
+        }
+        Finished {
+            free_stack: None,
+            kick: self.kick_target(slot),
+        }
+    }
+
+    /// Marks the current thread as blocked. Returns `false` if a wakeup already arrived, in
+    /// which case the thread must keep running and re-check its condition.
+    pub fn block(&mut self, cpu: usize) -> bool {
+        let Some(slot) = self.cpus[cpu].current else {
+            return false;
+        };
+        let t = &mut self.threads[slot];
+        assert!(!t.idle, "idle threads cannot block");
+        if core::mem::take(&mut t.wake_token) {
+            return false;
+        }
+        t.state = State::Blocked;
+        true
+    }
+
+    /// Wakes `id`, or remembers the wakeup if it is not blocked yet. Returns the CPU that
+    /// should reschedule.
+    pub fn wake(&mut self, id: ThreadId) -> Option<usize> {
+        let slot = self.get(id)?;
+        if self.threads[slot].state != State::Blocked {
+            self.threads[slot].wake_token = true;
+            return None;
+        }
+        self.make_ready(slot);
+        self.kick_target(slot)
+    }
+
+    /// Marks the current thread as finished. The kernel must call [`Self::schedule`] next.
+    pub fn exit(&mut self, cpu: usize) {
+        if let Some(slot) = self.cpus[cpu].current {
+            assert!(!self.threads[slot].idle, "idle threads cannot exit");
+            self.threads[slot].state = State::Exited;
+        }
+    }
+
+    /// Priority inheritance: raises `id` to at least `to` until [`Self::restore`]. Returns the
+    /// CPU that should reschedule.
+    pub fn boost(&mut self, id: ThreadId, to: Priority) -> Option<usize> {
+        let slot = self.get(id)?;
+        let t = &mut self.threads[slot];
+        if to > t.effective {
+            t.effective = to;
+            t.quantum = to.quantum();
+        }
+        self.kick_target(slot)
+    }
+
+    /// Ends a priority boost.
+    pub fn restore(&mut self, id: ThreadId) {
+        if let Some(slot) = self.get(id) {
+            let t = &mut self.threads[slot];
+            t.effective = t.base;
+            t.quantum = t.base.quantum();
+        }
+    }
+
+    fn insert(
+        &mut self,
+        priority: Priority,
+        affinity: Option<usize>,
+        stack: Option<usize>,
+    ) -> Option<ThreadId> {
+        let slot = self.threads.iter().position(|t| t.state == State::Unused)?;
+        self.threads[slot] = Thread {
+            generation: self.next_generation,
+            base: priority,
+            effective: priority,
+            quantum: priority.quantum(),
+            affinity,
+            stack,
+            ..Thread::UNUSED
+        };
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.make_ready(slot);
+        Some(self.id(slot))
+    }
+
+    fn make_idle(&mut self, cpu: usize, id: ThreadId) {
+        self.threads[id.slot].idle = true;
+        self.cpus[cpu].idle = Some(id.slot);
+    }
+
+    fn make_ready(&mut self, slot: usize) {
+        self.threads[slot].state = State::Ready;
+        self.threads[slot].seq = self.next_seq;
+        self.next_seq += 1;
+    }
+
+    fn id(&self, slot: usize) -> ThreadId {
+        ThreadId {
+            slot,
+            generation: self.threads[slot].generation,
+        }
+    }
+
+    fn get(&self, id: ThreadId) -> Option<usize> {
+        let t = &self.threads[id.slot];
+        (t.state != State::Unused && t.generation == id.generation).then_some(id.slot)
+    }
+
+    fn can_start(&self, slot: usize) -> bool {
+        let t = &self.threads[slot];
+        t.state == State::Ready && !t.idle && !t.on_cpu
+    }
+
+    fn best_ready(&self, cpu: usize) -> Option<usize> {
+        (0..MAX_THREADS)
+            .filter(|&s| self.can_start(s))
+            .filter(|&s| self.threads[s].affinity.is_none_or(|a| a == cpu))
+            .max_by_key(|&s| {
+                (
+                    self.threads[s].effective,
+                    core::cmp::Reverse(self.threads[s].seq),
+                )
+            })
+    }
+
+    /// The allowed CPU doing the least important work, if `slot` should replace that work.
+    fn kick_target(&self, slot: usize) -> Option<usize> {
+        if !self.can_start(slot) {
+            return None;
+        }
+        let thread = &self.threads[slot];
+        let (load, cpu) = (0..MAX_CPUS)
+            .filter(|&c| thread.affinity.is_none_or(|a| a == c))
+            .filter_map(|c| {
+                let running = &self.threads[self.cpus[c].current?];
+                // `None` (idle) sorts below every priority.
+                Some(((!running.idle).then_some(running.effective), c))
+            })
+            .min()?;
+        (load < Some(thread.effective)).then_some(cpu)
+    }
+}
+
+#[cfg(test)]
+mod tests;

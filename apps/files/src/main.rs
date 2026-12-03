@@ -18,7 +18,7 @@ fn delta_main() -> usize {
     let opened = Window::argument().and_then(|path| match &*path {
         "desktop" => Ok((Window::background()?, None)),
         path => Ok((
-            Window::open("Files", 560, 380)?,
+            Window::resizable("Files", 560, 380)?,
             Some(if path.is_empty() { "/" } else { path }.into()),
         )),
     });

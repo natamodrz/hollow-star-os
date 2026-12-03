@@ -95,7 +95,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc vfsd hello-app selftest system files notes setup" \
+  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc vfsd hello-app selftest system files notes settings setup" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086

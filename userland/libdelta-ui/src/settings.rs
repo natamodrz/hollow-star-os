@@ -28,11 +28,11 @@ mod file {
     use libdelta::{Result, fs};
 
     use super::{Settings, get};
-    use crate::i18n;
+    use crate::{i18n, theme};
 
     const FILE: &str = "/user/config/os.cfg";
 
-    /// Reads the settings and uses their language. They are empty if there are none yet.
+    /// Reads the settings and uses their language and color. They are empty if there are none yet.
     pub fn load() -> Settings {
         let file = fs::read(FILE);
         let text = file.as_deref().map(core::str::from_utf8);
@@ -41,6 +41,8 @@ mod file {
             _ => Settings::default(),
         };
         i18n::set_polish(get(&settings, "lang") == Some("pl"));
+        let color = get(&settings, "accent").and_then(|color| color.parse().ok());
+        theme::set_scheme(color.unwrap_or(0));
         settings
     }
 

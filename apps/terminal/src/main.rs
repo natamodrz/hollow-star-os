@@ -7,16 +7,19 @@
 mod screen;
 
 use libdelta::delta_abi::{
-    IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_READ, MSG_UART_WRITE, SVC_UART, UART_READ_WAIT,
+    CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_READ, MSG_UART_WRITE, SVC_UART,
+    UART_READ_WAIT,
 };
 use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, service_register_for_children, spawn_elf,
     try_wait_pid, uptime_ms,
 };
-use libdelta_ui::client::{Event, Window};
-use screen::{CHARACTER_WIDTH, COLUMNS, LINE_HEIGHT, ROWS, Screen};
+use libdelta_ui::client::{self, Event, Window};
+use screen::{CHARACTER_WIDTH, LINE_HEIGHT, Screen};
 
 const MARGIN: usize = 8;
+const COLUMNS: usize = 80;
+const ROWS: usize = 25;
 
 static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
 
@@ -27,7 +30,7 @@ fn delta_main() -> usize {
 
 /// Typed characters that no program has read yet.
 struct Input {
-    bytes: [u8; 128],
+    bytes: [u8; 1024],
     len: usize,
     reader: Option<IpcMessage>,
 }
@@ -58,12 +61,13 @@ fn run() -> Result<()> {
     let port = port_create(16)?;
     service_register_for_children(SVC_UART, port)?;
     let width = COLUMNS * CHARACTER_WIDTH + 2 * MARGIN;
-    let mut window = Window::open("Terminal", width, ROWS * LINE_HEIGHT + 2 * MARGIN)?;
+    let mut window = Window::resizable("Terminal", width, ROWS * LINE_HEIGHT + 2 * MARGIN)?;
     let shell = spawn_elf("shell", SHELL)?;
 
     let screen = Screen::new()?;
+    resize(screen, window.canvas().width(), window.canvas().height());
     let mut input = Input {
-        bytes: [0; 128],
+        bytes: [0; 1024],
         len: 0,
         reader: None,
     };
@@ -98,6 +102,11 @@ fn run() -> Result<()> {
     }
 }
 
+fn resize(screen: &mut Screen, width: i32, height: i32) {
+    let margins = 2 * MARGIN as i32;
+    screen.resize(width - margins, height - margins);
+}
+
 /// Answers a program. Returns whether the picture changed.
 fn serve(msg: &IpcMessage, screen: &mut Screen, input: &mut Input) -> bool {
     match msg.tag {
@@ -130,6 +139,17 @@ fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
             let character = ch.encode_utf8(&mut bytes);
             character.bytes().for_each(|byte| input.push(byte));
         }
+        Event::Key(KeyCode::CtrlV, _) => {
+            if let Ok(text) = client::paste(&mut [0; CLIPBOARD_SIZE]) {
+                let enter = |byte| if byte == b'\n' { b'\r' } else { byte };
+                text.bytes().for_each(|byte| input.push(enter(byte)));
+            }
+        }
+        Event::Resize { width, height } => {
+            resize(screen, width, height);
+            return true;
+        }
+        Event::Settings => return true,
         Event::Key(KeyCode::Enter, _) => input.push(b'\r'),
         Event::Key(KeyCode::Backspace, _) => input.push(8),
         Event::Drop { path, .. } => path.bytes().for_each(|byte| input.push(byte)),

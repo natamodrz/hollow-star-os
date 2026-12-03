@@ -150,6 +150,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
+]
+
+[[package]]
 name = "setup"
 version = "0.5.0"
 dependencies = [

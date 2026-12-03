@@ -124,6 +124,18 @@ pub fn transfer(path: &str, dir: &str) -> Result<()> {
     if partition(path) == partition(dir) || dir.starts_with(TRASH) {
         return move_to(path, dir);
     }
+    copy_to(path, dir)
+}
+
+/// Copies something into a directory, with another name if necessary.
+pub fn copy_to(path: &str, dir: &str) -> Result<()> {
+    // A directory cannot contain itself.
+    if dir
+        .strip_prefix(path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    {
+        return Err(errno::EINVAL);
+    }
     let name = path.rsplit_once('/').map_or(path, |p| p.1);
     copy(path, &free_path(dir, name)?)
 }

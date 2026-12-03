@@ -3,8 +3,8 @@
 use libdelta::{Result, vm_allocate};
 use libdelta_ui::{ACCENT, Canvas, Rect, TEXT, font};
 
-pub const COLUMNS: usize = 80;
-pub const ROWS: usize = 25;
+/// Longest possible line.
+const COLUMNS: usize = 200;
 pub const CHARACTER_WIDTH: usize = 8;
 pub const LINE_HEIGHT: usize = 17;
 /// Between the top of a line and its capital letters.
@@ -19,6 +19,8 @@ pub struct Screen {
     /// The line that is written now. The one after it is the oldest.
     current: usize,
     column: usize,
+    /// How many columns and rows can be seen.
+    size: [usize; 2],
     /// Number of finished lines that still exist.
     finished: usize,
     /// How many lines the view is above the end.
@@ -34,6 +36,14 @@ impl Screen {
         let memory = vm_allocate(size_of::<Self>().div_ceil(PAGE_SIZE))?;
         // SAFETY: nobody else uses the new pages, and all fields may be zero.
         Ok(unsafe { &mut *memory.cast::<Self>() })
+    }
+
+    /// Uses a picture of this size, without its margin.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        let columns = (width.max(0) as usize / CHARACTER_WIDTH).clamp(10, COLUMNS);
+        let rows = (height.max(0) as usize / LINE_HEIGHT).clamp(1, LINES);
+        self.size = [columns, rows];
+        self.scrolled = 0;
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
@@ -63,7 +73,7 @@ impl Screen {
             '\x08' => self.column = self.column.saturating_sub(1),
             character if character.is_control() => {}
             character => {
-                if self.column == COLUMNS {
+                if self.column >= self.size[0] {
                     self.next_line();
                 }
                 self.lines[self.current][self.column] = character;
@@ -81,14 +91,14 @@ impl Screen {
 
     /// Positive = towards older lines.
     pub fn scroll(&mut self, lines: i32) {
-        let most = self.finished.saturating_sub(ROWS - 1) as i32;
+        let most = self.finished.saturating_sub(self.size[1] - 1) as i32;
         self.scrolled = (self.scrolled as i32 + lines).clamp(0, most) as usize;
     }
 
     /// Draws the last lines, with `margin` pixels around them.
     pub fn draw(&self, canvas: &mut Canvas, margin: i32) {
         canvas.fill(canvas.clip(), BACKGROUND);
-        let rows = (canvas.height() - 2 * margin) as usize / LINE_HEIGHT;
+        let rows = self.size[1];
         for row in 0..rows.min(self.finished + 1) {
             let y = margin + (row * LINE_HEIGHT) as i32;
             let above = self.finished.min(rows - 1) - row + self.scrolled;
@@ -99,7 +109,7 @@ impl Screen {
                     put(canvas, place(column), y, *character, TEXT);
                 }
             }
-            if above == 0 && self.column < COLUMNS {
+            if above == 0 && self.column < self.size[0] {
                 let cursor = place(self.column);
                 let (w, h) = (CHARACTER_WIDTH as i32, LINE_HEIGHT as i32);
                 canvas.fill(Rect::new(cursor, y, w, h - 1), ACCENT);

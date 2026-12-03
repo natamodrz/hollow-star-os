@@ -130,8 +130,10 @@ pub const MSG_DESKTOP_CLIP_SET: u64 = 0x70B;
 /// Reads one chunk of the system clipboard (`arg` = byte offset). Reply: `width` = total length,
 /// `text[..text_len]` = chunk at `arg`.
 pub const MSG_DESKTOP_CLIP_GET: u64 = 0x70C;
-/// Maximum clipboard size held by the compositor.
+/// Maximum clipboard size held by the compositor of Plus. The Standard edition allows
+/// [`CLIPBOARD_SIZE`].
 pub const CLIPBOARD_MAX: usize = 1024;
+pub const CLIPBOARD_SIZE: usize = 16 * 1024;
 /// Starts dragging the file `text` from the active window while a button is held. `arg` is a
 /// `LAUNCH_*` value for its icon, or 0. The window where it is dropped gets [`KeyCode::Drop`].
 /// Standard edition.
@@ -145,6 +147,9 @@ pub const DESKTOP_POLL_WAIT: u32 = 1;
 pub const DESKTOP_POLL_HOVER: u32 = 2;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the picture behind all windows (Standard edition).
 pub const DESKTOP_BACKGROUND: u32 = 1;
+/// `flags` value for [`MSG_DESKTOP_CONNECT`]: the program understands [`KeyCode::Resize`]
+/// (Standard edition).
+pub const DESKTOP_RESIZABLE: u32 = 2;
 /// `arg` values for [`MSG_DESKTOP_LAUNCH`] when `text` is a path instead of a program (Standard
 /// edition). The started program gets the path as `text` in the reply to
 /// [`MSG_DESKTOP_CONNECT`].
@@ -541,6 +546,9 @@ pub enum KeyCode {
     Drop = 64,
     /// The settings have changed, for example the language. Standard edition.
     Settings = 65,
+    /// The window shall get the size in [`DesktopPacket::arg`]. The program connects again with a
+    /// picture of that size. Standard edition.
+    Resize = 66,
 }
 
 impl KeyCode {
@@ -575,6 +583,7 @@ impl KeyCode {
             27 => Self::Super,
             64 => Self::Drop,
             65 => Self::Settings,
+            66 => Self::Resize,
             _ => Self::None,
         }
     }

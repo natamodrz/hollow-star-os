@@ -1,10 +1,10 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DesktopPacket, KeyCode,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, SVC_DESKTOP, errno,
-    pack_msg, unpack_msg,
+    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
+    DesktopPacket, KeyCode, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
+    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -43,6 +43,11 @@ pub enum Event {
         y: i32,
         path: Text<64>,
     },
+    /// The window has a new size, and everything in it must be drawn again.
+    Resize {
+        width: i32,
+        height: i32,
+    },
     /// The language or another setting has changed.
     Settings,
     /// The program must end now. Only sent if [`Window::reports_close`] is set.
@@ -53,6 +58,7 @@ pub struct Window {
     port: usize,
     frame: Shm,
     width: usize,
+    flags: u32,
     pub reports_close: bool,
 }
 
@@ -60,6 +66,11 @@ impl Window {
     /// Opens a window for a picture of about this size. The desktop may choose a smaller one.
     pub fn open(title: &str, width: usize, height: usize) -> Result<Self> {
         Self::connect(title, width, height, 0)
+    }
+
+    /// Like [`Self::open`], for programs that react to [`Event::Resize`].
+    pub fn resizable(title: &str, width: usize, height: usize) -> Result<Self> {
+        Self::connect(title, width, height, DESKTOP_RESIZABLE)
     }
 
     /// Path that the desktop has started this program for, before it opens a window.
@@ -77,6 +88,24 @@ impl Window {
     fn connect(title: &str, width: usize, height: usize, flags: u32) -> Result<Self> {
         settings::load();
         let port = service_lookup(SVC_DESKTOP)?;
+        let (frame, width) = Self::new_frame(port, title, width, height, flags)?;
+        Ok(Self {
+            port,
+            frame,
+            width,
+            flags,
+            reports_close: false,
+        })
+    }
+
+    /// Gives the desktop a picture of about this size. Returns it and its width.
+    fn new_frame(
+        port: usize,
+        title: &str,
+        width: usize,
+        height: usize,
+        flags: u32,
+    ) -> Result<(Shm, usize)> {
         let mut request = DesktopPacket::with_text(title.as_bytes());
         request.width = width as u32;
         request.height = height as u32;
@@ -88,12 +117,7 @@ impl Window {
         frame.allow(port)?;
         request.shm_id = frame.id() as u64;
         call(port, MSG_DESKTOP_CONNECT, flags, &request)?;
-        Ok(Self {
-            port,
-            frame,
-            width,
-            reports_close: false,
-        })
+        Ok((frame, width))
     }
 
     pub fn canvas(&mut self) -> Canvas<'_> {
@@ -118,7 +142,7 @@ impl Window {
 
     /// Next event. Waits for one at most `ms` milliseconds. Ends the program when the window was
     /// closed or the desktop is gone.
-    pub fn event(&self, ms: u32) -> Option<Event> {
+    pub fn event(&mut self, ms: u32) -> Option<Event> {
         let mut request = DesktopPacket::empty();
         request.arg = ms.into();
         let wait = if ms > 0 { DESKTOP_POLL_WAIT } else { 0 };
@@ -145,6 +169,14 @@ impl Window {
                 settings::load();
                 Some(Event::Settings)
             }
+            KeyCode::Resize => {
+                let (width, height) = (x as usize, y as usize);
+                let frame = Self::new_frame(self.port, "", width, height, self.flags);
+                (self.frame, self.width) = frame.ok()?;
+                let canvas = self.canvas();
+                let (width, height) = (canvas.width(), canvas.height());
+                Some(Event::Resize { width, height })
+            }
             KeyCode::Scroll => Some(Event::Scroll(reply.key_ch as i8)),
             key => Some(Event::Key(key, i18n::character(reply.key_ch))),
         }
@@ -164,7 +196,38 @@ pub fn settings_changed() -> Result<()> {
     call(port, MSG_DESKTOP_REFRESH_CFG, 0, &DesktopPacket::empty()).map(drop)
 }
 
-/// Starts the program for `path`. `kind` is one of the `LAUNCH_*` values.
+/// Puts text on the clipboard.
+pub fn copy(text: &str) -> Result<()> {
+    let port = service_lookup(SVC_DESKTOP)?;
+    for (i, part) in text.as_bytes().chunks(64).enumerate() {
+        let mut request = DesktopPacket::with_text(part);
+        request.arg = i as u64 * 64;
+        request.width = text.len() as u32;
+        call(port, MSG_DESKTOP_CLIP_SET, 0, &request)?;
+    }
+    Ok(())
+}
+
+/// Copies the text of the clipboard to `buffer`.
+pub fn paste(buffer: &mut [u8; CLIPBOARD_SIZE]) -> Result<&str> {
+    let port = service_lookup(SVC_DESKTOP)?;
+    let mut len = 0;
+    loop {
+        let mut request = DesktopPacket::empty();
+        request.arg = len as u64;
+        let reply = call(port, MSG_DESKTOP_CLIP_GET, 0, &request)?;
+        let part = &reply.text[..usize::from(reply.text_len).min(64)];
+        let place = buffer.get_mut(len..len + part.len()).ok_or(errno::EIO)?;
+        place.copy_from_slice(part);
+        len += part.len();
+        if part.is_empty() || len >= reply.width as usize {
+            return core::str::from_utf8(&buffer[..len]).map_err(|_| errno::EIO);
+        }
+    }
+}
+
+/// Starts the program for `path`. `kind` is one of the `LAUNCH_*` values, or 0 for a program of
+/// the desktop by its name.
 pub fn open_path(kind: u64, path: &str) -> Result<()> {
     let mut request = DesktopPacket::with_text(path.as_bytes());
     request.arg = kind;

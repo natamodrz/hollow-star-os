@@ -13,6 +13,8 @@ pub struct Document {
     bytes: [u8; CAPACITY],
     len: usize,
     cursor: usize,
+    /// Other end of the selected text. The same as `cursor` if none is selected.
+    anchor: usize,
 }
 
 impl Document {
@@ -31,6 +33,7 @@ impl Document {
         self.bytes[..data.len()].copy_from_slice(data);
         self.len = data.len();
         self.cursor = 0;
+        self.anchor = 0;
         true
     }
 
@@ -42,30 +45,49 @@ impl Document {
         core::str::from_utf8(self.bytes()).unwrap_or("")
     }
 
-    /// Returns whether there was room.
-    pub fn insert(&mut self, character: char) -> bool {
-        let (cursor, size) = (self.cursor, character.len_utf8());
-        if self.len + size > CAPACITY || character == '\0' {
+    /// Selected part of the text.
+    pub fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    pub fn select_all(&mut self) {
+        (self.anchor, self.cursor) = (0, self.len);
+    }
+
+    /// Replaces the selected text. Returns whether there was room.
+    pub fn insert(&mut self, text: &str) -> bool {
+        let Range { start, end } = self.selection();
+        let new_end = start + text.len();
+        if text.contains('\0') || self.len - (end - start) + text.len() > CAPACITY {
             return false;
         }
-        self.bytes.copy_within(cursor..self.len, cursor + size);
-        character.encode_utf8(&mut self.bytes[cursor..]);
-        self.len += size;
-        self.cursor += size;
+        self.bytes.copy_within(end..self.len, new_end);
+        self.bytes[start..new_end].copy_from_slice(text.as_bytes());
+        self.len = self.len + new_end - end;
+        (self.anchor, self.cursor) = (new_end, new_end);
         true
     }
 
-    /// Removes the character before the cursor, if there is one.
+    /// Removes the selected text, or the character before the cursor. Returns whether there was
+    /// something to remove.
     pub fn erase(&mut self) -> bool {
-        let end = self.cursor;
-        self.step(false);
-        self.bytes.copy_within(end..self.len, self.cursor);
-        self.len -= end - self.cursor;
-        end > self.cursor
+        if self.selection().is_empty() {
+            self.move_cursor(false);
+        }
+        !self.selection().is_empty() && self.insert("")
     }
 
     /// Moves the cursor by one character.
     pub fn step(&mut self, forward: bool) {
+        self.move_cursor(forward);
+        self.select_nothing();
+    }
+
+    pub fn select_nothing(&mut self) {
+        self.anchor = self.cursor;
+    }
+
+    fn move_cursor(&mut self, forward: bool) {
         let (before, after) = self.text().split_at(self.cursor);
         if forward {
             self.cursor += after.chars().next().map_or(0, char::len_utf8);
@@ -79,10 +101,11 @@ impl Document {
         let (row, x) = self.position(width);
         if let Some(row) = row.checked_add_signed(rows) {
             self.place(width, row, x);
+            self.select_nothing();
         }
     }
 
-    /// Moves the cursor to the character closest to a point.
+    /// Moves the cursor to the character closest to a point, and selects the text in between.
     pub fn place(&mut self, width: i32, row: usize, x: i32) {
         let Some(line) = self.lines(width).nth(row) else {
             self.cursor = self.len;

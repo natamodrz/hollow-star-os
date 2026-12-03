@@ -9,6 +9,8 @@ use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, CYAN, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
 };
 
+use crate::window::Edge;
+
 pub const TOPBAR_HEIGHT: i32 = 30;
 const LOGO_WIDTH: i32 = 46;
 const HELP_WIDTH: i32 = 40;
@@ -35,7 +37,7 @@ pub struct App {
 }
 
 /// Programs in the dock and in Start.
-pub const APPS: [App; 4] = [
+pub const APPS: [App; 5] = [
     App {
         name: "Terminal",
         polish: "Terminal",
@@ -56,6 +58,11 @@ pub const APPS: [App; 4] = [
         polish: "System",
         icon: &icons::SYSTEM,
     },
+    App {
+        name: "Settings",
+        polish: "Ustawienia",
+        icon: &icons::SETTINGS,
+    },
 ];
 
 impl App {
@@ -74,12 +81,17 @@ pub fn translated(title: &str) -> &str {
 
 pub fn system_menu() -> [&'static str; 4] {
     tr(
-        ["About this computer", "Language", "Help", "Restart"],
-        ["O tym komputerze", "Język", "Pomoc", "Uruchom ponownie"],
+        ["About this computer", "Settings", "Help", "Restart"],
+        [
+            "O tym komputerze",
+            "Ustawienia",
+            "Pomoc",
+            "Uruchom ponownie",
+        ],
     )
 }
 
-const HELP: [(&str, &str); 10] = [
+const HELP: [(&str, &str); 12] = [
     ("Windows key", "Open Start"),
     ("F2", "Open the ★ menu"),
     ("Alt + Tab", "Next window"),
@@ -89,9 +101,11 @@ const HELP: [(&str, &str); 10] = [
     ("Esc", "Close a menu"),
     ("Right Alt + letter", "Type a Polish letter"),
     ("Right click", "Menu of a file or the desktop"),
-    ("Mouse", "Drag windows, and files to the Trash"),
+    ("Mouse", "Drag windows, their edges, and files"),
+    ("Double-click on a title", "Fill the screen"),
+    ("Ctrl + C, X, V, A", "Copy, cut, paste, select all"),
 ];
-const HELP_POLISH: [(&str, &str); 10] = [
+const HELP_POLISH: [(&str, &str); 12] = [
     ("Klawisz Windows", "Otwórz Start"),
     ("F2", "Otwórz menu ★"),
     ("Alt + Tab", "Następne okno"),
@@ -101,7 +115,9 @@ const HELP_POLISH: [(&str, &str); 10] = [
     ("Esc", "Zamknij menu"),
     ("Prawy Alt + litera", "Wpisz polską literę"),
     ("Prawy przycisk", "Menu pliku lub pulpitu"),
-    ("Mysz", "Przeciągaj okna, a pliki do Kosza"),
+    ("Mysz", "Przeciągaj okna, ich krawędzie i pliki"),
+    ("Dwa kliknięcia tytułu", "Okno na cały ekran"),
+    ("Ctrl + C, X, V, A", "Kopiuj, wytnij, wklej, zaznacz"),
 ];
 
 pub fn topbar_area(screen: Rect) -> Rect {
@@ -297,10 +313,19 @@ pub fn dragged(canvas: &mut Canvas, icon: &Icon, x: i32, y: i32) {
 }
 
 pub fn pointer_area(x: i32, y: i32) -> Rect {
-    Rect::new(x - 2, y - 1, 24, 24)
+    Rect::new(x - 12, y - 12, 34, 35)
 }
 
-pub fn pointer(canvas: &mut Canvas, x: i32, y: i32) {
-    let area = pointer_area(x, y);
-    canvas.icon(&icons::POINTER, area.x, area.y, area.w);
+/// `edge` is the one that can be moved here.
+pub fn pointer(canvas: &mut Canvas, x: i32, y: i32, edge: Option<Edge>) {
+    let Some(edge) = edge else {
+        return canvas.icon(&icons::POINTER, x - 2, y - 1, 24);
+    };
+    let arrows = match (edge.x, edge.y) {
+        (0, _) => &icons::DOWN,
+        (_, 0) => &icons::ACROSS,
+        (1, _) => &icons::FALLING,
+        _ => &icons::RISING,
+    };
+    canvas.icon(arrows, x - 12, y - 12, 24);
 }

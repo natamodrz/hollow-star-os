@@ -1,5 +1,7 @@
 //! Color palette and clean convex-rounded / sharp-edge container descriptors.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 /// Lightened deep-slate canvas background (`#131926`, replacing near-black `#0A0E14`).
 pub const BG: u32 = 0x0013_1926;
 /// Primary elevated desktop window / card surface (`#1B2336`).
@@ -30,6 +32,85 @@ pub const MUTED: u32 = 0x0094_A3B8;
 
 pub const OK_GREEN: u32 = 0x003F_B950;
 pub const WARN_RED: u32 = 0x00FF_5370;
+
+/// Accent colors that the user can choose, the same as in Plus.
+pub struct Scheme {
+    pub name: &'static str,
+    pub polish: &'static str,
+    pub primary: u32,
+    light: u32,
+    dim: u32,
+}
+
+pub static SCHEMES: [Scheme; 6] = [
+    Scheme {
+        name: "Amber",
+        polish: "Bursztyn",
+        primary: ACCENT_YELLOW,
+        light: ACCENT_AMBER,
+        dim: ACCENT_GOLD_DIM,
+    },
+    Scheme {
+        name: "Sky Blue",
+        polish: "Niebieski",
+        primary: 0x003A_8EF6,
+        light: 0x0083_BCFF,
+        dim: 0x001F_4E8C,
+    },
+    Scheme {
+        name: "Emerald",
+        polish: "Szmaragd",
+        primary: 0x0029_C26E,
+        light: 0x0080_E6AB,
+        dim: 0x0017_6B3F,
+    },
+    Scheme {
+        name: "Crimson",
+        polish: "Karmazyn",
+        primary: 0x00E8_4A55,
+        light: 0x00FF_8F96,
+        dim: 0x007F_2229,
+    },
+    Scheme {
+        name: "Violet",
+        polish: "Fiolet",
+        primary: 0x009D_6BFF,
+        light: 0x00C6_A9FF,
+        dim: 0x0054_398A,
+    },
+    Scheme {
+        name: "Teal",
+        polish: "Morski",
+        primary: 0x0018_B8B2,
+        light: 0x0070_E2DC,
+        dim: 0x0010_6460,
+    },
+];
+
+static SCHEME: AtomicUsize = AtomicUsize::new(0);
+
+/// Index of the color scheme in [`SCHEMES`].
+pub fn scheme() -> usize {
+    SCHEME.load(Ordering::Relaxed)
+}
+
+pub fn set_scheme(index: usize) {
+    SCHEME.store(
+        if index < SCHEMES.len() { index } else { 0 },
+        Ordering::Relaxed,
+    );
+}
+
+/// Replaces the accent colors by those of the chosen scheme.
+pub fn chosen(color: u32) -> u32 {
+    let scheme = &SCHEMES[scheme()];
+    match color {
+        ACCENT_YELLOW => scheme.primary,
+        ACCENT_AMBER => scheme.light,
+        ACCENT_GOLD_DIM => scheme.dim,
+        _ => color,
+    }
+}
 
 /// Corner shape for UI containers (windows, cards, tiles, badges).
 ///

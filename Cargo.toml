@@ -25,6 +25,7 @@ members = [
     "apps/files",
     "apps/hello",
     "apps/notes",
+    "apps/settings",
     "apps/setup",
     "apps/system",
     "apps/terminal",

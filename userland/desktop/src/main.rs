@@ -10,8 +10,9 @@ mod shell;
 mod window;
 
 use libdelta::delta_abi::{
-    ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DesktopPacket,
-    IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, MSG_DESKTOP_ACK,
+    CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT,
+    DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER,
+    LAUNCH_PROGRAM, LAUNCH_TEXT, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
     MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
     MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
     MSG_KBD_POINTER, MSG_KBD_READ, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket,
@@ -26,12 +27,15 @@ use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
 use shell::{APPS, TOPBAR_HEIGHT};
-use window::{Part, TITLE_HEIGHT, Window};
+use window::{Edge, Part, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
 const MAX_CHILDREN: usize = 16;
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
+const DOUBLE_CLICK_MS: u64 = 450;
+const MIN_WIDTH: i32 = 240;
+const MIN_HEIGHT: i32 = 140;
 /// Argument of the program that shows the icons behind all windows.
 const HOME: &str = "desktop";
 /// Argument of the program for the first start.
@@ -41,6 +45,7 @@ static TERMINAL: &[u8] = include_bytes!(env!("PROGRAM_TERMINAL"));
 static SYSTEM: &[u8] = include_bytes!(env!("PROGRAM_SYSTEM"));
 static SETUP_PROGRAM: &[u8] = include_bytes!(env!("PROGRAM_SETUP"));
 static FILES: &[u8] = include_bytes!(env!("PROGRAM_FILES"));
+static SETTINGS: &[u8] = include_bytes!(env!("PROGRAM_SETTINGS"));
 static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 
 /// Program started by the desktop.
@@ -67,6 +72,8 @@ enum Grab {
     None,
     /// Moves the top window, held at this point.
     Move(i32, i32),
+    /// Moves an edge of the top window. The pointer was here, and the picture there.
+    Resize(Edge, (i32, i32), Rect),
     /// The active window gets the movements.
     Content,
     /// A file is dragged to a window.
@@ -95,6 +102,12 @@ struct Desktop {
     grab: Grab,
     /// Title button under the pointer.
     hovered: Option<(u64, Part)>,
+    /// Edge of a window under the pointer.
+    edge: Option<Edge>,
+    /// Window whose title was clicked last, and when.
+    title_click: (u64, u64),
+    clipboard: Shm,
+    clipboard_len: usize,
     /// Dock slot under the pointer.
     slot: Option<usize>,
 }
@@ -123,6 +136,10 @@ fn serve() -> Result<()> {
         buttons: 0,
         grab: Grab::None,
         hovered: None,
+        edge: None,
+        title_click: (0, 0),
+        clipboard: Shm::new(CLIPBOARD_SIZE)?,
+        clipboard_len: 0,
         slot: None,
     };
     let area = desktop.screen.area;
@@ -178,6 +195,11 @@ impl Desktop {
                 let mut windows = self.windows.iter_mut().chain([&mut self.home]).flatten();
                 match windows.find(|w| w.pid == sender) {
                     Some(window) if msg.tag == MSG_DESKTOP_PRESENT => {
+                        let old = window.outer();
+                        if window.take_next() {
+                            let both = old.union(window.outer());
+                            screen.change(both.grow(window::SHADOW + 2));
+                        }
                         let Rect { x, y, w, h } = window.content;
                         let whole = !core::mem::replace(&mut window.ready, true);
                         let changed = match packet.damage() {
@@ -210,6 +232,14 @@ impl Desktop {
                     }
                     None => Err(errno::ENOENT),
                 }
+            }
+            MSG_DESKTOP_CLIP_SET => self.copy(&packet),
+            MSG_DESKTOP_CLIP_GET => {
+                let text = &self.clipboard[..self.clipboard_len];
+                let part = text.get(packet.arg as usize..).unwrap_or(&[]);
+                let mut reply = DesktopPacket::with_text(part);
+                reply.width = text.len() as u32;
+                Ok(reply)
             }
             MSG_DESKTOP_DRAG => self.drag_file(sender, &packet),
             MSG_DESKTOP_EXIT_TO_SHELL => {
@@ -250,6 +280,26 @@ impl Desktop {
         answer(msg, result);
     }
 
+    /// Takes a part of the new text for the clipboard.
+    fn copy(&mut self, part: &DesktopPacket) -> Result<DesktopPacket> {
+        let (start, total) = (part.arg as usize, part.width as usize);
+        let bytes = &part.text[..usize::from(part.text_len).min(64)];
+        let end = start.saturating_add(bytes.len());
+        if total > CLIPBOARD_SIZE || end > total {
+            return Err(errno::ENOMEM);
+        }
+        self.clipboard[start..end].copy_from_slice(bytes);
+        self.clipboard_len = total;
+        Ok(DesktopPacket::empty())
+    }
+
+    /// Largest possible picture of a window.
+    fn room(&self) -> Rect {
+        let screen = self.screen.area;
+        let top = TOPBAR_HEIGHT + TITLE_HEIGHT;
+        Rect::new(1, top, screen.w - 2, screen.h - top - shell::DOCK_SPACE - 1)
+    }
+
     /// The first request tells the size of a window, and the second one brings its picture.
     fn connect(&mut self, pid: u64, flags: u32, request: &DesktopPacket) -> Result<DesktopPacket> {
         let screen = self.screen.area;
@@ -259,12 +309,7 @@ impl Desktop {
         if background && &*argument != HOME {
             return Err(errno::EPERM);
         }
-        let top = TOPBAR_HEIGHT + TITLE_HEIGHT;
-        let room = if background {
-            screen
-        } else {
-            Rect::new(1, top, screen.w - 2, screen.h - top - shell::DOCK_SPACE - 1)
-        };
+        let room = if background { screen } else { self.room() };
         let mut reply = DesktopPacket::with_text(argument.as_bytes());
         let fit = |wanted: u32, most: i32| match wanted {
             0 => most,
@@ -278,6 +323,11 @@ impl Desktop {
         let frame = Shm::open(request.shm_id as usize)?;
         if frame.len() < (w * h * 4) as usize {
             return Err(errno::EINVAL);
+        }
+        let mut windows = self.windows.iter_mut().flatten();
+        if let Some(window) = windows.find(|w| w.pid == pid && !background) {
+            window.set_next(frame, w, h);
+            return Ok(reply);
         }
         self.remove(pid);
         if background {
@@ -297,7 +347,9 @@ impl Desktop {
             start + ((room - size) / 2 + shift).clamp(0, (room - size).max(0))
         };
         let content = Rect::new(place(room.x, room.w, w), place(room.y, room.h, h), w, h);
-        *free = Some(Window::new(pid, self.last_number, request, frame, content));
+        let mut window = Window::new(pid, self.last_number, request, frame, content);
+        window.resizable = flags & DESKTOP_RESIZABLE != 0;
+        *free = Some(window);
         Ok(reply)
     }
 
@@ -312,6 +364,7 @@ impl Desktop {
             "Notes" => NOTES,
             "Files" => FILES,
             "System" => SYSTEM,
+            "Settings" => SETTINGS,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
         };
@@ -526,7 +579,7 @@ impl Desktop {
         match menu {
             Menu::Start(index) => self.open(APPS[index].name),
             Menu::System(0) => self.open("System"),
-            Menu::System(1) => self.open("Setup"),
+            Menu::System(1) => self.open("Settings"),
             Menu::System(2) => self.set_help(true),
             _ => {
                 let _ = reboot();
@@ -642,6 +695,7 @@ impl Desktop {
 
         match self.grab {
             Grab::Move(from_x, from_y) => self.drag(x - from_x, y - from_y),
+            Grab::Resize(edge, from, start) => self.resize(edge, x - from.0, y - from.1, start),
             Grab::Content if (x, y) != (old_x, old_y) => {
                 self.send_pointer(KeyCode::PointerDrag, report.buttons, x, y);
             }
@@ -736,6 +790,20 @@ impl Desktop {
         }
     }
 
+    /// Moves an edge of the top window, which had the place `start`.
+    fn resize(&mut self, edge: Edge, x: i32, y: i32, start: Rect) {
+        let room = self.room();
+        let size = |size: i32, change: i32, least: i32, most: i32| match change {
+            0 => size,
+            change => (size + change).clamp(least.min(most), most),
+        };
+        let width = size(start.w, x * edge.x, MIN_WIDTH, room.w);
+        let height = size(start.h, y * edge.y, MIN_HEIGHT, room.h);
+        if let Some(window) = self.focused() {
+            window.resize(width, height);
+        }
+    }
+
     fn send_pointer(&mut self, kind: KeyCode, buttons: u8, x: i32, y: i32) {
         if let Some(window) = self.active() {
             let (x, y) = (x - window.content.x, y - window.content.y);
@@ -793,6 +861,7 @@ impl Desktop {
             self.raise(index);
         }
         let Some(index) = self.focus() else { return };
+        let room = self.room();
         let Some(window) = &mut self.windows[index] else {
             return;
         };
@@ -802,7 +871,18 @@ impl Desktop {
                 self.send_pointer(KeyCode::PointerClick, buttons, x, y);
             }
             _ if buttons & pointer_btn::LEFT == 0 => {}
+            Some(Part::Edge(edge)) => {
+                window.start_resize(edge.x < 0);
+                self.grab = Grab::Resize(edge, (x, y), window.content);
+            }
             Some(Part::Title) => {
+                let now = uptime_ms();
+                let (pid, time) = self.title_click;
+                self.title_click = (window.pid, now);
+                if window.resizable && pid == window.pid && now - time < DOUBLE_CLICK_MS {
+                    self.title_click.1 = 0;
+                    return window.toggle_full(room);
+                }
                 let outer = window.outer();
                 self.grab = Grab::Move(x - outer.x, y - outer.y);
             }
@@ -844,6 +924,10 @@ impl Desktop {
             part @ (Part::Close | Part::Minimize) => Some((w.pid, part)),
             _ => None,
         });
+        self.edge = match (self.grab, window.and_then(|w| w.part(x, y))) {
+            (Grab::Resize(edge, ..), _) | (Grab::None, Some(Part::Edge(edge))) => Some(edge),
+            _ => None,
+        };
         if hovered != self.hovered {
             for pid in [hovered, self.hovered].into_iter().flatten().map(|h| h.0) {
                 let mut windows = self.windows.iter().flatten();
@@ -933,7 +1017,12 @@ impl Desktop {
             if let Grab::File(_, icon) = self.grab {
                 shell::dragged(&mut canvas, icon, x, y);
             }
-            shell::pointer(&mut canvas, x, y);
+            shell::pointer(
+                &mut canvas,
+                x,
+                y,
+                self.edge.filter(|_| self.menu == Menu::None),
+            );
         }
     }
 }

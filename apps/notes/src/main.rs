@@ -7,11 +7,11 @@ mod text;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{KeyCode, errno};
+use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode, errno};
 use libdelta::{Result, fs, println, uptime_ms};
-use libdelta_ui::client::{Event, Window};
+use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font};
+use libdelta_ui::{ACCENT, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font};
 use text::{Document, LINE_HEIGHT};
 
 const HEADER: i32 = 30;
@@ -41,7 +41,7 @@ struct Notes {
 
 fn run() -> Result<()> {
     let path = Window::argument()?;
-    let mut window = Window::open("Notes", 520, 380)?;
+    let mut window = Window::resizable("Notes", 520, 380)?;
     window.reports_close = true;
     let mut notes = Notes {
         path: Text::default(),
@@ -131,10 +131,26 @@ impl Notes {
         }
         let document = &mut *self.document;
         let edited = match event {
-            Event::Key(KeyCode::Char, ch) => document.insert(ch),
-            Event::Key(KeyCode::Enter, _) => document.insert('\n'),
-            Event::Key(KeyCode::Tab, _) => document.insert(' ') && document.insert(' '),
+            Event::Key(KeyCode::Char, ch) => document.insert(ch.encode_utf8(&mut [0; 4])),
+            Event::Key(KeyCode::Enter, _) => document.insert("\n"),
+            Event::Key(KeyCode::Tab, _) => document.insert("  "),
             Event::Key(KeyCode::Backspace, _) => document.erase(),
+            Event::Key(KeyCode::CtrlA, _) => {
+                document.select_all();
+                return;
+            }
+            Event::Key(key @ (KeyCode::CtrlC | KeyCode::CtrlX), _) => {
+                let text = &document.text()[document.selection()];
+                let copied = !text.is_empty() && client::copy(text).is_ok();
+                if !copied && !text.is_empty() {
+                    self.status = Text::from(tr("Too long to copy", "Za długie, żeby skopiować"));
+                }
+                // Text that could not be copied stays.
+                copied && key == KeyCode::CtrlX && document.erase()
+            }
+            Event::Key(KeyCode::CtrlV, _) => {
+                client::paste(&mut [0; CLIPBOARD_SIZE]).is_ok_and(|text| document.insert(text))
+            }
             Event::Key(KeyCode::CtrlS, _) => {
                 self.changed.get_or_insert(0);
                 self.save();
@@ -153,6 +169,9 @@ impl Notes {
             Event::Click { x, y, .. } | Event::Drag { x, y, .. } => {
                 let row = (y - HEADER - 8).max(0) / LINE_HEIGHT;
                 document.place(width, self.top + row as usize, x - MARGIN);
+                if matches!(event, Event::Click { .. }) {
+                    document.select_nothing();
+                }
                 false
             }
             Event::Scroll(steps) => {
@@ -188,10 +207,20 @@ impl Notes {
         canvas.set_clip(Rect::new(0, HEADER, w, h - HEADER));
         let width = w - 2 * MARGIN;
         let y = |row: usize| HEADER + 8 + (row - self.top) as i32 * LINE_HEIGHT;
+        let selection = self.document.selection();
         let visible = (h / LINE_HEIGHT) as usize;
         let lines = self.document.lines(width).enumerate();
         for (row, line) in lines.skip(self.top).take(visible) {
-            let text = &self.document.text()[line];
+            let text = self.document.text();
+            let start = selection.start.clamp(line.start, line.end);
+            let end = selection.end.clamp(line.start, line.end);
+            if start < end {
+                let x = MARGIN + font::TEXT.width(&text[line.start..start]);
+                // A selected line break is as wide as a space.
+                let w = font::TEXT.width(text[start..end].trim_end_matches('\n'));
+                canvas.fill(Rect::new(x, y(row), w.max(4), LINE_HEIGHT), ACCENT_DIM);
+            }
+            let text = &text[line];
             canvas.text(
                 &font::TEXT,
                 MARGIN,

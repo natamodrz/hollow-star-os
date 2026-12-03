@@ -2,6 +2,7 @@
 
 use crate::font::Font;
 use crate::icons::Icon;
+use crate::theme::chosen;
 use crate::{Rect, lerp_color};
 
 pub struct Canvas<'a> {
@@ -54,6 +55,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill(&mut self, area: Rect, color: u32) {
+        let color = chosen(color);
         let area = area.intersect(self.clip);
         for y in area.y..area.y + area.h {
             self.row(y, area.x, area.x + area.w).1.fill(color);
@@ -62,6 +64,7 @@ impl<'a> Canvas<'a> {
 
     /// Covers `area` with a color. `alpha` 255 hides what was there.
     pub fn tint(&mut self, area: Rect, color: u32, alpha: u8) {
+        let color = chosen(color);
         let area = area.intersect(self.clip);
         for y in area.y..area.y + area.h {
             for pixel in self.row(y, area.x, area.x + area.w).1 {
@@ -77,6 +80,7 @@ impl<'a> Canvas<'a> {
 
     /// Like [`Self::rounded`], with separate radii for the corners at the top and at the bottom.
     pub fn rounded_parts(&mut self, area: Rect, radii: [i32; 2], color: u32, alpha: u8) {
+        let color = chosen(color);
         let visible = area.intersect(self.clip);
         for y in visible.y..visible.y + visible.h {
             let (from_top, from_bottom) = (y - area.y, area.y + area.h - 1 - y);
@@ -153,6 +157,7 @@ impl<'a> Canvas<'a> {
 
     /// Draws a line of text with its capital letters starting at `y`, and returns where it ends.
     pub fn text(&mut self, font: &Font, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        let color = chosen(color);
         let mut x = x;
         for glyph in text.chars().filter_map(|c| font.glyph(c)) {
             let top = y + font.capitals - glyph.top;

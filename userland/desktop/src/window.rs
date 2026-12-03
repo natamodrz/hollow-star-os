@@ -23,12 +23,24 @@ const DARK: u32 = 0x0020_2020;
 const FADED: u32 = 0x0070_7070;
 pub const SHADOW: i32 = 7;
 
+/// How far outside a window its edges can be held.
+const GRIP: i32 = 7;
+const CORNER: i32 = 18;
+
+/// Movable edge or corner: `x` is -1 on the left and 1 on the right, `y` is 1 at the bottom.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Edge {
+    pub x: i32,
+    pub y: i32,
+}
+
 /// What lies under the pointer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Title,
     Minimize,
     Close,
+    Edge(Edge),
     Content,
 }
 
@@ -53,6 +65,19 @@ pub struct Window {
     pub presenter: Option<IpcMessage>,
     /// Also gets movements without a button.
     pub hovers: bool,
+    pub resizable: bool,
+    /// Size that the user wants.
+    wanted: (i32, i32),
+    /// Size that the program was told and has not used yet.
+    asked: Option<(i32, i32)>,
+    /// The right edge stays where it is when the size changes.
+    pub from_left: bool,
+    /// Where the picture moves when the size changes.
+    place: Option<(i32, i32)>,
+    /// Picture of another size that is not finished.
+    next: Option<(Shm, i32, i32)>,
+    /// Place before the window has filled the screen.
+    restore: Option<Rect>,
     /// Path for the next [`KeyCode::Drop`].
     pub dropped: Text<64>,
 }
@@ -73,6 +98,13 @@ impl Window {
             reader: None,
             presenter: None,
             hovers: false,
+            resizable: false,
+            wanted: (content.w, content.h),
+            asked: None,
+            from_left: false,
+            place: None,
+            next: None,
+            restore: None,
             dropped: Text::default(),
         }
     }
@@ -101,7 +133,7 @@ impl Window {
     pub fn part(&self, x: i32, y: i32) -> Option<Part> {
         let outer = self.outer();
         if !outer.contains(x, y) {
-            return None;
+            return self.edge(x, y).map(Part::Edge);
         }
         let from_right = outer.x + outer.w - x;
         Some(if y >= self.content.y {
@@ -113,6 +145,83 @@ impl Window {
         } else {
             Part::Title
         })
+    }
+
+    fn edge(&self, x: i32, y: i32) -> Option<Edge> {
+        let outer = self.outer();
+        if !self.resizable || !outer.grow(GRIP).contains(x, y) || y < outer.y {
+            return None;
+        }
+        let (right, bottom) = (outer.x + outer.w, outer.y + outer.h);
+        let reach = if y >= bottom { CORNER } else { 0 };
+        let side = i32::from(x >= right - reach) - i32::from(x < outer.x + reach);
+        let low = y >= bottom || (side != 0 && y >= bottom - CORNER);
+        Some(Edge {
+            x: side,
+            y: low.into(),
+        })
+    }
+
+    /// Asks the program for a picture of another size.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        self.restore = None;
+        self.wanted = (width, height);
+        self.ask_size();
+    }
+
+    fn ask_size(&mut self) {
+        let (x, y) = self.wanted;
+        if self.asked.is_none() && (x, y) != (self.content.w, self.content.h) {
+            self.asked = Some(self.wanted);
+            let kind = KeyCode::Resize;
+            self.send(Event { kind, ch: 0, x, y });
+        }
+    }
+
+    /// Forgets a request that the program has not answered.
+    pub fn start_resize(&mut self, from_left: bool) {
+        self.asked = None;
+        self.place = None;
+        self.from_left = from_left;
+    }
+
+    /// Fills `room`, or goes back to the size before.
+    pub fn toggle_full(&mut self, room: Rect) {
+        self.start_resize(false);
+        let old = self.restore;
+        let new = old.unwrap_or(room);
+        if (new.w, new.h) == (self.content.w, self.content.h) {
+            return;
+        }
+        let content = self.content;
+        self.place = Some((new.x, new.y));
+        self.resize(new.w, new.h);
+        self.restore = old.is_none().then_some(content);
+    }
+
+    pub fn set_next(&mut self, frame: Shm, width: i32, height: i32) {
+        self.next = Some((frame, width, height));
+    }
+
+    /// Shows the picture of another size if there is one. Returns whether there was.
+    pub fn take_next(&mut self) -> bool {
+        let Some((frame, w, h)) = self.next.take() else {
+            return false;
+        };
+        let Rect { x, y, .. } = self.content;
+        let x = if self.from_left {
+            x + self.content.w - w
+        } else {
+            x
+        };
+        let (x, y) = self.place.take().unwrap_or((x, y));
+        self.content = Rect::new(x, y, w, h);
+        self.frame = frame;
+        if self.asked.take() == Some(self.wanted) {
+            self.wanted = (w, h);
+        }
+        self.ask_size();
+        true
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas, focused: bool, hovered: Option<Part>) {

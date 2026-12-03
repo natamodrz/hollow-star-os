@@ -3,10 +3,11 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, pointer_btn,
+    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_TEXT, errno,
+    pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
-use libdelta_ui::client::{Event, drag_path, open_path};
+use libdelta_ui::client::{self, Event, drag_path, open_path};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
@@ -33,6 +34,8 @@ const DRAG_START: i32 = 6;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Open,
+    Copy,
+    Paste,
     Rename,
     ToTrash,
     Restore,
@@ -46,6 +49,8 @@ impl Action {
     fn label(self) -> &'static str {
         match self {
             Self::Open => tr("Open", "Otwórz"),
+            Self::Copy => tr("Copy", "Kopiuj"),
+            Self::Paste => tr("Paste", "Wklej"),
             Self::Rename => tr("Rename", "Zmień nazwę"),
             Self::ToTrash => tr("Move to Trash", "Przenieś do Kosza"),
             Self::Restore => tr("Put on the desktop", "Przenieś na pulpit"),
@@ -247,10 +252,10 @@ impl View {
             Some(_) if in_trash => &[Restore, Delete],
             // Partitions stay where they are.
             Some(_) if &*self.dir == "/" => &[Open],
-            Some(_) => &[Open, Rename, ToTrash],
+            Some(_) => &[Open, Copy, Rename, ToTrash],
             None if in_trash => &[EmptyTrash],
             None if &*self.dir == "/" => &[],
-            None => &[NewFolder, NewText],
+            None => &[NewFolder, NewText, Paste],
         }
     }
 
@@ -287,6 +292,12 @@ impl View {
                     let area = menu.area;
                     self.change(area);
                 }
+            }
+            Event::Resize { width, height } => {
+                self.screen = Rect::new(0, 0, width, height);
+                self.menu = None;
+                self.scroll = 0;
+                self.change_all();
             }
             Event::Settings => {
                 self.change_all();
@@ -353,6 +364,12 @@ impl View {
             KeyCode::Down => self.select(from(self.selected, down, true)),
             KeyCode::Enter if self.selected.is_some() => self.perform(Action::Open),
             KeyCode::Backspace if !self.home => self.go_up(),
+            KeyCode::CtrlC if self.actions(self.selected).contains(&Action::Copy) => {
+                self.perform(Action::Copy);
+            }
+            KeyCode::CtrlV if self.actions(None).contains(&Action::Paste) => {
+                self.perform(Action::Paste);
+            }
             KeyCode::Tab => {
                 let place = self.selected.map(|i| self.cell(i));
                 let place = place.unwrap_or(Rect::new(40, 60, 0, 0));
@@ -483,6 +500,8 @@ impl View {
         let path = self.path(index);
         let result = match action {
             Action::Open => self.open(),
+            Action::Copy => return self.report(path.and_then(|path| client::copy(&path))),
+            Action::Paste => self.paste(),
             Action::Rename => return self.start_name(),
             Action::ToTrash => path.and_then(|path| items::move_to(&path, TRASH)),
             Action::Restore => path.and_then(|path| items::move_to(&path, DESKTOP)),
@@ -497,6 +516,16 @@ impl View {
         if action != Action::Open {
             self.reload();
         }
+    }
+
+    /// Copies the file whose path is on the clipboard.
+    fn paste(&self) -> Result<()> {
+        let mut buffer = [0; CLIPBOARD_SIZE];
+        let path = client::paste(&mut buffer)?;
+        if path.is_empty() || path.len() > 64 {
+            return Err(errno::ENOENT);
+        }
+        items::copy_to(path, &self.dir)
     }
 
     /// Creates something and lets the user choose its name.

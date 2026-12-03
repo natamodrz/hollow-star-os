@@ -23,7 +23,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | :--- | :--- | :--- | :--- |
 | **TBA-0** | Klawiatura, touchpad i mysz | M6 | Wejście działa na prawdziwym netbooku bez podłączania czegokolwiek |
 | **TBA-1** | Boot logo, rozdzielczość i pulpit z oknami | M6 | Pulpit PC z Topbarem, Dockiem, oknem Start i wieloma oknami |
-| **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a bez uszkodzenia istniejących partycji |
+| **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji |
 | **TBA-2** | DWM i grafika GPU | TBA-1 | Płynna kompozycja okien, na początku na CPU, potem na Intel GMA |
 | **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS |
 | **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe |
@@ -39,6 +39,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji |
 | **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` |
+| **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia |
 
 Wszystkie etapy mają status **planowany**.
 
@@ -62,12 +63,14 @@ Wszystkie etapy mają status **planowany**.
 
 ## TBA-1.5 — Instalator na dysk
 Odpowiednik automatycznego powiększania `/user` z Plusa. Na PC system nie może sam zająć całego dysku, bo często jest tam Windows lub Linux.
-- Start z pendrive'a w trybie live, a instalacja jako osobna aplikacja.
+- Start z pendrive'a, płyty CD lub DVD w trybie live, a instalacja jako osobna aplikacja.
+- **Płyty CD i DVD:** obraz `.iso` (ISO 9660, El Torito) uruchamiany przez BIOS i UEFI, mieszczący się na płycie CD (700 MB). `drv-ata` obsługuje napędy IDE i SATA przez ATAPI. Po starcie system działa z pamięci, więc płytę można wyjąć.
+- **Dyski talerzowe (HDD):** instalacja na dyskach IDE i SATA, także starych. Partycje wyrównane do 4 KiB, pliki systemu zapisane obok siebie, żeby głowica mniej się przesuwała, i sprawdzanie zapisanych danych z pomijaniem uszkodzonych miejsc. Stan dysku (SMART) jest pokazywany przed instalacją.
 - Widok dysków i partycji (MBR i GPT). Do wyboru: wolne miejsce, wskazana partycja albo cały dysk.
 - Przed zapisem podsumowanie z listą partycji, które zostaną usunięte, i osobne potwierdzenie.
 - Rozruch BIOS i UEFI (`BOOTIA32.EFI`, `BOOTX64.EFI`) z zachowaniem wpisu istniejącego systemu.
 - `/user` zajmuje wybrane miejsce. DeltaFS v2 z Plusa znosi limit 1 GiB.
-- **Gotowe, gdy:** instalacja obok innego systemu w QEMU pozostawia tamten system sprawny.
+- **Gotowe, gdy:** instalacja obok innego systemu w QEMU pozostawia tamten system sprawny, a instalacja z płyty na dysk talerzowy działa na prawdziwym komputerze.
 
 ## TBA-2 — DWM i grafika GPU
 - **2.1 CPU:** kompozycja tylko zmienionych obszarów, animacje taktowane czasem (`libdelta_ui::anim` z Plusa). SSE2 tam, gdzie procesor je ma.
@@ -189,3 +192,12 @@ Ten sam mechanizm co w TBA-15, ale gościem jest XNU, czyli jądro macOS. To eta
 - **Licencje:** użytkownik dostarcza własną instalację macOS, a projekt nie rozpowszechnia plików Apple. Licencja macOS pozwala na instalację tylko na komputerach Apple. XNU (APSL-2.0) pozostaje osobnym programem.
 - **Etapy:** 16.1 start XNU do konsoli, 16.2 pulpit macOS w jednym oknie do testów, 16.3 osobne okna programów.
 - **Gotowe, gdy:** TextEdit z macOS działa w osobnym oknie na pulpicie Hollow Star OS.
+
+## TBA-17 — Interaktywne widżety
+Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, przewijanie i klawiaturę.
+- **Tworzenie:** widżet to paczka `.hsapp` z opisem wyglądu w Neutronie i krótkim kodem. SDK (TBA-10) daje szablon i podgląd na żywo, a poradniki (TBA-14) opisują tworzenie dla ludzi i agentów AI.
+- **Interakcja:** przyciski, przełączniki, suwaki, listy i pola tekstowe działają bez otwierania aplikacji.
+- **Na pulpicie:** dodawanie z galerii, przeciąganie, zmiana rozmiaru i ustawienia każdego widżetu. Układ przetrwa restart. Widżety leżą pod oknami i nie zasłaniają ikon.
+- **Na start:** zegar, kalendarz, notatka, odtwarzacz muzyki, stan komputera i bateria.
+- Każdy widżet to osobny proces z własnymi uprawnieniami (TBA-5), więc jego awaria nie psuje pulpitu. Zasłonięte widżety nie zużywają procesora.
+- **Gotowe, gdy:** użytkownik zrobi z szablonu własny widżet z przyciskiem, a ten działa na pulpicie także po restarcie.

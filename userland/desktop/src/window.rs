@@ -34,7 +34,7 @@ pub enum Part {
 
 pub struct Window {
     pub pid: u64,
-    /// Windows appear in this order in the dock.
+    /// Newer windows have higher numbers.
     pub number: u32,
     title: [u8; 64],
     title_len: usize,
@@ -81,8 +81,12 @@ impl Window {
         }
     }
 
+    pub fn open(&self) -> bool {
+        self.ready && !self.closing
+    }
+
     pub fn visible(&self) -> bool {
-        self.ready && !self.minimized && !self.closing
+        self.open() && !self.minimized
     }
 
     /// Content, border and title bar.

@@ -18,10 +18,7 @@ const DOCK_HEIGHT: i32 = 52;
 const DOCK_ICON: i32 = 34;
 const DOCK_STEP: i32 = DOCK_ICON + 10;
 const DOCK_EDGE: i32 = 12;
-/// Room at the right edge for the Trash.
-const DOCK_RIGHT: i32 = 112;
 const DIVIDER: i32 = 14;
-const MAX_TASK_WIDTH: i32 = 150;
 
 const TILE_WIDTH: i32 = 88;
 const TILE_HEIGHT: i32 = 94;
@@ -54,8 +51,6 @@ pub const APPS: [App; 4] = [
         icon: &icons::SYSTEM,
     },
 ];
-/// Start has one more tile, which restarts the computer.
-pub const TILES: usize = APPS.len() + 1;
 pub const SYSTEM_MENU: [&str; 3] = ["About this computer", "Help", "Restart"];
 
 const HELP: [(&str, &str); 9] = [
@@ -88,8 +83,11 @@ pub fn topbar(canvas: &mut Canvas, screen: Rect, title: &str, time: Option<Clock
     canvas.tint(bar, PANEL, 232);
     canvas.fill(Rect::new(0, bar.h - 1, bar.w, 1), BORDER);
     canvas.text_centered(&font::TITLE, logo_area(), "★", ACCENT);
-    let x = canvas.text(&font::BOLD, LOGO_WIDTH, 10, title, TEXT);
-    canvas.text(&font::TEXT, x + 14, 10, "[F2]", MUTED);
+    let mut x = LOGO_WIDTH;
+    if !title.is_empty() {
+        x = canvas.text(&font::BOLD, x, 10, title, TEXT) + 14;
+    }
+    canvas.text(&font::TEXT, x, 10, "[F2]", MUTED);
     let help = help_button(screen);
     canvas.text_centered(&font::TEXT, help, "F1", MUTED);
     if let Some(time) = time {
@@ -110,26 +108,14 @@ pub fn topbar(canvas: &mut Canvas, screen: Rect, title: &str, time: Option<Clock
     }
 }
 
-/// Right edge of the last program in the dock.
-const APPS_END: i32 = 6 + DOCK_EDGE + DOCK_STEP * APPS.len() as i32 + DIVIDER + DOCK_ICON;
-/// Left edge of the window buttons.
-const TASKS_START: i32 = APPS_END + DIVIDER + 6;
-
-fn task_width(screen: Rect, count: usize) -> i32 {
-    let room = screen.w - DOCK_RIGHT - TASKS_START;
-    (room / count.max(1) as i32).min(MAX_TASK_WIDTH)
-}
-
-pub fn dock_area(screen: Rect, tasks: usize) -> Rect {
-    let end = match tasks {
-        0 => APPS_END + DOCK_EDGE,
-        _ => TASKS_START + task_width(screen, tasks) * tasks as i32 + 4,
-    };
+/// `others` is the number of open windows whose program has no place of its own in the dock.
+pub fn dock_area(screen: Rect, others: usize) -> Rect {
+    let last = dock_slot(screen, APPS.len() + others);
     let y = screen.h - DOCK_HEIGHT - 6;
-    Rect::new(6, y, end - 6, DOCK_HEIGHT)
+    Rect::new(6, y, last.x + last.w + DOCK_EDGE - 6, DOCK_HEIGHT)
 }
 
-/// Slot 0 opens Start, the others are programs.
+/// Slot 0 opens Start. Programs follow, and then other open windows.
 pub fn dock_slot(screen: Rect, slot: usize) -> Rect {
     let gap = if slot > 0 { DIVIDER } else { 0 };
     let x = 6 + DOCK_EDGE + slot as i32 * DOCK_STEP + gap;
@@ -137,30 +123,20 @@ pub fn dock_slot(screen: Rect, slot: usize) -> Rect {
     Rect::new(x, y, DOCK_ICON, DOCK_ICON)
 }
 
-/// Button of window `index` of `count`.
-pub fn task_button(screen: Rect, index: usize, count: usize) -> Rect {
-    let width = task_width(screen, count);
-    let x = TASKS_START + index as i32 * width;
-    Rect::new(x, screen.h - DOCK_HEIGHT + 1, width - 6, DOCK_HEIGHT - 14)
-}
-
 /// `hovered` is the slot under the pointer.
-pub fn dock(canvas: &mut Canvas, screen: Rect, tasks: usize, start: bool, hovered: Option<usize>) {
-    let area = dock_area(screen, tasks);
+pub fn dock(canvas: &mut Canvas, screen: Rect, others: usize, start: bool, hovered: Option<usize>) {
+    let area = dock_area(screen, others);
     panel(canvas, area);
-    let mut divider = |x| canvas.fill(Rect::new(x, area.y + 12, 1, area.h - 24), BORDER);
-    divider(dock_slot(screen, 1).x - DIVIDER / 2 - 5);
-    if tasks > 0 {
-        divider(APPS_END + 10);
-    }
-    for slot in 0..=APPS.len() {
+    let divider = dock_slot(screen, 1).x - DIVIDER / 2 - 5;
+    canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
+    for slot in 0..=APPS.len() + others {
         let place = dock_slot(screen, slot);
         if hovered == Some(slot) {
             canvas.rounded(place.grow(4), 9, TEXT, 30);
         }
         let icon = match slot {
             0 => &icons::START,
-            slot => APPS[slot - 1].icon,
+            slot => APPS.get(slot - 1).map_or(&icons::APP, |app| app.icon),
         };
         canvas.icon(icon, place.x, place.y, DOCK_ICON);
     }
@@ -171,46 +147,30 @@ pub fn dock(canvas: &mut Canvas, screen: Rect, tasks: usize, start: bool, hovere
     }
 }
 
-/// Name of the program in a dock slot, above it.
-pub fn dock_label_area(screen: Rect, slot: usize) -> Rect {
-    let name = slot_name(slot);
+/// Dot below a program that is open.
+pub fn dock_dot(canvas: &mut Canvas, screen: Rect, slot: usize) {
+    let place = dock_slot(screen, slot);
+    let dot = Rect::new(place.x + DOCK_ICON / 2 - 2, place.y + DOCK_ICON + 3, 4, 4);
+    canvas.rounded(dot, 2, TEXT, 255);
+}
+
+/// Name above a dock slot.
+pub fn dock_label_area(screen: Rect, slot: usize, name: &str) -> Rect {
     let place = dock_slot(screen, slot);
     let y = screen.h - DOCK_HEIGHT - 6 - 28;
     Rect::new(place.x - 8, y, font::TEXT.width(name) + 20, 24)
 }
 
-fn slot_name(slot: usize) -> &'static str {
-    match slot {
-        0 => "Start",
-        slot => APPS[slot - 1].name,
-    }
-}
-
-pub fn dock_label(canvas: &mut Canvas, screen: Rect, slot: usize) {
-    let area = dock_label_area(screen, slot);
+pub fn dock_label(canvas: &mut Canvas, screen: Rect, slot: usize, name: &str) {
+    let area = dock_label_area(screen, slot, name);
     canvas.rounded(area, 6, PANEL, 255);
     canvas.outline(area, 6, ACCENT);
-    canvas.text_centered(&font::TEXT, area, slot_name(slot), ACCENT_AMBER);
-}
-
-pub fn task(canvas: &mut Canvas, area: Rect, icon: &Icon, title: &str, focused: bool, small: bool) {
-    canvas.rounded(area, 8, PANEL_ALT, if focused { 255 } else { 120 });
-    if focused {
-        let line = Rect::new(area.x + 10, area.y + area.h - 3, area.w - 20, 3);
-        canvas.rounded(line, 1, ACCENT, 255);
-    }
-    let y = area.y + (area.h - 20) / 2;
-    canvas.faded_icon(icon, area.x + 8, y, 20, if small { 130 } else { 255 });
-    let clip = canvas.clip();
-    canvas.set_clip(clip.intersect(Rect::new(area.x + 34, area.y, area.w - 40, area.h)));
-    let color = if small { MUTED } else { TEXT };
-    canvas.text(&font::TEXT, area.x + 34, y + 5, title, color);
-    canvas.set_clip(clip);
+    canvas.text_centered(&font::TEXT, area, name, ACCENT_AMBER);
 }
 
 pub fn start_area(screen: Rect) -> Rect {
-    let columns = TILES.min(START_COLUMNS) as i32;
-    let rows = TILES.div_ceil(START_COLUMNS) as i32;
+    let columns = APPS.len().min(START_COLUMNS) as i32;
+    let rows = APPS.len().div_ceil(START_COLUMNS) as i32;
     let w = columns * TILE_WIDTH + 2 * START_EDGE - 8;
     let h = START_HEADER + rows * TILE_HEIGHT + START_FOOTER;
     Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
@@ -237,12 +197,8 @@ pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize) {
         ACCENT_AMBER,
     );
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
-    for i in 0..TILES {
+    for (i, App { icon, name }) in APPS.iter().enumerate() {
         let tile = start_tile(screen, i);
-        let (icon, name) = match APPS.get(i) {
-            Some(app) => (app.icon, app.name),
-            None => (&icons::RESTART, "Restart"),
-        };
         let chosen = i == selected;
         canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, 220);
         canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });

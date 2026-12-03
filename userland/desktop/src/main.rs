@@ -21,11 +21,10 @@ use libdelta::{
     Result, Shm, clock, port_call, port_create, port_recv_timeout, port_reply, println, reboot,
     service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
 };
-use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{Rect, Text, menu, wallpaper};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, SYSTEM_MENU, TILES, TOPBAR_HEIGHT};
+use shell::{APPS, SYSTEM_MENU, TOPBAR_HEIGHT};
 use window::{Part, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
@@ -45,7 +44,8 @@ static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 #[derive(Clone, Copy)]
 struct Child {
     pid: usize,
-    icon: &'static Icon,
+    /// Place in [`APPS`].
+    app: Option<usize>,
     /// What it shall open.
     argument: Text<64>,
 }
@@ -293,11 +293,10 @@ impl Desktop {
             "System" => SYSTEM,
             _ => return Err(errno::ENOENT),
         };
-        let icon = APPS.iter().find(|app| app.name == name);
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
             pid: spawn_elf(name, program)?,
-            icon: icon.map_or(&icons::APP, |app| app.icon),
+            app: APPS.iter().position(|app| app.name == name),
             argument: Text::from(argument),
         });
         Ok(())
@@ -390,12 +389,17 @@ impl Desktop {
         self.screen.change(self.screen.area);
     }
 
-    /// Number of window buttons in the dock, and the window behind button `position`.
-    fn task(&self, position: usize) -> (usize, Option<usize>) {
+    /// Dock slot of the program that has opened this window, if it has one.
+    fn app_slot(&self, window: &Window) -> Option<usize> {
+        self.child(window.pid)?.app.map(|app| app + 1)
+    }
+
+    /// Dock slots after the programs: how many there are, and the window behind one of them.
+    fn other(&self, position: usize) -> (usize, Option<usize>) {
         let mut numbers = [u32::MAX; MAX_WINDOWS];
         let mut count = 0;
         for window in self.windows.iter().flatten() {
-            if window.ready && !window.closing {
+            if window.open() && self.app_slot(window).is_none() {
                 numbers[count] = window.number;
                 count += 1;
             }
@@ -404,6 +408,49 @@ impl Desktop {
         let number = numbers.get(position).copied().unwrap_or(u32::MAX);
         let find = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.number == number);
         (count, self.windows.iter().position(find))
+    }
+
+    /// Whether window `index` belongs to a dock slot.
+    fn in_slot(&self, index: usize, slot: usize) -> bool {
+        if slot > APPS.len() {
+            return self.other(slot - APPS.len() - 1).1 == Some(index);
+        }
+        let window = self.windows[index].as_ref();
+        window.is_some_and(|w| w.open() && self.app_slot(w) == Some(slot))
+    }
+
+    fn slot_name(&self, slot: usize) -> Text<64> {
+        Text::from(match slot {
+            0 => "Start",
+            slot if slot <= APPS.len() => APPS[slot - 1].name,
+            slot => {
+                let window = self.other(slot - APPS.len() - 1).1;
+                let window = window.and_then(|i| self.windows[i].as_ref());
+                window.map_or("", Window::title)
+            }
+        })
+    }
+
+    /// Opens a program or shows its windows. Another click shows the next one, or hides the only
+    /// one.
+    fn press_slot(&mut self, slot: usize) {
+        if slot == 0 {
+            return self.set_menu(Menu::Start(0));
+        }
+        let mut windows = (0..MAX_WINDOWS).filter(|i| self.in_slot(*i, slot));
+        let (first, last) = (windows.next(), windows.next_back());
+        match (first, last.or(first)) {
+            (Some(first), Some(last)) if self.focus() == Some(last) => {
+                if first == last {
+                    self.minimize(last);
+                } else {
+                    self.raise(first);
+                }
+            }
+            (_, Some(last)) => self.raise(last),
+            _ if slot <= APPS.len() => self.open(APPS[slot - 1].name),
+            _ => {}
+        }
     }
 
     fn menu_area(&self, menu: Menu) -> Rect {
@@ -424,7 +471,7 @@ impl Desktop {
 
     fn change_dock(&mut self) {
         let screen = self.screen.area;
-        let dock = shell::dock_area(screen, self.task(0).0);
+        let dock = shell::dock_area(screen, self.other(0).0);
         self.screen.change(dock);
     }
 
@@ -433,7 +480,7 @@ impl Desktop {
         let screen = self.screen.area;
         match self.menu {
             Menu::None => None,
-            Menu::Start(_) => (0..TILES)
+            Menu::Start(_) => (0..APPS.len())
                 .find(|i| shell::start_tile(screen, *i).contains(x, y))
                 .map(Menu::Start),
             Menu::System(_) => {
@@ -450,7 +497,7 @@ impl Desktop {
     fn choose(&mut self, menu: Menu) {
         self.set_menu(Menu::None);
         match menu {
-            Menu::Start(index) if index < APPS.len() => self.open(APPS[index].name),
+            Menu::Start(index) => self.open(APPS[index].name),
             Menu::System(0) => self.open("System"),
             Menu::System(1) => self.set_help(true),
             _ => {
@@ -501,7 +548,7 @@ impl Desktop {
         }
         let (selected, count) = match self.menu {
             Menu::None => (0, 0),
-            Menu::Start(selected) => (selected, TILES),
+            Menu::Start(selected) => (selected, APPS.len()),
             Menu::System(selected) => (selected, SYSTEM_MENU.len()),
         };
         if count > 0 {
@@ -639,15 +686,9 @@ impl Desktop {
             }
             return;
         }
-        let (count, _) = self.task(0);
-        if shell::dock_area(screen, count).contains(x, y) {
-            let task = (0..count).find(|i| shell::task_button(screen, *i, count).contains(x, y));
-            match (self.slot, task.and_then(|i| self.task(i).1)) {
-                (Some(0), _) => self.set_menu(Menu::Start(0)),
-                (Some(slot), _) => self.open(APPS[slot - 1].name),
-                (_, Some(index)) if self.focus() == Some(index) => self.minimize(index),
-                (_, Some(index)) => self.raise(index),
-                _ => {}
+        if shell::dock_area(screen, self.other(0).0).contains(x, y) {
+            if let Some(slot) = self.slot {
+                self.press_slot(slot);
             }
             return;
         }
@@ -698,10 +739,12 @@ impl Desktop {
         }
         let screen = self.screen.area;
         let slot = |i: &usize| shell::dock_slot(screen, *i).grow(5).contains(x, y);
-        let slot = (0..=APPS.len()).find(slot);
+        let slot = (0..=APPS.len() + self.other(0).0).find(slot);
         if slot != self.slot {
             for slot in [slot, self.slot].into_iter().flatten() {
-                self.screen.change(shell::dock_label_area(screen, slot));
+                let name = self.slot_name(slot);
+                self.screen
+                    .change(shell::dock_label_area(screen, slot, &name));
             }
             self.change_dock();
             self.slot = slot;
@@ -742,8 +785,14 @@ impl Desktop {
                 .is_some_and(|w| w.visible() && w.content.intersect(area) == area)
         };
         let lowest = self.windows.iter().rposition(covers);
-        let (count, _) = self.task(0);
-        let tasks: [Option<usize>; MAX_WINDOWS] = core::array::from_fn(|i| self.task(i).1);
+        let (others, _) = self.other(0);
+        let slots = APPS.len() + others;
+        let label = self.slot.filter(|slot| *slot <= slots);
+        let label = label.map(|slot| (slot, self.slot_name(slot)));
+        // Slots with an open window.
+        let dots: [bool; APPS.len() + MAX_WINDOWS + 1] = core::array::from_fn(|slot| {
+            (0..MAX_WINDOWS).any(|i| slot > 0 && self.in_slot(i, slot))
+        });
 
         let mut canvas = self.screen.canvas();
         canvas.set_clip(area);
@@ -766,25 +815,18 @@ impl Desktop {
         }
         if !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());
-            let title = title.map_or("Hollow Star OS", Window::title);
+            let title = title.map_or("", Window::title);
             shell::topbar(&mut canvas, screen, title, self.time);
         }
-        if !shell::dock_area(screen, count).intersect(area).is_empty() {
+        if !shell::dock_area(screen, others).intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));
-            shell::dock(&mut canvas, screen, count, start, self.slot);
-            for (i, index) in tasks.into_iter().take(count).enumerate() {
-                if let Some(window) = index.and_then(|i| self.windows[i].as_ref()) {
-                    let button = shell::task_button(screen, i, count);
-                    let mut children = self.children.iter().flatten();
-                    let child = children.find(|c| c.pid as u64 == window.pid);
-                    let icon = child.map_or(&icons::APP, |c| c.icon);
-                    let (focused, small) = (focus == index, window.minimized);
-                    shell::task(&mut canvas, button, icon, window.title(), focused, small);
-                }
+            shell::dock(&mut canvas, screen, others, start, self.slot);
+            for (slot, _) in dots.iter().enumerate().filter(|dot| *dot.1) {
+                shell::dock_dot(&mut canvas, screen, slot);
             }
         }
-        if let Some(slot) = self.slot {
-            shell::dock_label(&mut canvas, screen, slot);
+        if let Some((slot, name)) = label {
+            shell::dock_label(&mut canvas, screen, slot, &name);
         }
         match self.menu {
             Menu::None => {}

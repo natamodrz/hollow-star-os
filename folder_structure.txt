@@ -21,14 +21,17 @@ hollow-star-os/
 │   └── sched-core/           # Scheduling policy (priorities, quanta, wakeups) with host tests
 ├── hal/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
-│   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, CPUID, ACPI RSDP/MADT, linker script)
+│   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, PCI disk controllers, CPUID, ACPI RSDP/MADT, linker script)
 ├── drivers/
-│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-fb, drv-ps2, drv-ata, drv-ahci, drv-audio, drv-usb)
-├── fs/                       # VFS core & DeltaFS WAL / FAT32 / ext2 / MBR partition support (vfsd, svc.vfs)
+│   ├── drv-ata/              # Ring-3 disk server for IDE and AHCI controllers (svc.blk)
+│   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-fb, drv-ps2, drv-audio, drv-usb)
+├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
+│   ├── examples/mkdisk.rs    # Creates disk images on the development computer
+│   └── vfsd/                 # Ring-3 file server (svc.vfs)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-plus (+ HID, power, SD, GPU packets, layout checks)
-│   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and print!/println!
-│   ├── init/                 # First process: starts the self-test and the shell
+│   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and files, print!/println!
+│   ├── init/                 # First process: starts the file server, the self-test and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Interactive text shell on the serial port
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs

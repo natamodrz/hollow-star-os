@@ -1,0 +1,15 @@
+[package]
+name = "vfsd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 file server of Hollow Star OS (svc.vfs)"
+
+[[bin]]
+name = "vfsd"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+vfs-core = { path = ".." }

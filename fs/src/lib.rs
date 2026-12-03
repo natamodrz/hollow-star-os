@@ -1,50 +1,386 @@
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
-//! DeltaFS v1 and VFS core definitions aligned with `hollow-star-os-plus/fs/src/deltafs.rs`.
-//!
-//! Provides CRC32 verification and superblock parsing so `/system` and `/user`
-//! DeltaFS partitions created for `Hollow Star OS+` mount cleanly on `x86` and `x86_64`.
+//! Files of all disks in one tree: `/boot`, `/system`, `/user`, other partitions, `/dev` and
+//! `/proc`. Independent of hardware and covered by host tests.
 
-use delta_abi::SVC_VFS;
+pub mod deltafs;
+pub mod disk;
+pub mod ext2;
+pub mod fat32;
 
-pub const VFS_SERVICE_NAME: &str = SVC_VFS;
-pub const DELTAFS_MAGIC: &[u8; 8] = b"DELTAFS1";
-pub const DELTAFS_BLOCK_SIZE: usize = 4096;
-pub const JOURNAL_MAGIC: &[u8; 4] = b"DLTX";
+use core::fmt::{self, Write};
 
-pub const ROLE_GENERIC: u32 = 0;
-pub const ROLE_SYSTEM: u32 = 1;
-pub const ROLE_USER: u32 = 2;
+use delta_abi::VfsPartitionStat;
 
-pub const KIND_UNUSED: u8 = 0;
-pub const KIND_FILE: u8 = 1;
-pub const KIND_DIR: u8 = 2;
-pub const KIND_HSAPP: u8 = 3;
+use deltafs::{DeltaFs, ROLE_SYSTEM, ROLE_USER};
+use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
+use ext2::Ext2;
+use fat32::Fat32;
 
-/// Computes IEEE 802.3 CRC32 (used by DeltaFS superblock and WAL transactions).
-pub const fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    let mut i = 0usize;
-    while i < data.len() {
-        crc ^= data[i] as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            bit += 1;
-        }
-        i += 1;
+pub const MAX_DISKS: usize = 4;
+pub const MAX_MOUNTS: usize = 8;
+
+pub const PARTITION_FAT32: u8 = 0x0C;
+pub const PARTITION_DELTAFS: u8 = 0xDF;
+pub const PARTITION_LINUX: u8 = 0x83;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+impl Entry {
+    pub const DIR: Self = Self {
+        size: 0,
+        is_dir: true,
+    };
+}
+
+pub type Visit<'a> = &'a mut dyn FnMut(&str, Entry);
+
+/// Paths are relative to the root of the file system.
+pub trait FileSystem {
+    fn name(&self) -> &'static str;
+    fn writable(&self) -> bool;
+    fn free_bytes(&mut self, disk: &mut dyn Disk) -> Result<u64>;
+    fn stat(&mut self, disk: &mut dyn Disk, path: &str) -> Result<Entry>;
+    /// Calls `visit` for each entry of a directory.
+    fn list(&mut self, disk: &mut dyn Disk, path: &str, visit: Visit) -> Result<()>;
+    /// Reads from byte `offset` of a file and returns the number of bytes.
+    fn read(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize>;
+
+    /// Creates or replaces a file.
+    fn write(&mut self, _: &mut dyn Disk, _path: &str, _data: &[u8]) -> Result<()> {
+        Err(Error::ReadOnly)
     }
-    !crc
+
+    /// Creates a directory unless it exists.
+    fn make_dir(&mut self, _: &mut dyn Disk, _path: &str) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+
+    /// Removes a file or an empty directory.
+    fn remove(&mut self, _: &mut dyn Disk, _path: &str) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+}
+
+/// Splits a path into the parent directory and the last name.
+fn split_path(path: &str) -> Result<(&str, &str)> {
+    let path = path.trim_end_matches('/');
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    match name {
+        "" => Err(Error::IsDir),
+        "." | ".." => Err(Error::BadName),
+        _ => Ok((parent, name)),
+    }
+}
+
+enum AnyFs {
+    Delta(DeltaFs),
+    Fat(Fat32),
+    Ext(Ext2),
+}
+
+impl AnyFs {
+    fn mount(kind: u8, disk: &mut dyn Disk) -> Result<Self> {
+        match kind {
+            0x0B | PARTITION_FAT32 => Fat32::mount(disk).map(Self::Fat),
+            PARTITION_DELTAFS => DeltaFs::mount(disk).map(Self::Delta),
+            PARTITION_LINUX => Ext2::mount(disk).map(Self::Ext),
+            _ => Err(Error::Damaged),
+        }
+    }
+
+    /// Where the first file system of its kind appears. As on Plus, DeltaFS without a role is
+    /// `/system` first and `/user` second.
+    fn usual_name(&self, has_system: bool) -> &'static str {
+        match self {
+            Self::Delta(fs) => match fs.role() {
+                ROLE_USER => "user",
+                ROLE_SYSTEM => "system",
+                _ if has_system => "user",
+                _ => "system",
+            },
+            Self::Fat(_) => "boot",
+            Self::Ext(_) => "ext2",
+        }
+    }
+
+    fn get(&mut self) -> &mut dyn FileSystem {
+        match self {
+            Self::Delta(fs) => fs,
+            Self::Fat(fs) => fs,
+            Self::Ext(fs) => fs,
+        }
+    }
+}
+
+struct Mount {
+    name: &'static str,
+    disk: usize,
+    start: u64,
+    sectors: u64,
+    fs: AnyFs,
+}
+
+pub struct Vfs<D> {
+    disks: [Option<D>; MAX_DISKS],
+    mounts: [Option<Mount>; MAX_MOUNTS],
+}
+
+impl<D: Disk> Vfs<D> {
+    /// Mounts all partitions with a known file system.
+    pub fn mount(disks: [Option<D>; MAX_DISKS]) -> Self {
+        const OTHER_NAMES: [&str; MAX_MOUNTS] = [
+            "disk1", "disk2", "disk3", "disk4", "disk5", "disk6", "disk7", "disk8",
+        ];
+        let mut vfs = Self {
+            disks,
+            mounts: [const { None }; MAX_MOUNTS],
+        };
+        let mut other_names = OTHER_NAMES.iter();
+        let mut count = 0;
+        for (index, disk) in vfs.disks.iter_mut().enumerate() {
+            let Some(disk) = disk else { continue };
+            for (kind, start, sectors) in partitions(disk).into_iter().flatten() {
+                let mut partition = Partition {
+                    disk,
+                    start,
+                    sectors,
+                };
+                let Ok(fs) = AnyFs::mount(kind, &mut partition) else {
+                    continue;
+                };
+                let taken = |name| vfs.mounts.iter().flatten().any(|m| m.name == name);
+                let usual = fs.usual_name(taken("system"));
+                let taken = taken(usual);
+                let Some(free) = vfs.mounts.get_mut(count) else {
+                    break;
+                };
+                *free = Some(Mount {
+                    name: if taken {
+                        other_names.next().expect("enough names")
+                    } else {
+                        usual
+                    },
+                    disk: index,
+                    start,
+                    sectors,
+                    fs,
+                });
+                count += 1;
+            }
+        }
+        vfs
+    }
+
+    /// Runs `action` with the file system responsible for `path` and the path inside it.
+    fn on<T>(
+        &mut self,
+        path: &str,
+        action: impl FnOnce(&mut dyn FileSystem, &mut dyn Disk, &str) -> Result<T>,
+    ) -> Result<T> {
+        let path = path.trim_start_matches('/');
+        let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+        if matches!(first, "" | "dev" | "proc") {
+            return Err(Error::ReadOnly);
+        }
+        let mut mounts = self.mounts.iter_mut().flatten();
+        let mount = mounts.find(|m| m.name == first).ok_or(Error::NotFound)?;
+        let disk = self.disks[mount.disk].as_mut().ok_or(Error::Io)?;
+        let mut partition = Partition {
+            disk,
+            start: mount.start,
+            sectors: mount.sectors,
+        };
+        action(mount.fs.get(), &mut partition, rest)
+    }
+
+    pub fn stat(&mut self, path: &str) -> Result<Entry> {
+        match virtual_path(path) {
+            Some("" | "dev" | "proc") => Ok(Entry::DIR),
+            Some(file) => Ok(Entry {
+                size: self.virtual_file(file, 0, &mut Text::new(&mut []))? as u64,
+                is_dir: false,
+            }),
+            None => self.on(path, |fs, disk, path| fs.stat(disk, path)),
+        }
+    }
+
+    /// Writes one line for each entry and returns the length of the text.
+    pub fn list(&mut self, path: &str, out: &mut [u8]) -> Result<usize> {
+        let mut text = Text::new(out);
+        match virtual_path(path) {
+            Some("") => {
+                for mount in self.mounts.iter().flatten() {
+                    text.line(mount.name, Entry::DIR);
+                }
+                text.line("dev", Entry::DIR);
+                text.line("proc", Entry::DIR);
+            }
+            Some("dev") => {
+                for number in (0..MAX_DISKS).filter(|i| self.disks[*i].is_some()) {
+                    let _ = writeln!(text, "[DEV]  disk{number}");
+                }
+            }
+            Some("proc") => {
+                let _ = write!(text, "[PROC] version\n[PROC] mounts\n");
+            }
+            Some(_) => return Err(Error::NotDir),
+            None => self.on(path, |fs, disk, path| {
+                fs.list(disk, path, &mut |name, entry| text.line(name, entry))
+            })?,
+        }
+        Ok(text.len)
+    }
+
+    /// Reads from byte `offset` of a file and returns the number of bytes.
+    pub fn read(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize> {
+        match virtual_path(path) {
+            Some("" | "dev" | "proc") => Err(Error::IsDir),
+            Some(file) => {
+                let mut text = Text::new(out);
+                self.virtual_file(file, offset as usize, &mut text)?;
+                Ok(text.len)
+            }
+            None => self.on(path, |fs, disk, path| fs.read(disk, path, offset, out)),
+        }
+    }
+
+    pub fn write(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.write(disk, path, data))
+    }
+
+    pub fn make_dir(&mut self, path: &str) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.make_dir(disk, path))
+    }
+
+    pub fn remove(&mut self, path: &str) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.remove(disk, path))
+    }
+
+    /// Calls `visit` for each mounted partition.
+    pub fn statistics(&mut self, mut visit: impl FnMut(VfsPartitionStat)) {
+        for mount in self.mounts.iter_mut().flatten() {
+            let Some(disk) = &mut self.disks[mount.disk] else {
+                continue;
+            };
+            let mut partition = Partition {
+                disk,
+                start: mount.start,
+                sectors: mount.sectors,
+            };
+            let fs = mount.fs.get();
+            let mut stat = VfsPartitionStat {
+                total_bytes: mount.sectors * SECTOR as u64,
+                free_bytes: fs.free_bytes(&mut partition).unwrap_or(0),
+                mount_len: mount.name.len() as u8 + 1,
+                fs_len: fs.name().len() as u8,
+                writable: fs.writable().into(),
+                expandable: 0,
+                mount: [0; 16],
+                fs_type: [0; 12],
+            };
+            stat.mount[0] = b'/';
+            stat.mount[1..=mount.name.len()].copy_from_slice(mount.name.as_bytes());
+            stat.fs_type[..fs.name().len()].copy_from_slice(fs.name().as_bytes());
+            visit(stat);
+        }
+    }
+
+    /// Writes a file of `/proc` without its first `skip` bytes. Returns its whole length.
+    fn virtual_file(&mut self, name: &str, skip: usize, text: &mut Text) -> Result<usize> {
+        text.skip = skip;
+        match name {
+            "proc/version" => {
+                let version = env!("CARGO_PKG_VERSION");
+                let _ = writeln!(text, "Hollow Star OS v{version} (Delta Kernel)");
+            }
+            "proc/mounts" => {
+                for mount in self.mounts.iter_mut().flatten() {
+                    let (name, disk) = (mount.name, mount.disk);
+                    let fs = mount.fs.get();
+                    let access = if fs.writable() { "rw" } else { "ro" };
+                    let _ = writeln!(text, "/dev/disk{disk} /{name} {} {access}", fs.name());
+                }
+            }
+            _ => return Err(Error::NotFound),
+        }
+        Ok(text.total)
+    }
+}
+
+/// The path without leading and trailing slashes if it does not belong to a disk.
+fn virtual_path(path: &str) -> Option<&str> {
+    let path = path.trim_matches('/');
+    let first = path.split('/').next().unwrap_or("");
+    matches!(first, "" | "dev" | "proc").then_some(path)
+}
+
+/// Type, start and size of the primary partitions.
+fn partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
+    let mut sector = [0; SECTOR];
+    if disk.read(0, &mut sector).is_err() || u16_at(&sector, 510) != 0xAA55 {
+        return [None; 4];
+    }
+    core::array::from_fn(|i| {
+        let entry = &sector[446 + i * 16..][..16];
+        let (start, sectors) = (u32_at(entry, 8).into(), u32_at(entry, 12).into());
+        let valid = start > 0 && sectors > 0 && start + sectors <= disk.sectors();
+        valid.then_some((entry[4], start, sectors))
+    })
+}
+
+/// Text that is cut off at the end of the buffer.
+struct Text<'a> {
+    out: &'a mut [u8],
+    len: usize,
+    /// Bytes to leave out at the beginning.
+    skip: usize,
+    total: usize,
+}
+
+impl<'a> Text<'a> {
+    fn new(out: &'a mut [u8]) -> Self {
+        Self {
+            out,
+            len: 0,
+            skip: 0,
+            total: 0,
+        }
+    }
+
+    /// The format that programs for Hollow Star OS+ read.
+    fn line(&mut self, name: &str, entry: Entry) {
+        let _ = if entry.is_dir {
+            writeln!(self, "[DIR]  {name}/")
+        } else {
+            writeln!(self, "[FILE] {name} ({} B)", entry.size)
+        };
+    }
+}
+
+impl Write for Text<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            if self.total >= self.skip && self.len < self.out.len() {
+                self.out[self.len] = byte;
+                self.len += 1;
+            }
+            self.total += 1;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crc32_matches_ieee_test_vector() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(DELTAFS_MAGIC, b"DELTAFS1");
-    }
-}
+mod tests;

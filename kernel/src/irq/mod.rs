@@ -40,9 +40,10 @@ fn handle_irq(irq: u8) {
         ipc::irq_fired(irq);
         sched::preempt();
     } else {
-        KERNEL_TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
+        let now = KERNEL_TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
         board::timer_handle().on_irq();
         board::irq_handle().end_of_interrupt(irq);
+        sched::ring_alarms(now);
         sched::on_tick();
     }
 }

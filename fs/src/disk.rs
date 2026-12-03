@@ -1,0 +1,180 @@
+//! Disks, partitions and errors.
+
+use delta_abi::errno;
+
+pub const SECTOR: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Io,
+    NotFound,
+    NotDir,
+    IsDir,
+    NotEmpty,
+    /// The contents of the disk make no sense.
+    Damaged,
+    NoSpace,
+    BadName,
+    ReadOnly,
+}
+
+impl Error {
+    /// Error code for programs. The codes without a name in `delta-abi` match Plus.
+    pub const fn errno(self) -> isize {
+        match self {
+            Self::Io | Self::Damaged => errno::EIO,
+            Self::NotFound => errno::ENOENT,
+            Self::NotDir | Self::BadName => errno::EINVAL,
+            Self::IsDir => -21,
+            Self::NoSpace => -28,
+            Self::ReadOnly => -30,
+            Self::NotEmpty => -39,
+        }
+    }
+}
+
+pub type Result<T> = core::result::Result<T, Error>;
+
+/// Disk with 512-byte sectors. Buffers hold whole sectors.
+pub trait Disk {
+    fn sectors(&self) -> u64;
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()>;
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()>;
+    /// Returns when everything written so far survives a power failure.
+    fn flush(&mut self) -> Result<()>;
+}
+
+/// Part of a disk that looks like a disk of its own.
+pub struct Partition<'a> {
+    pub disk: &'a mut dyn Disk,
+    pub start: u64,
+    pub sectors: u64,
+}
+
+impl Partition<'_> {
+    fn locate(&self, lba: u64, bytes: usize) -> Result<u64> {
+        let end = lba.checked_add((bytes / SECTOR) as u64);
+        if end.is_some_and(|end| end <= self.sectors) {
+            Ok(self.start + lba)
+        } else {
+            Err(Error::Damaged)
+        }
+    }
+}
+
+impl Disk for Partition<'_> {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        self.disk.read(self.locate(lba, data.len())?, data)
+    }
+
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        self.disk.write(self.locate(lba, data.len())?, data)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.disk.flush()
+    }
+}
+
+const SLOTS: usize = 16;
+const SLOT_SECTORS: u64 = 16;
+const SLOT_BYTES: usize = SLOT_SECTORS as usize * SECTOR;
+/// Memory needed by [`Cached`].
+pub const CACHE_BYTES: usize = SLOTS * SLOT_BYTES;
+
+/// Keeps recently read parts of a disk in memory. Writes go to the disk at once.
+pub struct Cached<'a, D> {
+    disk: D,
+    memory: &'a mut [u8],
+    /// Number of the disk part in each slot and when it was used, `0` = empty.
+    slots: [(u64, u64); SLOTS],
+    clock: u64,
+}
+
+impl<'a, D: Disk> Cached<'a, D> {
+    /// `memory` is [`CACHE_BYTES`] long.
+    pub fn new(disk: D, memory: &'a mut [u8]) -> Self {
+        assert_eq!(memory.len(), CACHE_BYTES);
+        Self {
+            disk,
+            memory,
+            slots: [(0, 0); SLOTS],
+            clock: 0,
+        }
+    }
+
+    /// Slot that holds `part`, after reading it if needed.
+    fn load(&mut self, part: u64) -> Result<usize> {
+        self.clock += 1;
+        let known = self.slots.iter().position(|s| s.0 == part && s.1 != 0);
+        let slot = match known {
+            Some(slot) => slot,
+            None => {
+                let (slot, _) = (self.slots.iter().enumerate())
+                    .min_by_key(|(_, (_, used))| *used)
+                    .expect("there are slots");
+                self.slots[slot].1 = 0;
+                let data = &mut self.memory[slot * SLOT_BYTES..][..SLOT_BYTES];
+                self.disk.read(part * SLOT_SECTORS, data)?;
+                slot
+            }
+        };
+        self.slots[slot] = (part, self.clock);
+        Ok(slot)
+    }
+}
+
+impl<D: Disk> Disk for Cached<'_, D> {
+    fn sectors(&self) -> u64 {
+        self.disk.sectors()
+    }
+
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        let (part, offset) = (lba / SLOT_SECTORS, lba % SLOT_SECTORS);
+        let offset = offset as usize * SECTOR;
+        let complete = (part + 1) * SLOT_SECTORS <= self.sectors();
+        if offset + data.len() > SLOT_BYTES || !complete {
+            // Long reads are already efficient.
+            return self.disk.read(lba, data);
+        }
+        let slot = self.load(part)?;
+        data.copy_from_slice(&self.memory[slot * SLOT_BYTES + offset..][..data.len()]);
+        Ok(())
+    }
+
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        let end = lba + (data.len() / SECTOR) as u64;
+        for slot in &mut self.slots {
+            let start = slot.0 * SLOT_SECTORS;
+            if start < end && lba < start + SLOT_SECTORS {
+                slot.1 = 0;
+            }
+        }
+        self.disk.write(lba, data)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.disk.flush()
+    }
+}
+
+pub fn u16_at(data: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([data[at], data[at + 1]])
+}
+
+pub fn u32_at(data: &[u8], at: usize) -> u32 {
+    u32::from(u16_at(data, at)) | u32::from(u16_at(data, at + 2)) << 16
+}
+
+pub fn u64_at(data: &[u8], at: usize) -> u64 {
+    u64::from(u32_at(data, at)) | u64::from(u32_at(data, at + 4)) << 32
+}
+
+/// Copies bytes to `at`.
+pub fn put<const N: usize>(data: &mut [u8], at: usize, value: [u8; N]) {
+    data[at..at + N].copy_from_slice(&value);
+}

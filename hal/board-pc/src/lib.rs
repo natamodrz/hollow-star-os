@@ -6,6 +6,7 @@
 pub mod acpi;
 pub mod cpuid;
 pub mod lapic;
+pub mod pci;
 pub mod pic8259;
 pub mod pit8254;
 pub mod port;
@@ -16,7 +17,8 @@ pub mod vga_text;
 use core::arch::asm;
 
 use hal_core::{
-    ArchKind, Board, BoardInfo, BootInfo, CpuTopology, MemoryRegion, SerialConsole, SerialDevice,
+    ArchKind, Board, BoardInfo, BootInfo, CpuTopology, Device, DeviceKind, DeviceList,
+    MemoryRegion, PortRange, SerialConsole,
 };
 
 use crate::lapic::LocalApic;
@@ -207,11 +209,17 @@ impl Board for PcBoard {
         self.boot_info.regions()
     }
 
-    fn serial_device(&self) -> SerialDevice {
-        SerialDevice {
-            ports: COM1_PORT..COM1_PORT + 8,
+    fn serial_device(&self) -> Device {
+        Device {
+            kind: DeviceKind::Serial,
+            ports: [PortRange::new(COM1_PORT, 8), PortRange::NONE],
+            memory: None,
             irq: COM1_IRQ,
         }
+    }
+
+    fn disk_controllers(&self) -> DeviceList {
+        pci::disk_controllers()
     }
 
     fn halt_forever(&self) -> ! {

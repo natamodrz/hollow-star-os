@@ -1,0 +1,428 @@
+use std::collections::HashMap;
+
+use crate::deltafs::{self, DeltaFs, ROLE_SYSTEM, ROLE_USER, crc32};
+use crate::disk::{CACHE_BYTES, Cached, Disk, Error, Partition, Result, SECTOR, put};
+use crate::ext2::Ext2;
+use crate::fat32::Fat32;
+use crate::{Entry, FileSystem, Vfs};
+
+/// Disk in memory. Sectors never written are zero.
+#[derive(Clone, Default)]
+struct Ram {
+    sectors: u64,
+    data: HashMap<u64, [u8; SECTOR]>,
+    /// Number of sector writes until the power fails.
+    power: Option<usize>,
+}
+
+impl Ram {
+    fn new(mib: u64) -> Self {
+        Self {
+            sectors: mib * 2048,
+            ..Self::default()
+        }
+    }
+}
+
+impl Disk for Ram {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        assert!(data.len().is_multiple_of(SECTOR));
+        for (i, sector) in data.chunks_mut(SECTOR).enumerate() {
+            let lba = lba + i as u64;
+            assert!(lba < self.sectors);
+            sector.copy_from_slice(self.data.get(&lba).unwrap_or(&[0; SECTOR]));
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        assert!(data.len().is_multiple_of(SECTOR));
+        for (i, sector) in data.chunks(SECTOR).enumerate() {
+            let lba = lba + i as u64;
+            assert!(lba < self.sectors);
+            if let Some(left) = &mut self.power {
+                *left = left.checked_sub(1).ok_or(Error::Io)?;
+            }
+            self.data.insert(lba, sector.try_into().unwrap());
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn content(fs: &mut dyn FileSystem, disk: &mut dyn Disk, path: &str) -> Result<Vec<u8>> {
+    let size = fs.stat(disk, path)?.size as usize;
+    let mut data = vec![0; size + 10];
+    let len = fs.read(disk, path, 0, &mut data)?;
+    data.truncate(len);
+    Ok(data)
+}
+
+fn names(fs: &mut dyn FileSystem, disk: &mut dyn Disk, path: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    fs.list(disk, path, &mut |name, _| names.push(name.to_string()))
+        .unwrap();
+    names.sort();
+    names
+}
+
+fn pattern(len: usize, seed: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 7 + i / 251 + seed) as u8).collect()
+}
+
+/// Everything a writable file system must be able to do.
+fn exercise(disk: &mut Ram, mount: &dyn Fn(&mut dyn Disk) -> Box<dyn FileSystem>) {
+    let mut fs = mount(disk);
+    let free = fs.free_bytes(disk).unwrap();
+    fs.make_dir(disk, "Katalog notatek").unwrap();
+    fs.make_dir(disk, "/Katalog notatek/").unwrap();
+    for len in [0, 1, 511, 512, 4096, 4097, 100_000, 1_500_000] {
+        let path = format!("Katalog notatek/Zażółć {len}.md");
+        for seed in 0..2 {
+            let data = pattern(len, seed);
+            fs.write(disk, &path, &data).unwrap();
+            assert!(content(&mut *fs, disk, &path).unwrap() == data);
+        }
+        let mut part = [0; 700];
+        let read = fs.read(disk, &path, 300, &mut part).unwrap();
+        assert_eq!(part[..read], pattern(len, 1)[300.min(len)..1000.min(len)]);
+    }
+    // Enough names to extend the directory.
+    for i in 0..150 {
+        fs.write(disk, &format!("Katalog notatek/{i}"), &[i])
+            .unwrap();
+    }
+
+    let mut fs = mount(disk);
+    assert_eq!(names(&mut *fs, disk, "").len(), 1);
+    assert_eq!(names(&mut *fs, disk, "Katalog notatek").len(), 158);
+    for i in 0..150 {
+        let path = format!("Katalog notatek/{i}");
+        assert_eq!(content(&mut *fs, disk, &path).unwrap(), [i]);
+    }
+    let big = "Katalog notatek/Zażółć 1500000.md";
+    assert!(content(&mut *fs, disk, big).unwrap() == pattern(1_500_000, 1));
+
+    assert_eq!(fs.write(disk, "Katalog notatek", b""), Err(Error::IsDir));
+    assert_eq!(fs.write(disk, "nie/ma", b""), Err(Error::NotFound));
+    assert_eq!(fs.remove(disk, "brak"), Err(Error::NotFound));
+    assert_eq!(fs.remove(disk, "Katalog notatek"), Err(Error::NotEmpty));
+    assert_eq!(fs.make_dir(disk, ""), Err(Error::IsDir));
+
+    // A file that does not fit leaves the old one alone.
+    let too_big = vec![1; free as usize + 1];
+    assert_eq!(fs.write(disk, big, &too_big), Err(Error::NoSpace));
+    assert!(content(&mut *fs, disk, big).unwrap() == pattern(1_500_000, 1));
+
+    for name in names(&mut *fs, disk, "Katalog notatek") {
+        fs.remove(disk, &format!("Katalog notatek/{name}")).unwrap();
+    }
+    fs.remove(disk, "Katalog notatek").unwrap();
+    assert_eq!(names(&mut *fs, disk, ""), [""; 0]);
+    assert_eq!(fs.free_bytes(disk).unwrap(), free);
+    assert_eq!(mount(disk).free_bytes(disk).unwrap(), free);
+}
+
+#[test]
+fn deltafs_files() {
+    let mut disk = Ram::new(16);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    exercise(&mut disk, &|disk| Box::new(DeltaFs::mount(disk).unwrap()));
+}
+
+#[test]
+fn fat32_files() {
+    let mut disk = Ram::new(34);
+    Fat32::format(&mut disk, "boot").unwrap();
+    exercise(&mut disk, &|disk| Box::new(Fat32::mount(disk).unwrap()));
+}
+
+#[test]
+fn fat32_ignores_case_and_gives_unique_short_names() {
+    let mut disk = Ram::new(34);
+    Fat32::format(&mut disk, "boot").unwrap();
+    let mut fs = Fat32::mount(&mut disk).unwrap();
+    for i in 0..12 {
+        fs.write(&mut disk, &format!("Long name {i}.txt"), &[i])
+            .unwrap();
+    }
+    assert_eq!(content(&mut fs, &mut disk, "LONG NAME 3.TXT").unwrap(), [3]);
+    assert_eq!(fs.write(&mut disk, "a:b", b""), Err(Error::BadName));
+}
+
+#[test]
+fn deltafs_survives_power_failure_at_any_time() {
+    let mut disk = Ram::new(2);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    let (old, new) = (pattern(9000, 1), pattern(5000, 2));
+    fs.write(&mut disk, "a", &old).unwrap();
+    fs.make_dir(&mut disk, "d").unwrap();
+
+    let mut seen_new = false;
+    for power in 0.. {
+        let mut disk = disk.clone();
+        disk.power = Some(power);
+        let mut broken = fs;
+        let done = broken.write(&mut disk, "a", &new).is_ok()
+            && broken.write(&mut disk, "d/b", &new).is_ok()
+            && broken.remove(&mut disk, "a").is_ok();
+        disk.power = None;
+
+        let mut fs = DeltaFs::mount(&mut disk).unwrap();
+        let a = content(&mut fs, &mut disk, "a");
+        let b = content(&mut fs, &mut disk, "d/b");
+        match (&a, &b) {
+            (Ok(a), Err(Error::NotFound)) => assert!(*a == old || *a == new),
+            (Ok(a), Ok(b)) => assert!(*a == new && *b == new),
+            (Err(Error::NotFound), Ok(b)) => assert!(*b == new),
+            other => panic!("{power}: {other:?}"),
+        }
+        seen_new |= a == Ok(new.clone());
+        // The free space is still right: the disk can be filled and emptied.
+        let free = fs.free_bytes(&mut disk).unwrap();
+        let all = vec![5; free as usize / 2];
+        fs.write(&mut disk, "c", &all).unwrap();
+        fs.remove(&mut disk, "c").unwrap();
+        assert_eq!(fs.free_bytes(&mut disk).unwrap(), free);
+        if done {
+            assert!(a.is_err() && seen_new);
+            break;
+        }
+    }
+}
+
+#[test]
+fn deltafs_groups_beyond_the_main_bitmap() {
+    // As Plus grows a volume: the bitmap covers 32768 blocks, then each group has its own.
+    let mut disk = Ram::new(128);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    disk.sectors *= 3;
+    let mut superblock = [0; deltafs::BLOCK];
+    disk.read(0, &mut superblock).unwrap();
+    put(&mut superblock, 8, 2u32.to_le_bytes());
+    put(&mut superblock, 16, (3 * 32768u64).to_le_bytes());
+    let checksum = !crc32(!0, &superblock[..144]);
+    put(&mut superblock, 144, checksum.to_le_bytes());
+    disk.write(0, &superblock).unwrap();
+    let mut bitmap = [0; deltafs::BLOCK];
+    bitmap[0] = 1;
+    for group in [1, 2] {
+        disk.write(group * 32768 * 8, &bitmap).unwrap();
+    }
+    // Fill the main bitmap.
+    disk.write(17 * 8, &[0xFF; deltafs::BLOCK]).unwrap();
+
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    fs.write(&mut disk, "far", b"away").unwrap();
+    assert_eq!(content(&mut fs, &mut disk, "far").unwrap(), b"away");
+    let mut sector = [0; SECTOR];
+    disk.read((32768 + 1) * 8, &mut sector).unwrap();
+    assert_eq!(&sector[..4], b"away");
+    disk.read(32768 * 8, &mut sector).unwrap();
+    assert_eq!(sector[0], 0b11);
+}
+
+/// Disk with FAT32, DeltaFS and an unknown partition.
+fn partitioned() -> Ram {
+    let mut disk = Ram::new(64);
+    let mut table = [0; SECTOR];
+    put(&mut table, 510, [0x55, 0xAA]);
+    let layout = [
+        (0x0C, 2048, 70000),
+        (0xDF, 73728, 20480),
+        (0xDF, 94208, 20480),
+        (7, 114688, 99),
+    ];
+    for (i, (kind, start, sectors)) in layout.into_iter().enumerate() {
+        table[446 + i * 16 + 4] = kind;
+        put(&mut table, 446 + i * 16 + 8, u32::to_le_bytes(start));
+        put(&mut table, 446 + i * 16 + 12, u32::to_le_bytes(sectors));
+        let mut part = Partition {
+            disk: &mut disk,
+            start: start.into(),
+            sectors: sectors.into(),
+        };
+        match i {
+            0 => Fat32::format(&mut part, "boot").unwrap(),
+            1 => DeltaFs::format(&mut part, ROLE_SYSTEM, "SYSTEM").unwrap(),
+            2 => DeltaFs::format(&mut part, ROLE_USER, "USER").unwrap(),
+            _ => {}
+        }
+    }
+    disk.write(0, &table).unwrap();
+    disk
+}
+
+#[test]
+fn one_tree_for_all_partitions() {
+    let disks = [Some(partitioned()), None, Some(partitioned()), None];
+    let mut vfs = Vfs::mount(disks);
+    let mut out = [0; 400];
+    let len = vfs.list("/", &mut out).unwrap();
+    let expected = [
+        "boot", "system", "user", "disk1", "disk2", "disk3", "dev", "proc",
+    ];
+    let expected: String = expected.iter().map(|n| format!("[DIR]  {n}/\n")).collect();
+    assert_eq!(str::from_utf8(&out[..len]), Ok(&*expected));
+
+    vfs.make_dir("/user/notes").unwrap();
+    vfs.write("/user/notes/a.md", b"hello").unwrap();
+    let len = vfs.list("/user/notes/", &mut out).unwrap();
+    assert_eq!(&out[..len], b"[FILE] a.md (5 B)\n");
+    assert_eq!(vfs.read("/user/notes/a.md", 1, &mut out), Ok(4));
+    assert_eq!(&out[..4], b"ello");
+    assert_eq!(vfs.stat("/user"), Ok(Entry::DIR));
+    assert_eq!(vfs.stat("/other"), Err(Error::NotFound));
+    assert_eq!(vfs.write("/x", b""), Err(Error::NotFound));
+    assert_eq!(vfs.remove("/proc/mounts"), Err(Error::ReadOnly));
+    assert_eq!(vfs.remove("/user"), Err(Error::IsDir));
+
+    let size = vfs.stat("/proc/mounts").unwrap().size as usize;
+    assert_eq!(vfs.read("/proc/mounts", 0, &mut out), Ok(size));
+    assert!(out.starts_with(b"/dev/disk0 /boot FAT32 rw\n"));
+
+    let mut mounts = Vec::new();
+    vfs.statistics(|stat| mounts.push((stat.mount[1], stat.free_bytes > 9 << 20)));
+    assert_eq!(mounts.len(), 6);
+    assert_eq!(mounts[0], (b'b', true));
+}
+
+#[test]
+fn cache_returns_what_was_written() {
+    let mut memory = vec![0; CACHE_BYTES];
+    let mut disk = Cached::new(Ram::new(1), &mut memory);
+    let mut sector = [0; SECTOR];
+    for round in 0..3 {
+        for lba in (0..2048).step_by(37) {
+            disk.read(lba, &mut sector).unwrap();
+            assert_eq!(
+                sector,
+                [if round == 0 {
+                    0
+                } else {
+                    (lba + round - 1) as u8
+                }; SECTOR]
+            );
+            disk.write(lba, &[(lba + round) as u8; SECTOR]).unwrap();
+            disk.read(lba, &mut sector).unwrap();
+            assert_eq!(sector, [(lba + round) as u8; SECTOR]);
+        }
+    }
+}
+
+#[test]
+fn damaged_data_gives_errors() {
+    for seed in 0..200 {
+        let mut disk = partitioned();
+        {
+            let mut vfs = Vfs::mount([Some(&mut disk), None, None, None]);
+            for dir in ["boot", "system"] {
+                vfs.write(&format!("/{dir}/some file.txt"), &pattern(9000, 0))
+                    .unwrap();
+            }
+        }
+        // Damage metadata, but keep the checksum of DeltaFS valid.
+        let mut value = seed * 7919 + 1;
+        let mut random = |limit: u64| {
+            value = (value * 1_103_515_245 + 12345) % (1 << 31);
+            value / 16 % limit
+        };
+        for _ in 0..30 {
+            let lba = match random(3) {
+                0 => 2048 + random(40),
+                1 => 2048 + 32 + random(1100),
+                _ => 73728 + 8 + random(300),
+            };
+            let mut sector = [0; SECTOR];
+            disk.read(lba, &mut sector).unwrap();
+            sector[random(SECTOR as u64) as usize] = random(256) as u8;
+            disk.write(lba, &sector).unwrap();
+        }
+        let mut vfs = Vfs::mount([Some(disk), None, None, None]);
+        let mut out = vec![0; 10000];
+        for dir in ["boot", "system"] {
+            let file = format!("/{dir}/some file.txt");
+            let _ = vfs.list(&format!("/{dir}"), &mut out);
+            let _ = vfs.read(&file, 0, &mut out);
+            let _ = vfs.write(&file, &out);
+            let _ = vfs.make_dir(&format!("/{dir}/d"));
+            let _ = vfs.remove(&file);
+        }
+    }
+}
+
+impl Disk for &mut Ram {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        (**self).read(lba, data)
+    }
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        (**self).write(lba, data)
+    }
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn ext2_files() {
+    // 1 KiB blocks: superblock 1, descriptors 2, inodes 5, root directory 10, file 20...
+    let mut disk = Ram::new(2);
+    let mut block = |number: u64, data: &[u8]| {
+        let mut full = [0; 1024];
+        full[..data.len()].copy_from_slice(data);
+        disk.write(number * 2, &full).unwrap();
+    };
+    let mut superblock = [0; 1024];
+    put(&mut superblock, 20, 1u32.to_le_bytes());
+    put(&mut superblock, 40, 16u32.to_le_bytes());
+    put(&mut superblock, 56, 0xEF53u16.to_le_bytes());
+    block(1, &superblock);
+    let mut descriptor = [0; 32];
+    put(&mut descriptor, 8, 5u32.to_le_bytes());
+    block(2, &descriptor);
+
+    // 300 blocks: 12 direct, 256 over one level, 32 over two levels.
+    let data = pattern(300 * 1024 - 5, 0);
+    let mut inodes = [0; 1024];
+    put(&mut inodes, 128, 0x41EDu16.to_le_bytes());
+    put(&mut inodes, 128 + 4, 1024u32.to_le_bytes());
+    put(&mut inodes, 128 + 40, 10u32.to_le_bytes());
+    put(&mut inodes, 256, 0x81A4u16.to_le_bytes());
+    put(&mut inodes, 256 + 4, (data.len() as u32).to_le_bytes());
+    for i in 0..12 {
+        put(&mut inodes, 256 + 40 + i * 4, (20 + i as u32).to_le_bytes());
+    }
+    put(&mut inodes, 256 + 88, 11u32.to_le_bytes());
+    put(&mut inodes, 256 + 92, 12u32.to_le_bytes());
+    block(5, &inodes);
+    let numbers =
+        |start: u32| -> Vec<u8> { (start..start + 256).flat_map(u32::to_le_bytes).collect() };
+    block(11, &numbers(32));
+    block(12, &13u32.to_le_bytes());
+    block(13, &numbers(288));
+    for (i, part) in data.chunks(1024).enumerate() {
+        block(20 + i as u64, part);
+    }
+    let mut dir = [0; 1024];
+    put(&mut dir, 0, 3u32.to_le_bytes());
+    put(&mut dir, 4, 1024u16.to_le_bytes());
+    dir[6] = 4;
+    put(&mut dir, 8, *b"file");
+    block(10, &dir);
+
+    let mut fs = Ext2::mount(&mut disk).unwrap();
+    assert_eq!(names(&mut fs, &mut disk, ""), ["file"]);
+    assert!(content(&mut fs, &mut disk, "/file").unwrap() == data);
+    assert_eq!(fs.write(&mut disk, "file", b""), Err(Error::ReadOnly));
+}

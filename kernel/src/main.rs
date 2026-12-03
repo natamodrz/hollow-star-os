@@ -22,13 +22,15 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use hal_core::{
-    Board, BootInfo, BootProtocol, InterruptController, MemoryKind, SerialConsole, Timer,
+    Board, BootInfo, BootProtocol, DeviceList, InterruptController, MemoryKind, SerialConsole,
+    Timer,
 };
 
 use crate::mem::{HIGHER_HALF_OFFSET, KernelLayout, pmm};
 use crate::sched::Priority;
 
 static DRV_SERIAL: &[u8] = include_bytes!(env!("PROGRAM_DRV_SERIAL"));
+static DRV_ATA: &[u8] = include_bytes!(env!("PROGRAM_DRV_ATA"));
 static INIT: &[u8] = include_bytes!(env!("PROGRAM_INIT"));
 
 /// Kernel entry point called from `arch::x86::boot` or `arch::x86_64::boot`.
@@ -218,9 +220,12 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     }
 
     // M4: everything from here on runs in Ring 3. `init` prints the milestone status.
-    let serial = active_board.serial_device();
-    proc::spawn(DRV_SERIAL, 0, Priority::URGENT, Some(serial)).expect("serial driver must start");
-    proc::spawn(INIT, 0, Priority::NORMAL, None).expect("init must start");
+    let mut serial = DeviceList::NONE;
+    serial.add(active_board.serial_device());
+    proc::spawn(DRV_SERIAL, 0, Priority::URGENT, serial).expect("serial driver must start");
+    let disks = active_board.disk_controllers();
+    proc::spawn(DRV_ATA, 0, Priority::URGENT, disks).expect("disk driver must start");
+    proc::spawn(INIT, 0, Priority::NORMAL, DeviceList::NONE).expect("init must start");
     sched::exit()
 }
 

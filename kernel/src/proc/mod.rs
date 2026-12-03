@@ -6,7 +6,7 @@ use core::ops::Range;
 
 use delta_abi::{errno, vm_prot};
 use elf_core::{ElfError, Program, Segment};
-use hal_core::{PAGE_SIZE, SerialDevice};
+use hal_core::{DeviceKind, DeviceList, PAGE_SIZE, PhysAddr};
 
 use crate::arch::paging::{Access, Space, USER_END};
 use crate::mem::{phys_to_virt, pmm};
@@ -27,7 +27,7 @@ const PROGRAM_AREA: Range<usize> = PAGE_SIZE..0x2000_0000;
 pub const SHM_AREA: Range<usize> = 0x2000_0000..0x5000_0000;
 const VM_AREA: Range<usize> = 0x5000_0000..0x7000_0000;
 const STACK_TOP: usize = USER_END - PAGE_SIZE;
-const STACK_PAGES: usize = 16;
+const STACK_PAGES: usize = 32;
 
 const MAX_VM_PAGES: usize = 4096;
 
@@ -38,7 +38,7 @@ struct Process {
     parent: u64,
     thread: Option<ThreadId>,
     exit_code: Option<usize>,
-    serial: Option<SerialDevice>,
+    devices: DeviceList,
 }
 
 impl Process {
@@ -47,7 +47,7 @@ impl Process {
         parent: 0,
         thread: None,
         exit_code: None,
-        serial: None,
+        devices: DeviceList::NONE,
     };
 }
 
@@ -80,12 +80,12 @@ pub fn current() -> Current {
     Current { pid, thread, space }
 }
 
-/// Starts a program. Only drivers get a `serial` device.
+/// Starts a program. Only drivers get `devices`.
 pub fn spawn(
     elf: &[u8],
     parent: u64,
     priority: Priority,
-    serial: Option<SerialDevice>,
+    devices: DeviceList,
 ) -> Result<u64, isize> {
     let program = Program::parse(elf, MACHINE).map_err(|e| match e {
         ElfError::OtherMachine(_) => errno::ENOSYS, // ARM64 programs: M7
@@ -98,8 +98,11 @@ pub fn spawn(
         let pid = table.last_pid + 1;
         table.last_pid = pid;
         let slot = table.get(0).ok_or(errno::ENOMEM)?;
-        let ports = serial.as_ref().map_or(0..0, |s| s.ports.clone());
-        let user = sched::UserThread { pid, space, ports };
+        let user = sched::UserThread {
+            pid,
+            space,
+            devices,
+        };
         // The new thread cannot exit before it gets the table lock.
         let start = |entry| {
             // SAFETY: the scheduler activated this thread's own address space.
@@ -111,7 +114,7 @@ pub fn spawn(
             parent,
             thread: Some(thread),
             exit_code: None,
-            serial,
+            devices,
         };
         Ok(pid)
     });
@@ -185,7 +188,7 @@ pub fn spawn_from_user(me: Current, elf: usize, len: usize) -> Result<u64, isize
         core::slice::from_raw_parts_mut(buffer, len)
     };
     let result = user::read(me.space, elf, buffer)
-        .and_then(|()| spawn(buffer, me.pid, Priority::NORMAL, None));
+        .and_then(|()| spawn(buffer, me.pid, Priority::NORMAL, DeviceList::NONE));
     pmm::free_contiguous(copy, pages);
     result
 }
@@ -223,8 +226,8 @@ pub fn exit(code: usize) -> ! {
     sched::exit()
 }
 
-/// Waits for a child of the caller and returns its exit code.
-pub fn wait(me: Current, pid: u64) -> Result<usize, isize> {
+/// Returns the exit code of a child of the caller. Waits for it unless `no_hang` is set.
+pub fn wait(me: Current, pid: u64, no_hang: bool) -> Result<usize, isize> {
     loop {
         {
             let mut table = TABLE.lock();
@@ -235,15 +238,62 @@ pub fn wait(me: Current, pid: u64) -> Result<usize, isize> {
                 return Ok(code);
             }
         }
+        if no_hang {
+            return Err(errno::EAGAIN);
+        }
         sched::block();
     }
 }
 
-/// Serial device granted to the process.
-pub fn serial(pid: u64) -> Result<SerialDevice, isize> {
-    let mut table = TABLE.lock();
-    let serial = table.get(pid).and_then(|p| p.serial.clone());
-    serial.ok_or(errno::EPERM)
+/// Hardware granted to the process.
+pub fn devices(pid: u64) -> DeviceList {
+    TABLE
+        .lock()
+        .get(pid)
+        .map_or(DeviceList::NONE, |process| process.devices)
+}
+
+/// Maps device registers into the caller.
+pub fn map_registers(me: Current, phys: u64, bytes: usize) -> Result<usize, isize> {
+    let pages = bytes.div_ceil(PAGE_SIZE);
+    let start = me
+        .space
+        .find_free(SHM_AREA.start, SHM_AREA.end, pages)
+        .ok_or(errno::ENOMEM)?;
+    for page in 0..pages {
+        let offset = page * PAGE_SIZE;
+        me.space
+            .map(
+                start + offset,
+                PhysAddr(phys + offset as u64),
+                Access::Device,
+                true,
+            )
+            .ok_or(errno::ENOMEM)?;
+    }
+    Ok(start)
+}
+
+/// Allocates a page that the caller's device can access. Returns its physical address and where
+/// it is mapped. Never freed, because the device may use it after the driver died.
+pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
+    if !devices(me.pid).iter().any(|d| d.kind == DeviceKind::Ahci) {
+        return Err(errno::EPERM);
+    }
+    let address = me
+        .space
+        .find_free(SHM_AREA.start, SHM_AREA.end, 1)
+        .ok_or(errno::ENOMEM)?;
+    let frame = pmm::alloc_zeroed_frame().ok_or(errno::ENOMEM)?;
+    if me
+        .space
+        .map(address, frame, Access::ReadWrite, true)
+        .is_none()
+    {
+        pmm::free_frame(frame).expect("frame was just allocated");
+        return Err(errno::ENOMEM);
+    }
+    Ok((frame.as_usize(), address))
 }
 
 /// Allocates `pages` zeroed, writable pages.

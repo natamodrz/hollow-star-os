@@ -31,7 +31,7 @@
 |  userland/      libdelta, libdelta-ui (Calibri + 8x14 Mono), init, shell    |
 +-----------------------------------------------------------------------------+
 |  drivers/ & fs/ Ring-3 Isolated Driver & VFS Servers                        |
-|                 drv-serial, drv-fb, drv-ps2, drv-ata/ahci, drv-audio, vfsd  |
+|                 drv-serial, drv-fb, drv-ps2, drv-ata, drv-audio, vfsd       |
 +=============================================================================+
 |  Syscall Boundary (Ring 3 <-> Ring 0: INT 0x80)                             |
 +=============================================================================+
@@ -63,7 +63,7 @@
 | `0x1000..0x2000_0000` | Program (linked at `0x40_0000`) |
 | `0x2000_0000..0x5000_0000` | Shared memory |
 | `0x5000_0000..0x7000_0000` | `VmAllocate` |
-| up to `0x7FFF_F000` | Stack, 64 KiB |
+| up to `0x7FFF_F000` | Stack, 128 KiB |
 | `0xC000_0000` on `x86`, `0xFFFF_FFFF_8000_0000` on `x86_64` | Kernel, loaded at physical 1 MiB |
 
 Everything a program can use lies below 2 GiB, so an address returned by a system call is never negative, which would mean an error. `kernel/build.rs` gives the kernel's address to the shared linker script `hal/board-pc/linker.ld`.
@@ -105,6 +105,16 @@ Programs use `INT 0x80`. A negative result is an error code.
 - Calls for hardware no driver has been granted return `EPERM`.
 - When a server exits, callers waiting for its answer get `EIO`. A service name is free again only after its owner exits.
 - Standard-only additions to the ABI, with unchanged layouts: `SYSCALL_VECTOR`, `UART_READ_WAIT` (a read that waits for a key) and `UartMmioInfo.irq_num`.
+
+### Disks & Files (Active from M5)
+
+`program -> svc.vfs (vfsd) -> svc.blk (drv-ata) -> disk`. Data travels in `Shm`, requests in `VfsPacket` and `SdIoPacket`.
+
+- `vfsd` mounts each primary MBR partition it knows: `0x0B`/`0x0C` FAT32 as `/boot`, `0xDF` DeltaFS as `/system` or `/user` depending on its role, `0x83` ext2 as `/ext2`. Further ones become `/disk1`, `/disk2` and so on. `/dev` and `/proc` are virtual.
+- Both servers register their names before they look at the disks, so early requests wait instead of failing.
+- DeltaFS writes new data to free blocks first and then changes all metadata through its journal, so a power failure leaves either the old or the new file.
+- The kernel gives `drv-ata` the controllers' I/O ports or registers (`GetSdMmioInfo`), DMA memory (`AllocDmaPage`) and interrupts. PCI interrupts of devices without a driver are turned off.
+- Standard-only additions to the ABI, with unchanged layouts: `MSG_SD_FLUSH`, the disk number in `SdIoPacket.status` of requests, `SdMmioInfo.kind`, `WAIT_NO_HANG`, and a timeout in milliseconds as third argument of `PortRecv`.
 
 ### 32-bit `x86` Syscall Note
 - All user-visible IPC packet structs use fixed-width `u64`/`u32`/`u16`/`u8`/`i32` fields with identical byte offsets on 32-bit `i686`, 64-bit `x86_64`, and 64-bit `aarch64`.

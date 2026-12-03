@@ -7,8 +7,10 @@ members = [
     "kernel/elf-core",
     "hal/hal-core",
     "hal/board-pc",
+    "drivers/drv-ata",
     "drivers/drv-serial",
     "fs",
+    "fs/vfsd",
     "userland/delta-abi",
     "userland/libdelta",
     "userland/init",
@@ -20,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

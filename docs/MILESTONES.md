@@ -14,7 +14,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 | **M2** | Memory, Exceptions & Timer | **Completed** | E820 PMM (`4 KiB`), `CR3` `W^X`/`NX` paging + higher-half physmap (`0xC000_0000` / `0xFFFF_8000_0000_0000`), 8259 PIC (`0x20..0x2F`), PIT `100 Hz` timer IRQ |
 | **M3** | SMP & BeOS Scheduler | **Completed** (QEMU; not yet tested on a physical netbook) | ACPI `MADT`, Local APIC, `INIT-SIPI-SIPI` start of up to 8 CPUs, kernel threads and context switch, BeOS `1..=120` scheduler with RT tier and priority inheritance |
 | **M4** | Ring 3 Isolation, Capabilities & IPC | **Completed** (QEMU; not yet tested on a physical netbook) | Isolated Ring-3 processes, `delta-abi` system calls through `INT 0x80`, `Port*` + `Shm*`, `VmAllocate`/`VmProtect` (base for `.dkex`/`.dylib`), `drv-serial`, `init`, interactive shell that starts ELF programs |
-| **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | Planned | Ring-3 `drv-ata`/`drv-ahci` (`svc.blk`), `vfsd` (`DeltaFS` WAL + `FAT32` LFN + `ext2`), `SpawnElf`/`WaitPid`, concurrent shell/jobs |
+| **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | **Completed** (QEMU; not yet tested on a physical netbook) | Ring-3 `drv-ata` for IDE and AHCI disks (`svc.blk`), `vfsd` (`DeltaFS` + `FAT32` with long names + read-only `ext2`), programs started from disk, background jobs in the shell |
 | **M6** | Netbook GUI, Multitasking & Audio | Planned | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `F1` help, `Apps.hsapp` |
 | **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-plus` `.hsapp` bundles |
 | **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`), GitHub Releases via `gh` |
@@ -69,3 +69,21 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - `PowerControl` can restart the computer but not switch it off (TBA-6).
   - The shell needs a serial port until the keyboard and screen drivers of M6.
   - `SYSENTER` and `SYSCALL` are not used; `INT 0x80` works on every supported CPU.
+
+---
+
+### M5 — Storage & VFS (`x86` + `x86_64`) *(Completed)*
+- **Scope:**
+  - `hal/board-pc/src/pci.rs` finds IDE and AHCI controllers. `drv-ata` drives both in Ring 3 and can reach only their registers.
+  - `fs/` (`vfs-core`) contains the file systems without `unsafe` code and with host tests, including power failures at every write and damaged disks. `fs/vfsd` serves them as `svc.vfs`.
+  - DeltaFS is compatible with Plus in both directions, including volumes that Plus has grown. A failed write leaves the old file intact.
+  - Shell commands `ls`, `cat`, `write`, `mkdir`, `rm`, `df`, `run`, `jobs`, and `&` for background programs.
+  - `fs/examples/mkdisk.rs` creates disk images. `./delta.sh run` keeps one per architecture in `target/`.
+- **Acceptance:** `./delta.sh ci` boots both architectures with 4 CPUs and 1 CPU (`Milestone M5 OK`). It writes a file on an IDE disk, starts a program from that disk, then boots the same disk on an AHCI controller and reads the file.
+- **Limits:**
+  - IDE disks use PIO, which keeps the CPU busy during transfers.
+  - Only primary MBR partitions are found, no GPT or logical ones.
+  - Paths are limited to 64 bytes and files to 8 MiB per request. `ext2` is read-only.
+  - Any program can use `svc.blk` and `svc.vfs` until the sandbox (TBA-5) exists.
+  - A driver that uses DMA could reach all memory, because there is no IOMMU support.
+  - `/user` does not grow by itself (TBA-1.5).

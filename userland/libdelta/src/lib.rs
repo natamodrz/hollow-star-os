@@ -5,14 +5,18 @@
 //!
 //! A program defines `#[unsafe(no_mangle)] fn delta_main() -> usize` and returns its exit code.
 
+pub mod fs;
+mod shm;
+
 use core::arch::asm;
 use core::fmt;
 
 pub use delta_abi;
 use delta_abi::{
-    IPC_MAX_DATA, IpcMessage, MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_REBOOT, SVC_UART, SysCaps,
-    SyscallId, UART_READ_WAIT, UartMmioInfo,
+    DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_REBOOT,
+    SVC_UART, SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG,
 };
+pub use shm::Shm;
 
 /// Positive result of a system call, or a negative `errno` code.
 pub type Result<T> = core::result::Result<T, isize>;
@@ -79,6 +83,11 @@ pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])
 }
 
+/// Exit code of a child process, or `EAGAIN` while it is running.
+pub fn try_wait_pid(pid: usize) -> Result<usize> {
+    call(SyscallId::WaitPid, [pid, WAIT_NO_HANG, 0, 0])
+}
+
 pub fn sys_caps() -> Result<SysCaps> {
     let mut caps = SysCaps::empty();
     // SAFETY: the kernel writes one `SysCaps`.
@@ -102,9 +111,15 @@ pub fn port_send(port: usize, msg: &IpcMessage) -> Result<()> {
 
 /// Waits for the next message.
 pub fn port_recv(port: usize) -> Result<IpcMessage> {
+    port_recv_timeout(port, 0)
+}
+
+/// Waits for the next message, at most about `ms` milliseconds (`0` = forever). Then returns
+/// `EAGAIN`.
+pub fn port_recv_timeout(port: usize, ms: usize) -> Result<IpcMessage> {
     let mut msg = IpcMessage::new(0);
     // SAFETY: the kernel writes one message.
-    unsafe { syscall(SyscallId::PortRecv, [port, &raw mut msg as usize, 0, 0]) }?;
+    unsafe { syscall(SyscallId::PortRecv, [port, &raw mut msg as usize, ms, 0]) }?;
     Ok(msg)
 }
 
@@ -218,6 +233,30 @@ pub fn uart_info() -> Result<UartMmioInfo> {
         )
     }?;
     Ok(info)
+}
+
+/// Disk controller `index` of this process. Only for disk drivers.
+pub fn disk_controller(index: usize) -> Result<SdMmioInfo> {
+    let mut info = SdMmioInfo {
+        virt_base: 0,
+        irq_num: 0,
+        kind: 0,
+    };
+    let args = [&raw mut info as usize, index, 0, 0];
+    // SAFETY: the kernel writes one `SdMmioInfo`.
+    unsafe { syscall(SyscallId::GetSdMmioInfo, args) }?;
+    Ok(info)
+}
+
+/// Allocates a zeroed page that a device can access. It is never freed.
+pub fn dma_page() -> Result<DmaPageInfo> {
+    let mut page = DmaPageInfo {
+        phys_addr: 0,
+        user_va: 0,
+    };
+    // SAFETY: the kernel writes one `DmaPageInfo`.
+    unsafe { syscall(SyscallId::AllocDmaPage, [&raw mut page as usize, 0, 0, 0]) }?;
+    Ok(page)
 }
 
 /// Delivers the IRQ of the granted device to `port` as `MSG_IRQ_NOTIFY`.

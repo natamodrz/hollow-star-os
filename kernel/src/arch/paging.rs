@@ -14,6 +14,8 @@ use crate::mem::{phys_to_virt, pmm};
 pub const PRESENT: Entry = 1 << 0;
 pub const WRITABLE: Entry = 1 << 1;
 const USER: Entry = 1 << 2;
+/// Write-through and cache disable.
+const UNCACHED: Entry = 1 << 3 | 1 << 4;
 /// Ignored by the CPU: the frame is shared, so it must outlive this address space.
 const SHARED: Entry = 1 << 9;
 
@@ -32,6 +34,8 @@ pub enum Access {
     ReadOnly,
     ReadWrite,
     Execute,
+    /// Registers: writable and never cached.
+    Device,
 }
 
 impl Access {
@@ -40,6 +44,7 @@ impl Access {
             Self::ReadOnly => no_execute(),
             Self::ReadWrite => WRITABLE | no_execute(),
             Self::Execute => 0,
+            Self::Device => WRITABLE | UNCACHED | no_execute(),
         }
     }
 }

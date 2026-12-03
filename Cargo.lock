@@ -4,54 +4,61 @@ version = 4
 
 [[package]]
 name = "board-pc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "hal-core",
 ]
 
 [[package]]
 name = "compat-arm64"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "delta-abi"
-version = "0.4.0"
+version = "0.5.0"
+
+[[package]]
+name = "drv-ata"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+]
 
 [[package]]
 name = "drv-serial"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "elf-core"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "hal-core"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "hello-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "init"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "ipc-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "delta-abi",
  "sched-core",
@@ -59,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "board-pc",
  "delta-abi",
@@ -71,39 +78,47 @@ dependencies = [
 
 [[package]]
 name = "libdelta"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "libdelta-ui"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "sched-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "hal-core",
 ]
 
 [[package]]
 name = "selftest"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "shell"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "vfs-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "delta-abi",
+]
+
+[[package]]
+name = "vfsd"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "vfs-core",
 ]

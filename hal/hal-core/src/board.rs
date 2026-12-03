@@ -1,7 +1,5 @@
 //! Hardware-agnostic board abstraction separating `kernel/` from PC chipset specifics.
 
-use core::ops::Range;
-
 use crate::console::SerialConsole;
 use crate::irq::InterruptController;
 use crate::mem::MemoryRegion;
@@ -51,11 +49,57 @@ impl BoardInfo {
     }
 }
 
-/// Serial port that a Ring-3 driver may use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SerialDevice {
-    pub ports: Range<u16>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    Serial,
+    /// Ports: command block, then control block.
+    Ide,
+    Ahci,
+}
+
+/// Consecutive I/O ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortRange {
+    pub start: u16,
+    pub count: u16,
+}
+
+impl PortRange {
+    pub const NONE: Self = Self::new(0, 0);
+
+    pub const fn new(start: u16, count: u16) -> Self {
+        Self { start, count }
+    }
+}
+
+/// Hardware that a Ring-3 driver may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Device {
+    pub kind: DeviceKind,
+    pub ports: [PortRange; 2],
+    /// Physical address and size of its registers.
+    pub memory: Option<(u64, usize)>,
     pub irq: u8,
+}
+
+/// Devices of one driver process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeviceList([Option<Device>; Self::MAX]);
+
+impl DeviceList {
+    pub const MAX: usize = 4;
+    pub const NONE: Self = Self([None; Self::MAX]);
+
+    /// Ignores devices that do not fit.
+    pub fn add(&mut self, device: Device) {
+        if let Some(free) = self.0.iter_mut().find(|d| d.is_none()) {
+            *free = Some(device);
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Device> {
+        self.0.iter().flatten()
+    }
 }
 
 /// Board trait implemented by `hal/board-pc` (and future PC/UEFI board layers).
@@ -70,6 +114,7 @@ pub trait Board {
     fn timer(&mut self) -> &mut Self::Tim;
     fn cpus(&self) -> CpuTopology;
     fn memory_regions(&self) -> &[MemoryRegion];
-    fn serial_device(&self) -> SerialDevice;
+    fn serial_device(&self) -> Device;
+    fn disk_controllers(&self) -> DeviceList;
     fn halt_forever(&self) -> !;
 }

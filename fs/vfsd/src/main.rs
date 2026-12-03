@@ -1,0 +1,127 @@
+#![no_std]
+#![no_main]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+//! File server (`svc.vfs`). Runs in Ring 3 and reaches disks only through `svc.blk`.
+
+mod disk;
+
+use core::cell::RefCell;
+
+use disk::{BUFFER, RemoteDisk};
+use libdelta::delta_abi::{
+    IpcMessage, MSG_VFS_ACK, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
+    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket,
+    VfsPartitionStat, errno, pack_msg, unpack_msg,
+};
+use libdelta::{
+    Result, Shm, port_create, port_recv, port_reply, service_register, vm_allocate,
+    wait_for_service,
+};
+use vfs_core::disk::{CACHE_BYTES, Cached, Error};
+use vfs_core::{MAX_DISKS, Vfs};
+
+const PAGE: usize = 4096;
+
+type Files<'a> = Vfs<Cached<'a, RemoteDisk<'a>>>;
+
+#[unsafe(no_mangle)]
+fn delta_main() -> usize {
+    serve().map_or(1, |()| 0)
+}
+
+fn serve() -> Result<()> {
+    let port = port_create(16)?;
+    // Early requests wait until all disks are known.
+    service_register(SVC_VFS, port)?;
+
+    let server = wait_for_service(SVC_BLK);
+    let buffer = Shm::new(BUFFER)?;
+    buffer.allow(server)?;
+    let buffer_id = buffer.id() as u64;
+    let buffer = RefCell::new(buffer);
+
+    let mut disks = [const { None }; MAX_DISKS];
+    for (number, slot) in disks.iter_mut().enumerate() {
+        if let Ok(disk) = RemoteDisk::open(server, number, &buffer) {
+            *slot = Some(Cached::new(disk, cache_memory()?));
+        }
+    }
+    let mut files = Vfs::mount(disks);
+
+    loop {
+        let msg = port_recv(port)?;
+        let reply = match unpack_msg::<VfsPacket>(&msg) {
+            // Programs must not make us unmap our own memory.
+            Some(mut packet) if packet.shm_id != buffer_id => {
+                let result = handle(&mut files, msg.tag, &mut packet);
+                packet.status = result.err().unwrap_or(0) as i32;
+                pack_msg(MSG_VFS_ACK, &packet)
+            }
+            _ => IpcMessage::new(MSG_VFS_ACK),
+        };
+        let _ = port_reply(&msg, &reply);
+    }
+}
+
+fn cache_memory() -> Result<&'static mut [u8]> {
+    let start = vm_allocate(CACHE_BYTES.div_ceil(PAGE))?;
+    // SAFETY: fresh zeroed memory of at least this size, used nowhere else and never freed.
+    Ok(unsafe { core::slice::from_raw_parts_mut(start, CACHE_BYTES) })
+}
+
+fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
+    let path = *packet;
+    let path = path.path.get(..path.path_len.into());
+    let path = path.and_then(|p| core::str::from_utf8(p).ok());
+    let path = path.ok_or(errno::EINVAL)?;
+    let memory = || Shm::open(packet.shm_id as usize);
+    let size = packet.size as usize;
+
+    match tag {
+        MSG_VFS_STAT => {
+            let entry = files.stat(path).map_err(Error::errno)?;
+            packet.size = u32::try_from(entry.size).unwrap_or(u32::MAX);
+            packet.is_dir = entry.is_dir.into();
+        }
+        MSG_VFS_READ_FILE | MSG_VFS_READDIR => {
+            let mut memory = memory()?;
+            let len = size.min(memory.len());
+            let out = &mut memory[..len];
+            let len = if tag == MSG_VFS_READDIR {
+                files.list(path, out)
+            } else {
+                files.read(path, packet.offset, out)
+            };
+            packet.size = len.map_err(Error::errno)? as u32;
+        }
+        MSG_VFS_WRITE_FILE => {
+            let memory = memory()?;
+            let data = memory.get(..size).ok_or(errno::EINVAL)?;
+            files.write(path, data).map_err(Error::errno)?;
+        }
+        MSG_VFS_MKDIR => files.make_dir(path).map_err(Error::errno)?,
+        MSG_VFS_REMOVE => files.remove(path).map_err(Error::errno)?,
+        MSG_VFS_STATFS => {
+            let mut memory = memory()?;
+            const ENTRY: usize = size_of::<VfsPartitionStat>();
+            let mut places = memory.as_chunks_mut::<ENTRY>().0.iter_mut();
+            let mut count = 0;
+            files.statistics(|stat| {
+                if let Some(place) = places.next().filter(|_| count < size) {
+                    // SAFETY: the place has the size of the structure. Alignment is not assumed.
+                    unsafe {
+                        place
+                            .as_mut_ptr()
+                            .cast::<VfsPartitionStat>()
+                            .write_unaligned(stat)
+                    };
+                    count += 1;
+                }
+            });
+            packet.size = count as u32;
+        }
+        _ => return Err(errno::ENOSYS),
+    }
+    Ok(())
+}

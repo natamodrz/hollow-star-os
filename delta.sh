@@ -14,7 +14,7 @@ SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-10}"
 SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
-EXPECT_MARKER="${EXPECT_MARKER:-Milestone M4 OK ($SMOKE_CPUS CPUs)}"
+EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
 HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
@@ -95,7 +95,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial hello-app selftest" "shell" "init"; do
+  for packages in "drv-serial drv-ata vfsd hello-app selftest" "shell" "init"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
     cargo build --release "${flags[@]}" $(printf -- '--package %s ' $packages)
@@ -152,27 +152,45 @@ cmd_unit() {
   ok "All host unit tests passed"
 }
 
+# Creates a disk image with the programs of one architecture.
+make_disk() {
+  local arch="$1" image="$2" host_target
+  host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+  cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
+    "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec"
+}
+
+# Boots with a disk on the controller "ide" or "ahci", types commands in the shell and waits until
+# the log contains a line.
 smoke_one() {
-  local arch="$1"
+  local arch="$1" controller="$2" expected="$3"
+  shift 3
+  local commands=("$@")
   local qemu_bin kernel_img mem_mb log_file
   if [ "$arch" = "x86" ]; then
     qemu_bin="qemu-system-i386"
     kernel_img="target/kernel-x86.elf"
     mem_mb="256M"
-    log_file="target/qemu-smoke-x86.log"
   else
     qemu_bin="qemu-system-x86_64"
     kernel_img="target/kernel-x86_64.mb.elf"
     mem_mb="512M"
-    log_file="target/qemu-smoke-x86_64.log"
   fi
+  log_file="target/qemu-smoke-$arch-$controller.log"
 
   if ! command -v "$qemu_bin" >/dev/null 2>&1; then
     err "$qemu_bin not found. Install QEMU (e.g. brew install qemu)."
     exit 1
   fi
 
-  info "Running QEMU smoke test ($qemu_bin, timeout=${SMOKE_TIMEOUT}s, marker='$EXPECT_MARKER')..."
+  local disk=(-drive "file=target/smoke-$arch.img,format=raw,if=none,id=disk")
+  if [ "$controller" = "ahci" ]; then
+    disk+=(-device ich9-ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0)
+  else
+    disk+=(-device ide-hd,drive=disk,bus=ide.0)
+  fi
+
+  info "Running QEMU smoke test ($qemu_bin, $controller disk, timeout=${SMOKE_TIMEOUT}s, marker='$EXPECT_MARKER')..."
   local keyboard="${log_file%.log}.input"
   rm -f "$log_file" "$keyboard"
   touch "$log_file"
@@ -187,13 +205,14 @@ smoke_one() {
     -display "$QEMU_DISPLAY" \
     -serial stdio \
     -no-reboot \
+    "${disk[@]}" \
     -kernel "$kernel_img" \
     <&3 > "$log_file" 2>&1 &
   local qemu_pid=$!
 
   local ticks=0
   local max_ticks=$((SMOKE_TIMEOUT * 5))
-  local typed=0
+  local typed=0 prompts
   local found_marker=0
   local found_panic=0
 
@@ -202,18 +221,18 @@ smoke_one() {
       found_panic=1
       break
     fi
-    # After boot, type a command in the shell and wait for the program it starts.
-    if [ "$typed" -eq 0 ] && grep -qF "$EXPECT_MARKER" "$log_file" && grep -qF "star> " "$log_file"; then
-      printf 'hello\r' >&3
-      typed=1
-    fi
-    if [ "$typed" -eq 1 ] && grep -qF "Hello from Ring 3" "$log_file" && grep -qF "Exit code 0" "$log_file"; then
-      found_marker=1
-      sleep 0.3
-      if grep -qiE "KERNEL PANIC|panicked at|Unrecoverable" "$log_file" 2>/dev/null; then
-        found_panic=1
+    # Each prompt means that the previous command is done.
+    prompts="$(grep -oF "star> " "$log_file" | wc -l)" || prompts=0
+    if [ "$prompts" -gt "$typed" ]; then
+      if [ "$typed" -lt "${#commands[@]}" ]; then
+        printf '%s\r' "${commands[$typed]}" >&3
+        typed=$((typed + 1))
+      else
+        if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file"; then
+          found_marker=1
+        fi
+        break
       fi
-      break
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
       break
@@ -229,7 +248,7 @@ smoke_one() {
   exec 3>&-
   rm -f "$keyboard"
 
-  echo "---------- SERIAL OUTPUT ($arch: $log_file) ----------"
+  echo "---------- SERIAL OUTPUT ($log_file) ----------"
   cat "$log_file"
   echo "------------------------------------------------------"
 
@@ -238,9 +257,9 @@ smoke_one() {
     exit 1
   fi
   if [ "$found_marker" -eq 1 ]; then
-    ok "Smoke test PASSED for $arch ('$EXPECT_MARKER')"
+    ok "Smoke test PASSED for $arch with $controller disk ('$EXPECT_MARKER')"
   else
-    err "Smoke test FAILED for $arch (missing '$EXPECT_MARKER' or the shell's answer within ${SMOKE_TIMEOUT}s)"
+    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER' or '$expected' within ${SMOKE_TIMEOUT}s)"
     exit 1
   fi
 }
@@ -248,7 +267,12 @@ smoke_one() {
 cmd_smoke() {
   cmd_build
   for a in $(selected_arches); do
-    smoke_one "$a"
+    make_disk "$a" "target/smoke-$a.img"
+    smoke_one "$a" ide "Exit code 0" \
+      "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp"
+    # The same disk on the other controller still has the file.
+    smoke_one "$a" ahci "saved on IDE" "hello" "cat /user/smoke.txt"
+    rm -f "target/smoke-$a.img"
   done
 }
 
@@ -257,6 +281,9 @@ cmd_run() {
     ARCH="x86_64"
   fi
   build_one "$ARCH"
+  # The disk keeps its files. Delete the image to start again.
+  local disk="target/disk-$ARCH.img"
+  [ -f "$disk" ] || make_disk "$ARCH" "$disk"
   ARCH="$ARCH" QEMU_DISPLAY="$QEMU_DISPLAY" ./run-qemu.sh
 }
 

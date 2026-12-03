@@ -1,11 +1,11 @@
 //! Blocking IPC on top of `ipc-core`.
 
-use delta_abi::IpcMessage;
+use delta_abi::{IpcMessage, errno};
 use ipc_core::Ipc;
 
 use crate::proc::Current;
 use crate::sync::IrqSpinLock;
-use crate::{board, proc, sched};
+use crate::{board, irq, proc, sched};
 
 static IPC: IrqSpinLock<Ipc> = IrqSpinLock::new(Ipc::new());
 
@@ -21,8 +21,24 @@ pub fn send(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
     blocking(|ipc| ipc.send(me.pid, me.thread, port, msg, &mut sched::wake))
 }
 
-pub fn receive(me: Current, port: usize) -> Result<IpcMessage, isize> {
-    blocking(|ipc| ipc.receive(me.pid, port, &mut sched::wake))
+/// Waits for a message, but at most `timeout_ms` unless that is `0`.
+pub fn receive(me: Current, port: usize, timeout_ms: usize) -> Result<IpcMessage, isize> {
+    let next = |ipc: &mut Ipc| ipc.receive(me.pid, port, &mut sched::wake);
+    if timeout_ms == 0 {
+        return blocking(next);
+    }
+    // The current tick has already begun.
+    let ticks = (timeout_ms as u64 * u64::from(irq::TIMER_HZ)).div_ceil(1000) + 1;
+    let deadline = irq::timer_ticks() + ticks;
+    loop {
+        if let Some(msg) = next(&mut IPC.lock())? {
+            return Ok(msg);
+        }
+        if irq::timer_ticks() >= deadline {
+            return Err(errno::EAGAIN);
+        }
+        sched::block_until(deadline);
+    }
 }
 
 /// Sends a request and waits for the answer. Meanwhile the server has at least our priority.
@@ -75,12 +91,11 @@ pub fn ack_irq(me: Current, irq: usize) -> Result<(), isize> {
 }
 
 fn own_irq(me: Current, irq: usize) -> Result<u8, isize> {
-    let device = proc::serial(me.pid)?;
-    if usize::from(device.irq) == irq {
-        Ok(device.irq)
-    } else {
-        Err(delta_abi::errno::EPERM)
-    }
+    let devices = proc::devices(me.pid);
+    let mut own = devices.iter().map(|d| d.irq);
+    // 0 is the timer. Devices without a line report 0 or 255.
+    own.find(|own| usize::from(*own) == irq && (1..16).contains(&irq))
+        .ok_or(errno::EPERM)
 }
 
 /// Called from the interrupt handler.

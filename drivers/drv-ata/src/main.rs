@@ -1,0 +1,165 @@
+#![no_std]
+#![no_main]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+//! Disk server (`svc.blk`) for IDE and AHCI controllers. Runs in Ring 3 and can reach only the
+//! registers of its own controllers.
+
+mod ahci;
+mod ide;
+mod irq;
+
+use libdelta::delta_abi::{
+    DISK_AHCI, IpcMessage, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE,
+    SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
+};
+use libdelta::{
+    Result, Shm, disk_controller, port_create, port_recv, port_reply, println, service_register,
+};
+
+const SECTOR: usize = 512;
+/// Longest transfer of one command.
+const MAX_SECTORS: usize = 128;
+const MAX_DISKS: usize = 8;
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "there are only a few and no heap"
+)]
+enum Disk {
+    Ide(ide::Disk),
+    Ahci(ahci::Disk),
+}
+
+impl Disk {
+    fn sectors(&self) -> u64 {
+        match self {
+            Self::Ide(disk) => disk.sectors,
+            Self::Ahci(disk) => disk.sectors,
+        }
+    }
+
+    /// `data` is at most [`MAX_SECTORS`] long.
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        match self {
+            Self::Ide(disk) => disk.read(lba, data),
+            Self::Ahci(disk) => disk.read(lba, data),
+        }
+    }
+
+    /// `data` is at most [`MAX_SECTORS`] long.
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        match self {
+            Self::Ide(disk) => disk.write(lba, data),
+            Self::Ahci(disk) => disk.write(lba, data),
+        }
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        match self {
+            Self::Ide(disk) => disk.flush(),
+            Self::Ahci(disk) => disk.flush(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Disks([Option<Disk>; MAX_DISKS]);
+
+impl Disks {
+    fn add(&mut self, disk: Disk) {
+        let name = match disk {
+            Disk::Ide(_) => "IDE",
+            Disk::Ahci(_) => "SATA",
+        };
+        let mib = disk.sectors() / 2048;
+        if let Some(number) = self.0.iter().position(Option::is_none) {
+            println!("[disk]   Disk {number}: {name}, {mib} MiB");
+            self.0[number] = Some(disk);
+        }
+    }
+
+    fn handle(&mut self, tag: u64, request: &mut SdIoPacket) -> Result<()> {
+        let disk = self.0.get_mut(request.status as usize);
+        let disk = disk.and_then(Option::as_mut).ok_or(errno::ENODEV)?;
+        match tag {
+            MSG_SD_INFO => request.lba = disk.sectors(),
+            MSG_SD_FLUSH => disk.flush()?,
+            MSG_SD_READ | MSG_SD_WRITE => {
+                let end = request.lba.checked_add(request.count.into());
+                if end.is_none_or(|end| end > disk.sectors()) {
+                    return Err(errno::EINVAL);
+                }
+                let mut memory = Shm::open(request.shm_id as usize)?;
+                let bytes = request.count as usize * SECTOR;
+                let data = memory.get_mut(..bytes).ok_or(errno::EINVAL)?;
+                for (i, part) in data.chunks_mut(MAX_SECTORS * SECTOR).enumerate() {
+                    let lba = request.lba + (i * MAX_SECTORS) as u64;
+                    if tag == MSG_SD_READ {
+                        disk.read(lba, part)?;
+                    } else {
+                        disk.write(lba, part)?;
+                    }
+                }
+            }
+            _ => return Err(errno::ENOSYS),
+        }
+        Ok(())
+    }
+}
+
+#[unsafe(no_mangle)]
+fn delta_main() -> usize {
+    serve().map_or(1, |()| 0)
+}
+
+fn serve() -> Result<()> {
+    let port = port_create(16)?;
+    // Early requests wait until all disks are known.
+    service_register(SVC_BLK, port)?;
+
+    let mut disks = Disks::default();
+    let mut index = 0;
+    while let Ok(controller) = disk_controller(index) {
+        let irq = irq::Irq::new(controller.irq_num)?;
+        if controller.kind == DISK_AHCI {
+            let result = ahci::probe(controller.virt_base, irq, &mut |disk| {
+                disks.add(Disk::Ahci(disk));
+            });
+            if let Err(code) = result {
+                println!("[disk]   SATA controller {index} failed: error {code}");
+            }
+        } else {
+            ide::probe(controller.virt_base, irq, &mut |disk| {
+                disks.add(Disk::Ide(disk));
+            });
+        }
+        index += 1;
+    }
+
+    loop {
+        let msg = port_recv(port)?;
+        let reply = match unpack_msg::<SdIoPacket>(&msg) {
+            Some(mut packet) => {
+                let result = disks.handle(msg.tag, &mut packet);
+                packet.status = result.err().unwrap_or(0) as i32;
+                pack_msg(MSG_SD_ACK, &packet)
+            }
+            None => IpcMessage::new(MSG_SD_ACK),
+        };
+        let _ = port_reply(&msg, &reply);
+    }
+}
+
+/// Number of sectors from the answer to an IDENTIFY command, and whether the disk supports
+/// 48-bit sector numbers.
+fn capacity(identify: &[u8]) -> (u64, bool) {
+    let word = |i: usize| u64::from(u16::from_le_bytes([identify[i * 2], identify[i * 2 + 1]]));
+    let long = word(83) & 1 << 10 != 0;
+    if long {
+        let sectors = (0..4).map(|i| word(100 + i) << (16 * i)).sum();
+        (sectors, true)
+    } else {
+        (word(60) | word(61) << 16, false)
+    }
+}

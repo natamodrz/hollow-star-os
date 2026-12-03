@@ -50,3 +50,42 @@ pub fn io_wait() {
     // SAFETY: Writing to POST diagnostic port 0x80 is safe on PC/AT and netbook chipsets.
     unsafe { outb(0x80, 0) };
 }
+
+/// Reads 32 bits from I/O port `port`.
+///
+/// # Safety
+///
+/// As for [`inb`].
+pub unsafe fn inl(port: u16) -> u32 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let value: u32;
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack, preserves_flags));
+        }
+        value
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let _ = port;
+        u32::MAX
+    }
+}
+
+/// Writes 32 bits to I/O port `port`.
+///
+/// # Safety
+///
+/// As for [`outb`].
+pub unsafe fn outl(port: u16, value: u32) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags));
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let _ = (port, value);
+    }
+}

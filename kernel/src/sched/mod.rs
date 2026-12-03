@@ -1,16 +1,16 @@
 //! Kernel threads: runs the decisions of `sched-core` on real CPUs.
 
-use core::ops::Range;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use hal_core::{PAGE_SIZE, PhysAddr};
+use hal_core::{DeviceList, PAGE_SIZE, PhysAddr, PortRange};
 use sched_core::{MAX_THREADS, Scheduler, Switch};
 pub use sched_core::{Priority, ThreadId};
 
 use crate::arch::paging::Space;
+use crate::arch::tss::NO_PORTS;
 use crate::mem::{phys_to_virt, pmm};
 use crate::sync::IrqSpinLock;
-use crate::{arch, smp};
+use crate::{arch, irq, smp};
 
 const STACK_PAGES: usize = 4;
 
@@ -27,8 +27,8 @@ struct Extra {
     space: AtomicUsize,
     /// `0` = kernel thread.
     pid: AtomicU64,
-    /// I/O ports open to Ring 3: first port, then end in the upper 16 bits.
-    ports: AtomicUsize,
+    /// I/O ports open to Ring 3: first port, then their count in the upper 16 bits.
+    ports: [AtomicU32; NO_PORTS.len()],
 }
 
 static EXTRA: [Extra; MAX_THREADS] = [const {
@@ -36,7 +36,7 @@ static EXTRA: [Extra; MAX_THREADS] = [const {
         stack_top: AtomicUsize::new(0),
         space: AtomicUsize::new(0),
         pid: AtomicU64::new(0),
-        ports: AtomicUsize::new(0),
+        ports: [const { AtomicU32::new(0) }; NO_PORTS.len()],
     }
 }; MAX_THREADS];
 
@@ -44,8 +44,12 @@ static EXTRA: [Extra; MAX_THREADS] = [const {
 pub struct UserThread {
     pub pid: u64,
     pub space: Space,
-    pub ports: Range<u16>,
+    pub devices: DeviceList,
 }
+
+/// When a sleeping thread must wake, by thread slot.
+static ALARMS: IrqSpinLock<[Option<(u64, ThreadId)>; MAX_THREADS]> =
+    IrqSpinLock::new([None; MAX_THREADS]);
 
 /// Turns the boot code into a thread and gives CPU 0 its idle thread. The boot thread only starts
 /// and waits for others, so it has the lowest priority and cannot starve them.
@@ -132,6 +136,25 @@ pub fn leave_space() {
 /// Sleeps until [`wake`]. May return early, so callers re-check their condition in a loop.
 pub fn block() {
     reschedule(|sched, cpu| sched.block(cpu), false);
+}
+
+/// Like [`block`], but also wakes at timer tick `tick`.
+pub fn block_until(tick: u64) {
+    let me = current();
+    ALARMS.lock()[me.slot()] = Some((tick, me));
+    if irq::timer_ticks() < tick {
+        block();
+    }
+    ALARMS.lock()[me.slot()] = None;
+}
+
+/// Called on every tick of the board timer.
+pub fn ring_alarms(now: u64) {
+    for alarm in ALARMS.lock().iter_mut() {
+        if let Some((_, thread)) = alarm.take_if(|(tick, _)| *tick <= now) {
+            wake(thread);
+        }
+    }
 }
 
 /// Wakes a thread. A wakeup sent before the thread blocks is not lost.
@@ -223,11 +246,15 @@ fn reschedule(update: impl FnOnce(&mut Scheduler, usize) -> bool, yielding: bool
 /// Loads the address space, kernel stack and I/O ports of the next thread. Interrupts are off.
 fn activate(switch: Switch) {
     let [from, to] = [switch.from, switch.to].map(|slot| &EXTRA[slot]);
-    let ports = to.ports.load(Ordering::Relaxed);
+    let mut ports = NO_PORTS;
+    for (range, packed) in ports.iter_mut().zip(&to.ports) {
+        let packed = packed.load(Ordering::Relaxed);
+        *range = PortRange::new(packed as u16, (packed >> 16) as u16);
+    }
     arch::tss::set_thread(
         arch::cpu_index(),
         to.stack_top.load(Ordering::Relaxed),
-        ports as u16..(ports >> 16) as u16,
+        &ports,
     );
     let space = to.space.load(Ordering::Relaxed);
     if space != from.space.load(Ordering::Relaxed) {
@@ -263,14 +290,20 @@ pub extern "C" fn thread_main(entry: fn(usize), arg: usize) -> ! {
 
 fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize), arg: usize) {
     let extra = &EXTRA[id.slot()];
-    let (pid, space, ports) = user.map_or((0, 0, 0..0), |u| (u.pid, u.space.as_raw(), u.ports));
-    let ports = usize::from(ports.start) | usize::from(ports.end) << 16;
+    let (pid, space, devices) = user.map_or((0, 0, DeviceList::NONE), |u| {
+        (u.pid, u.space.as_raw(), u.devices)
+    });
+    let mut ranges = devices.iter().flat_map(|d| d.ports);
+    for packed in &extra.ports {
+        let range = ranges.next().unwrap_or(PortRange::NONE);
+        let value = u32::from(range.start) | u32::from(range.count) << 16;
+        packed.store(value, Ordering::Relaxed);
+    }
     extra
         .stack_top
         .store(stack + STACK_PAGES * PAGE_SIZE, Ordering::Relaxed);
     extra.pid.store(pid, Ordering::Relaxed);
     extra.space.store(space, Ordering::Relaxed);
-    extra.ports.store(ports, Ordering::Relaxed);
     // SAFETY: `stack` is a fresh page-aligned allocation owned by this thread.
     let sp = unsafe { arch::prepare_stack(stack + STACK_PAGES * PAGE_SIZE, entry, arg) };
     SAVED_SP[id.slot()].store(sp, Ordering::Relaxed);

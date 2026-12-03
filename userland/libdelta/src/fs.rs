@@ -1,0 +1,121 @@
+//! Files, served by `svc.vfs`.
+
+use delta_abi::{
+    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_STAT,
+    MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno,
+    pack_msg, unpack_msg,
+};
+
+use crate::{Result, Shm, port_call, service_lookup};
+
+/// Longest file that can be read or written at once.
+pub const MAX_FILE: usize = 8 * 1024 * 1024;
+const MAX_LIST: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Stat {
+    pub size: usize,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Partition<'a> {
+    /// Where its files are.
+    pub path: &'a str,
+    /// File system.
+    pub kind: &'a str,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub writable: bool,
+}
+
+pub fn stat(path: &str) -> Result<Stat> {
+    let reply = request(MSG_VFS_STAT, path, None)?;
+    Ok(Stat {
+        size: reply.size as usize,
+        is_dir: reply.is_dir != 0,
+    })
+}
+
+/// Reads a whole file.
+pub fn read(path: &str) -> Result<Shm> {
+    let size = stat(path)?.size;
+    if size > MAX_FILE {
+        return Err(errno::ENOMEM);
+    }
+    let mut data = Shm::new(size)?;
+    let reply = request(MSG_VFS_READ_FILE, path, Some(&data))?;
+    data.truncate(reply.size as usize);
+    Ok(data)
+}
+
+/// Text with one line for each entry of a directory.
+pub fn list(path: &str) -> Result<Shm> {
+    let mut text = Shm::new(MAX_LIST)?;
+    let reply = request(MSG_VFS_READDIR, path, Some(&text))?;
+    text.truncate(reply.size as usize);
+    Ok(text)
+}
+
+/// Creates or replaces a file.
+pub fn write(path: &str, data: &[u8]) -> Result<()> {
+    let mut copy = Shm::new(data.len())?;
+    copy[..data.len()].copy_from_slice(data);
+    request(MSG_VFS_WRITE_FILE, path, Some(&copy)).map(drop)
+}
+
+pub fn make_dir(path: &str) -> Result<()> {
+    request(MSG_VFS_MKDIR, path, None).map(drop)
+}
+
+/// Removes a file or an empty directory.
+pub fn remove(path: &str) -> Result<()> {
+    request(MSG_VFS_REMOVE, path, None).map(drop)
+}
+
+/// Calls `visit` for each mounted partition. Waits until the disks have been checked.
+pub fn partitions(mut visit: impl FnMut(Partition)) -> Result<()> {
+    const ENTRY: usize = size_of::<VfsPartitionStat>();
+    let table = Shm::new(16 * ENTRY)?;
+    let count = request(MSG_VFS_STATFS, "", Some(&table))?.size as usize;
+    for entry in table.as_chunks::<ENTRY>().0.iter().take(count) {
+        // SAFETY: plain data of the right size, copied without assuming its alignment.
+        let stat = unsafe { entry.as_ptr().cast::<VfsPartitionStat>().read_unaligned() };
+        visit(Partition {
+            path: text(&stat.mount, stat.mount_len),
+            kind: text(&stat.fs_type, stat.fs_len),
+            total_bytes: stat.total_bytes,
+            free_bytes: stat.free_bytes,
+            writable: stat.writable != 0,
+        });
+    }
+    Ok(())
+}
+
+fn text(bytes: &[u8], len: u8) -> &str {
+    let bytes = bytes.get(..len.into()).unwrap_or(bytes);
+    core::str::from_utf8(bytes).unwrap_or("?")
+}
+
+fn request(tag: u64, path: &str, memory: Option<&Shm>) -> Result<VfsPacket> {
+    if path.len() > VFS_MAX_PATH {
+        return Err(errno::EINVAL);
+    }
+    let vfs = service_lookup(SVC_VFS)?;
+    let mut packet = VfsPacket::for_path(path.as_bytes());
+    if let Some(memory) = memory {
+        memory.allow(vfs)?;
+        packet.shm_id = memory.id() as u64;
+        // The number of entries for `MSG_VFS_STATFS`, otherwise bytes.
+        packet.size = memory.len() as u32;
+        if tag == MSG_VFS_STATFS {
+            packet.size /= size_of::<VfsPartitionStat>() as u32;
+        }
+    }
+    let reply = port_call(vfs, &pack_msg(tag, &packet))?;
+    let reply: VfsPacket = unpack_msg(&reply).ok_or(errno::EIO)?;
+    match reply.status {
+        0 => Ok(reply),
+        error => Err(error as isize),
+    }
+}

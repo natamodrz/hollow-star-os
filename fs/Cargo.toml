@@ -3,7 +3,10 @@ name = "vfs-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "VFS and DeltaFS v1 WAL filesystem core shared with Hollow Star OS+"
+description = "File systems of Hollow Star OS (DeltaFS, FAT32, ext2) and their server (svc.vfs)"
+
+[lib]
+name = "vfs_core"
 
 [dependencies]
 delta-abi = { path = "../userland/delta-abi" }

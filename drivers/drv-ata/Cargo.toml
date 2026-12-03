@@ -1,0 +1,14 @@
+[package]
+name = "drv-ata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 driver for IDE and AHCI disks of Hollow Star OS (svc.blk)"
+
+[[bin]]
+name = "drv-ata"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }

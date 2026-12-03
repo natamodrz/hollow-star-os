@@ -51,6 +51,8 @@ pub const MSG_IRQ_NOTIFY: u64 = 0x100;
 pub const MSG_SD_INFO: u64 = 0x200;
 pub const MSG_SD_READ: u64 = 0x201;
 pub const MSG_SD_WRITE: u64 = 0x202;
+/// Writes cached data to the disk itself (Standard edition).
+pub const MSG_SD_FLUSH: u64 = 0x203;
 pub const MSG_SD_ACK: u64 = 0x2FF;
 
 /// VFS server IPC opcodes (`svc.vfs`).
@@ -344,10 +346,18 @@ pub struct UartMmioInfo {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SdMmioInfo {
+    /// Address of the registers. For [`DISK_IDE`]: command port, and control port in the upper
+    /// 16 bits.
     pub virt_base: usize,
     pub irq_num: u32,
-    pub _pad: u32,
+    /// Controller type on the Standard edition (padding on Plus).
+    pub kind: u32,
 }
+
+/// [`SdMmioInfo::kind`]: one IDE channel.
+pub const DISK_IDE: u32 = 1;
+/// [`SdMmioInfo::kind`]: AHCI controller.
+pub const DISK_AHCI: u32 = 2;
 
 /// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).
 #[repr(C, align(8))]
@@ -787,6 +797,8 @@ pub struct VfsPartitionStat {
 const _: () = assert!(core::mem::size_of::<VfsPartitionStat>() <= 64);
 
 /// Block I/O request payload packed into [`IpcMessage::data`] for `svc.sd` / `svc.blk`.
+///
+/// Requests on the Standard edition carry the disk number in `status`; `0` is the first disk.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SdIoPacket {
@@ -797,6 +809,10 @@ pub struct SdIoPacket {
 }
 
 const _: () = assert!(core::mem::size_of::<SdIoPacket>() <= IPC_MAX_DATA);
+
+/// [`SyscallId::WaitPid`] flag (second argument, Standard edition): returns `EAGAIN` instead of
+/// waiting for a running process.
+pub const WAIT_NO_HANG: usize = 1;
 
 /// VFS request/reply payload packed into [`IpcMessage::data`] for `svc.vfs`.
 #[repr(C, align(8))]

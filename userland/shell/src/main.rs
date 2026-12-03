@@ -1,43 +1,99 @@
 #![no_std]
 #![no_main]
 
-//! Text shell on the serial console. There is no file system yet, so it only runs programs built
-//! into it.
+//! Text shell on the serial console.
 
-use libdelta::{print, println, read_char, reboot, spawn_elf, sys_caps, wait_pid};
+mod jobs;
+
+use jobs::Jobs;
+use libdelta::delta_abi::{VFS_MAX_PATH, errno};
+use libdelta::{fs, print, println, read_char, reboot, spawn_elf, sys_caps};
 
 static HELLO: &[u8] = include_bytes!(env!("PROGRAM_HELLO_APP"));
 
 const HELP: &str = "\
-help         this list
-hello        start a program in its own process
-info         computer, memory and uptime
-echo <text>  print text
-reboot       restart the computer";
+help                 this list
+ls [path]            list a directory
+cat <path>           show a file
+write <path> <text>  create or replace a file
+mkdir <path>         create a directory
+rm <path>            remove a file or an empty directory
+df                   partitions and free space
+run <path>           start a program (.hsapp or ELF file)
+hello                start the built-in program
+jobs                 programs running in the background
+info                 computer, memory and uptime
+echo <text>          print text
+reboot               restart the computer
+'run' and 'hello' continue in the background with '&' at the end.";
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     println!("\nHollow Star OS shell. Type 'help' for commands.");
-    let mut buffer = [0; 80];
+    let mut buffer = [0; 160];
+    let mut jobs = Jobs::default();
     loop {
+        jobs.report_finished();
         print!("star> ");
         let Ok(line) = read_line(&mut buffer) else {
             return 1;
         };
-        if let Err(code) = run(line.trim()) {
-            println!("Error {code}");
+        if let Err(code) = run(line.trim(), &mut jobs) {
+            println!("{} (error {code})", describe(code));
         }
     }
 }
 
-fn run(line: &str) -> libdelta::Result<()> {
+fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
+    let (line, background) = match line.strip_suffix('&') {
+        Some(line) if line.starts_with("run ") || line.starts_with("hello") => (line.trim(), true),
+        _ => (line, false),
+    };
     let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let rest = rest.trim_start();
     match command {
         "" => {}
         "help" => println!("{HELP}"),
-        "hello" => {
-            let code = wait_pid(spawn_elf("hello", HELLO)?)?;
-            println!("Exit code {code}");
+        "ls" => print_text(&fs::list(if rest.is_empty() { "/" } else { rest })?),
+        "cat" => {
+            let data = fs::read(rest)?;
+            print_text(&data);
+            if data.last().is_some_and(|byte| *byte != b'\n') {
+                println!();
+            }
+        }
+        "write" => {
+            let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            fs::write(path, text.as_bytes())?;
+        }
+        "mkdir" => fs::make_dir(rest)?,
+        "rm" => fs::remove(rest)?,
+        "df" => fs::partitions(|partition| {
+            let mib = |bytes| bytes / (1024 * 1024);
+            let (free, total) = (mib(partition.free_bytes), mib(partition.total_bytes));
+            let access = if partition.writable {
+                ""
+            } else {
+                ", read-only"
+            };
+            let (path, kind) = (partition.path, partition.kind);
+            println!("{path}: {free} MiB free of {total} MiB ({kind}{access})");
+        })?,
+        "run" => {
+            let mut path = PathBuffer::new(rest.trim_end_matches('/'))?;
+            if fs::stat(path.get())?.is_dir {
+                path.push("/exec")?;
+            }
+            let program = fs::read(path.get())?;
+            let name = rest.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+            let pid = spawn_elf(name, &program)?;
+            drop(program);
+            jobs.started(pid, name, background)?;
+        }
+        "hello" => jobs.started(spawn_elf("hello", HELLO)?, "hello", background)?,
+        "jobs" => {
+            jobs.report_finished();
+            jobs.list();
         }
         "info" => {
             let caps = sys_caps()?;
@@ -52,6 +108,58 @@ fn run(line: &str) -> libdelta::Result<()> {
         _ => println!("Unknown command '{command}'. Type 'help' for commands."),
     }
     Ok(())
+}
+
+fn print_text(data: &[u8]) {
+    for chunk in data.utf8_chunks() {
+        print!("{}", chunk.valid());
+        if !chunk.invalid().is_empty() {
+            print!("?");
+        }
+    }
+}
+
+fn describe(code: isize) -> &'static str {
+    match code {
+        errno::ENOENT => "Not found",
+        errno::EIO => "The disk cannot be read or written",
+        errno::ENOMEM => "Not enough memory",
+        errno::EINVAL => "Wrong name or argument",
+        errno::ENOSYS => "Not supported on this computer",
+        -21 => "This is a directory",
+        -28 => "The disk is full",
+        -30 => "Read-only",
+        -39 => "The directory is not empty",
+        _ => "Failed",
+    }
+}
+
+struct PathBuffer {
+    bytes: [u8; VFS_MAX_PATH],
+    len: usize,
+}
+
+impl PathBuffer {
+    fn new(path: &str) -> libdelta::Result<Self> {
+        let mut buffer = Self {
+            bytes: [0; VFS_MAX_PATH],
+            len: 0,
+        };
+        buffer.push(path)?;
+        Ok(buffer)
+    }
+
+    fn push(&mut self, text: &str) -> libdelta::Result<()> {
+        let end = self.len + text.len();
+        let place = self.bytes.get_mut(self.len..end).ok_or(errno::EINVAL)?;
+        place.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+
+    fn get(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
 }
 
 /// Reads a line and shows it while it is typed. Ignores everything but printable ASCII.

@@ -3,5 +3,5 @@ mod build_support;
 
 fn main() {
     build_support::link_program();
-    build_support::embed(&["terminal", "files", "notes", "system"]);
+    build_support::embed(&["terminal", "files", "notes", "setup", "system"]);
 }

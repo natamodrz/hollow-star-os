@@ -43,15 +43,15 @@ impl Document {
     }
 
     /// Returns whether there was room.
-    pub fn insert(&mut self, character: u8) -> bool {
-        if self.len == CAPACITY || !character.is_ascii() {
+    pub fn insert(&mut self, character: char) -> bool {
+        let (cursor, size) = (self.cursor, character.len_utf8());
+        if self.len + size > CAPACITY || character == '\0' {
             return false;
         }
-        let cursor = self.cursor;
-        self.bytes.copy_within(cursor..self.len, cursor + 1);
-        self.bytes[cursor] = character;
-        self.len += 1;
-        self.cursor += 1;
+        self.bytes.copy_within(cursor..self.len, cursor + size);
+        character.encode_utf8(&mut self.bytes[cursor..]);
+        self.len += size;
+        self.cursor += size;
         true
     }
 

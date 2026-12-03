@@ -1,0 +1,15 @@
+[package]
+name = "setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "First start: language and first steps"
+
+[[bin]]
+name = "setup"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

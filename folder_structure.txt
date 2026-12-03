@@ -47,6 +47,7 @@ hollow-star-os/
 │   ├── files/                # Icons on the desktop, file windows and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── notes/                # Text editor
+│   ├── setup/                # First start: language and first steps
 │   ├── system/               # Window with facts about the computer
 │   └── terminal/             # Window with a shell
 └── tools/

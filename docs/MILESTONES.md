@@ -95,12 +95,14 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - `drv-fb` shows frames on the screen the boot loader has set up, in any size and with 15 to 32 bits per pixel. `drv-ps2` reads the keyboard, mouse and touchpad.
   - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Plus: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4` and `F1` help. Programs: Terminal, Notes, Files and System.
   - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
+  - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Plus.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
 - **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. Not yet tested on a physical netbook.
-- **To do:** `1st Setup`, Polish texts, other apps, clipboard, window resizing, blur and animations, `drv-usb`, `drv-audio`.
+- **To do:** other apps, clipboard, window resizing, blur and animations, `drv-usb`, `drv-audio`.
 - **Limits:**
   - USB keyboards and mice work only if the BIOS presents them as PS/2 devices.
   - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.
-  - Typed text is limited to English letters.
+  - The text shell speaks only English.
+  - A USB stick forgets the settings at restart, so `1st Setup` comes back each time.
   - Text mode shows only the start messages, because the shell then needs a serial port.

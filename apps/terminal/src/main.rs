@@ -125,7 +125,11 @@ fn serve(msg: &IpcMessage, screen: &mut Screen, input: &mut Input) -> bool {
 /// Returns whether the picture changed.
 fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
     match event {
-        Event::Key(KeyCode::Char, ch) => input.push(ch),
+        Event::Key(KeyCode::Char, ch) => {
+            let mut bytes = [0; 4];
+            let character = ch.encode_utf8(&mut bytes);
+            character.bytes().for_each(|byte| input.push(byte));
+        }
         Event::Key(KeyCode::Enter, _) => input.push(b'\r'),
         Event::Key(KeyCode::Backspace, _) => input.push(8),
         Event::Drop { path, .. } => path.bytes().for_each(|byte| input.push(byte)),

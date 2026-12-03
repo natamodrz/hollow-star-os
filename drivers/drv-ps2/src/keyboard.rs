@@ -1,4 +1,4 @@
-//! Translates scan codes (set 1) to key events, for the US layout.
+//! Translates scan codes (set 1) to key events, for the US layout with Polish letters.
 
 use libdelta::delta_abi::{KbdPacket, KeyCode};
 
@@ -22,6 +22,18 @@ const RIGHT_SUPER: u8 = 0x5C;
 const PLAIN: &[u8; 58] = b"\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
 const SHIFTED: &[u8; 58] =
     b"\0\x00!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+/// Polish letters of the keys that have one, typed with the right Alt key, in ISO 8859-2.
+const POLISH: [(u8, [u8; 2]); 9] = [
+    (b'a', [0xB1, 0xA1]),
+    (b'c', [0xE6, 0xC6]),
+    (b'e', [0xEA, 0xCA]),
+    (b'l', [0xB3, 0xA3]),
+    (b'n', [0xF1, 0xD1]),
+    (b'o', [0xF3, 0xD3]),
+    (b's', [0xB6, 0xA6]),
+    (b'x', [0xBC, 0xAC]),
+    (b'z', [0xBF, 0xAF]),
+];
 /// Number pad, from scan code `0x47`.
 const NUMBER_PAD: &[u8; 13] = b"789-456+1230.";
 
@@ -33,6 +45,7 @@ pub struct Keyboard {
     shift: bool,
     ctrl: bool,
     alt: bool,
+    right_alt: bool,
     caps_lock: bool,
     /// Super is held, and no other key was pressed since.
     only_super: bool,
@@ -51,6 +64,7 @@ impl Default for Keyboard {
             shift: false,
             ctrl: false,
             alt: false,
+            right_alt: false,
             caps_lock: false,
             only_super: false,
         }
@@ -77,7 +91,8 @@ impl Keyboard {
             // An extended Shift is a side effect of other keys.
             (LEFT_SHIFT | RIGHT_SHIFT, true) => {}
             (CTRL, _) => self.ctrl = pressed,
-            (ALT, _) => self.alt = pressed,
+            (ALT, false) => self.alt = pressed,
+            (ALT, true) => self.right_alt = pressed,
             (LEFT_SUPER | RIGHT_SUPER, true) => {
                 if !pressed && self.only_super {
                     self.send(KeyCode::Super, 0);
@@ -100,12 +115,12 @@ impl Keyboard {
         let key = match (code, extended) {
             (0x01, false) => KeyCode::Esc,
             (0x0E, false) => KeyCode::Backspace,
-            (0x0F, false) if self.alt => KeyCode::AltTab,
+            (0x0F, false) if self.alt || self.right_alt => KeyCode::AltTab,
             (0x0F, false) => KeyCode::Tab,
             (0x1C, _) => KeyCode::Enter,
             (0x3B, false) => KeyCode::F1,
             (0x3C, false) => KeyCode::F2,
-            (F4, false) if self.alt => KeyCode::CtrlQ,
+            (F4, false) if self.alt || self.right_alt => KeyCode::CtrlQ,
             (0x48, true) => KeyCode::Up,
             (0x50, true) => KeyCode::Down,
             (0x4B, true) => KeyCode::Left,
@@ -141,6 +156,10 @@ impl Keyboard {
             return self.send(key, 0);
         }
         let upper = self.shift != (self.caps_lock && plain.is_ascii_lowercase());
+        let letter = POLISH.iter().find(|p| self.right_alt && p.0 == plain);
+        if let Some((_, letters)) = letter {
+            return self.send(KeyCode::Char, letters[usize::from(upper)]);
+        }
         self.send(KeyCode::Char, if upper { find(SHIFTED) } else { plain });
     }
 

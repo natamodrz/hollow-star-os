@@ -3,6 +3,7 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::ClockPacket;
+use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, CYAN, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
@@ -29,6 +30,7 @@ const START_COLUMNS: usize = 5;
 
 pub struct App {
     pub name: &'static str,
+    polish: &'static str,
     pub icon: &'static Icon,
 }
 
@@ -36,24 +38,48 @@ pub struct App {
 pub const APPS: [App; 4] = [
     App {
         name: "Terminal",
+        polish: "Terminal",
         icon: &icons::TERMINAL,
     },
     App {
         name: "Notes",
+        polish: "Notatki",
         icon: &icons::NOTES,
     },
     App {
         name: "Files",
+        polish: "Pliki",
         icon: &icons::FILES,
     },
     App {
         name: "System",
+        polish: "System",
         icon: &icons::SYSTEM,
     },
 ];
-pub const SYSTEM_MENU: [&str; 3] = ["About this computer", "Help", "Restart"];
 
-const HELP: [(&str, &str); 9] = [
+impl App {
+    pub fn label(&self) -> &'static str {
+        tr(self.name, self.polish)
+    }
+}
+
+/// Title of a window in the language of the user, if it has the name of a program.
+pub fn translated(title: &str) -> &str {
+    match APPS.iter().find(|app| *app.name == *title) {
+        Some(app) => app.label(),
+        None => title,
+    }
+}
+
+pub fn system_menu() -> [&'static str; 4] {
+    tr(
+        ["About this computer", "Language", "Help", "Restart"],
+        ["O tym komputerze", "Język", "Pomoc", "Uruchom ponownie"],
+    )
+}
+
+const HELP: [(&str, &str); 10] = [
     ("Windows key", "Open Start"),
     ("F2", "Open the ★ menu"),
     ("Alt + Tab", "Next window"),
@@ -61,8 +87,21 @@ const HELP: [(&str, &str); 9] = [
     ("Arrows, Enter", "Choose and open"),
     ("Tab", "Menu of the chosen file"),
     ("Esc", "Close a menu"),
+    ("Right Alt + letter", "Type a Polish letter"),
     ("Right click", "Menu of a file or the desktop"),
     ("Mouse", "Drag windows, and files to the Trash"),
+];
+const HELP_POLISH: [(&str, &str); 10] = [
+    ("Klawisz Windows", "Otwórz Start"),
+    ("F2", "Otwórz menu ★"),
+    ("Alt + Tab", "Następne okno"),
+    ("Alt + F4, Ctrl + Q", "Zamknij okno"),
+    ("Strzałki, Enter", "Wybierz i otwórz"),
+    ("Tab", "Menu wybranego pliku"),
+    ("Esc", "Zamknij menu"),
+    ("Prawy Alt + litera", "Wpisz polską literę"),
+    ("Prawy przycisk", "Menu pliku lub pulpitu"),
+    ("Mysz", "Przeciągaj okna, a pliki do Kosza"),
 ];
 
 pub fn topbar_area(screen: Rect) -> Rect {
@@ -193,18 +232,18 @@ pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize) {
         &font::BOLD,
         x,
         area.y + 17,
-        "Start - Applications",
+        tr("Start - Applications", "Start - Programy"),
         ACCENT_AMBER,
     );
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
-    for (i, App { icon, name }) in APPS.iter().enumerate() {
+    for (i, app) in APPS.iter().enumerate() {
         let tile = start_tile(screen, i);
         let chosen = i == selected;
         canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, 220);
         canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
-        canvas.icon(icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
+        canvas.icon(app.icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
         let label = Rect::new(tile.x, tile.y + 62, tile.w, 18);
-        canvas.text_centered(&font::TEXT, label, name, TEXT);
+        canvas.text_centered(&font::TEXT, label, app.label(), TEXT);
     }
     let footer = Rect::new(
         area.x,
@@ -212,7 +251,10 @@ pub fn start(canvas: &mut Canvas, screen: Rect, selected: usize) {
         area.w,
         START_FOOTER - 6,
     );
-    let hint = "[Arrows] Choose    [Enter] Open    [Esc] Close";
+    let hint = tr(
+        "[Arrows] Choose    [Enter] Open    [Esc] Close",
+        "[Strzałki] Wybierz    [Enter] Otwórz    [Esc] Zamknij",
+    );
     canvas.text_centered(&font::TEXT, footer, hint, CYAN);
 }
 
@@ -225,8 +267,14 @@ pub fn help_area(screen: Rect) -> Rect {
 pub fn help(canvas: &mut Canvas, screen: Rect) {
     let area = help_area(screen);
     panel(canvas, area);
-    canvas.text(&font::TITLE, area.x + 20, area.y + 18, "Help", TEXT);
-    for (i, (key, action)) in HELP.into_iter().enumerate() {
+    canvas.text(
+        &font::TITLE,
+        area.x + 20,
+        area.y + 18,
+        tr("Help", "Pomoc"),
+        TEXT,
+    );
+    for (i, (key, action)) in tr(HELP, HELP_POLISH).into_iter().enumerate() {
         let y = area.y + 56 + i as i32 * 26;
         canvas.text(&font::BOLD, area.x + 20, y, key, ACCENT_AMBER);
         canvas.text(&font::TEXT, area.x + 180, y, action, TEXT);

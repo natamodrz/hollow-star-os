@@ -539,6 +539,8 @@ pub enum KeyCode {
     /// A file was dropped on the window (`text` = path, position in [`DesktopPacket::arg`]).
     /// Standard edition.
     Drop = 64,
+    /// The settings have changed, for example the language. Standard edition.
+    Settings = 65,
 }
 
 impl KeyCode {
@@ -572,6 +574,7 @@ impl KeyCode {
             26 => Self::SessionEnd,
             27 => Self::Super,
             64 => Self::Drop,
+            65 => Self::Settings,
             _ => Self::None,
         }
     }
@@ -582,6 +585,7 @@ impl KeyCode {
 #[derive(Clone, Copy)]
 pub struct KbdPacket {
     pub kind: u8,
+    /// Character of [`KeyCode::Char`]: ASCII, or a Polish letter in ISO 8859-2 (Standard edition).
     pub ch: u8,
     pub _pad: [u8; 2],
 }

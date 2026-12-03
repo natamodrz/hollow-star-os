@@ -163,6 +163,12 @@ impl PathBuffer {
 }
 
 /// Reads a line and shows it while it is typed. Ignores everything but printable ASCII.
+/// Where the last character starts.
+fn character_start(text: &[u8]) -> usize {
+    let first = |byte: &u8| byte & 0xC0 != 0x80;
+    text.iter().rposition(first).unwrap_or(0)
+}
+
 fn read_line(buffer: &mut [u8]) -> libdelta::Result<&str> {
     const BACKSPACE: u8 = 8;
     const DELETE: u8 = 127;
@@ -174,13 +180,17 @@ fn read_line(buffer: &mut [u8]) -> libdelta::Result<&str> {
                 return Ok(core::str::from_utf8(&buffer[..len]).unwrap_or(""));
             }
             BACKSPACE | DELETE if len > 0 => {
-                len -= 1;
+                len = character_start(&buffer[..len]);
                 print!("\x08 \x08");
             }
-            byte @ b' '..=b'~' if len < buffer.len() => {
+            byte @ (b' '..=b'~' | 0x80..) if len < buffer.len() => {
                 buffer[len] = byte;
                 len += 1;
-                print!("{}", byte as char);
+                // Some characters take several bytes.
+                let last = &buffer[character_start(&buffer[..len])..len];
+                if let Ok(character) = core::str::from_utf8(last) {
+                    print!("{character}");
+                }
             }
             _ => {}
         }

@@ -8,6 +8,7 @@ use core::fmt::{self, Write};
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, fs, println, sys_caps};
 use libdelta_ui::client::{Event, Window};
+use libdelta_ui::i18n::tr;
 use libdelta_ui::{ACCENT, BG, Canvas, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
 
 const WIDTH: usize = 440;
@@ -29,7 +30,7 @@ fn delta_main() -> usize {
             return 1;
         }
         window.present();
-        if window.event(1000) == Some(Event::Key(KeyCode::Esc, 0)) {
+        if window.event(1000) == Some(Event::Key(KeyCode::Esc, '\0')) {
             return 0;
         }
     }
@@ -61,19 +62,19 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
     let bits = usize::BITS;
     line(
         canvas,
-        "Version",
+        tr("Version", "Wersja"),
         format_args!("{version} ({bits}-bit)"),
         None,
     );
     line(
         canvas,
-        "Computer",
+        tr("Computer", "Komputer"),
         format_args!("{}", caps.board_name_str()),
         None,
     );
     line(
         canvas,
-        "Processors",
+        tr("Processors", "Procesory"),
         format_args!("{}", caps.cpu_count),
         None,
     );
@@ -82,17 +83,18 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
     let seconds = seconds % 60;
     line(
         canvas,
-        "Running for",
+        tr("Running for", "Czas pracy"),
         format_args!("{hours}:{minutes:02}:{seconds:02}"),
         None,
     );
     let (free, total) = (caps.ram_free_bytes, caps.ram_total_bytes);
+    let free_of = tr("free of", "wolne z");
     let usage = |free: u64, total: u64| Some(100 - free.min(total) * 100 / total.max(1));
-    let text = format_args!("{} MiB free of {} MiB", mib(free), mib(total));
-    line(canvas, "Memory", text, usage(free, total));
+    let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));
+    line(canvas, tr("Memory", "Pamięć"), text, usage(free, total));
     let _ = fs::partitions(|disk| {
         let (free, total) = (disk.free_bytes, disk.total_bytes);
-        let text = format_args!("{} MiB free of {} MiB", mib(free), mib(total));
+        let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));
         line(canvas, disk.path, text, usage(free, total));
     });
     Ok(())

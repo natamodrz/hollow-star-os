@@ -79,7 +79,7 @@ impl Window {
 
     pub fn title(&self) -> &str {
         match core::str::from_utf8(&self.title[..self.title_len]) {
-            Ok(title) if !title.is_empty() => title,
+            Ok(title) if !title.is_empty() => crate::shell::translated(title),
             _ => "Program",
         }
     }

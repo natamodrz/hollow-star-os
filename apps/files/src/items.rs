@@ -5,6 +5,7 @@ use core::fmt::Write;
 use libdelta::delta_abi::errno;
 use libdelta::{Result, fs};
 use libdelta_ui::Text;
+use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 
 pub type Path = Text<64>;
@@ -16,6 +17,11 @@ const WELCOME: &str = "Welcome to Hollow Star OS!\n\n\
     Double-click a file to open it, or click it with the right button to see what else you can do.\n\
     Drag files to the Trash to throw them away.\n\n\
     This text is yours. Changes are saved while you type.\n";
+const WELCOME_POLISH: &str = "Witaj w Hollow Star OS!\n\n\
+    Pliki z pulpitu są w /user/desktop.\n\
+    Kliknij plik dwa razy, żeby go otworzyć, albo raz prawym przyciskiem, żeby zobaczyć, co jeszcze możesz zrobić.\n\
+    Przeciągnij pliki do Kosza, żeby je wyrzucić.\n\n\
+    Ten tekst jest twój. Zmiany zapisują się podczas pisania.\n";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -71,7 +77,9 @@ impl Item {
 /// Creates the directories that the desktop needs.
 pub fn prepare() {
     if fs::stat(DESKTOP).is_err() && fs::make_dir(DESKTOP).is_ok() {
-        let _ = fs::write("/user/desktop/Welcome.txt", WELCOME.as_bytes());
+        let polish = ("/user/desktop/Witaj.txt", WELCOME_POLISH);
+        let (path, text) = tr(("/user/desktop/Welcome.txt", WELCOME), polish);
+        let _ = fs::write(path, text.as_bytes());
     }
     let _ = fs::make_dir(TRASH);
 }

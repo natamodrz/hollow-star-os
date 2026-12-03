@@ -7,6 +7,7 @@ use libdelta::delta_abi::{
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{Event, drag_path, open_path};
+use libdelta_ui::i18n::tr;
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
     menu, wallpaper,
@@ -44,14 +45,14 @@ enum Action {
 impl Action {
     fn label(self) -> &'static str {
         match self {
-            Self::Open => "Open",
-            Self::Rename => "Rename",
-            Self::ToTrash => "Move to Trash",
-            Self::Restore => "Put on the desktop",
-            Self::Delete => "Delete forever",
-            Self::EmptyTrash => "Empty the Trash",
-            Self::NewFolder => "New folder",
-            Self::NewText => "New text file",
+            Self::Open => tr("Open", "Otwórz"),
+            Self::Rename => tr("Rename", "Zmień nazwę"),
+            Self::ToTrash => tr("Move to Trash", "Przenieś do Kosza"),
+            Self::Restore => tr("Put on the desktop", "Przenieś na pulpit"),
+            Self::Delete => tr("Delete forever", "Usuń na zawsze"),
+            Self::EmptyTrash => tr("Empty the Trash", "Opróżnij Kosz"),
+            Self::NewFolder => tr("New folder", "Nowy folder"),
+            Self::NewText => tr("New text file", "Nowy plik tekstowy"),
         }
     }
 }
@@ -169,7 +170,7 @@ impl View {
         self.items.fill(None);
         self.count = 0;
         if self.home {
-            self.add(Kind::Computer, "Computer");
+            self.add(Kind::Computer, tr("Computer", "Komputer"));
         }
         let lines = core::str::from_utf8(text).unwrap_or("").lines();
         let last = MAX_ITEMS - 1;
@@ -183,7 +184,7 @@ impl View {
             key(a).cmp(&key(b)).then_with(|| name(a).cmp(&name(b)))
         });
         if self.home {
-            self.add(Kind::Trash, "Trash");
+            self.add(Kind::Trash, tr("Trash", "Kosz"));
         }
         self.selected = selected.and_then(|name| self.find(&name));
         self.change_all();
@@ -287,6 +288,10 @@ impl View {
                     self.change(area);
                 }
             }
+            Event::Settings => {
+                self.change_all();
+                self.reload();
+            }
             Event::Release { .. } => self.press = None,
             Event::Drop { x, y, path } => self.receive(x, y, &path),
             Event::Scroll(steps) if !self.home => {
@@ -298,15 +303,15 @@ impl View {
         }
     }
 
-    fn key(&mut self, key: KeyCode, ch: u8) {
+    fn key(&mut self, key: KeyCode, ch: char) {
         self.change_all();
         if let Some(name) = &mut self.name {
             match key {
-                KeyCode::Char if ch != b'/' && (b' '..127).contains(&ch) => {
+                KeyCode::Char if ch != '/' && !ch.is_control() => {
                     if core::mem::take(&mut name.untouched) {
                         name.text = Text::default();
                     }
-                    name.text.push(ch.into());
+                    name.text.push(ch);
                 }
                 KeyCode::Backspace if core::mem::take(&mut name.untouched) => {
                     name.text = Text::default();
@@ -444,13 +449,20 @@ impl View {
     fn report(&mut self, result: Result<()>) {
         self.notice = Text::default();
         if let Err(code) = result {
-            let _ = match code {
-                -30 => write!(self.notice, "This place cannot be changed"),
-                -28 => write!(self.notice, "The disk is full"),
-                -17 => write!(self.notice, "This name already exists"),
-                -2 => write!(self.notice, "Not found. Is there a disk with /user?"),
-                _ => write!(self.notice, "This did not work: error {code}"),
+            let reason = match code {
+                -30 => tr("This place cannot be changed", "Tu nie można nic zmienić"),
+                -28 => tr("The disk is full", "Dysk jest pełny"),
+                -17 => tr("This name already exists", "Ta nazwa już istnieje"),
+                -2 => tr(
+                    "Not found. Is there a disk with /user?",
+                    "Nie znaleziono. Czy jest dysk z /user?",
+                ),
+                _ => tr("This did not work: error", "To się nie udało: błąd"),
             };
+            self.notice.push_str(reason);
+            if !matches!(code, -30 | -28 | -17 | -2) {
+                let _ = write!(self.notice, " {code}");
+            }
         }
     }
 
@@ -476,8 +488,10 @@ impl View {
             Action::Restore => path.and_then(|path| items::move_to(&path, DESKTOP)),
             Action::Delete => path.and_then(|path| items::delete(&path)),
             Action::EmptyTrash => items::empty(TRASH),
-            Action::NewFolder => self.create("New folder", fs::make_dir),
-            Action::NewText => self.create("New text.txt", |path| fs::write(path, b"")),
+            Action::NewFolder => self.create(tr("New folder", "Nowy folder"), fs::make_dir),
+            Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
+                fs::write(path, b"")
+            }),
         };
         self.report(result);
         if action != Action::Open {
@@ -587,13 +601,16 @@ impl View {
         const MONTHS: [&str; 12] = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
+        const POLISH: [&str; 12] = [
+            "sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru",
+        ];
         let Some(time) = self.time else { return };
         let area = self.clock_area();
         let mut text = Text::<24>::default();
         let _ = write!(text, "{:02}:{:02}", time.hour, time.minute);
         let x = area.x + (area.w - font::CLOCK.width(&text)) / 2;
         canvas.shadowed(&font::CLOCK, x, area.y + 8, &text, TEXT);
-        let month = MONTHS[usize::from(time.month - 1) % 12];
+        let month = tr(MONTHS, POLISH)[usize::from(time.month - 1) % 12];
         let mut text = Text::<24>::default();
         let _ = write!(text, "{:02} {month} {}", time.day, time.year);
         let x = area.x + (area.w - font::BOLD.width(&text)) / 2;
@@ -656,8 +673,8 @@ impl View {
         canvas.rounded(address, 6, BG, 255);
         canvas.outline(address, 6, BORDER);
         let place = match &*self.dir {
-            "/" => "Computer",
-            TRASH => "Trash",
+            "/" => tr("Computer", "Komputer"),
+            TRASH => tr("Trash", "Kosz"),
             dir => dir,
         };
         canvas.text(&font::TEXT, address.x + 10, address.y + 8, place, TEXT);
@@ -668,8 +685,8 @@ impl View {
         if text.is_empty() {
             let _ = match self.item(self.selected) {
                 Some(item) => write!(text, "{}", &*item.name),
-                None if self.count == 0 => write!(text, "Empty"),
-                None => write!(text, "Items: {}", self.count),
+                None if self.count == 0 => write!(text, "{}", tr("Empty", "Pusto")),
+                None => write!(text, "{}: {}", tr("Items", "Elementy"), self.count),
             };
         }
         let color = if self.notice.is_empty() {

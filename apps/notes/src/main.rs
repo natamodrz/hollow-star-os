@@ -10,6 +10,7 @@ use core::fmt::Write;
 use libdelta::delta_abi::{KeyCode, errno};
 use libdelta::{Result, fs, println, uptime_ms};
 use libdelta_ui::client::{Event, Window};
+use libdelta_ui::i18n::tr;
 use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font};
 use text::{Document, LINE_HEIGHT};
 
@@ -90,7 +91,10 @@ impl Notes {
             self.status = Text::default();
             self.top = 0;
         } else {
-            self.status = Text::from("Not a text, or too long");
+            self.status = Text::from(tr(
+                "Not a text, or too long",
+                "To nie tekst albo jest za długi",
+            ));
         }
     }
 
@@ -100,9 +104,10 @@ impl Notes {
             return true;
         }
         if self.path.is_empty() {
+            let note = tr("Note", "Notatka");
             let free = (1..1000).find_map(|number| {
                 let mut path = Text::<64>::default();
-                let _ = write!(path, "/user/desktop/Note {number}.txt");
+                let _ = write!(path, "/user/desktop/{note} {number}.txt");
                 fs::stat(&path).is_err().then_some(path)
             });
             self.path = free.unwrap_or_default();
@@ -111,9 +116,9 @@ impl Notes {
         // Tries again later if it failed.
         self.changed = (!saved).then(uptime_ms);
         self.status = Text::from(if saved {
-            "Saved"
+            tr("Saved", "Zapisano")
         } else {
-            "Cannot be saved here"
+            tr("Cannot be saved here", "Tu nie można zapisać")
         });
         saved
     }
@@ -127,8 +132,8 @@ impl Notes {
         let document = &mut *self.document;
         let edited = match event {
             Event::Key(KeyCode::Char, ch) => document.insert(ch),
-            Event::Key(KeyCode::Enter, _) => document.insert(b'\n'),
-            Event::Key(KeyCode::Tab, _) => document.insert(b' ') && document.insert(b' '),
+            Event::Key(KeyCode::Enter, _) => document.insert('\n'),
+            Event::Key(KeyCode::Tab, _) => document.insert(' ') && document.insert(' '),
             Event::Key(KeyCode::Backspace, _) => document.erase(),
             Event::Key(KeyCode::CtrlS, _) => {
                 self.changed.get_or_insert(0);
@@ -160,7 +165,7 @@ impl Notes {
         };
         if edited {
             self.changed.get_or_insert(uptime_ms());
-            self.status = Text::from("Editing");
+            self.status = Text::from(tr("Editing", "Edycja"));
         }
         let (row, _) = document.position(width);
         self.top = self.top.clamp((row + 1).saturating_sub(rows), row);
@@ -172,7 +177,7 @@ impl Notes {
         canvas.fill(Rect::new(0, 0, w, HEADER), PANEL);
         canvas.fill(Rect::new(0, HEADER - 1, w, 1), BORDER);
         let name = if self.path.is_empty() {
-            "New note"
+            tr("New note", "Nowa notatka")
         } else {
             &self.path
         };

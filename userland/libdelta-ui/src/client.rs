@@ -3,16 +3,17 @@
 use libdelta::delta_abi::{
     DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DesktopPacket, KeyCode,
     MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, SVC_DESKTOP, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
-use crate::{Canvas, Rect, Text};
+use crate::{Canvas, Rect, Text, i18n, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     /// Key, and the character of [`KeyCode::Char`].
-    Key(KeyCode, u8),
+    Key(KeyCode, char),
     /// Positions are relative to the window.
     Click {
         x: i32,
@@ -42,6 +43,8 @@ pub enum Event {
         y: i32,
         path: Text<64>,
     },
+    /// The language or another setting has changed.
+    Settings,
     /// The program must end now. Only sent if [`Window::reports_close`] is set.
     Close,
 }
@@ -72,6 +75,7 @@ impl Window {
     }
 
     fn connect(title: &str, width: usize, height: usize, flags: u32) -> Result<Self> {
+        settings::load();
         let port = service_lookup(SVC_DESKTOP)?;
         let mut request = DesktopPacket::with_text(title.as_bytes());
         request.width = width as u32;
@@ -137,8 +141,12 @@ impl Window {
                 y,
                 path: Text::from(reply.text_str()),
             }),
+            KeyCode::Settings => {
+                settings::load();
+                Some(Event::Settings)
+            }
             KeyCode::Scroll => Some(Event::Scroll(reply.key_ch as i8)),
-            key => Some(Event::Key(key, reply.key_ch)),
+            key => Some(Event::Key(key, i18n::character(reply.key_ch))),
         }
     }
 }
@@ -148,6 +156,12 @@ impl Drop for Window {
         let request = DesktopPacket::empty();
         let _ = call(self.port, MSG_DESKTOP_EXIT_TO_SHELL, 0, &request);
     }
+}
+
+/// Tells the desktop and all open programs that the settings have changed.
+pub fn settings_changed() -> Result<()> {
+    let port = service_lookup(SVC_DESKTOP)?;
+    call(port, MSG_DESKTOP_REFRESH_CFG, 0, &DesktopPacket::empty()).map(drop)
 }
 
 /// Starts the program for `path`. `kind` is one of the `LAUNCH_*` values.

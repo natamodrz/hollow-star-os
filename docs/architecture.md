@@ -33,7 +33,7 @@
 |  drivers/ & fs/ Ring-3 Isolated Driver & VFS Servers                        |
 |                 drv-serial, drv-fb, drv-ps2, drv-ata/ahci, drv-audio, vfsd  |
 +=============================================================================+
-|  Syscall Boundary (Ring 3 <-> Ring 0: INT 0x80 / SYSENTER / SYSCALL)        |
+|  Syscall Boundary (Ring 3 <-> Ring 0: INT 0x80)                             |
 +=============================================================================+
 |  kernel/        Delta Kernel (Ring 0)                                       |
 |                 - arch/x86 (32-bit GDT, IDT, Paging/PAE, LAPIC)             |
@@ -56,10 +56,22 @@
 - The trampoline at physical `0x8000` enters protected mode and jumps to `ap_entry32`, which copies the boot CPU's control registers. Each CPU has its own TSS, and `cpu_index()` reads the CPU number from the task register.
 - Device registers are mapped uncached through `map_device_page`: a window at `0xF000_0000` on `x86`, the physmap on `x86_64`.
 
-### Boot Entry Contract (`_start32` at `0x0010_0000`)
+### Address Space (Active from M4)
+
+| Range | Contents |
+| :--- | :--- |
+| `0x1000..0x2000_0000` | Program (linked at `0x40_0000`) |
+| `0x2000_0000..0x5000_0000` | Shared memory |
+| `0x5000_0000..0x7000_0000` | `VmAllocate` |
+| up to `0x7FFF_F000` | Stack, 64 KiB |
+| `0xC000_0000` on `x86`, `0xFFFF_FFFF_8000_0000` on `x86_64` | Kernel, loaded at physical 1 MiB |
+
+Everything a program can use lies below 2 GiB, so an address returned by a system call is never negative, which would mean an error. `kernel/build.rs` gives the kernel's address to the shared linker script `hal/board-pc/linker.ld`.
+
+### Boot Entry Contract (`_start32` at physical `0x0010_0000`)
 - Both `x86` (`i686`) and `x86_64` kernels embed **both Multiboot1 (`0x1BADB002`) and Multiboot2 (`0xE85250D6`)** headers inside `.multiboot` at the start of the `0x0010_0000` (1 MiB) load image:
   - **`x86` (`i686`):** Bootloader enters `_start32` in 32-bit Protected Mode -> clears `.bss` -> sets 16-byte aligned kernel stack -> passes `(boot_magic, boot_info_addr)` to `kernel_main`.
-  - **`x86_64`:** Bootloader enters `_start32` in 32-bit Protected Mode (`EAX=magic`, `EBX=info`) -> verifies `CPUID` Long Mode (`LM`) support -> clears `.bss` -> constructs 4-level identity page tables (`PML4 -> PDPT -> 4x PD` covering `0..4 GiB` with 2 MiB huge pages) -> activates `CR4.PAE`, `IA32_EFER.LME`, `CR0.PG|WP` -> loads 64-bit GDT and far-jumps to `_start64` -> invokes `kernel_main(boot_magic, boot_info_addr)`.
+  - **`x86_64`:** Bootloader enters `_start32` in 32-bit Protected Mode (`EAX=magic`, `EBX=info`) -> verifies `CPUID` Long Mode (`LM`) support -> clears `.bss` -> constructs 4-level page tables (`PML4 -> PDPT -> 4x PD` covering `0..4 GiB` with 2 MiB huge pages, mapped both at their physical addresses and at the kernel's) -> activates `CR4.PAE`, `IA32_EFER.LME`, `CR0.PG|WP` -> loads 64-bit GDT and far-jumps to `_start64` -> invokes `kernel_main(boot_magic, boot_info_addr)`.
 - **QEMU Compatibility:**
   - `qemu-system-i386 -kernel target/kernel-x86.elf` boots the 32-bit ELF directly via Multiboot1.
   - `qemu-system-x86_64 -kernel target/kernel-x86_64.mb.elf` boots the `llvm-objcopy -O elf32-i386` Multiboot1 projection of the 64-bit kernel (while GRUB2 Multiboot2 boots the native `ELF64` directly, and upcoming UEFI loaders boot `BOOTIA32.EFI` / `BOOTX64.EFI`).
@@ -80,9 +92,23 @@
 - Synced with `hollow-star-os-plus` `f5efc10`. `hid.rs`, `power.rs` and `sd.rs` are verbatim copies; `gpu.rs` mirrors only the `svc.gpu` packets, not the VideoCore IV encoders.
 - `layout.rs` checks the size and field offsets of every wire packet at compile time on each target. `i686` aligns `u64` to 4 bytes, so `SysCaps`, `AudioPacket` and `VfsPacket` use `repr(C, align(8))` to keep their AArch64 size.
 
+### System Calls (Active from M4)
+
+Programs use `INT 0x80`. A negative result is an error code.
+
+| | Number and result | Arguments |
+| :--- | :--- | :--- |
+| `x86` | `eax` | `ebx`, `ecx`, `edx`, `edi` |
+| `x86_64` | `rax` | `rdi`, `rsi`, `rdx`, `r10` |
+
+- The kernel checks every address a program passes against that program's page tables.
+- Calls for hardware no driver has been granted return `EPERM`.
+- When a server exits, callers waiting for its answer get `EIO`. A service name is free again only after its owner exits.
+- Standard-only additions to the ABI, with unchanged layouts: `SYSCALL_VECTOR`, `UART_READ_WAIT` (a read that waits for a key) and `UartMmioInfo.irq_num`.
+
 ### 32-bit `x86` Syscall Note
 - All user-visible IPC packet structs use fixed-width `u64`/`u32`/`u16`/`u8`/`i32` fields with identical byte offsets on 32-bit `i686`, 64-bit `x86_64`, and 64-bit `aarch64`.
-- On 32-bit `x86` (`INT 0x80` / `SYSENTER`), 64-bit `shm_id` values are constrained to `1..=u32::MAX` (or paired in `(lo, hi)` registers) so Ring-3 native binaries and `compat-arm64` processes share `Shm` buffers seamlessly across both 32-bit and 64-bit kernels.
+- On 32-bit `x86`, 64-bit `shm_id` values are constrained to `1..=u32::MAX` (or paired in `(lo, hi)` registers) so Ring-3 native binaries and `compat-arm64` processes share `Shm` buffers seamlessly across both 32-bit and 64-bit kernels.
 
 ---
 
@@ -91,7 +117,7 @@
 - **Palette:** Lightened deep-slate base (`BG #131926`, `PANEL #1B2336`, `PANEL_ALT #222C42`, `BORDER #384766`) accented with **Golden Yellow (`#F4B41A`)** and **Warm Amber (`#FFD166`)** (with `#5CE1E6` reserved strictly for secondary metadata/paths).
 - **Logo vs Container Geometry:** The 5-pointed Hollow Star emblem (`draw_arc_star`) uses smooth concave Bezier arcs meeting at sharp outer points, while desktop windows, dock pills, and cards use subtle convex rounding (`6–8px`) or crisp `90°` sharp corners without inward corner bites.
 - **Blur & Easing Animations:** Pure-integer 2-pass separable box blur (`box_blur_region` / `blur_tinted_panel`) and fixed-point `Q16.16` curves (`ease_out_cubic`, `ease_in_out_quad`) deliver frosted glass panels and smooth transitions at low CPU overhead on netbooks.
-- **Dual-Input Shell Contract (`bug-no1` alignment):** `userland/shell` polls both `svc.uart` and `svc.kbd` concurrently, while `svc.desktop` renders an explicit Shell Mode status screen when exiting to shell.
+- **Dual-Input Shell Contract (`bug-no1` alignment):** `userland/shell` will read both `svc.uart` and `svc.kbd` (M6; until then only `svc.uart`), while `svc.desktop` renders an explicit Shell Mode status screen when exiting to shell.
 
 ---
 

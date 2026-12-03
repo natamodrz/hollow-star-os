@@ -1,11 +1,24 @@
 //! Legacy 80x25 VGA text console (`0xB8000`) diagnostic mirror.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 const VGA_PHYS_ADDR: usize = 0x000B_8000;
 const VGA_COLS: usize = 80;
 const VGA_ROWS: usize = 25;
 const ATTR_DEFAULT: u8 = 0x07; // Light gray on black
 const ATTR_YELLOW: u8 = 0x0E; // Golden yellow/amber banner highlight
 const ATTR_WHITE: u8 = 0x0F; // Bright white banner header text
+
+static PHYS_WINDOW: AtomicUsize = AtomicUsize::new(0);
+
+/// Sets where physical memory is mapped. It starts at its physical address.
+pub fn set_phys_window(offset: usize) {
+    PHYS_WINDOW.store(offset, Ordering::Relaxed);
+}
+
+fn cells() -> *mut u16 {
+    (PHYS_WINDOW.load(Ordering::Relaxed) + VGA_PHYS_ADDR) as *mut u16
+}
 
 pub struct VgaTextConsole {
     row: usize,
@@ -79,7 +92,7 @@ impl VgaTextConsole {
     }
 
     fn scroll_up(&mut self) {
-        let base = VGA_PHYS_ADDR as *mut u16;
+        let base = cells();
         for r in 1..VGA_ROWS {
             for c in 0..VGA_COLS {
                 // SAFETY: `0xB8000` holds `80 * 25` `u16` VGA text cells mapped in boot memory.
@@ -99,7 +112,7 @@ impl VgaTextConsole {
         let cell = u16::from(attr) << 8 | u16::from(ch);
         // SAFETY: `0xB8000` is the standard VGA text mode buffer (`80*25` cells).
         unsafe {
-            core::ptr::write_volatile((VGA_PHYS_ADDR as *mut u16).add(idx), cell);
+            core::ptr::write_volatile(cells().add(idx), cell);
         }
     }
 }

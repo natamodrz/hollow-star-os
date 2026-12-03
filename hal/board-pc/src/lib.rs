@@ -15,12 +15,14 @@ pub mod vga_text;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use core::arch::asm;
 
-use hal_core::{ArchKind, Board, BoardInfo, BootInfo, CpuTopology, MemoryRegion, SerialConsole};
+use hal_core::{
+    ArchKind, Board, BoardInfo, BootInfo, CpuTopology, MemoryRegion, SerialConsole, SerialDevice,
+};
 
 use crate::lapic::LocalApic;
 use crate::pic8259::Pic8259;
 use crate::pit8254::Pit8254;
-use crate::uart16550::{COM1_PORT, Uart16550};
+use crate::uart16550::{COM1_IRQ, COM1_PORT, Uart16550};
 use crate::vga_text::VgaTextConsole;
 
 /// Combined PC console mirroring output simultaneously to `COM1` (16550) and `0xB8000` VGA text.
@@ -74,6 +76,8 @@ pub struct PcBoard {
 }
 
 impl PcBoard {
+    pub const NAME: &str = "PC / Netbook (IBM-PC Compatible)";
+
     pub fn init(boot_info: BootInfo) -> Self {
         let mut console = PcConsole::new();
         console.init();
@@ -95,7 +99,7 @@ impl PcBoard {
         };
 
         let info = BoardInfo {
-            name: "PC / Netbook (IBM-PC Compatible)",
+            name: Self::NAME,
             arch,
             cpu_vendor,
             cpu_brand,
@@ -128,6 +132,22 @@ impl PcBoard {
         let mut c = PcConsole::new();
         c.init();
         c
+    }
+
+    /// Serial output that leaves the state of the port and the screen alone, for use next to the
+    /// Ring-3 driver.
+    pub fn log_console() -> Uart16550 {
+        Uart16550::new(COM1_PORT)
+    }
+
+    /// Restarts the PC through the chipset, or the keyboard controller on older ones.
+    pub fn reboot() {
+        // SAFETY: both writes only request a reset.
+        unsafe {
+            port::outb(0xCF9, 0x02);
+            port::outb(0xCF9, 0x06);
+            port::outb(0x64, 0xFE);
+        }
     }
 
     pub fn irq_handle() -> Pic8259 {
@@ -185,6 +205,13 @@ impl Board for PcBoard {
 
     fn memory_regions(&self) -> &[MemoryRegion] {
         self.boot_info.regions()
+    }
+
+    fn serial_device(&self) -> SerialDevice {
+        SerialDevice {
+            ports: COM1_PORT..COM1_PORT + 8,
+            irq: COM1_IRQ,
+        }
     }
 
     fn halt_forever(&self) -> ! {

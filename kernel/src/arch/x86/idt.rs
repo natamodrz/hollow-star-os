@@ -1,9 +1,8 @@
 //! 32-bit `x86` Interrupt Descriptor Table (IDT), exception diagnostics, and PIC IRQ stubs.
 
 use core::arch::{asm, global_asm};
-use core::fmt::Write;
 
-use hal_core::SerialConsole;
+use delta_abi::SYSCALL_VECTOR;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -24,12 +23,12 @@ impl IdtEntry32 {
         offset_hi: 0,
     };
 
-    const fn interrupt_gate(handler: usize) -> Self {
+    const fn gate(handler: usize, type_attr: u8) -> Self {
         Self {
             offset_lo: (handler & 0xFFFF) as u16,
             selector: 0x08,
             zero: 0,
-            type_attr: 0x8E,
+            type_attr,
             offset_hi: ((handler >> 16) & 0xFFFF) as u16,
         }
     }
@@ -70,32 +69,32 @@ pub struct TrapFrame32 {
 
 #[unsafe(no_mangle)]
 extern "C" fn rust_exception_handler_x86(frame: &TrapFrame32) -> ! {
-    let cr2: u32;
-    // SAFETY: Reading CR2 on x86 Ring 0 is always valid.
+    let address: usize;
+    // SAFETY: reading CR2 in Ring 0 has no side effects.
     unsafe {
-        asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
+        asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags));
     }
-
-    let mut console = crate::board::emergency_console();
-    let mut out = console.writer();
-    let _ = writeln!(
-        out,
-        "\n[KERNEL PANIC] x86 Exception vec={} err={:#x} EIP={:#x} CS={:#x} EFLAGS={:#x} CR2={:#x}",
-        frame.vector, frame.err_code, frame.eip, frame.cs, frame.eflags, cr2
-    );
-    loop {
-        // SAFETY: Halting CPU after unrecoverable Ring-0 exception.
-        unsafe { asm!("cli; hlt", options(nomem, nostack)) };
-    }
+    crate::fault::handle(crate::fault::Fault {
+        vector: frame.vector as usize,
+        error: frame.err_code as usize,
+        ip: frame.eip as usize,
+        address,
+        user: frame.cs & 3 == 3,
+    })
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_irq_handler_x86(frame: &TrapFrame32) {
-    crate::irq::handle_vector(frame.vector as u8);
+extern "C" fn rust_irq_handler_x86(frame: &mut TrapFrame32) {
+    if frame.vector as u8 == SYSCALL_VECTOR {
+        let args = [frame.ebx, frame.ecx, frame.edx, frame.edi].map(|r| r as usize);
+        frame.eax = crate::syscall::dispatch(frame.eax as usize, args) as u32;
+    } else {
+        crate::irq::handle_vector(frame.vector as u8);
+    }
 }
 
 unsafe extern "C" {
-    static isr32_stub_table: [usize; 52];
+    static isr32_stub_table: [usize; 53];
 }
 
 global_asm!(
@@ -174,6 +173,7 @@ IRQ32_STUB 46
 IRQ32_STUB 47
 IRQ32_STUB 240
 IRQ32_STUB 241
+IRQ32_STUB 128
 
 /* Spurious Local APIC interrupt: must not be acknowledged. */
 isr32_stub_spurious:
@@ -186,6 +186,7 @@ isr32_stub_default:
     jmp isr32_common_exc
 
 isr32_common_exc:
+    cld
     pushad
     xor eax, eax
     mov ax, ds
@@ -207,6 +208,7 @@ isr32_common_exc:
     iretd
 
 isr32_common_irq:
+    cld
     pushad
     xor eax, eax
     mov ax, ds
@@ -283,10 +285,12 @@ isr32_stub_table:
     .long isr32_stub_240
     .long isr32_stub_241
     .long isr32_stub_spurious
+    .long isr32_stub_128
 "#
 );
 
 pub fn init() {
+    const SYSCALL_ENTRY: usize = SYSCALL_VECTOR as usize;
     // SAFETY: Single-core early boot IDT population before enabling interrupts.
     unsafe {
         let idt = &raw mut IDT32;
@@ -297,10 +301,13 @@ pub fn init() {
                 240 => 49,
                 241 => 50,
                 255 => 51,
+                SYSCALL_ENTRY => 52,
                 _ => 48,
             };
             let addr = isr32_stub_table[stub];
-            (*idt).entries[vec] = IdtEntry32::interrupt_gate(addr);
+            // System calls: open to Ring 3, and interrupts stay enabled.
+            let type_attr = if vec == SYSCALL_ENTRY { 0xEF } else { 0x8E };
+            (*idt).entries[vec] = IdtEntry32::gate(addr, type_attr);
             vec += 1;
         }
     }

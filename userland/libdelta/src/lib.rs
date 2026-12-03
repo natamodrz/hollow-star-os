@@ -1,8 +1,321 @@
-#![cfg_attr(not(test), no_std)]
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
 
-//! Userspace library wrapping `delta-abi` IPC, Shm, and syscall interfaces.
+//! Runtime of Ring-3 programs: system calls, IPC, shared memory and text output.
 //!
-//! Syscall trap entry (`INT 0x80` / `SYSENTER` on `x86` and `SYSCALL` on `x86_64`)
-//! is wired up in Milestone M4 alongside Ring-3 process isolation.
+//! A program defines `#[unsafe(no_mangle)] fn delta_main() -> usize` and returns its exit code.
 
-pub use delta_abi::*;
+use core::arch::asm;
+use core::fmt;
+
+pub use delta_abi;
+use delta_abi::{
+    IPC_MAX_DATA, IpcMessage, MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_REBOOT, SVC_UART, SysCaps,
+    SyscallId, UART_READ_WAIT, UartMmioInfo,
+};
+
+/// Positive result of a system call, or a negative `errno` code.
+pub type Result<T> = core::result::Result<T, isize>;
+
+/// Makes a system call with up to four arguments.
+///
+/// # Safety
+///
+/// Pointer arguments must be valid for what the system call does with them.
+pub unsafe fn syscall(id: SyscallId, args: [usize; 4]) -> Result<usize> {
+    let result: isize;
+    // SAFETY: the kernel preserves all other registers; the caller vouches for the arguments.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("int 0x80", inout("rax") id as usize => result, in("rdi") args[0], in("rsi") args[1],
+             in("rdx") args[2], in("r10") args[3], options(nostack));
+    }
+    // SAFETY: as above.
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        asm!("int 0x80", inout("eax") id as usize => result, in("ebx") args[0], in("ecx") args[1],
+             in("edx") args[2], in("edi") args[3], options(nostack));
+    }
+    if result < 0 {
+        Err(result)
+    } else {
+        Ok(result as usize)
+    }
+}
+
+/// System call without pointer arguments.
+fn call(id: SyscallId, args: [usize; 4]) -> Result<usize> {
+    // SAFETY: only used for system calls that take plain numbers.
+    unsafe { syscall(id, args) }
+}
+
+pub fn exit(code: usize) -> ! {
+    let _ = call(SyscallId::Exit, [code, 0, 0, 0]);
+    unreachable!()
+}
+
+pub fn yield_now() {
+    let _ = call(SyscallId::Yield, [0; 4]);
+}
+
+pub fn getpid() -> usize {
+    call(SyscallId::GetPid, [0; 4]).unwrap_or(0)
+}
+
+/// Starts a program and returns its process ID.
+pub fn spawn_elf(name: &str, elf: &[u8]) -> Result<usize> {
+    let args = [
+        name.as_ptr() as usize,
+        name.len(),
+        elf.as_ptr() as usize,
+        elf.len(),
+    ];
+    // SAFETY: the kernel only reads from both slices.
+    unsafe { syscall(SyscallId::SpawnElf, args) }
+}
+
+/// Waits for a child process and returns its exit code.
+pub fn wait_pid(pid: usize) -> Result<usize> {
+    call(SyscallId::WaitPid, [pid, 0, 0, 0])
+}
+
+pub fn sys_caps() -> Result<SysCaps> {
+    let mut caps = SysCaps::empty();
+    // SAFETY: the kernel writes one `SysCaps`.
+    unsafe { syscall(SyscallId::GetSysCaps, [&raw mut caps as usize, 0, 0, 0]) }?;
+    Ok(caps)
+}
+
+pub fn reboot() -> Result<usize> {
+    call(SyscallId::PowerControl, [POWER_CMD_REBOOT, 0, 0, 0])
+}
+
+/// Creates a port that queues up to `capacity` messages.
+pub fn port_create(capacity: usize) -> Result<usize> {
+    call(SyscallId::PortCreate, [capacity, 0, 0, 0])
+}
+
+pub fn port_send(port: usize, msg: &IpcMessage) -> Result<()> {
+    // SAFETY: the kernel only reads the message.
+    unsafe { syscall(SyscallId::PortSend, [port, &raw const *msg as usize, 0, 0]) }.map(drop)
+}
+
+/// Waits for the next message.
+pub fn port_recv(port: usize) -> Result<IpcMessage> {
+    let mut msg = IpcMessage::new(0);
+    // SAFETY: the kernel writes one message.
+    unsafe { syscall(SyscallId::PortRecv, [port, &raw mut msg as usize, 0, 0]) }?;
+    Ok(msg)
+}
+
+/// Sends a request and waits for the answer.
+pub fn port_call(port: usize, request: &IpcMessage) -> Result<IpcMessage> {
+    let mut reply = IpcMessage::new(0);
+    let args = [
+        port,
+        &raw const *request as usize,
+        &raw mut reply as usize,
+        0,
+    ];
+    // SAFETY: the kernel reads the request and writes the reply.
+    unsafe { syscall(SyscallId::PortCall, args) }?;
+    Ok(reply)
+}
+
+/// Answers a request received with [`port_recv`].
+pub fn port_reply(request: &IpcMessage, reply: &IpcMessage) -> Result<()> {
+    let args = [
+        request.reply_port as usize,
+        &raw const *reply as usize,
+        0,
+        0,
+    ];
+    // SAFETY: the kernel only reads the message.
+    unsafe { syscall(SyscallId::PortReply, args) }.map(drop)
+}
+
+pub fn service_register(name: &str, port: usize) -> Result<()> {
+    let args = [name.as_ptr() as usize, name.len(), port, 0];
+    // SAFETY: the kernel only reads the name.
+    unsafe { syscall(SyscallId::ServiceRegister, args) }.map(drop)
+}
+
+pub fn service_lookup(name: &str) -> Result<usize> {
+    let args = [name.as_ptr() as usize, name.len(), 0, 0];
+    // SAFETY: the kernel only reads the name.
+    unsafe { syscall(SyscallId::ServiceLookup, args) }
+}
+
+/// Waits until a service exists. Its process must have at least the caller's priority.
+pub fn wait_for_service(name: &str) -> usize {
+    loop {
+        if let Ok(port) = service_lookup(name) {
+            return port;
+        }
+        yield_now();
+    }
+}
+
+/// Creates shared memory and returns its ID and address.
+pub fn shm_create(bytes: usize) -> Result<(usize, *mut u8)> {
+    let mut address = 0usize;
+    // SAFETY: the kernel writes one address.
+    let id = unsafe {
+        syscall(
+            SyscallId::ShmCreate,
+            [bytes, &raw mut address as usize, 0, 0],
+        )
+    }?;
+    Ok((id, address as *mut u8))
+}
+
+/// Lets the process that receives from `port` map shared memory of the caller.
+pub fn shm_allow_port(id: usize, port: usize) -> Result<()> {
+    call(SyscallId::ShmAllowPort, [id, port, 0, 0]).map(drop)
+}
+
+/// Maps shared memory and returns its address and size.
+pub fn shm_map(id: usize) -> Result<(*mut u8, usize)> {
+    let mut address = 0usize;
+    // SAFETY: the kernel writes one address.
+    let size = unsafe { syscall(SyscallId::ShmMap, [id, &raw mut address as usize, 0, 0]) }?;
+    Ok((address as *mut u8, size))
+}
+
+/// # Safety
+///
+/// The caller must not use the mapping any more.
+pub unsafe fn shm_unmap(id: usize) -> Result<()> {
+    call(SyscallId::ShmUnmap, [id, 0, 0, 0]).map(drop)
+}
+
+/// Allocates zeroed, writable pages.
+pub fn vm_allocate(pages: usize) -> Result<*mut u8> {
+    call(SyscallId::VmAllocate, [pages, 0, 0, 0]).map(|address| address as *mut u8)
+}
+
+/// Sets the access rights (`vm_prot`) of pages from [`vm_allocate`].
+///
+/// # Safety
+///
+/// The program must not use the pages in a way that `prot` forbids.
+pub unsafe fn vm_protect(start: *mut u8, pages: usize, prot: usize) -> Result<()> {
+    call(SyscallId::VmProtect, [start as usize, pages, prot, 0]).map(drop)
+}
+
+/// Serial port granted to this process. Only for its driver.
+pub fn uart_info() -> Result<UartMmioInfo> {
+    let mut info = UartMmioInfo {
+        virt_base: 0,
+        kind: 0,
+        irq_num: 0,
+    };
+    // SAFETY: the kernel writes one `UartMmioInfo`.
+    unsafe {
+        syscall(
+            SyscallId::GetUartMmioInfo,
+            [&raw mut info as usize, 0, 0, 0],
+        )
+    }?;
+    Ok(info)
+}
+
+/// Delivers the IRQ of the granted device to `port` as `MSG_IRQ_NOTIFY`.
+pub fn irq_bind(port: usize, irq: u32) -> Result<()> {
+    call(SyscallId::IrqBind, [port, irq as usize, 0, 0]).map(drop)
+}
+
+/// Allows the next interrupt.
+pub fn irq_ack(irq: u32) -> Result<()> {
+    call(SyscallId::IrqAck, [irq as usize, 0, 0, 0]).map(drop)
+}
+
+/// Waits for a character typed on the serial console.
+pub fn read_char() -> Result<u8> {
+    let mut request = IpcMessage::new(MSG_UART_READ);
+    request.flags = UART_READ_WAIT;
+    let reply = port_call(service_lookup(SVC_UART)?, &request)?;
+    reply
+        .payload()
+        .first()
+        .copied()
+        .ok_or(delta_abi::errno::EIO)
+}
+
+/// Text output that sends full messages instead of single fragments.
+struct Output {
+    port: usize,
+    buffer: [u8; IPC_MAX_DATA],
+    len: usize,
+}
+
+impl Output {
+    fn flush(&mut self) {
+        let msg = IpcMessage::from_bytes(MSG_UART_WRITE, &self.buffer[..self.len]);
+        let _ = port_call(self.port, &msg);
+        self.len = 0;
+    }
+}
+
+impl fmt::Write for Output {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for &byte in text.as_bytes() {
+            if self.len == IPC_MAX_DATA {
+                self.flush();
+            }
+            self.buffer[self.len] = byte;
+            self.len += 1;
+        }
+        Ok(())
+    }
+}
+
+#[doc(hidden)]
+pub fn print(args: fmt::Arguments) {
+    if let Ok(port) = service_lookup(SVC_UART) {
+        let mut output = Output {
+            port,
+            buffer: [0; IPC_MAX_DATA],
+            len: 0,
+        };
+        let _ = fmt::Write::write_fmt(&mut output, args);
+        output.flush();
+    }
+}
+
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::print(format_args!($($arg)*)) };
+}
+
+#[macro_export]
+macro_rules! println {
+    () => { $crate::println!("") };
+    ($($arg:tt)*) => { $crate::print(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
+#[cfg(target_os = "none")]
+mod start {
+    unsafe extern "Rust" {
+        fn delta_main() -> usize;
+    }
+
+    core::arch::global_asm!(
+        ".global _start",
+        "_start:",
+        // The kernel starts programs with a 16-byte aligned stack.
+        "call {main}",
+        main = sym main,
+    );
+
+    extern "C" fn main() -> ! {
+        // SAFETY: every program defines `delta_main` with this signature.
+        super::exit(unsafe { delta_main() })
+    }
+
+    #[panic_handler]
+    fn panic(info: &core::panic::PanicInfo) -> ! {
+        crate::println!("[pid {}] {info}", crate::getpid());
+        crate::exit(101)
+    }
+}

@@ -23,37 +23,64 @@ global_asm!(
     .long 8
 .Lmb2_end:
 
+.section .bss.boot, "aw", @nobits
+.p2align 12
+.global boot_tables
+boot_tables:                      /* page directory */
+    .space 4096
+
 .section .boot, "ax"
 .global _start32
 _start32:
     cli
     cld
 
-    /* Preserve bootloader magic (eax -> esi) and info pointer (ebx -> edi). */
+    /* Preserve bootloader magic (eax -> esi) and info pointer (ebx -> edx). */
     mov esi, eax
     mov edx, ebx
 
-    /* Zero .bss (__bss_start .. __bss_end, 16-byte aligned in linker script). */
-    mov edi, offset __bss_start
-    mov ecx, offset __bss_end
+    /* Zero .bss. */
+    mov edi, offset bss_start_phys
+    mov ecx, offset bss_end_phys
     sub ecx, edi
     shr ecx, 2
     xor eax, eax
     rep stosd
 
-    mov edi, edx
+    /* Identity-map all 4 GiB with 4 MiB pages, except for the first 16 MiB of kernel addresses.
+       Firmware tables may lie anywhere, so as little as possible is hidden. */
+    mov edi, offset boot_tables_phys
+    mov eax, 0x83                 /* Present | Writable | PageSize */
+    mov ecx, 1024
+.Lfill_pd:
+    stosd
+    add eax, 0x400000
+    loop .Lfill_pd
+    mov edi, offset boot_tables_phys + 768 * 4
+    mov eax, 0x83
+    mov ecx, 4
+.Lfill_kernel:
+    stosd
+    add eax, 0x400000
+    loop .Lfill_kernel
 
-    /* Set 16-byte aligned kernel stack and invoke kernel_main(magic, info_ptr). */
+    mov eax, cr4
+    or eax, 0x10                  /* PSE */
+    mov cr4, eax
+    mov eax, offset boot_tables_phys
+    mov cr3, eax
+    mov eax, cr0
+    or eax, 0x80010004            /* PG | WP | EM: no FPU, its state is not saved yet */
+    mov cr0, eax
+
+    /* Continue at kernel addresses: kernel_main(magic, info_ptr). */
     mov esp, offset __stack_top
-    and esp, -16
     sub esp, 8
-    push edi
+    push edx
     push esi
-    call {kernel_main}
-
-.Lhalt32:
-    hlt
-    jmp .Lhalt32
+    mov eax, offset {kernel_main}
+    call eax
+.section .text
 "#,
     kernel_main = sym crate::kernel_main,
 );

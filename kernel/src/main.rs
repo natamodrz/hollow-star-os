@@ -6,26 +6,30 @@
 
 mod arch;
 mod board;
+mod fault;
+mod ipc;
 mod irq;
 mod mem;
+mod proc;
 mod sched;
 mod selftest;
+mod shm;
 mod smp;
 mod sync;
+mod syscall;
 
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use hal_core::{
-    Board, BootInfo, BootProtocol, InterruptController, MemoryKind, SerialConsole, Timer, VirtAddr,
+    Board, BootInfo, BootProtocol, InterruptController, MemoryKind, SerialConsole, Timer,
 };
 
 use crate::mem::{HIGHER_HALF_OFFSET, KernelLayout, pmm};
+use crate::sched::Priority;
 
-const PROBE_MAGIC: u64 = 0x4445_4C54_415F_4D32; // "DELTA_M2"
-
-#[unsafe(no_mangle)]
-static M2_HIGHER_HALF_PROBE: u64 = PROBE_MAGIC;
+static DRV_SERIAL: &[u8] = include_bytes!(env!("PROGRAM_DRV_SERIAL"));
+static INIT: &[u8] = include_bytes!(env!("PROGRAM_INIT"));
 
 /// Kernel entry point called from `arch::x86::boot` or `arch::x86_64::boot`.
 ///
@@ -127,7 +131,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
 
     // M2 Step 1: Initialize 4 KiB PMM & verify alloc/free round-trip.
     pmm::init(active_board.memory_regions(), &layout);
-    let probe_frame = pmm::alloc_frame().expect("PMM must yield a free frame");
+    let probe_frame = pmm::alloc_zeroed_frame().expect("PMM must yield a free frame");
     pmm::free_frame(probe_frame).expect("PMM free_frame must succeed");
     let pmm_stats = pmm::stats();
     {
@@ -142,36 +146,27 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
         );
     }
 
-    // M2 Step 2: Install W^X kernel page tables + higher-half physmap & verify translation.
+    // M2 Step 2: Install W^X kernel page tables + higher-half physmap .
     let mmu_cfg = arch::init_mmu(active_board.memory_regions(), &layout)
         .expect("MMU page table setup must succeed");
 
-    let probe_phys = (&raw const M2_HIGHER_HALF_PROBE) as usize;
-    let probe_hh_va = HIGHER_HALF_OFFSET.wrapping_add(probe_phys);
-    let translated = arch::translate_virt(mmu_cfg.root_phys, VirtAddr(probe_hh_va))
-        .expect("Higher-half probe VA must translate");
-    assert_eq!(translated.as_usize(), probe_phys);
-    // SAFETY: `probe_hh_va` maps `M2_HIGHER_HALF_PROBE` in `.rodata` via `HIGHER_HALF_OFFSET`.
-    let probe_val = unsafe { core::ptr::read_volatile(probe_hh_va as *const u64) };
-    assert_eq!(probe_val, PROBE_MAGIC);
+    board::set_phys_window(HIGHER_HALF_OFFSET);
 
     {
         let mut out = active_board.console().writer();
         let _ = writeln!(
             out,
-            "[mmu]    Paging active (CR3={:#x}, 4K={}, 2M={}, NX={}, hh_va={:#x} -> PA {:#x} OK)",
+            "[mmu]    Paging active (CR3={:#x}, 4K={}, 2M={}, NX={})",
             mmu_cfg.root_phys.as_u64(),
             mmu_cfg.pages_mapped_4k,
             mmu_cfg.blocks_mapped_2m,
-            mmu_cfg.nx_enabled,
-            probe_hh_va,
-            translated.as_u64()
+            mmu_cfg.nx_enabled
         );
     }
 
     // M2 Step 3: Remap 8259 PIC (vectors 32..=47), arm 100 Hz PIT timer, unmask IRQ0 & test ticks.
     active_board.irq_controller().init();
-    active_board.timer().arm_periodic_hz(100);
+    active_board.timer().arm_periodic_hz(irq::TIMER_HZ);
     active_board.irq_controller().enable_irq(0);
     arch::enable_irqs();
 
@@ -220,14 +215,12 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
             "[sched]  Preemption, wakeups & priority inheritance OK ({} switches)",
             sched::switches()
         );
-        let _ = writeln!(
-            out,
-            "[status] Milestone M3 OK ({}/{} CPUs)",
-            smp::online(),
-            cpus.hw_ids().len()
-        );
     }
 
+    // M4: everything from here on runs in Ring 3. `init` prints the milestone status.
+    let serial = active_board.serial_device();
+    proc::spawn(DRV_SERIAL, 0, Priority::URGENT, Some(serial)).expect("serial driver must start");
+    proc::spawn(INIT, 0, Priority::NORMAL, None).expect("init must start");
     sched::exit()
 }
 

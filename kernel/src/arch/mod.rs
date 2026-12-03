@@ -1,10 +1,12 @@
 //! Architecture-specific dispatch (`x86` 32-bit IA-32 and `x86_64` 64-bit AMD64).
 
-use hal_core::{MemoryRegion, PhysAddr, VirtAddr};
+use hal_core::{MemoryRegion, PhysAddr};
 
 use crate::mem::KernelLayout;
 
 pub mod ap_boot;
+pub mod paging;
+pub mod tss;
 
 #[cfg(target_arch = "x86")]
 pub mod x86;
@@ -18,7 +20,7 @@ use x86 as imp;
 use x86_64 as imp;
 
 pub use imp::ap::control_regs;
-pub use imp::context::{prepare_stack, switch_context};
+pub use imp::context::{enter_user, prepare_stack, switch_context};
 pub use imp::gdt::cpu_index;
 pub use imp::init_secondary_tables;
 pub use imp::mmu::map_device_page;
@@ -69,22 +71,6 @@ pub fn init_mmu(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuCo
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
         let _ = (regions, layout);
-        None
-    }
-}
-
-pub fn translate_virt(root: PhysAddr, va: VirtAddr) -> Option<PhysAddr> {
-    #[cfg(target_arch = "x86")]
-    {
-        x86::mmu::translate(root, va)
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        x86_64::mmu::translate(root, va)
-    }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        let _ = (root, va);
         None
     }
 }

@@ -5,5 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Ring-3 16550 serial console driver server for Hollow Star OS (svc.uart)"
 
+[[bin]]
+name = "drv-serial"
+test = false
+bench = false
+
 [dependencies]
-delta-abi = { path = "../../userland/delta-abi" }
+libdelta = { path = "../../userland/libdelta" }

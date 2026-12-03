@@ -13,7 +13,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 | **M1** | Boot & Serial (`x86` + `x86_64`) | **Completed** | Workspace, `LICENSE`/`CONVENTIONS`, Multiboot1/2 entry, 32->64 trampoline, GDT/IDT, `COM1` + VGA text, QEMU i386 + x86_64 CI |
 | **M2** | Memory, Exceptions & Timer | **Completed** | E820 PMM (`4 KiB`), `CR3` `W^X`/`NX` paging + higher-half physmap (`0xC000_0000` / `0xFFFF_8000_0000_0000`), 8259 PIC (`0x20..0x2F`), PIT `100 Hz` timer IRQ |
 | **M3** | SMP & BeOS Scheduler | **Completed** (QEMU; not yet tested on a physical netbook) | ACPI `MADT`, Local APIC, `INIT-SIPI-SIPI` start of up to 8 CPUs, kernel threads and context switch, BeOS `1..=120` scheduler with RT tier and priority inheritance |
-| **M4** | Ring 3 Isolation, Capabilities & IPC | Planned | `INT 0x80`/`SYSENTER`/`SYSCALL` dispatching `delta-abi` (`0..=46`, `VmAllocate=50`, `VmProtect=51`), `Port*` + `Shm*`, `drv-serial`, `init`, `.dkex`/`.dylib` foundations, interactive ELF shell |
+| **M4** | Ring 3 Isolation, Capabilities & IPC | **Completed** (QEMU; not yet tested on a physical netbook) | Isolated Ring-3 processes, `delta-abi` system calls through `INT 0x80`, `Port*` + `Shm*`, `VmAllocate`/`VmProtect` (base for `.dkex`/`.dylib`), `drv-serial`, `init`, interactive shell that starts ELF programs |
 | **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | Planned | Ring-3 `drv-ata`/`drv-ahci` (`svc.blk`), `vfsd` (`DeltaFS` WAL + `FAT32` LFN + `ext2`), `SpawnElf`/`WaitPid`, concurrent shell/jobs |
 | **M6** | Netbook GUI, Multitasking & Audio | Planned | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `F1` help, `Apps.hsapp` |
 | **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-plus` `.hsapp` bundles |
@@ -51,4 +51,21 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - CPU list from ACPI `MADT` (`hal/board-pc/src/acpi.rs`), Local APIC driver (`lapic.rs`), one TSS per CPU, and an AP start-up path shared by both architectures (`kernel/src/arch/ap_boot.rs`).
   - PCs without a Local APIC run on one CPU, driven by the PIT.
 - **Acceptance:** `./delta.sh ci` boots 4 CPUs and 1 CPU on both architectures. The boot self-test (`kernel/src/selftest.rs`) checks preemption, wakeups between CPUs and priority inheritance (`Milestone M3 OK`).
-- **Left for M4:** per-process `CR3` switching, and moving the `x86` kernel out of the low addresses that user processes need.
+
+---
+
+### M4 — Ring 3 Isolation, Capabilities & IPC (`x86` + `x86_64`) *(Completed)*
+- **Scope:**
+  - The kernel moved to the top of the address space. Every process has its own page tables below 2 GiB.
+  - `kernel/ipc-core` (ports, capabilities, calls, services, IRQ lines) and `kernel/elf-core` (ELF32/ELF64 loader checks) contain no `unsafe` code and have host tests.
+  - Shared memory is visible only to its owner and to processes the owner allowed. `VmAllocate` and `VmProtect` never give memory that is both writable and executable.
+  - `drv-serial` runs in Ring 3 with access to its own I/O ports only, and receives its interrupt as a message.
+  - A process that breaks the rules is stopped with exit code `128 + exception`; everything else keeps running.
+- **Acceptance:** `./delta.sh ci` boots both architectures with 4 CPUs and 1 CPU. `init` starts `userland/selftest`, which tries forbidden accesses and checks IPC, shared memory and cleanup (`Milestone M4 OK`). The test then types `hello` in the shell and waits for the program's answer.
+- **Limits:**
+  - Programs cannot use the FPU or SSE, because the kernel does not save their registers yet.
+  - 32-bit `x86` has no `NX` protection: data pages can be executed there. The same applies to `x86_64` PCs whose CPU or BIOS does not offer it.
+  - Programs get memory from the first 768 MiB on `x86` and the first 4 GiB on `x86_64`.
+  - `PowerControl` can restart the computer but not switch it off (TBA-6).
+  - The shell needs a serial port until the keyboard and screen drivers of M6.
+  - `SYSENTER` and `SYSCALL` are not used; `INT 0x80` works on every supported CPU.

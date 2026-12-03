@@ -12,6 +12,12 @@ unsafe extern "C" {
     /// `switch_context` of a thread that is not running on any CPU.
     pub fn switch_context(save: *mut usize, load: usize);
     fn thread_start();
+    /// Continues in Ring 3 with empty registers.
+    ///
+    /// # Safety
+    ///
+    /// The current thread must own the active address space.
+    pub fn enter_user(entry: usize, stack_top: usize) -> !;
 }
 
 global_asm!(
@@ -39,6 +45,35 @@ thread_start:
     mov rdi, r12
     mov rsi, r13
     call {main}
+
+.global enter_user
+enter_user:
+    cli
+    xor eax, eax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    push 0x1B                     /* user data segment */
+    push rsi
+    push 0x202                    /* interrupts enabled */
+    push 0x23                     /* user code segment */
+    push rdi
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
 "#,
     main = sym crate::sched::thread_main,
 );

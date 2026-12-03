@@ -40,6 +40,9 @@ pub const MSG_UART_WRITE: u64 = 1;
 pub const MSG_UART_ACK: u64 = 2;
 /// IPC tag asking the serial driver to read available input byte(s) without blocking.
 pub const MSG_UART_READ: u64 = 3;
+/// `flags` value for [`MSG_UART_READ`]: answer only when there is input (Standard edition; Plus
+/// ignores it and answers at once).
+pub const UART_READ_WAIT: u32 = 1;
 
 /// Kernel-injected IRQ forwarding notification delivered to a bound driver port.
 pub const MSG_IRQ_NOTIFY: u64 = 0x100;
@@ -140,6 +143,9 @@ pub mod elf_machine {
     pub const EM_X86_64: u16 = 0x3E;
     pub const EM_AARCH64: u16 = 0xB7;
 }
+
+/// Software interrupt for system calls on `x86` and `x86_64` (Standard edition).
+pub const SYSCALL_VECTOR: u8 = 0x80;
 
 /// System call numbers shared identically with `hollow-star-os-plus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,7 +336,8 @@ pub struct UartMmioInfo {
     pub virt_base: usize,
     /// Controller type (`0` = PL011, `1` = Mini-UART, `2` = PC 16550 I/O port).
     pub kind: u32,
-    pub _pad: u32,
+    /// IRQ to bind (Standard edition; padding on Plus).
+    pub irq_num: u32,
 }
 
 /// Device MMIO + IRQ metadata returned to the userspace block/SD driver.
@@ -354,6 +361,8 @@ pub struct SysCaps {
     pub has_bluetooth: u8,
     pub board_name_len: u8,
     pub board_name: [u8; 32],
+    /// Explicit padding, so that the kernel copies only initialized bytes.
+    pub _pad: [u8; 4],
 }
 
 const _: () = assert!(core::mem::size_of::<SysCaps>() <= 64);
@@ -369,6 +378,7 @@ impl SysCaps {
             has_bluetooth: 0,
             board_name_len: 0,
             board_name: [0; 32],
+            _pad: [0; 4],
         }
     }
 

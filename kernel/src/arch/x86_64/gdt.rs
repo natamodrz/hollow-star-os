@@ -4,6 +4,8 @@ use core::arch::{asm, global_asm};
 
 use hal_core::MAX_CPUS;
 
+use crate::arch::tss;
+
 /// GDT index of CPU 0's TSS; each CPU uses two entries.
 const FIRST_TSS: usize = 5;
 pub const GDT_ENTRIES: usize = FIRST_TSS + 2 * MAX_CPUS;
@@ -14,18 +16,10 @@ struct GdtPtr64 {
     base: u64,
 }
 
-#[derive(Clone, Copy)]
-#[repr(C, align(16))]
-struct Tss64 {
-    words: [u32; 26],
-}
-
 #[repr(C, align(16))]
 struct GdtTable64 {
     entries: [u64; GDT_ENTRIES],
 }
-
-static mut TSS64: [Tss64; MAX_CPUS] = [Tss64 { words: [0; 26] }; MAX_CPUS];
 
 static mut GDT64: GdtTable64 = GdtTable64 {
     entries: {
@@ -65,17 +59,12 @@ gdt64_load:
 
 /// Loads the GDT and the TSS of CPU `cpu` on the calling CPU.
 pub fn init(cpu: usize) {
-    assert!(cpu < MAX_CPUS);
-    // SAFETY: only the address is taken; `cpu` is in bounds.
-    let tss = unsafe { (&raw mut TSS64).cast::<Tss64>().add(cpu) };
-    let tss_base = tss as u64;
+    let tss_base = tss::init(cpu) as u64;
+    let tss_limit = tss::LIMIT as u64;
     let slot = FIRST_TSS + 2 * cpu;
-    let tss_limit = (core::mem::size_of::<Tss64>() - 1) as u64;
 
-    // SAFETY: CPUs start one at a time and each writes only its own TSS and GDT entries.
+    // SAFETY: CPUs start one at a time and each writes only its own GDT entries.
     unsafe {
-        (*tss).words[25] = (core::mem::size_of::<Tss64>() as u32) << 16; // iomap_base
-
         let low = (tss_limit & 0xFFFF)
             | ((tss_base & 0x00FF_FFFF) << 16)
             | (0x89u64 << 40) // Present, DPL=0, 64-bit available TSS

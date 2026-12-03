@@ -3,19 +3,24 @@ resolver = "2"
 members = [
     "kernel",
     "kernel/sched-core",
+    "kernel/ipc-core",
+    "kernel/elf-core",
     "hal/hal-core",
     "hal/board-pc",
     "drivers/drv-serial",
     "fs",
     "userland/delta-abi",
     "userland/libdelta",
+    "userland/init",
+    "userland/shell",
+    "userland/selftest",
     "userland/libdelta-ui",
     "compat-arm64",
     "apps/hello",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

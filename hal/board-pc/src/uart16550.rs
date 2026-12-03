@@ -5,6 +5,7 @@ use hal_core::SerialConsole;
 use crate::port::{inb, outb};
 
 pub const COM1_PORT: u16 = 0x3F8;
+pub const COM1_IRQ: u8 = 4;
 pub const COM2_PORT: u16 = 0x2F8;
 
 const REG_DATA: u16 = 0;

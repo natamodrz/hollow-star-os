@@ -1,0 +1,295 @@
+//! Processes: one thread with its own address space.
+
+pub mod user;
+
+use core::ops::Range;
+
+use delta_abi::{errno, vm_prot};
+use elf_core::{ElfError, Program, Segment};
+use hal_core::{PAGE_SIZE, SerialDevice};
+
+use crate::arch::paging::{Access, Space, USER_END};
+use crate::mem::{phys_to_virt, pmm};
+use crate::sched::{self, Priority, ThreadId};
+use crate::sync::IrqSpinLock;
+use crate::{arch, ipc, shm};
+
+const MAX_PROCESSES: usize = 32;
+
+#[cfg(target_arch = "x86")]
+const MACHINE: u16 = delta_abi::elf_machine::EM_386;
+#[cfg(target_arch = "x86_64")]
+const MACHINE: u16 = delta_abi::elf_machine::EM_X86_64;
+
+/// User address ranges. Page 0 stays unmapped. Everything lies below 2 GiB, so addresses returned
+/// by system calls are never mistaken for (negative) errors in 32-bit programs.
+const PROGRAM_AREA: Range<usize> = PAGE_SIZE..0x2000_0000;
+pub const SHM_AREA: Range<usize> = 0x2000_0000..0x5000_0000;
+const VM_AREA: Range<usize> = 0x5000_0000..0x7000_0000;
+const STACK_TOP: usize = USER_END - PAGE_SIZE;
+const STACK_PAGES: usize = 16;
+
+const MAX_VM_PAGES: usize = 4096;
+
+struct Process {
+    /// `0` = unused.
+    pid: u64,
+    /// `0` = nobody waits for the exit code.
+    parent: u64,
+    thread: Option<ThreadId>,
+    exit_code: Option<usize>,
+    serial: Option<SerialDevice>,
+}
+
+impl Process {
+    const UNUSED: Self = Self {
+        pid: 0,
+        parent: 0,
+        thread: None,
+        exit_code: None,
+        serial: None,
+    };
+}
+
+struct Table {
+    processes: [Process; MAX_PROCESSES],
+    last_pid: u64,
+}
+
+impl Table {
+    fn get(&mut self, pid: u64) -> Option<&mut Process> {
+        self.processes.iter_mut().find(|p| p.pid == pid)
+    }
+}
+
+static TABLE: IrqSpinLock<Table> = IrqSpinLock::new(Table {
+    processes: [const { Process::UNUSED }; MAX_PROCESSES],
+    last_pid: 0,
+});
+
+/// The process making a system call.
+#[derive(Clone, Copy)]
+pub struct Current {
+    pub pid: u64,
+    pub thread: ThreadId,
+    pub space: Space,
+}
+
+pub fn current() -> Current {
+    let (thread, pid, space) = sched::current_process();
+    Current { pid, thread, space }
+}
+
+/// Starts a program. Only drivers get a `serial` device.
+pub fn spawn(
+    elf: &[u8],
+    parent: u64,
+    priority: Priority,
+    serial: Option<SerialDevice>,
+) -> Result<u64, isize> {
+    let program = Program::parse(elf, MACHINE).map_err(|e| match e {
+        ElfError::OtherMachine(_) => errno::ENOSYS, // ARM64 programs: M7
+        ElfError::Malformed => errno::EINVAL,
+    })?;
+    let entry = program.entry as usize;
+    let space = Space::new().ok_or(errno::ENOMEM)?;
+    let started = load(space, &program).and_then(|()| {
+        let mut table = TABLE.lock();
+        let pid = table.last_pid + 1;
+        table.last_pid = pid;
+        let slot = table.get(0).ok_or(errno::ENOMEM)?;
+        let ports = serial.as_ref().map_or(0..0, |s| s.ports.clone());
+        let user = sched::UserThread { pid, space, ports };
+        // The new thread cannot exit before it gets the table lock.
+        let start = |entry| {
+            // SAFETY: the scheduler activated this thread's own address space.
+            unsafe { arch::enter_user(entry, STACK_TOP) }
+        };
+        let thread = sched::spawn_user(priority, user, start, entry).ok_or(errno::ENOMEM)?;
+        *slot = Process {
+            pid,
+            parent,
+            thread: Some(thread),
+            exit_code: None,
+            serial,
+        };
+        Ok(pid)
+    });
+    if started.is_err() {
+        // SAFETY: no thread ever ran in this space.
+        unsafe { space.destroy() };
+    }
+    started
+}
+
+fn load(space: Space, program: &Program<'_>) -> Result<(), isize> {
+    for segment in program.segments() {
+        load_segment(space, &segment.map_err(|_| errno::EINVAL)?)?;
+    }
+    for page in 1..=STACK_PAGES {
+        map_zeroed(space, STACK_TOP - page * PAGE_SIZE, Access::ReadWrite)?;
+    }
+    Ok(())
+}
+
+fn load_segment(space: Space, segment: &Segment<'_>) -> Result<(), isize> {
+    let access = match (segment.writable, segment.executable) {
+        (true, true) => return Err(errno::EINVAL),
+        (true, false) => Access::ReadWrite,
+        (false, true) => Access::Execute,
+        (false, false) => Access::ReadOnly,
+    };
+    let end = segment.vaddr + segment.mem_size;
+    if segment.vaddr < PROGRAM_AREA.start as u64 || end > PROGRAM_AREA.end as u64 {
+        return Err(errno::EINVAL);
+    }
+    let (start, end) = (segment.vaddr as usize, end as usize);
+    for page in (start & !(PAGE_SIZE - 1)..end).step_by(PAGE_SIZE) {
+        let frame = map_zeroed(space, page, access)?;
+        let from = page.max(start);
+        let to = (page + PAGE_SIZE).min(start + segment.data.len());
+        if from < to {
+            let data = &segment.data[from - start..to - start];
+            // SAFETY: the target lies inside the frame just allocated for this page.
+            unsafe {
+                let target = (frame + (from - page)) as *mut u8;
+                core::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Maps a new zeroed page and returns its kernel address.
+fn map_zeroed(space: Space, va: usize, access: Access) -> Result<usize, isize> {
+    let frame = pmm::alloc_zeroed_frame().ok_or(errno::ENOMEM)?;
+    if space.map(va, frame, access, false).is_none() {
+        pmm::free_frame(frame).expect("frame was just allocated");
+        return Err(errno::ENOMEM);
+    }
+    Ok(phys_to_virt(frame.as_usize()))
+}
+
+/// Starts a program from the caller's memory.
+pub fn spawn_from_user(me: Current, elf: usize, len: usize) -> Result<u64, isize> {
+    const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
+    if len == 0 || len > MAX_ELF_BYTES {
+        return Err(errno::EINVAL);
+    }
+    let pages = len.div_ceil(PAGE_SIZE);
+    let copy = pmm::alloc_contiguous(pages).ok_or(errno::ENOMEM)?;
+    let buffer = phys_to_virt(copy.as_usize()) as *mut u8;
+    // SAFETY: exclusive access to `pages` mapped frames; zeroing initializes them.
+    let buffer = unsafe {
+        core::ptr::write_bytes(buffer, 0, len);
+        core::slice::from_raw_parts_mut(buffer, len)
+    };
+    let result = user::read(me.space, elf, buffer)
+        .and_then(|()| spawn(buffer, me.pid, Priority::NORMAL, None));
+    pmm::free_contiguous(copy, pages);
+    result
+}
+
+/// Ends the current process.
+pub fn exit(code: usize) -> ! {
+    let me = current();
+    ipc::release(me.pid);
+    shm::release(me);
+    sched::leave_space();
+    // SAFETY: this was the only thread using the space, and it just left.
+    unsafe { me.space.destroy() };
+
+    let parent = {
+        let mut table = TABLE.lock();
+        for child in table.processes.iter_mut().filter(|p| p.parent == me.pid) {
+            child.parent = 0;
+            if child.exit_code.is_some() {
+                *child = Process::UNUSED;
+            }
+        }
+        let process = table.get(me.pid).expect("current process is in the table");
+        let parent = process.parent;
+        if parent == 0 {
+            *process = Process::UNUSED;
+        } else {
+            process.exit_code = Some(code);
+            process.thread = None;
+        }
+        table.get(parent).and_then(|p| p.thread)
+    };
+    if let Some(parent) = parent {
+        sched::wake(parent);
+    }
+    sched::exit()
+}
+
+/// Waits for a child of the caller and returns its exit code.
+pub fn wait(me: Current, pid: u64) -> Result<usize, isize> {
+    loop {
+        {
+            let mut table = TABLE.lock();
+            let child = table.get(pid).filter(|p| pid != 0 && p.parent == me.pid);
+            let child = child.ok_or(errno::ENOENT)?;
+            if let Some(code) = child.exit_code {
+                *child = Process::UNUSED;
+                return Ok(code);
+            }
+        }
+        sched::block();
+    }
+}
+
+/// Serial device granted to the process.
+pub fn serial(pid: u64) -> Result<SerialDevice, isize> {
+    let mut table = TABLE.lock();
+    let serial = table.get(pid).and_then(|p| p.serial.clone());
+    serial.ok_or(errno::EPERM)
+}
+
+/// Allocates `pages` zeroed, writable pages.
+pub fn vm_allocate(me: Current, pages: usize) -> Result<usize, isize> {
+    if pages == 0 || pages > MAX_VM_PAGES {
+        return Err(errno::EINVAL);
+    }
+    let start = me
+        .space
+        .find_free(VM_AREA.start, VM_AREA.end, pages)
+        .ok_or(errno::ENOMEM)?;
+    for page in 0..pages {
+        if let Err(e) = map_zeroed(me.space, start + page * PAGE_SIZE, Access::ReadWrite) {
+            for mapped in 0..page {
+                if let Some(frame) = me.space.unmap(start + mapped * PAGE_SIZE) {
+                    pmm::free_frame(frame).expect("mapped frame was allocated");
+                }
+            }
+            return Err(e);
+        }
+    }
+    Ok(start)
+}
+
+/// Changes the access rights of pages from [`vm_allocate`]. Pages are never both writable and
+/// executable.
+pub fn vm_protect(me: Current, start: usize, pages: usize, prot: usize) -> Result<(), isize> {
+    let access = match prot {
+        vm_prot::RO => Access::ReadOnly,
+        vm_prot::RW => Access::ReadWrite,
+        vm_prot::RX => Access::Execute,
+        _ if prot & (vm_prot::WRITE | vm_prot::EXEC) == vm_prot::WRITE | vm_prot::EXEC => {
+            return Err(errno::EPERM);
+        }
+        _ => return Err(errno::EINVAL),
+    };
+    if !start.is_multiple_of(PAGE_SIZE) || pages == 0 || pages > MAX_VM_PAGES {
+        return Err(errno::EINVAL);
+    }
+    if !VM_AREA.contains(&start) || start + pages * PAGE_SIZE > VM_AREA.end {
+        return Err(errno::EPERM);
+    }
+    for page in 0..pages {
+        me.space
+            .protect(start + page * PAGE_SIZE, access)
+            .ok_or(errno::EFAULT)?;
+    }
+    Ok(())
+}

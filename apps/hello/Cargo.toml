@@ -3,7 +3,12 @@ name = "hello-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Demo Hello.hsapp bundle metadata for Hollow Star OS"
+description = "Smallest Ring-3 program"
+
+[[bin]]
+name = "hello-app"
+test = false
+bench = false
 
 [dependencies]
 libdelta = { path = "../../userland/libdelta" }

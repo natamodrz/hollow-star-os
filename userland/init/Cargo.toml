@@ -1,0 +1,14 @@
+[package]
+name = "init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "First Ring-3 process: checks isolation and IPC, then keeps the shell running"
+
+[[bin]]
+name = "init"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../libdelta" }

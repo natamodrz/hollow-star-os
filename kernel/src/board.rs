@@ -1,8 +1,14 @@
 //! Board selection bridge connecting `kernel/` to `hal-core` implementations.
 
+use crate::sync::IrqSpinLock;
 use board_pc::PcBoard;
 use board_pc::lapic::LocalApic;
 use hal_core::{BootInfo, InterruptController, LocalIrq, SerialConsole, Timer};
+
+pub const NAME: &str = PcBoard::NAME;
+
+/// Several CPUs may change IRQ masks at the same time.
+static IRQ_MASKS: IrqSpinLock<()> = IrqSpinLock::new(());
 
 pub fn init(boot_info: BootInfo) -> PcBoard {
     PcBoard::init(boot_info)
@@ -10,6 +16,27 @@ pub fn init(boot_info: BootInfo) -> PcBoard {
 
 pub fn emergency_console() -> impl SerialConsole {
     PcBoard::emergency_console()
+}
+
+pub fn log_console() -> impl SerialConsole {
+    PcBoard::log_console()
+}
+
+pub fn enable_irq(irq: u8) {
+    let _guard = IRQ_MASKS.lock();
+    irq_handle().enable_irq(irq);
+}
+
+pub fn disable_irq(irq: u8) {
+    let _guard = IRQ_MASKS.lock();
+    irq_handle().disable_irq(irq);
+}
+
+pub fn reboot() -> ! {
+    PcBoard::reboot();
+    loop {
+        crate::arch::wait_for_interrupt();
+    }
 }
 
 pub fn irq_handle() -> impl InterruptController {
@@ -33,4 +60,9 @@ pub fn local_irq() -> Option<impl LocalIrq> {
 pub unsafe fn set_local_irq_base(virt: usize) {
     // SAFETY: guaranteed by the caller.
     unsafe { LocalApic::set_base(virt) };
+}
+
+/// Tells the board where physical memory is mapped, once low addresses belong to processes.
+pub fn set_phys_window(offset: usize) {
+    board_pc::vga_text::set_phys_window(offset);
 }

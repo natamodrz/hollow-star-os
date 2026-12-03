@@ -1,8 +1,11 @@
+/* Kernel image: loaded at 1 MiB, runs at KERNEL_BASE + 1 MiB (KERNEL_BASE comes from build.rs).
+   Only the boot code runs at its physical address. */
 ENTRY(_start32)
 
 PHDRS
 {
-    text PT_LOAD FLAGS(5); /* R + X */
+    boot PT_LOAD FLAGS(5); /* R + X */
+    text PT_LOAD FLAGS(5);
     rodata PT_LOAD FLAGS(4); /* R */
     data PT_LOAD FLAGS(6); /* R + W */
 }
@@ -10,35 +13,38 @@ PHDRS
 SECTIONS
 {
     . = 0x00100000;
-    __kernel_start = .;
-    __text_start = .;
+    __kernel_start = . + KERNEL_BASE;
+    __text_start = . + KERNEL_BASE;
 
     .boot : ALIGN(4096) {
         KEEP(*(.multiboot))
         *(.boot .boot.*)
-    } :text
+    } :boot
 
-    .text : ALIGN(4096) {
+    . = ALIGN(4096) + KERNEL_BASE;
+    .text : AT(ADDR(.text) - KERNEL_BASE) {
         *(.text .text.*)
     } :text
+    . = ALIGN(4096);
     __text_end = .;
 
-    .rodata : ALIGN(4096) {
+    .rodata : AT(ADDR(.rodata) - KERNEL_BASE) {
         __rodata_start = .;
         *(.rodata .rodata.*)
         *(.data.rel.ro .data.rel.ro.*)
-        __rodata_end = .;
     } :rodata
+    . = ALIGN(4096);
+    __rodata_end = .;
 
-    .data : ALIGN(4096) {
+    .data : AT(ADDR(.data) - KERNEL_BASE) {
         __rw_start = .;
         *(.data .data.*)
         *(.got .got.* .got.plt)
     } :data
 
-    .bss : ALIGN(4096) {
+    .bss (NOLOAD) : ALIGN(4096) {
         __bss_start = .;
-        *(.bss.boot .bss.boot.*)
+        *(.bss.boot)
         *(.bss .bss.* COMMON)
         . = ALIGN(16);
         __bss_end = .;
@@ -47,12 +53,16 @@ SECTIONS
     .stack (NOLOAD) : ALIGN(4096) {
         __stack_bottom = .;
         . += 65536;
-        . = ALIGN(16);
         __stack_top = .;
     } :data
 
     . = ALIGN(4096);
     __kernel_end = .;
+
+    /* Physical addresses for the boot code. */
+    bss_start_phys = __bss_start - KERNEL_BASE;
+    bss_end_phys = __bss_end - KERNEL_BASE;
+    boot_tables_phys = boot_tables - KERNEL_BASE;
 
     /DISCARD/ : {
         *(.comment)

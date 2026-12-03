@@ -34,8 +34,8 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
 
 | Architecture | Target / CPU Class | Boot / Firmware | Status |
 | :--- | :--- | :--- | :--- |
-| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future IA-32 UEFI) | **M3 verified** (`qemu-system-i386`) |
-| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future x86_64 UEFI) | **M3 verified** (`qemu-system-x86_64`) |
+| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future IA-32 UEFI) | **M4 verified** (`qemu-system-i386`) |
+| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS Multiboot1/2 (+ future x86_64 UEFI) | **M4 verified** (`qemu-system-x86_64`) |
 
 ---
 
@@ -79,10 +79,10 @@ ARCH=x86_64 ./delta.sh smoke
 # Formatting and Clippy checks (-D warnings) for both i686 and x86_64
 ./delta.sh check
 
-# Run host unit tests (hal-core, delta-abi, vfs-core, compat-arm64)
+# Run host unit tests (scheduler, IPC, ELF loader, ABI and others)
 ./delta.sh unit
 
-# Interactive QEMU session (Ctrl+A then X to exit in terminal mode, or QEMU_DISPLAY=default for VGA window)
+# Interactive QEMU session with the Hollow Star shell; type 'help' (Ctrl+A then X to exit in terminal mode, or QEMU_DISPLAY=default for VGA window)
 ARCH=x86 ./run-qemu.sh
 ARCH=x86_64 ./run-qemu.sh
 ```

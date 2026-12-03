@@ -1,0 +1,233 @@
+//! Address spaces. Every space shares the kernel half; the lower half belongs to one process.
+//!
+//! A process has one thread, so nobody else changes or uses its user half, and switching to
+//! another space flushes it from the TLB. That is why these functions need no locks and only
+//! invalidate the TLB of the calling CPU.
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use hal_core::{PAGE_SIZE, PhysAddr};
+
+use super::imp::mmu::{ADDR_MASK, Entry, INDEX_BITS, LEVELS, flush_page, load_root, no_execute};
+use crate::mem::{phys_to_virt, pmm};
+
+pub const PRESENT: Entry = 1 << 0;
+pub const WRITABLE: Entry = 1 << 1;
+const USER: Entry = 1 << 2;
+/// Ignored by the CPU: the frame is shared, so it must outlive this address space.
+const SHARED: Entry = 1 << 9;
+
+/// End of the addresses a process may use.
+pub const USER_END: usize = 0x8000_0000;
+
+const ENTRIES: usize = 1 << INDEX_BITS;
+/// First top-level entry of the kernel half.
+const KERNEL_HALF: usize =
+    crate::mem::HIGHER_HALF_OFFSET >> (12 + (LEVELS - 1) * INDEX_BITS) & (ENTRIES - 1);
+
+static KERNEL_SPACE: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    ReadOnly,
+    ReadWrite,
+    Execute,
+}
+
+impl Access {
+    fn bits(self) -> Entry {
+        match self {
+            Self::ReadOnly => no_execute(),
+            Self::ReadWrite => WRITABLE | no_execute(),
+            Self::Execute => 0,
+        }
+    }
+}
+
+/// Root page table of an address space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space(usize);
+
+impl Space {
+    /// The space without user memory, used by kernel threads.
+    pub fn kernel() -> Self {
+        Self(KERNEL_SPACE.load(Ordering::Acquire))
+    }
+
+    /// Called once by `init_mmu`, when all top-level entries of the kernel half are final.
+    pub fn set_kernel(root: PhysAddr) {
+        KERNEL_SPACE.store(root.as_usize(), Ordering::Release);
+    }
+
+    pub const fn from_raw(root: usize) -> Self {
+        Self(root)
+    }
+
+    pub const fn as_raw(self) -> usize {
+        self.0
+    }
+
+    /// Space with an empty user half.
+    pub fn new() -> Option<Self> {
+        let root = pmm::alloc_zeroed_frame()?.as_usize();
+        // SAFETY: both are page tables of `ENTRIES` entries, and the new one is not shared yet.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                table(Self::kernel().0).add(KERNEL_HALF),
+                table(root).add(KERNEL_HALF),
+                ENTRIES - KERNEL_HALF,
+            );
+        }
+        Some(Self(root))
+    }
+
+    /// Makes the calling CPU use this space.
+    ///
+    /// # Safety
+    ///
+    /// The space must stay alive while any CPU uses it, and interrupts must be disabled if the
+    /// current thread does not own it.
+    pub unsafe fn activate(self) {
+        // SAFETY: all spaces share the kernel half; the caller keeps the tables alive.
+        unsafe { load_root(self.0) };
+    }
+
+    /// Maps `frame` at `va`. Fails if memory ran out or the page is already mapped.
+    /// [`Self::destroy`] frees the frame unless it is `shared`.
+    pub fn map(self, va: usize, frame: PhysAddr, access: Access, shared: bool) -> Option<()> {
+        let mut current = self.0;
+        for level in (1..LEVELS).rev() {
+            // SAFETY: `current` is a page table of this space.
+            let entry = unsafe { table(current).add(index(va, level)) };
+            // SAFETY: `entry` lies inside that table.
+            unsafe {
+                if *entry & PRESENT == 0 {
+                    let next = pmm::alloc_zeroed_frame()?;
+                    *entry = next.as_u64() as Entry | PRESENT | WRITABLE | USER;
+                }
+                current = (*entry & ADDR_MASK) as usize;
+            }
+        }
+        // SAFETY: `current` is the last-level table covering `va`.
+        let entry = unsafe { &mut *table(current).add(index(va, 0)) };
+        if *entry & PRESENT != 0 {
+            return None;
+        }
+        let shared = if shared { SHARED } else { 0 };
+        *entry = frame.as_u64() as Entry | PRESENT | USER | shared | access.bits();
+        Some(())
+    }
+
+    /// Removes a mapping and returns its frame.
+    pub fn unmap(self, va: usize) -> Option<PhysAddr> {
+        let entry = self.entry(va).ok()?;
+        // SAFETY: `entry` points into the last-level table covering `va`.
+        let old = unsafe { core::ptr::replace(entry, 0) };
+        flush_page(va);
+        (old & PRESENT != 0).then_some(frame_of(old))
+    }
+
+    /// Changes the access rights of a mapped page.
+    pub fn protect(self, va: usize, access: Access) -> Option<()> {
+        // SAFETY: as in `unmap`.
+        let entry = unsafe { &mut *self.entry(va).ok()? };
+        if *entry & PRESENT == 0 {
+            return None;
+        }
+        *entry = *entry & (ADDR_MASK | SHARED) | PRESENT | USER | access.bits();
+        flush_page(va);
+        Some(())
+    }
+
+    /// Physical address behind user address `va`, if the process may read (or write) it.
+    pub fn translate(self, va: usize, write: bool) -> Option<PhysAddr> {
+        if va >= USER_END {
+            return None;
+        }
+        // SAFETY: as in `unmap`.
+        let entry = unsafe { *self.entry(va).ok()? };
+        let needed = PRESENT | USER | if write { WRITABLE } else { 0 };
+        (entry & needed == needed)
+            .then(|| PhysAddr(frame_of(entry).as_u64() + (va % PAGE_SIZE) as u64))
+    }
+
+    /// First run of `pages` unmapped pages in `start..end`, plus one guard page after it.
+    pub fn find_free(self, start: usize, end: usize, pages: usize) -> Option<usize> {
+        let wanted = (pages + 1) * PAGE_SIZE;
+        let (mut candidate, mut va) = (start, start);
+        while va < end {
+            match self.entry(va) {
+                // SAFETY: as in `unmap`.
+                Ok(entry) if unsafe { *entry } & PRESENT != 0 => {
+                    va += PAGE_SIZE;
+                    candidate = va;
+                }
+                Ok(_) => va += PAGE_SIZE,
+                // Skip to the end of the missing table.
+                Err(span) => va = (va | (span - 1)) + 1,
+            }
+            if va.min(end) - candidate >= wanted {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// Frees the user half and the root table.
+    ///
+    /// # Safety
+    ///
+    /// No CPU may use this space any more.
+    pub unsafe fn destroy(self) {
+        // SAFETY: the caller guarantees exclusive access.
+        unsafe { free_table(self.0, LEVELS - 1, KERNEL_HALF) };
+    }
+
+    /// Last-level entry for `va`, or the size of the hole around it if a table is missing.
+    fn entry(self, va: usize) -> Result<*mut Entry, usize> {
+        let mut current = self.0;
+        for level in (1..LEVELS).rev() {
+            // SAFETY: `current` is a page table of this space.
+            let entry = unsafe { *table(current).add(index(va, level)) };
+            if entry & PRESENT == 0 {
+                return Err(PAGE_SIZE << (level * INDEX_BITS));
+            }
+            current = (entry & ADDR_MASK) as usize;
+        }
+        // SAFETY: the index is below `ENTRIES`.
+        Ok(unsafe { table(current).add(index(va, 0)) })
+    }
+}
+
+fn table(phys: usize) -> *mut Entry {
+    phys_to_virt(phys) as *mut Entry
+}
+
+fn index(va: usize, level: usize) -> usize {
+    va >> (12 + level * INDEX_BITS) & (ENTRIES - 1)
+}
+
+#[allow(clippy::unnecessary_cast)] // `Entry` is `u32` on x86
+fn frame_of(entry: Entry) -> PhysAddr {
+    PhysAddr((entry & ADDR_MASK) as u64)
+}
+
+/// # Safety
+///
+/// `phys` must be an unused page table, and its first `count` entries must be user entries.
+unsafe fn free_table(phys: usize, level: usize, count: usize) {
+    for i in 0..count {
+        // SAFETY: `i` is below `ENTRIES`.
+        let entry = unsafe { *table(phys).add(i) };
+        if entry & PRESENT == 0 {
+            continue;
+        }
+        if level > 0 {
+            // SAFETY: user tables are never shared between spaces.
+            unsafe { free_table(frame_of(entry).as_usize(), level - 1, ENTRIES) };
+        } else if entry & SHARED == 0 {
+            pmm::free_frame(frame_of(entry)).expect("mapped frame was allocated");
+        }
+    }
+    pmm::free_frame(PhysAddr(phys as u64)).expect("page table was allocated");
+}

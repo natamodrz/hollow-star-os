@@ -15,7 +15,7 @@ pub mod mem;
 pub mod smp;
 pub mod timer;
 
-pub use board::{ArchKind, Board, BoardInfo};
+pub use board::{ArchKind, Board, BoardInfo, SerialDevice};
 pub use boot::{BootInfo, BootParseError, BootProtocol, FramebufferInfo};
 pub use console::{ConsoleWriter, SerialConsole};
 pub use irq::InterruptController;

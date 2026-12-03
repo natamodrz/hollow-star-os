@@ -15,18 +15,25 @@ hollow-star-os/
 │   ├── scheduler.md          # BeOS-inspired SMP priority scheduler (1..=120, RT tier, IPC priority inheritance)
 │   ├── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
 │   └── features_tba.md       # Planned features TBA-0..13, adapted from Plus to PCs (Polish)
-├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context, PMM, IRQ, threads, SMP, boot self-test)
+├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context, PMM, IRQ, threads, SMP, processes, system calls, Shm, boot self-test)
+│   ├── elf-core/             # ELF32/ELF64 program parser with host tests
+│   ├── ipc-core/             # Ports, capabilities, calls, services and IRQ lines with host tests
 │   └── sched-core/           # Scheduling policy (priorities, quanta, wakeups) with host tests
 ├── hal/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
-│   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, CPUID, ACPI RSDP/MADT, linker scripts)
+│   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, CPUID, ACPI RSDP/MADT, linker script)
 ├── drivers/
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart; future: drv-fb, drv-ps2, drv-ata, drv-ahci, drv-audio, drv-usb)
 ├── fs/                       # VFS core & DeltaFS WAL / FAT32 / ext2 / MBR partition support (vfsd, svc.vfs)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-plus (+ HID, power, SD, GPU packets, layout checks)
-│   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, and VFS client library (future: init, shell)
+│   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and print!/println!
+│   ├── init/                 # First process: starts the self-test and the shell
+│   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
+│   ├── shell/                # Interactive text shell on the serial port
+│   ├── build_support.rs      # Shared build script code of the Ring-3 programs
+│   ├── user.ld               # Linker script of the Ring-3 programs
 │   └── libdelta-ui/          # Desktop theme (#131926 slate, #F4B41A/#FFD166 yellow-gold), rounded/sharp panels, Bezier logo, blur & animations
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
 └── apps/
-    └── hello/                # Demo .hsapp bundle skeleton (future: compositor, setup, launcher, terminal, apps)
+    └── hello/                # Demo program started from the shell (future: compositor, setup, launcher, terminal, apps)

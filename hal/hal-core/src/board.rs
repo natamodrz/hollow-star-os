@@ -1,5 +1,7 @@
 //! Hardware-agnostic board abstraction separating `kernel/` from PC chipset specifics.
 
+use core::ops::Range;
+
 use crate::console::SerialConsole;
 use crate::irq::InterruptController;
 use crate::mem::MemoryRegion;
@@ -49,6 +51,13 @@ impl BoardInfo {
     }
 }
 
+/// Serial port that a Ring-3 driver may use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SerialDevice {
+    pub ports: Range<u16>,
+    pub irq: u8,
+}
+
 /// Board trait implemented by `hal/board-pc` (and future PC/UEFI board layers).
 pub trait Board {
     type Console: SerialConsole;
@@ -61,5 +70,6 @@ pub trait Board {
     fn timer(&mut self) -> &mut Self::Tim;
     fn cpus(&self) -> CpuTopology;
     fn memory_regions(&self) -> &[MemoryRegion];
+    fn serial_device(&self) -> SerialDevice;
     fn halt_forever(&self) -> !;
 }

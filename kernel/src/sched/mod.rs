@@ -1,11 +1,13 @@
 //! Kernel threads: runs the decisions of `sched-core` on real CPUs.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use hal_core::{PAGE_SIZE, PhysAddr};
-use sched_core::{MAX_THREADS, Scheduler};
+use sched_core::{MAX_THREADS, Scheduler, Switch};
 pub use sched_core::{Priority, ThreadId};
 
+use crate::arch::paging::Space;
 use crate::mem::{phys_to_virt, pmm};
 use crate::sync::IrqSpinLock;
 use crate::{arch, smp};
@@ -17,6 +19,34 @@ static SCHED: IrqSpinLock<Scheduler> = IrqSpinLock::new(Scheduler::new());
 /// them after the lock is released.
 static SAVED_SP: [AtomicUsize; MAX_THREADS] = [const { AtomicUsize::new(0) }; MAX_THREADS];
 
+/// What a CPU needs besides the stack pointer to run a thread. Set before the thread becomes ready.
+struct Extra {
+    /// Where the kernel stack begins when the thread enters Ring 0.
+    stack_top: AtomicUsize,
+    /// `0` = the kernel's own address space.
+    space: AtomicUsize,
+    /// `0` = kernel thread.
+    pid: AtomicU64,
+    /// I/O ports open to Ring 3: first port, then end in the upper 16 bits.
+    ports: AtomicUsize,
+}
+
+static EXTRA: [Extra; MAX_THREADS] = [const {
+    Extra {
+        stack_top: AtomicUsize::new(0),
+        space: AtomicUsize::new(0),
+        pid: AtomicU64::new(0),
+        ports: AtomicUsize::new(0),
+    }
+}; MAX_THREADS];
+
+/// The Ring-3 side of a thread.
+pub struct UserThread {
+    pub pid: u64,
+    pub space: Space,
+    pub ports: Range<u16>,
+}
+
 /// Turns the boot code into a thread and gives CPU 0 its idle thread. The boot thread only starts
 /// and waits for others, so it has the lowest priority and cannot starve them.
 pub fn init_boot_cpu() {
@@ -24,7 +54,7 @@ pub fn init_boot_cpu() {
     let mut sched = SCHED.lock();
     sched.adopt(0, Priority::IDLE).expect("empty thread table");
     let idle = sched.spawn_idle(0, stack).expect("empty thread table");
-    prepare(idle, stack, |_| idle_loop(), 0);
+    prepare(idle, stack, None, |_| idle_loop(), 0);
 }
 
 /// Turns the start-up code of a secondary CPU into its idle thread.
@@ -43,6 +73,26 @@ pub fn spawn(
     entry: fn(usize),
     arg: usize,
 ) -> Option<ThreadId> {
+    spawn_thread(priority, affinity, None, entry, arg)
+}
+
+/// Starts the thread of a process. `entry` runs in Ring 0 with the process's memory active.
+pub fn spawn_user(
+    priority: Priority,
+    user: UserThread,
+    entry: fn(usize),
+    arg: usize,
+) -> Option<ThreadId> {
+    spawn_thread(priority, None, Some(user), entry, arg)
+}
+
+fn spawn_thread(
+    priority: Priority,
+    affinity: Option<usize>,
+    user: Option<UserThread>,
+    entry: fn(usize),
+    arg: usize,
+) -> Option<ThreadId> {
     let stack = alloc_stack()?;
     let mut sched = SCHED.lock();
     let Some(id) = sched.spawn(priority, affinity, stack) else {
@@ -50,7 +100,7 @@ pub fn spawn(
         free_stack(stack);
         return None;
     };
-    prepare(id, stack, entry, arg);
+    prepare(id, stack, user, entry, arg);
     smp::kick(sched.kick_for(id));
     Some(id)
 }
@@ -60,6 +110,23 @@ pub fn current() -> ThreadId {
     sched
         .current(arch::cpu_index())
         .expect("scheduler runs on this CPU")
+}
+
+/// Thread, process and address space of the caller. Only for threads of processes.
+pub fn current_process() -> (ThreadId, u64, Space) {
+    let id = current();
+    let extra = &EXTRA[id.slot()];
+    let space = Space::from_raw(extra.space.load(Ordering::Relaxed));
+    (id, extra.pid.load(Ordering::Relaxed), space)
+}
+
+/// Moves the calling thread to the kernel's address space, so that its own can be freed.
+pub fn leave_space() {
+    let flags = arch::save_flags_disable_irqs();
+    EXTRA[current().slot()].space.store(0, Ordering::Relaxed);
+    // SAFETY: the kernel's space always exists.
+    unsafe { Space::kernel().activate() };
+    arch::restore_flags(flags);
 }
 
 /// Sleeps until [`wake`]. May return early, so callers re-check their condition in a loop.
@@ -76,6 +143,10 @@ pub fn wake(id: ThreadId) {
 /// Lets other threads of the same or higher priority run.
 pub fn yield_now() {
     reschedule(|_, _| true, true);
+}
+
+pub fn priority(id: ThreadId) -> Priority {
+    SCHED.lock().priority(id).unwrap_or(Priority::NORMAL)
 }
 
 /// Priority inheritance: raises `id` to at least `to` until [`restore_priority`].
@@ -139,6 +210,7 @@ fn reschedule(update: impl FnOnce(&mut Scheduler, usize) -> bool, yielding: bool
         }
     };
     if let Some(switch) = switch {
+        activate(switch);
         let load = SAVED_SP[switch.to].load(Ordering::Relaxed);
         // SAFETY: interrupts are off. `to` was not on any CPU, so its saved stack pointer is
         // final, and no CPU resumes `from` before `finish_switch`.
@@ -146,6 +218,26 @@ fn reschedule(update: impl FnOnce(&mut Scheduler, usize) -> bool, yielding: bool
         finish_switch();
     }
     arch::restore_flags(flags);
+}
+
+/// Loads the address space, kernel stack and I/O ports of the next thread. Interrupts are off.
+fn activate(switch: Switch) {
+    let [from, to] = [switch.from, switch.to].map(|slot| &EXTRA[slot]);
+    let ports = to.ports.load(Ordering::Relaxed);
+    arch::tss::set_thread(
+        arch::cpu_index(),
+        to.stack_top.load(Ordering::Relaxed),
+        ports as u16..(ports >> 16) as u16,
+    );
+    let space = to.space.load(Ordering::Relaxed);
+    if space != from.space.load(Ordering::Relaxed) {
+        let space = match space {
+            0 => Space::kernel(),
+            root => Space::from_raw(root),
+        };
+        // SAFETY: a space lives until its only thread has left it.
+        unsafe { space.activate() };
+    }
 }
 
 fn finish_switch() {
@@ -169,7 +261,16 @@ pub extern "C" fn thread_main(entry: fn(usize), arg: usize) -> ! {
     exit()
 }
 
-fn prepare(id: ThreadId, stack: usize, entry: fn(usize), arg: usize) {
+fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize), arg: usize) {
+    let extra = &EXTRA[id.slot()];
+    let (pid, space, ports) = user.map_or((0, 0, 0..0), |u| (u.pid, u.space.as_raw(), u.ports));
+    let ports = usize::from(ports.start) | usize::from(ports.end) << 16;
+    extra
+        .stack_top
+        .store(stack + STACK_PAGES * PAGE_SIZE, Ordering::Relaxed);
+    extra.pid.store(pid, Ordering::Relaxed);
+    extra.space.store(space, Ordering::Relaxed);
+    extra.ports.store(ports, Ordering::Relaxed);
     // SAFETY: `stack` is a fresh page-aligned allocation owned by this thread.
     let sp = unsafe { arch::prepare_stack(stack + STACK_PAGES * PAGE_SIZE, entry, arg) };
     SAVED_SP[id.slot()].store(sp, Ordering::Relaxed);

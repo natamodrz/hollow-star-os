@@ -1,0 +1,6 @@
+[package]
+name = "elf-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bounds-checked ELF32/ELF64 program parser for the Delta Kernel"

@@ -4,12 +4,14 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal_core::{InterruptController, LocalIrq, Timer};
 
-use crate::{board, sched};
+use crate::{board, ipc, sched};
 
 /// Timer of secondary CPUs. The boot CPU is driven by the board timer (IRQ 0).
 pub const VECTOR_LOCAL_TIMER: u8 = 240;
 /// Sent by another CPU that made a thread ready.
 pub const VECTOR_RESCHEDULE: u8 = 241;
+
+pub const TIMER_HZ: u32 = 100;
 
 static KERNEL_TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 
@@ -31,12 +33,16 @@ pub fn handle_vector(vector: u8) {
 
 /// Handles hardware IRQ `irq` (`0..=15`).
 fn handle_irq(irq: u8) {
-    if irq == 0 {
+    if irq != 0 {
+        // Stays masked until the driver has handled the interrupt and acknowledged it.
+        board::disable_irq(irq);
+        board::irq_handle().end_of_interrupt(irq);
+        ipc::irq_fired(irq);
+        sched::preempt();
+    } else {
         KERNEL_TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
         board::timer_handle().on_irq();
-    }
-    board::irq_handle().end_of_interrupt(irq);
-    if irq == 0 {
+        board::irq_handle().end_of_interrupt(irq);
         sched::on_tick();
     }
 }

@@ -14,8 +14,8 @@ SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-10}"
 SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
-EXPECT_MARKER="${EXPECT_MARKER:-Milestone M3 OK ($SMOKE_CPUS/$SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core delta-abi libdelta-ui vfs-core compat-arm64}"
+EXPECT_MARKER="${EXPECT_MARKER:-Milestone M4 OK ($SMOKE_CPUS CPUs)}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -64,48 +64,50 @@ selected_arches() {
   esac
 }
 
-build_one() {
+# Cargo flags for building freestanding code for one architecture.
+target_flags() {
   local arch="$1"
-  local vendor_args=()
+  cargo_vendor_args
+  if [ "$arch" = "x86" ]; then
+    printf '%s\n' --target "$TARGET_X86" -Z json-target-spec
+  else
+    printf '%s\n' --target "$TARGET_X64"
+  fi
+  printf '%s\n' -Z build-std=core -Z build-std-features=compiler-builtins-mem
+}
+
+# Where the Ring-3 programs of one architecture are built.
+program_dir() {
+  local triple="$TARGET_X64"
+  [ "$1" = "x86" ] && triple="i686-unknown-none"
+  echo "$PWD/target/$triple/release"
+}
+
+build_one() {
+  local arch="$1" flags=() profile=() packages
   while IFS= read -r line; do
-    vendor_args+=("$line")
-  done < <(cargo_vendor_args)
+    flags+=("$line")
+  done < <(target_flags "$arch")
+  [ "$PROFILE" = "release" ] && profile=(--release)
 
   mkdir -p target
+  export RUSTC_BOOTSTRAP=1 PROGRAM_DIR
+  PROGRAM_DIR="$(program_dir "$arch")"
+
+  # Programs that contain other programs come after them.
+  for packages in "drv-serial hello-app selftest" "shell" "init"; do
+    info "Building Ring-3 programs for $arch: $packages"
+    # shellcheck disable=SC2086
+    cargo build --release "${flags[@]}" $(printf -- '--package %s ' $packages)
+  done
+  info "Building kernel for $arch (profile=$PROFILE)..."
+  cargo build --package kernel "${flags[@]}" ${profile[@]+"${profile[@]}"}
 
   if [ "$arch" = "x86" ]; then
-    info "Building kernel for x86 (32-bit i686, profile=$PROFILE)..."
-    local flags=(
-      --package kernel
-      --target "$TARGET_X86"
-      -Z json-target-spec
-      -Z build-std=core
-      -Z build-std-features=compiler-builtins-mem
-    )
-    if [ "$PROFILE" = "release" ]; then
-      flags+=(--release)
-    fi
-    RUSTC_BOOTSTRAP=1 cargo build "${vendor_args[@]}" "${flags[@]}"
-
-    local elf="target/i686-unknown-none/$PROFILE/kernel"
-    cp "$elf" "target/kernel-x86.elf"
+    cp "target/i686-unknown-none/$PROFILE/kernel" "target/kernel-x86.elf"
     ok "Built target/kernel-x86.elf ($(wc -c < target/kernel-x86.elf | tr -d ' ') B)"
   else
-    info "Building kernel for x86_64 (64-bit, profile=$PROFILE)..."
-    local flags=(
-      --package kernel
-      --target "$TARGET_X64"
-      -Z build-std=core
-      -Z build-std-features=compiler-builtins-mem
-    )
-    if [ "$PROFILE" = "release" ]; then
-      flags+=(--release)
-    fi
-    RUSTC_BOOTSTRAP=1 cargo build "${vendor_args[@]}" "${flags[@]}"
-
-    local elf="target/$TARGET_X64/$PROFILE/kernel"
-    cp "$elf" "target/kernel-x86_64.elf"
-
+    cp "target/$TARGET_X64/$PROFILE/kernel" "target/kernel-x86_64.elf"
     local objcopy
     objcopy="$(find_objcopy)"
     if [ -z "$objcopy" ]; then
@@ -127,28 +129,14 @@ cmd_check() {
   info "Checking rustfmt..."
   cargo fmt --all -- --check
 
-  local vendor_args=()
-  while IFS= read -r line; do
-    vendor_args+=("$line")
-  done < <(cargo_vendor_args)
-
   for a in $(selected_arches); do
-    if [ "$a" = "x86" ]; then
-      info "Running clippy (-D warnings) for x86 (i686)..."
-      RUSTC_BOOTSTRAP=1 cargo clippy "${vendor_args[@]}" --workspace \
-        --target "$TARGET_X86" \
-        -Z json-target-spec \
-        -Z build-std=core \
-        -Z build-std-features=compiler-builtins-mem \
-        -- -D warnings
-    else
-      info "Running clippy (-D warnings) for x86_64..."
-      RUSTC_BOOTSTRAP=1 cargo clippy "${vendor_args[@]}" --workspace \
-        --target "$TARGET_X64" \
-        -Z build-std=core \
-        -Z build-std-features=compiler-builtins-mem \
-        -- -D warnings
-    fi
+    local flags=()
+    while IFS= read -r line; do
+      flags+=("$line")
+    done < <(target_flags "$a")
+    info "Running clippy (-D warnings) for $a..."
+    RUSTC_BOOTSTRAP=1 PROGRAM_DIR="$(program_dir "$a")" \
+      cargo clippy --workspace "${flags[@]}" -- -D warnings
   done
   ok "Format & Clippy checks passed"
 }
@@ -185,8 +173,11 @@ smoke_one() {
   fi
 
   info "Running QEMU smoke test ($qemu_bin, timeout=${SMOKE_TIMEOUT}s, marker='$EXPECT_MARKER')..."
-  rm -f "$log_file"
+  local keyboard="${log_file%.log}.input"
+  rm -f "$log_file" "$keyboard"
   touch "$log_file"
+  mkfifo "$keyboard"
+  exec 3<>"$keyboard"
 
   "$qemu_bin" \
     -M pc \
@@ -197,11 +188,12 @@ smoke_one() {
     -serial stdio \
     -no-reboot \
     -kernel "$kernel_img" \
-    > "$log_file" 2>&1 &
+    <&3 > "$log_file" 2>&1 &
   local qemu_pid=$!
 
   local ticks=0
   local max_ticks=$((SMOKE_TIMEOUT * 5))
+  local typed=0
   local found_marker=0
   local found_panic=0
 
@@ -210,7 +202,12 @@ smoke_one() {
       found_panic=1
       break
     fi
-    if grep -qF "$EXPECT_MARKER" "$log_file" 2>/dev/null; then
+    # After boot, type a command in the shell and wait for the program it starts.
+    if [ "$typed" -eq 0 ] && grep -qF "$EXPECT_MARKER" "$log_file" && grep -qF "star> " "$log_file"; then
+      printf 'hello\r' >&3
+      typed=1
+    fi
+    if [ "$typed" -eq 1 ] && grep -qF "Hello from Ring 3" "$log_file" && grep -qF "Exit code 0" "$log_file"; then
       found_marker=1
       sleep 0.3
       if grep -qiE "KERNEL PANIC|panicked at|Unrecoverable" "$log_file" 2>/dev/null; then
@@ -229,6 +226,8 @@ smoke_one() {
   sleep 0.1
   kill -KILL "$qemu_pid" 2>/dev/null || true
   wait "$qemu_pid" 2>/dev/null || true
+  exec 3>&-
+  rm -f "$keyboard"
 
   echo "---------- SERIAL OUTPUT ($arch: $log_file) ----------"
   cat "$log_file"
@@ -241,7 +240,7 @@ smoke_one() {
   if [ "$found_marker" -eq 1 ]; then
     ok "Smoke test PASSED for $arch ('$EXPECT_MARKER')"
   else
-    err "Smoke test FAILED for $arch (missing '$EXPECT_MARKER' within ${SMOKE_TIMEOUT}s)"
+    err "Smoke test FAILED for $arch (missing '$EXPECT_MARKER' or the shell's answer within ${SMOKE_TIMEOUT}s)"
     exit 1
   fi
 }

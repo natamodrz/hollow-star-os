@@ -1,25 +1,32 @@
-//! 64-bit `x86_64` 4-level `PML4` paging with `W^X`, `NX`/`XD`, and higher-half physmap.
+//! 64-bit `x86_64` 4-level paging: physmap in the middle of the address space, kernel image in the
+//! last 2 GiB.
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
-use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr};
+use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr};
 
 use crate::arch::MmuConfig;
+use crate::arch::paging::{PRESENT, Space, WRITABLE};
 use crate::mem::{KernelLayout, phys_to_virt, pmm};
 
-const PTE_PRESENT: u64 = 1 << 0;
-const PTE_WRITABLE: u64 = 1 << 1;
+pub type Entry = u64;
+pub const LEVELS: usize = 4;
+pub const INDEX_BITS: usize = 9;
+pub const ADDR_MASK: Entry = 0x000F_FFFF_FFFF_F000;
+
 const PTE_UNCACHED: u64 = (1 << 3) | (1 << 4); // write-through + cache disable
 const PTE_HUGE: u64 = 1 << 7;
 const PTE_NX: u64 = 1 << 63;
 
-const PHYS_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
-const HUGE_2M_MASK: u64 = 0x000F_FFFF_FFE0_0000;
 const PAGE_2M: u64 = 2 * 1024 * 1024;
 const DIRECT_MAP_4G: u64 = 4 * 1024 * 1024 * 1024;
 
 const IA32_EFER_MSR: u32 = 0xC000_0080;
 const EFER_NXE: u64 = 1 << 11;
+
+/// `PTE_NX`, or `0` on CPUs without it.
+static NO_EXECUTE: AtomicU64 = AtomicU64::new(0);
 
 fn cpu_supports_nx() -> bool {
     let max_ext: u32;
@@ -92,134 +99,83 @@ pub fn map_device_page(phys: u64) -> Option<usize> {
 }
 
 pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig> {
-    let nx_bit = enable_nxe();
-    let pml4_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
-    let pdpt_low_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
-    let pdpt_hh_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
-
-    // SAFETY: Page table frames were just zeroed in low identity-mapped RAM (`< 4 GiB`).
-    let (pml4, pdpt_low, pdpt_hh) = unsafe {
-        (
-            core::slice::from_raw_parts_mut(pml4_phys.as_usize() as *mut u64, 512),
-            core::slice::from_raw_parts_mut(pdpt_low_phys.as_usize() as *mut u64, 512),
-            core::slice::from_raw_parts_mut(pdpt_hh_phys.as_usize() as *mut u64, 512),
-        )
+    let nx = enable_nxe();
+    NO_EXECUTE.store(nx, Ordering::Relaxed);
+    let new_table = || {
+        let frame = pmm::alloc_zeroed_frame()?;
+        // SAFETY: a fresh zeroed frame, mapped by the boot page tables.
+        Some((frame, unsafe {
+            &mut *(phys_to_virt(frame.as_usize()) as *mut [u64; 512])
+        }))
     };
+    let link = |frame: PhysAddr| frame.as_u64() | PRESENT | WRITABLE;
 
-    pml4[0] = pdpt_low_phys.as_u64() | PTE_PRESENT | PTE_WRITABLE;
-    pml4[256] = pdpt_hh_phys.as_u64() | PTE_PRESENT | PTE_WRITABLE;
-
-    let mut pages_mapped_4k = 0usize;
-    let mut blocks_mapped_2m = 0usize;
-
-    for gb in 0..4usize {
-        let low_pd_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
-        let hh_pd_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
-        pdpt_low[gb] = low_pd_phys.as_u64() | PTE_PRESENT | PTE_WRITABLE;
-        pdpt_hh[gb] = hh_pd_phys.as_u64() | PTE_PRESENT | PTE_WRITABLE;
-
-        // SAFETY: `low_pd_phys` and `hh_pd_phys` are valid zeroed 4 KiB page directories.
-        let (low_pd, hh_pd) = unsafe {
-            (
-                core::slice::from_raw_parts_mut(low_pd_phys.as_usize() as *mut u64, 512),
-                core::slice::from_raw_parts_mut(hh_pd_phys.as_usize() as *mut u64, 512),
-            )
-        };
-
-        for idx in 0..512usize {
-            let phys_base = ((gb as u64) * 512 + idx as u64) * PAGE_2M;
-            let phys_end = phys_base + PAGE_2M;
-
+    let (root, pml4) = new_table()?;
+    let (pdpt_phys, pdpt) = new_table()?;
+    pml4[256] = link(pdpt_phys);
+    for (gb, pdpt_entry) in pdpt.iter_mut().take(4).enumerate() {
+        let (pd_phys, pd) = new_table()?;
+        *pdpt_entry = link(pd_phys);
+        for (i, entry) in pd.iter_mut().enumerate() {
+            let start = (gb * 512 + i) as u64 * PAGE_2M;
             let has_ram = regions.iter().any(|r| {
-                r.kind == MemoryKind::UsableRam && r.base.as_u64() < phys_end && r.end() > phys_base
+                r.kind == MemoryKind::UsableRam
+                    && r.base.as_u64() < start + PAGE_2M
+                    && r.end() > start
             });
             let cache = if has_ram { 0 } else { PTE_UNCACHED };
-
-            // Higher-half direct physmap (`0xFFFF_8000_0000_0000 + phys`) mapped with 2 MiB NX blocks.
-            hh_pd[idx] = phys_base | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE | cache | nx_bit;
-            blocks_mapped_2m += 1;
-
-            let overlaps_kernel =
-                phys_end > (layout.kernel_start as u64) && phys_base < (layout.kernel_end as u64);
-            if overlaps_kernel {
-                let pt_phys = pmm::alloc_zeroed_frame_below(DIRECT_MAP_4G)?;
-                // SAFETY: `pt_phys` is a valid zeroed 4 KiB page table.
-                let pt =
-                    unsafe { core::slice::from_raw_parts_mut(pt_phys.as_usize() as *mut u64, 512) };
-                for (pt_i, pte) in pt.iter_mut().enumerate() {
-                    let paddr = (phys_base as usize) + pt_i * PAGE_SIZE;
-                    let flags = if (layout.text_start..layout.text_end).contains(&paddr) {
-                        PTE_PRESENT
-                    } else if (layout.rodata_start..layout.rodata_end).contains(&paddr) {
-                        PTE_PRESENT | nx_bit
-                    } else {
-                        PTE_PRESENT | PTE_WRITABLE | nx_bit
-                    };
-                    *pte = (paddr as u64) | flags;
-                    pages_mapped_4k += 1;
-                }
-                low_pd[idx] = pt_phys.as_u64() | PTE_PRESENT | PTE_WRITABLE;
-            } else {
-                low_pd[idx] = phys_base | PTE_PRESENT | PTE_WRITABLE | PTE_HUGE | cache | nx_bit;
-                blocks_mapped_2m += 1;
-            }
+            *entry = start | PRESENT | WRITABLE | PTE_HUGE | cache | nx;
         }
     }
 
-    let cr3_val = pml4_phys.as_u64();
-    // SAFETY: `pml4_phys` identity-maps all executing kernel code/stack/MMIO and higher-half physmap.
-    unsafe {
-        asm!(
-            "mov cr3, {cr3}",
-            cr3 = in(reg) cr3_val,
-            options(nostack, preserves_flags)
-        );
+    let (pdpt_phys, pdpt) = new_table()?;
+    let (pd_phys, pd) = new_table()?;
+    pml4[511] = link(pdpt_phys);
+    pdpt[510] = link(pd_phys);
+    let mut pages_mapped_4k = 0;
+    for phys in (layout.kernel_start..layout.kernel_end).step_by(PAGE_SIZE) {
+        let entry = &mut pd[phys >> 21];
+        if *entry == 0 {
+            *entry = link(new_table()?.0);
+        }
+        let flags = if (layout.text_start..layout.text_end).contains(&phys) {
+            0
+        } else if (layout.rodata_start..layout.rodata_end).contains(&phys) {
+            nx
+        } else {
+            WRITABLE | nx
+        };
+        let table = phys_to_virt((*entry & ADDR_MASK) as usize) as *mut u64;
+        // SAFETY: `table` was allocated above and the index is below 512.
+        unsafe { *table.add((phys >> 12) & 511) = phys as u64 | PRESENT | flags };
+        pages_mapped_4k += 1;
     }
 
+    Space::set_kernel(root);
+    // SAFETY: the new tables map the running code and stack where the boot tables did.
+    unsafe { Space::kernel().activate() };
+
     Some(MmuConfig {
-        root_phys: pml4_phys,
+        root_phys: root,
         pages_mapped_4k,
-        blocks_mapped_2m,
-        nx_enabled: nx_bit != 0,
+        blocks_mapped_2m: 4 * 512,
+        nx_enabled: nx != 0,
     })
 }
 
-pub fn translate(root: PhysAddr, va: VirtAddr) -> Option<PhysAddr> {
-    let v = va.as_usize() as u64;
-    let pml4_idx = ((v >> 39) & 0x1FF) as usize;
-    let pdpt_idx = ((v >> 30) & 0x1FF) as usize;
-    let pd_idx = ((v >> 21) & 0x1FF) as usize;
-    let pt_idx = ((v >> 12) & 0x1FF) as usize;
+pub fn no_execute() -> Entry {
+    NO_EXECUTE.load(Ordering::Relaxed)
+}
 
-    // SAFETY: `root` and child tables reside in `< 4 GiB` identity-mapped RAM.
-    let pml4 = unsafe { core::slice::from_raw_parts(root.as_usize() as *const u64, 512) };
-    let e4 = pml4[pml4_idx];
-    if (e4 & PTE_PRESENT) == 0 {
-        return None;
-    }
+pub fn flush_page(va: usize) {
+    // SAFETY: dropping a TLB entry has no other effect.
+    unsafe { asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags)) };
+}
 
-    let pdpt =
-        unsafe { core::slice::from_raw_parts((e4 & PHYS_ADDR_MASK) as usize as *const u64, 512) };
-    let e3 = pdpt[pdpt_idx];
-    if (e3 & PTE_PRESENT) == 0 {
-        return None;
-    }
-
-    let pd =
-        unsafe { core::slice::from_raw_parts((e3 & PHYS_ADDR_MASK) as usize as *const u64, 512) };
-    let e2 = pd[pd_idx];
-    if (e2 & PTE_PRESENT) == 0 {
-        return None;
-    }
-    if (e2 & PTE_HUGE) != 0 {
-        return Some(PhysAddr((e2 & HUGE_2M_MASK) + (v & 0x1F_FFFF)));
-    }
-
-    let pt =
-        unsafe { core::slice::from_raw_parts((e2 & PHYS_ADDR_MASK) as usize as *const u64, 512) };
-    let e1 = pt[pt_idx];
-    if (e1 & PTE_PRESENT) == 0 {
-        return None;
-    }
-    Some(PhysAddr((e1 & PHYS_ADDR_MASK) + (v & 0xFFF)))
+/// # Safety
+///
+/// `root` must be a PML4 that maps the kernel.
+pub unsafe fn load_root(root: usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
 }

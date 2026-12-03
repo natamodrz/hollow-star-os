@@ -6,6 +6,7 @@
 
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+use crate::arch::paging::Space;
 use crate::mem::phys_to_virt;
 
 /// Conventional-memory page for the trampoline. The PMM never hands out memory below 1 MiB.
@@ -14,14 +15,12 @@ pub const TRAMPOLINE_PHYS: u32 = 0x8000;
 const GDT_OFFSET: usize = 0x40;
 const GDT_PTR_OFFSET: usize = 0x60;
 
+/// CR0, CR4 and EFER for `ap_entry32`, which runs before the kernel's own data is mapped.
+const REGS_OFFSET: usize = 0x70;
+
+/// Page tables to use once the AP runs at kernel addresses.
 #[unsafe(no_mangle)]
-static AP_CR0: AtomicU32 = AtomicU32::new(0);
-#[unsafe(no_mangle)]
-static AP_CR3: AtomicU32 = AtomicU32::new(0);
-#[unsafe(no_mangle)]
-static AP_CR4: AtomicU32 = AtomicU32::new(0);
-#[unsafe(no_mangle)]
-static AP_EFER: AtomicU32 = AtomicU32::new(0);
+static AP_ROOT: AtomicUsize = AtomicUsize::new(0);
 #[unsafe(no_mangle)]
 static AP_STACK: AtomicUsize = AtomicUsize::new(0);
 #[unsafe(no_mangle)]
@@ -34,7 +33,6 @@ unsafe extern "C" {
 /// Control registers of the boot CPU, copied by every AP.
 pub struct ControlRegs {
     pub cr0: usize,
-    pub cr3: usize,
     pub cr4: usize,
     /// `x86_64` only.
     pub efer: u32,
@@ -42,14 +40,11 @@ pub struct ControlRegs {
 
 /// Writes the trampoline page. Call once, before the first [`set_target`].
 pub fn install_trampoline(regs: ControlRegs) {
-    AP_CR0.store(regs.cr0 as u32, Ordering::Relaxed);
-    AP_CR3.store(regs.cr3 as u32, Ordering::Relaxed);
-    AP_CR4.store(regs.cr4 as u32, Ordering::Relaxed);
-    AP_EFER.store(regs.efer, Ordering::Relaxed);
+    AP_ROOT.store(Space::kernel().as_raw(), Ordering::Relaxed);
 
     let gdt_ptr = (TRAMPOLINE_PHYS as usize + GDT_PTR_OFFSET) as u16;
     let [ptr_lo, ptr_hi] = gdt_ptr.to_le_bytes();
-    // The kernel is linked below 4 GiB, so the address fits a 32-bit far jump.
+    // The boot code runs at its physical address, so the address fits a 32-bit far jump.
     let [e0, e1, e2, e3] = (ap_entry32 as *const () as usize as u32).to_le_bytes();
     #[rustfmt::skip]
     let code = [
@@ -72,7 +67,8 @@ pub fn install_trampoline(regs: ControlRegs) {
 
     let page = phys_to_virt(TRAMPOLINE_PHYS as usize) as *mut u8;
     // SAFETY: the page is mapped writable and reserved for this use. `code` is shorter than
-    // `GDT_OFFSET`, and the GDT ends exactly at `GDT_PTR_OFFSET`.
+    // `GDT_OFFSET`, the GDT ends exactly at
+    // `GDT_PTR_OFFSET`, and its 6-byte pointer ends before `REGS_OFFSET`.
     unsafe {
         core::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
         core::ptr::write_unaligned(page.add(GDT_OFFSET).cast(), gdt);
@@ -82,6 +78,8 @@ pub fn install_trampoline(regs: ControlRegs) {
             page.add(GDT_PTR_OFFSET + 2).cast(),
             TRAMPOLINE_PHYS + GDT_OFFSET as u32,
         );
+        let regs = [regs.cr0 as u32, regs.cr4 as u32, regs.efer];
+        core::ptr::write_unaligned(page.add(REGS_OFFSET).cast(), regs);
     }
 }
 

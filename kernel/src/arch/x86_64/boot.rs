@@ -25,14 +25,14 @@ global_asm!(
 
 .section .bss.boot, "aw", @nobits
 .p2align 12
-boot_pml4:
-    .space 4096
-boot_pdpt:
-    .space 4096
-boot_pd0:
-    .space 4096 * 4
+.global boot_tables
+boot_tables:
+    .space 4096                   /* PML4 */
+    .space 4096                   /* PDPT of the low 4 GiB (identity and physmap) */
+    .space 4096                   /* PDPT of the kernel image, last 2 GiB of addresses */
+    .space 4096 * 4               /* 4 page directories */
 
-.section .rodata
+.section .boot, "ax"
 .p2align 3
 boot_gdt64:
     .quad 0x0000000000000000      /* 0x00: Null */
@@ -75,30 +75,33 @@ _start32:
     bt edx, 29
     jnc .Lno_long_mode
 
-    /* Zero .bss (__bss_start .. __bss_end), including .bss.boot page tables. */
-    mov edi, offset __bss_start
-    mov ecx, offset __bss_end
+    /* Zero .bss, including the boot page tables. */
+    mov edi, offset bss_start_phys
+    mov ecx, offset bss_end_phys
     sub ecx, edi
     shr ecx, 2
     xor eax, eax
     rep stosd
 
-    /* Map 0 .. 4 GiB identity using 2 MiB huge pages in boot_pml4 -> boot_pdpt -> boot_pd0..3. */
-    mov eax, offset boot_pdpt
-    or eax, 0x03
-    mov dword ptr [boot_pml4], eax
+    /* Map the low 4 GiB with 2 MiB pages, both identity and physmap, and the kernel image. */
+    mov edi, offset boot_tables_phys
+    lea eax, [edi + 4096 + 3]
+    mov dword ptr [edi], eax
+    mov dword ptr [edi + 256 * 8], eax
+    lea eax, [edi + 2 * 4096 + 3]
+    mov dword ptr [edi + 511 * 8], eax
 
-    mov eax, offset boot_pd0
-    or eax, 0x03
-    mov dword ptr [boot_pdpt + 0], eax
+    lea eax, [edi + 3 * 4096 + 3]
+    mov dword ptr [edi + 2 * 4096 + 510 * 8], eax
+    mov dword ptr [edi + 4096 + 0], eax
     add eax, 4096
-    mov dword ptr [boot_pdpt + 8], eax
+    mov dword ptr [edi + 4096 + 8], eax
     add eax, 4096
-    mov dword ptr [boot_pdpt + 16], eax
+    mov dword ptr [edi + 4096 + 16], eax
     add eax, 4096
-    mov dword ptr [boot_pdpt + 24], eax
+    mov dword ptr [edi + 4096 + 24], eax
 
-    mov ebx, offset boot_pd0
+    lea ebx, [edi + 3 * 4096]
     mov eax, 0x00000083           /* Present | Writable | PageSize (2 MiB) */
     mov ecx, 2048
 .Lfill_pd:
@@ -115,7 +118,7 @@ _start32:
     mov cr4, eax
 
     /* Load PML4 into CR3. */
-    mov eax, offset boot_pml4
+    mov eax, offset boot_tables_phys
     mov cr3, eax
 
     /* Enable IA32_EFER.LME (bit 8). */
@@ -124,9 +127,10 @@ _start32:
     or eax, (1 << 8)
     wrmsr
 
-    /* Enable Paging + Write Protect (CR0.PG | CR0.WP | CR0.PE). */
+    /* Enable Paging + Write Protect (CR0.PG | CR0.WP | CR0.PE). CR0.EM
+       disables the FPU, because its state is not saved yet. */
     mov eax, cr0
-    or eax, 0x80010001
+    or eax, 0x80010005
     mov cr0, eax
 
     /* Load 64-bit GDT and far-jump to 64-bit code segment. */
@@ -153,17 +157,13 @@ _start64:
     mov gs, ax
     mov ss, ax
 
+    /* Continue at kernel addresses: kernel_main(magic in edi, info_ptr in esi). */
     mov rsp, offset __stack_top
-    and rsp, -16
-
-    /* SysV AMD64 ABI: rdi = boot_magic (from esi), rsi = boot_info_addr (from ebp). */
     mov edi, esi
     mov esi, ebp
-    call {kernel_main}
-
-.Lhalt64:
-    hlt
-    jmp .Lhalt64
+    mov rax, offset {kernel_main}
+    call rax
+.section .text
 "#,
     kernel_main = sym crate::kernel_main,
 );

@@ -7,6 +7,12 @@ pub const HIGHER_HALF_OFFSET: usize = 0xC000_0000;
 #[cfg(not(target_arch = "x86"))]
 pub const HIGHER_HALF_OFFSET: usize = 0xFFFF_8000_0000_0000;
 
+/// Distance between the kernel image's addresses and where it is loaded. Must match `build.rs`.
+#[cfg(target_arch = "x86")]
+const KERNEL_BASE: usize = HIGHER_HALF_OFFSET;
+#[cfg(not(target_arch = "x86"))]
+const KERNEL_BASE: usize = 0xFFFF_FFFF_8000_0000;
+
 /// RAM reachable through the higher-half physmap.
 #[cfg(target_arch = "x86")]
 pub const DIRECT_MAP_BYTES: u64 = 768 * 1024 * 1024;
@@ -32,6 +38,7 @@ unsafe extern "C" {
     static __kernel_end: u8;
 }
 
+/// Physical addresses of the kernel image.
 #[derive(Debug, Clone, Copy)]
 pub struct KernelLayout {
     pub kernel_start: usize,
@@ -49,18 +56,19 @@ pub struct KernelLayout {
 
 impl KernelLayout {
     pub fn from_linker() -> Self {
+        let phys = |symbol: *const u8| symbol as usize - KERNEL_BASE;
         Self {
-            kernel_start: (&raw const __kernel_start) as usize,
-            text_start: (&raw const __text_start) as usize,
-            text_end: (&raw const __text_end) as usize,
-            rodata_start: (&raw const __rodata_start) as usize,
-            rodata_end: (&raw const __rodata_end) as usize,
-            rw_start: (&raw const __rw_start) as usize,
-            bss_start: (&raw const __bss_start) as usize,
-            bss_end: (&raw const __bss_end) as usize,
-            stack_bottom: (&raw const __stack_bottom) as usize,
-            stack_top: (&raw const __stack_top) as usize,
-            kernel_end: (&raw const __kernel_end) as usize,
+            kernel_start: phys(&raw const __kernel_start),
+            text_start: phys(&raw const __text_start),
+            text_end: phys(&raw const __text_end),
+            rodata_start: phys(&raw const __rodata_start),
+            rodata_end: phys(&raw const __rodata_end),
+            rw_start: phys(&raw const __rw_start),
+            bss_start: phys(&raw const __bss_start),
+            bss_end: phys(&raw const __bss_end),
+            stack_bottom: phys(&raw const __stack_bottom),
+            stack_top: phys(&raw const __stack_top),
+            kernel_end: phys(&raw const __kernel_end),
         }
     }
 }

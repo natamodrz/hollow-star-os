@@ -3,7 +3,7 @@
 use hal_core::mem::{align_down, align_up};
 use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr};
 
-use crate::mem::{DIRECT_MAP_BYTES, KernelLayout};
+use crate::mem::{DIRECT_MAP_BYTES, KernelLayout, phys_to_virt};
 use crate::sync::IrqSpinLock;
 
 /// Maximum physical address tracked by the static bitmap (4 GiB).
@@ -187,11 +187,12 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) {
     PMM.lock().init(regions, layout);
 }
 
-pub fn alloc_frame() -> Option<PhysAddr> {
-    PMM.lock().alloc_frame_below(MAX_PHYS_BYTES)
+/// Zero-initialized frame that the kernel can reach with `phys_to_virt`.
+pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
+    alloc_zeroed_frame_below(DIRECT_MAP_BYTES)
 }
 
-pub fn alloc_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
+fn alloc_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
     PMM.lock().alloc_frame_below(max_phys_exclusive)
 }
 
@@ -203,14 +204,21 @@ pub fn alloc_contiguous(count: usize) -> Option<PhysAddr> {
 /// Allocates a zero-initialized 4 KiB frame within the direct-mapped physical window.
 pub fn alloc_zeroed_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
     let frame = alloc_frame_below(max_phys_exclusive)?;
-    let ptr = frame.as_usize() as *mut u8;
-    // SAFETY: `frame` was just exclusively allocated within low identity-mapped memory.
+    let ptr = phys_to_virt(frame.as_usize()) as *mut u8;
+    // SAFETY: `frame` was just exclusively allocated and callers keep to the mapped physmap.
     unsafe { core::ptr::write_bytes(ptr, 0, PAGE_SIZE) };
     Some(frame)
 }
 
 pub fn free_frame(phys: PhysAddr) -> Result<(), PmmError> {
     PMM.lock().free_frame(phys)
+}
+
+/// Frees frames from [`alloc_contiguous`].
+pub fn free_contiguous(first: PhysAddr, count: usize) {
+    for i in 0..count {
+        free_frame(PhysAddr(first.as_u64() + (i * PAGE_SIZE) as u64)).expect("frames in use");
+    }
 }
 
 pub fn stats() -> PmmStats {

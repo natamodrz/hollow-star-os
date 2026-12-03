@@ -283,9 +283,15 @@ impl Scheduler {
         self.kick_target(slot)
     }
 
+    pub fn priority(&self, id: ThreadId) -> Option<Priority> {
+        self.get(id).map(|slot| self.threads[slot].effective)
+    }
+
     /// Ends a priority boost.
     pub fn restore(&mut self, id: ThreadId) {
-        if let Some(slot) = self.get(id) {
+        if let Some(slot) = self.get(id)
+            && self.threads[slot].effective != self.threads[slot].base
+        {
             let t = &mut self.threads[slot];
             t.effective = t.base;
             t.quantum = t.base.quantum();

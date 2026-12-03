@@ -1,0 +1,10 @@
+[package]
+name = "ipc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ports, capabilities, services and synchronous calls of the Delta Kernel"
+
+[dependencies]
+delta-abi = { path = "../../userland/delta-abi" }
+sched-core = { path = "../sched-core" }

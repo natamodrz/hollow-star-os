@@ -20,23 +20,12 @@ const ICW1_ICW4: u8 = 0x01;
 const ICW4_8086: u8 = 0x01;
 const PIC_EOI: u8 = 0x20;
 
-pub struct Pic8259 {
-    mask1: u8,
-    mask2: u8,
-}
+#[derive(Default)]
+pub struct Pic8259;
 
 impl Pic8259 {
     pub const fn new() -> Self {
-        Self {
-            mask1: 0xFF,
-            mask2: 0xFF,
-        }
-    }
-}
-
-impl Default for Pic8259 {
-    fn default() -> Self {
-        Self::new()
+        Self
     }
 }
 
@@ -64,41 +53,22 @@ impl InterruptController for Pic8259 {
             outb(PIC2_DATA, ICW4_8086);
             io_wait();
 
-            // Mask all IRQs except cascade line IRQ2 (which stays masked until a slave IRQ enables).
-            self.mask1 = 0xFF;
-            self.mask2 = 0xFF;
-            outb(PIC1_DATA, self.mask1);
-            outb(PIC2_DATA, self.mask2);
+            // Mask everything except IRQ2, which forwards the slave's IRQs.
+            outb(PIC1_DATA, !(1 << 2));
+            outb(PIC2_DATA, 0xFF);
         }
     }
 
     fn enable_irq(&mut self, irq: u8) {
-        // SAFETY: Unmasking the requested IRQ line on 8259A PIC IMR.
-        unsafe {
-            if irq < 8 {
-                self.mask1 &= !(1u8 << irq);
-                outb(PIC1_DATA, self.mask1);
-            } else if irq < 16 {
-                // Ensure cascade IRQ2 on master PIC is unmasked for slave IRQs.
-                self.mask1 &= !(1u8 << 2);
-                self.mask2 &= !(1u8 << (irq - 8));
-                outb(PIC1_DATA, self.mask1);
-                outb(PIC2_DATA, self.mask2);
-            }
-        }
+        let (port, bit) = mask_bit(irq);
+        // SAFETY: changes only the mask bit of this IRQ.
+        unsafe { outb(port, inb(port) & !bit) };
     }
 
     fn disable_irq(&mut self, irq: u8) {
-        // SAFETY: Masking the requested IRQ line on 8259A PIC IMR.
-        unsafe {
-            if irq < 8 {
-                self.mask1 |= 1u8 << irq;
-                outb(PIC1_DATA, self.mask1);
-            } else if irq < 16 {
-                self.mask2 |= 1u8 << (irq - 8);
-                outb(PIC2_DATA, self.mask2);
-            }
-        }
+        let (port, bit) = mask_bit(irq);
+        // SAFETY: changes only the mask bit of this IRQ.
+        unsafe { outb(port, inb(port) | bit) };
     }
 
     fn end_of_interrupt(&mut self, irq: u8) {
@@ -110,5 +80,13 @@ impl InterruptController for Pic8259 {
             outb(PIC1_CMD, PIC_EOI);
             let _ = inb(PIC1_CMD);
         }
+    }
+}
+
+fn mask_bit(irq: u8) -> (u16, u8) {
+    if irq < 8 {
+        (PIC1_DATA, 1 << irq)
+    } else {
+        (PIC2_DATA, 1 << (irq & 7))
     }
 }

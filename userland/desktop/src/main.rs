@@ -37,7 +37,7 @@ use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, Dock, End, Glass, PINNED, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
+use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
@@ -89,6 +89,8 @@ enum Menu {
     System(usize),
     /// One in the top bar, and the item.
     Bar(usize, usize),
+    /// The one of a dock slot, and the item.
+    Dock(usize, usize),
 }
 
 const MAX_LABELS: usize = 8;
@@ -164,6 +166,8 @@ struct Desktop {
     dock_called: bool,
     /// How it was drawn.
     dock: Dock,
+    /// Programs that stay in it.
+    pins: Pins,
     start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
@@ -223,6 +227,7 @@ fn serve() -> Result<()> {
         dock_hides: true,
         dock_called: false,
         dock: Dock::new(area, settings::DOCK_ICON, 0),
+        pins: Pins::new(""),
         start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
         effects: true,
@@ -426,6 +431,7 @@ impl Desktop {
                 self.menu_key = settings::menu_key(&settings);
                 self.look = shell::Pointer::new(&settings);
                 let old_rooms = [false, true].map(|b| self.full_room(b));
+                self.pins = Pins::new(&settings);
                 self.dock_icon = settings::dock_icon(&settings);
                 self.dock_hides = settings::get(&settings, "dock_hide") != Some("0");
                 let new_rooms = [false, true].map(|b| self.full_room(b));
@@ -500,7 +506,8 @@ impl Desktop {
 
     /// How the dock must look now.
     fn dock_now(&self) -> Dock {
-        Dock::new(self.screen.area, self.dock_icon, self.other(0).0)
+        let count = self.pins.list().len() + self.other(0).0;
+        Dock::new(self.screen.area, self.dock_icon, count)
     }
 
     /// Whether a window needs the place of the dock.
@@ -831,8 +838,9 @@ impl Desktop {
 
     /// Dock slot of the program that has opened this window, if it has one.
     fn app_slot(&self, window: &Window) -> Option<usize> {
-        let app = self.child(window.pid)?.app.filter(|app| *app < PINNED);
-        app.map(|app| app + 1)
+        let app = self.child(window.pid)?.app?;
+        let pin = self.pins.list().iter().position(|pin| *pin == app);
+        pin.map(|pin| pin + 1)
     }
 
     /// Dock slots after the programs: how many there are, and the window behind one of them.
@@ -853,23 +861,47 @@ impl Desktop {
 
     /// Whether window `index` belongs to a dock slot.
     fn in_slot(&self, index: usize, slot: usize) -> bool {
-        if slot > PINNED {
-            return self.other(slot - PINNED - 1).1 == Some(index);
+        let pinned = self.pins.list().len();
+        if slot > pinned {
+            return self.other(slot - pinned - 1).1 == Some(index);
         }
         let window = self.windows[index].as_ref();
         window.is_some_and(|w| w.open() && self.app_slot(w) == Some(slot))
     }
 
+    /// Program of a slot, as a place in [`APPS`]. Others only have their window.
+    fn slot_app(&self, slot: usize) -> Option<usize> {
+        match self.pins.list().get(slot.checked_sub(1)?) {
+            Some(app) => Some(*app),
+            None => self.child(self.slot_window(slot)?.pid)?.app,
+        }
+    }
+
+    /// Window of a slot after the programs that stay in the dock.
+    fn slot_window(&self, slot: usize) -> Option<&Window> {
+        let position = slot.checked_sub(self.pins.list().len() + 1)?;
+        self.windows[self.other(position).1?].as_ref()
+    }
+
     fn slot_name(&self, slot: usize) -> Text<64> {
-        Text::from(match slot {
-            0 => "Start",
-            slot if slot <= PINNED => APPS[slot - 1].label(),
-            slot => {
-                let window = self.other(slot - PINNED - 1).1;
-                let window = window.and_then(|i| self.windows[i].as_ref());
-                window.map_or("", Window::title)
-            }
+        Text::from(match (self.slot_window(slot), self.slot_app(slot)) {
+            _ if slot == 0 => "Start",
+            (Some(window), _) => window.title(),
+            (_, app) => app.map_or("", |app| APPS[app].label()),
         })
+    }
+
+    /// Keeps a program in the dock, or not any more.
+    fn pin(&mut self, app: usize) {
+        self.pins.toggle(app);
+        let settings = settings::set(&settings::load(), "dock", &self.pins.names());
+        if let Err(code) = settings::save(&settings) {
+            println!("[screen] The dock was not saved: error {code}");
+        }
+        for window in self.windows.iter_mut().flatten() {
+            window.send(Event::key(KeyCode::Settings, 0));
+        }
+        self.change_dock();
     }
 
     /// Opens a program or shows its windows. Another click shows the next one, or hides the only
@@ -889,8 +921,11 @@ impl Desktop {
                 }
             }
             (_, Some(last)) => self.raise(last),
-            _ if slot <= PINNED => self.open(APPS[slot - 1].name),
-            _ => {}
+            _ => {
+                if let Some(app) = self.slot_app(slot) {
+                    self.open(APPS[app].name);
+                }
+            }
         }
     }
 
@@ -960,6 +995,22 @@ impl Desktop {
                 }
                 Err(_) => labels.add(tr("Keys and mouse", "Klawisze i mysz")),
             },
+            Menu::Dock(slot, _) => {
+                if slot == 0 || slot > self.dock.count {
+                    return labels;
+                }
+                let windows = (0..MAX_WINDOWS).any(|i| self.in_slot(i, slot));
+                labels.add(match windows {
+                    false => tr("Open", "Otwórz"),
+                    true => tr("Close", "Zamknij"),
+                });
+                if self.slot_app(slot).is_some() {
+                    labels.add(match slot <= self.pins.list().len() {
+                        true => tr("Unpin from the dock", "Odepnij od docka"),
+                        false => tr("Pin to the dock", "Przypnij do docka"),
+                    });
+                }
+            }
             _ => {}
         }
         labels
@@ -1036,13 +1087,20 @@ impl Desktop {
         match menu {
             Menu::None => Rect::new(0, 0, 0, 0),
             Menu::Start(_) => shell::start_area(screen),
-            Menu::System(_) | Menu::Bar(..) => {
-                let x = match menu {
-                    Menu::Bar(bar, _) => self.tab(bar).x,
-                    _ => 6,
+            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) => {
+                let (x, y) = match menu {
+                    Menu::Bar(bar, _) => (self.tab(bar).x, TOPBAR_HEIGHT + 4),
+                    // Above the dock.
+                    Menu::Dock(slot, _) => (self.dock.slot(slot).x, screen.h),
+                    _ => (6, TOPBAR_HEIGHT + 4),
                 };
+                let bottom = match menu {
+                    Menu::Dock(..) => self.dock.space() + 8,
+                    _ => 0,
+                };
+                let room = Rect::new(0, 0, screen.w, screen.h - bottom);
                 let labels = self.labels(menu);
-                menu::area(x, TOPBAR_HEIGHT + 4, &labels.all()[..labels.1], screen)
+                menu::area(x, y, &labels.all()[..labels.1], room)
             }
         }
     }
@@ -1082,11 +1140,12 @@ impl Desktop {
             Menu::Start(_) => (0..APPS.len())
                 .find(|i| shell::start_tile(screen, *i).contains(x, y))
                 .map(Menu::Start),
-            Menu::System(_) | Menu::Bar(..) => {
+            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) => {
                 let count = self.labels(self.menu).1;
                 let item = menu::hit(self.menu_area(self.menu), count, x, y)?;
                 Some(match self.menu {
                     Menu::Bar(bar, _) => Menu::Bar(bar, item),
+                    Menu::Dock(slot, _) => Menu::Dock(slot, item),
                     _ => Menu::System(item),
                 })
             }
@@ -1102,6 +1161,12 @@ impl Desktop {
             Menu::System(1) => self.open("Settings"),
             Menu::System(2) => self.open("Help"),
             Menu::Bar(bar, item) => self.choose_bar(bar, item),
+            Menu::Dock(slot, 0) => self.open_or_close(slot),
+            Menu::Dock(slot, _) => {
+                if let Some(app) = self.slot_app(slot) {
+                    self.pin(app);
+                }
+            }
             Menu::System(3) => self.end(End::Restart),
             _ => self.end(End::Off),
         }
@@ -1174,7 +1239,9 @@ impl Desktop {
         let (selected, count) = match self.menu {
             Menu::None => (0, 0),
             Menu::Start(selected) => (selected, APPS.len()),
-            Menu::System(selected) | Menu::Bar(_, selected) => (selected, self.labels(self.menu).1),
+            Menu::System(selected) | Menu::Bar(_, selected) | Menu::Dock(_, selected) => {
+                (selected, self.labels(self.menu).1)
+            }
         };
         if count > 0 {
             let columns = match self.menu {
@@ -1187,7 +1254,7 @@ impl Desktop {
                 KeyCode::Right => 1,
                 _ => 0,
             };
-            if columns == 1 && step != 0 {
+            if columns == 1 && step != 0 && !matches!(self.menu, Menu::Dock(..)) {
                 let current = match self.menu {
                     Menu::Bar(bar, _) => bar as isize + 1,
                     _ => 0,
@@ -1210,6 +1277,7 @@ impl Desktop {
             return self.set_menu(match self.menu {
                 Menu::System(_) => Menu::System(selected),
                 Menu::Bar(bar, _) => Menu::Bar(bar, selected),
+                Menu::Dock(slot, _) => Menu::Dock(slot, selected),
                 _ => Menu::Start(selected),
             });
         }
@@ -1224,8 +1292,25 @@ impl Desktop {
         }
     }
 
+    /// First item in the menu of a dock slot.
+    fn open_or_close(&mut self, slot: usize) {
+        let windows: [bool; MAX_WINDOWS] = core::array::from_fn(|i| self.in_slot(i, slot));
+        if !windows.contains(&true) {
+            return self.press_slot(slot);
+        }
+        for (index, _) in windows.iter().enumerate().filter(|window| *window.1) {
+            self.close(index);
+        }
+    }
+
     fn close_focused(&mut self) {
-        if let Some(window) = self.focused() {
+        if let Some(index) = self.focus() {
+            self.close(index);
+        }
+    }
+
+    fn close(&mut self, index: usize) {
+        if let Some(window) = &mut self.windows[index] {
             window.close();
             window.motion = Some((uptime_ms(), true));
             sound::play(Sound::Close);
@@ -1387,8 +1472,10 @@ impl Desktop {
 
     fn press(&mut self, buttons: u8, x: i32, y: i32) {
         let screen = self.screen.area;
+        let right = buttons & pointer_btn::RIGHT != 0;
         if self.menu != Menu::None {
             return match self.menu_entry(x, y) {
+                Some(Menu::Start(app)) if right => self.pin(app),
                 Some(entry) => self.choose(entry),
                 None if self.menu_area(self.menu).contains(x, y) => {}
                 None => self.set_menu(Menu::None),
@@ -1403,8 +1490,15 @@ impl Desktop {
             return;
         }
         if !self.setup && self.dock.area().contains(x, y) {
-            if let Some(slot) = self.slot {
-                self.press_slot(slot);
+            match self.slot {
+                Some(0) | None if right => {}
+                Some(slot) if right => {
+                    let name = self.slot_name(slot);
+                    self.screen.change(self.dock.label_area(slot, &name));
+                    self.set_menu(Menu::Dock(slot, 0));
+                }
+                Some(slot) => self.press_slot(slot),
+                None => {}
             }
             return;
         }
@@ -1567,6 +1661,10 @@ impl Desktop {
         let mut dock = self.dock_now();
         dock.hidden = self.dock_hidden();
         if dock != self.dock {
+            // Its menu may be about a window that is closed.
+            if matches!(self.menu, Menu::Dock(..)) {
+                self.set_menu(Menu::None);
+            }
             self.screen.change(self.dock.area());
             self.screen.change(dock.area());
             if let Some(slot) = self.slot.filter(|_| dock.hidden) {
@@ -1642,21 +1740,20 @@ impl Desktop {
         };
         let lowest = self.windows.iter().rposition(covers);
         let dock = self.dock;
-        let others = dock.others;
-        let slots = PINNED + others;
-        let label = self.slot.filter(|slot| *slot <= slots && !self.setup);
+        let slots = dock.count;
+        // The menu of the dock takes the place of the names.
+        let names = !self.setup && !matches!(self.menu, Menu::Dock(..));
+        let label = self.slot.filter(|slot| *slot <= slots && names);
         let label = label.map(|slot| (slot, self.slot_name(slot)));
         // Slots with an open window.
-        let dots: [bool; PINNED + MAX_WINDOWS + 1] = core::array::from_fn(|slot| {
+        let dots: [bool; APPS.len() + MAX_WINDOWS + 1] = core::array::from_fn(|slot| {
             (0..MAX_WINDOWS).any(|i| slot > 0 && self.in_slot(i, slot))
         });
 
-        let mut icons = [&icons::APP; MAX_WINDOWS];
-        for (i, icon) in icons.iter_mut().enumerate().take(others) {
-            let window = self.other(i).1.and_then(|w| self.windows[w].as_ref());
-            let app = window.and_then(|w| self.child(w.pid)?.app);
-            *icon = app.map_or(&icons::APP, |app| APPS[app].icon);
-        }
+        let icons: [&Icon; APPS.len() + MAX_WINDOWS] = core::array::from_fn(|i| {
+            let app = self.slot_app(i + 1).filter(|_| i < slots);
+            app.map_or(&icons::APP, |app| APPS[app].icon)
+        });
 
         let menu_area = match self.menu_area(self.menu).intersect(area) {
             visible if visible.is_empty() => Rect::new(0, 0, 0, 0),
@@ -1733,7 +1830,7 @@ impl Desktop {
             shell::dock(
                 &mut canvas,
                 &dock,
-                &icons[..others],
+                &icons[..slots],
                 start,
                 self.slot,
                 &mut self.dock_glass,
@@ -1761,7 +1858,7 @@ impl Desktop {
                     scratch,
                 );
             }
-            Menu::System(selected) | Menu::Bar(_, selected) => {
+            Menu::System(selected) | Menu::Bar(_, selected) | Menu::Dock(_, selected) => {
                 let labels = &labels.all()[..labels.1];
                 menu::draw(&mut canvas, menu_place, labels, selected);
             }

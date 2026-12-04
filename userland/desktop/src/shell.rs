@@ -44,8 +44,8 @@ pub struct App {
     pub icon: &'static Icon,
 }
 
-/// How many of [`APPS`] always are in the dock.
-pub const PINNED: usize = 6;
+/// How many of [`APPS`] are in the dock until the user changes that.
+const PINNED: usize = 6;
 
 /// Programs in Start.
 pub const APPS: [App; 10] = [
@@ -112,6 +112,53 @@ pub fn translated(title: &str) -> &str {
     match APPS.iter().find(|app| *app.name == *title) {
         Some(app) => app.label(),
         None => title,
+    }
+}
+
+/// Programs that always are in the dock, as places in [`APPS`].
+pub struct Pins([usize; APPS.len()], usize);
+
+impl Pins {
+    pub fn new(settings: &str) -> Self {
+        let mut pins = Self(core::array::from_fn(|app| app), PINNED);
+        if let Some(names) = settings::get(settings, "dock") {
+            pins.1 = 0;
+            for name in names.split(',') {
+                let app = APPS.iter().position(|app| app.name == name);
+                if let Some(app) = app.filter(|app| !pins.list().contains(app)) {
+                    pins.toggle(app);
+                }
+            }
+        }
+        pins
+    }
+
+    pub fn list(&self) -> &[usize] {
+        &self.0[..self.1]
+    }
+
+    /// Adds a program at the end, or takes it out.
+    pub fn toggle(&mut self, app: usize) {
+        match self.list().iter().position(|pin| *pin == app) {
+            Some(place) => {
+                self.0[place..self.1].rotate_left(1);
+                self.1 -= 1;
+            }
+            None => {
+                self.0[self.1] = app;
+                self.1 += 1;
+            }
+        }
+    }
+
+    /// Value for the settings.
+    pub fn names(&self) -> Text<160> {
+        let mut names = Text::default();
+        for (i, app) in self.list().iter().enumerate() {
+            names.push_str(if i > 0 { "," } else { "" });
+            names.push_str(APPS[*app].name);
+        }
+        names
     }
 }
 
@@ -226,20 +273,20 @@ pub struct Dock {
     screen: Rect,
     /// Size of the icons.
     icon: i32,
-    /// Open windows whose program has no place of its own in the dock.
-    pub others: usize,
+    /// Slots after Start.
+    pub count: usize,
     pub hidden: bool,
 }
 
 impl Dock {
     /// The icons get smaller than `icon` if there are too many.
-    pub fn new(screen: Rect, icon: i32, others: usize) -> Self {
-        let count = (PINNED + others + 1) as i32;
+    pub fn new(screen: Rect, icon: i32, count: usize) -> Self {
+        let slots = count as i32 + 1;
         let room = screen.w - 2 * DOCK_MARGIN - 2 * DOCK_EDGE - DIVIDER;
         Self {
             screen,
-            icon: icon.min((room + DOCK_GAP) / count - DOCK_GAP),
-            others,
+            icon: icon.min((room + DOCK_GAP) / slots - DOCK_GAP),
+            count,
             hidden: false,
         }
     }
@@ -258,7 +305,7 @@ impl Dock {
         if self.hidden {
             return Rect::new(0, 0, 0, 0);
         }
-        let last = self.slot(PINNED + self.others);
+        let last = self.slot(self.count);
         let y = self.screen.h - self.height() - DOCK_MARGIN;
         let width = last.x + last.w + DOCK_EDGE - DOCK_MARGIN;
         Rect::new(DOCK_MARGIN, y, width, self.height())
@@ -274,7 +321,7 @@ impl Dock {
 
     /// Slot at a point.
     pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        let mut slots = 0..=PINNED + self.others;
+        let mut slots = 0..=self.count;
         slots.find(|slot| !self.hidden && self.slot(*slot).grow(5).contains(x, y))
     }
 
@@ -285,11 +332,11 @@ impl Dock {
     }
 }
 
-/// `others` are the icons after the programs, and `hovered` is the slot under the pointer.
+/// `programs` are the icons after Start, and `hovered` is the slot under the pointer.
 pub fn dock(
     canvas: &mut Canvas,
     dock: &Dock,
-    others: &[&Icon],
+    programs: &[&Icon],
     start: bool,
     hovered: Option<usize>,
     glass: &mut Glass,
@@ -298,17 +345,15 @@ pub fn dock(
     let area = dock.area();
     panel(canvas, area, glass, scratch);
     let divider = dock.slot(1).x - (DIVIDER + DOCK_GAP) / 2;
-    canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
-    for slot in 0..=PINNED + others.len() {
+    if !programs.is_empty() {
+        canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
+    }
+    let icons = [&icons::START].into_iter().chain(programs.iter().copied());
+    for (slot, icon) in icons.enumerate() {
         let place = dock.slot(slot);
         if hovered == Some(slot) {
             canvas.rounded(place.grow(4), 9, TEXT, 30);
         }
-        let icon = match slot {
-            0 => &icons::START,
-            slot if slot <= PINNED => APPS[slot - 1].icon,
-            slot => others[slot - PINNED - 1],
-        };
         canvas.scaled_icon(icon, place);
     }
     if start {
@@ -387,8 +432,8 @@ pub fn start(
         START_FOOTER - 6,
     );
     let hint = tr(
-        "[Arrows] Choose    [Enter] Open    [Esc] Close",
-        "[Strzałki] Wybierz    [Enter] Otwórz    [Esc] Zamknij",
+        "[Enter] Open    [Esc] Close    [Right click] Pin to the dock",
+        "[Enter] Otwórz    [Esc] Zamknij    [Prawy przycisk] Przypnij do docka",
     );
     canvas.text_centered(&font::TEXT, footer, hint, CYAN);
 }

@@ -76,6 +76,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Scope:**
   - `hal/board-pc/src/pci.rs` finds IDE and AHCI controllers. `drv-ata` drives both in Ring 3 and can reach only their registers.
   - `fs/` (`vfs-core`) contains the file systems without `unsafe` code and with host tests, including power failures at every write and damaged disks. `fs/vfsd` serves them as `svc.vfs`.
+  - `./delta.sh mount <disk> <folder>` opens DeltaFS disks on macOS and Linux (tested with disk images, not with real disks).
   - DeltaFS is compatible with Deck in both directions, including volumes that Deck has grown. A failed write leaves the old file intact.
   - Shell commands `ls`, `cat`, `write`, `mkdir`, `rm`, `df`, `run`, `jobs`, and `&` for background programs.
   - `fs/examples/mkdisk.rs` creates disk images. `./delta.sh run` keeps one per architecture in `target/`.

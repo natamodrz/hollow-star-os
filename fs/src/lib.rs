@@ -370,7 +370,7 @@ fn virtual_path(path: &str) -> Option<&str> {
 }
 
 /// Type, start and size of the primary partitions.
-fn partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
+pub fn partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
     let mut sector = [0; SECTOR];
     if disk.read(0, &mut sector).is_err() || u16_at(&sector, 510) != 0xAA55 {
         return [None; 4];

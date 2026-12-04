@@ -147,7 +147,17 @@ cmd_check() {
     RUSTC_BOOTSTRAP=1 PROGRAM_DIR="$(program_dir "$a")" \
       cargo clippy --workspace "${flags[@]}" -- -D warnings
   done
+  info "Checking the DeltaFS driver for the development computer..."
+  deltafs_tool fmt -- --check
+  deltafs_tool clippy --quiet --offline --target "$(rustc -vV | awk '/^host:/ {print $2}')" -- -D warnings
   ok "Format & Clippy checks passed"
+}
+
+# Runs cargo for the driver that opens DeltaFS disks on macOS and Linux.
+deltafs_tool() {
+  local command="$1"
+  shift
+  cargo "$command" --manifest-path tools/deltafs/Cargo.toml "$@"
 }
 
 cmd_unit() {
@@ -158,6 +168,7 @@ cmd_unit() {
     info "Testing crate: $pkg"
     cargo test --offline --package "$pkg" --lib --target "$host_target"
   done
+  deltafs_tool test --quiet --offline --target "$host_target"
   ok "All host unit tests passed"
 }
 
@@ -395,6 +406,14 @@ cmd_put() {
   ok "Copied to $disk"
 }
 
+cmd_mount() {
+  if [ "$#" -ne 2 ]; then
+    err "Usage: ./delta.sh mount <disk or disk image> <empty folder> (with QEMU closed)"
+    exit 1
+  fi
+  deltafs_tool run --quiet --offline --release --target "$(rustc -vV | awk '/^host:/ {print $2}')" -- "$@"
+}
+
 cmd_gdb() {
   if [ "$ARCH" = "all" ]; then
     ARCH="x86_64"
@@ -433,10 +452,11 @@ case "${1:-}" in
   gdb)   cmd_gdb ;;
   usb)   cmd_usb ;;
   put)   cmd_put "${@:2}" ;;
+  mount) cmd_mount "${@:2}" ;;
   ci)    cmd_ci ;;
   clean) cmd_clean ;;
   *)
-    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|usb|gdb|ci|clean}"
+    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|usb|gdb|ci|clean}"
     echo ""
     echo "Optional environment variables:"
     echo "  ARCH=all|x86|x86_64     Target architecture (default: all)"

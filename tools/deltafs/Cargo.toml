@@ -1,0 +1,12 @@
+# A program for the development computer, so it does not belong to the workspace of the system.
+[workspace]
+
+[package]
+name = "deltafs"
+version = "0.5.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Opens DeltaFS disks on macOS and Linux"
+
+[dependencies]
+vfs-core = { path = "../../fs" }

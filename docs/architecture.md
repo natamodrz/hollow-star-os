@@ -127,6 +127,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - `vfsd` mounts each primary MBR partition it knows: `0x0B`/`0x0C` FAT32 as `/boot`, `0xDF` DeltaFS as `/system` or `/user` depending on its role, `0x83` ext2 as `/ext2`. Further ones become `/disk1`, `/disk2` and so on. `/dev` and `/proc` are virtual.
 - Both servers register their names before they look at the disks, so early requests wait instead of failing.
 - DeltaFS writes new data to free blocks first and then changes all metadata through its journal, so a power failure leaves either the old or the new file.
+- `tools/deltafs` opens DeltaFS disks on macOS and Linux with the code of `vfs-core`. It is a normal program: macOS reaches it with its own NFS client through a socket only its user can open, Linux through FUSE. Changed files stay in memory until they are closed, because DeltaFS replaces whole files.
 - The kernel gives `drv-ata` the controllers' I/O ports or registers (`GetSdMmioInfo`), DMA memory (`AllocDmaPage`) and interrupts. PCI interrupts of devices without a driver are turned off.
 - Standard-only additions to the ABI, with unchanged layouts: `MSG_SD_FLUSH`, the disk number in `SdIoPacket.status` of requests, `SdMmioInfo.kind`, `WAIT_NO_HANG`, and a timeout in milliseconds as third argument of `PortRecv`.
 

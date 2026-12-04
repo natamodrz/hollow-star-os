@@ -52,7 +52,7 @@ const EXTENTS: usize = 6;
 const ROOT: u64 = 1;
 
 const NAME_BYTES: usize = 128;
-const MAX_NAME: usize = 118;
+pub const MAX_NAME: usize = 118;
 
 type Block = [u8; BLOCK];
 

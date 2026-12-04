@@ -65,6 +65,7 @@ hollow-star-os/
 │   ├── terminal/             # Window with a shell
 │   └── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
 └── tools/
+    ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
     ├── make_grub.sh          # Builds the boot loader files for the USB stick

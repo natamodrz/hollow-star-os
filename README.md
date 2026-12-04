@@ -99,6 +99,13 @@ The script lists the disks, asks which one to erase and writes the system to it.
 
 The first build needs `grub-mkimage` and the GRUB modules. Debian and Ubuntu: `apt install grub-common`.
 
+### Open its disks on macOS and Linux
+```bash
+mkdir disk
+./delta.sh mount target/disk-x86_64.img disk
+```
+The folder then shows the DeltaFS partitions, which you can read and write. A real disk works too, for example `/dev/disk4` or `/dev/sdb`, but usually needs `sudo`. Nothing has to be installed on macOS; Linux needs `fusermount3` (package `fuse3`). Close the folder (`umount disk`, on Linux `fusermount3 -u disk`) before you unplug the disk or start the system from it. Real disks have not been tested yet.
+
 ---
 
 ## Documentation

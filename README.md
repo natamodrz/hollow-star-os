@@ -51,10 +51,10 @@ Official versioned boot images will be attached directly under **[GitHub Release
 
 ## Versioning Policy
 
-This repository follows strict **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
+This repository uses `MAJOR.MILESTONE.PATCH`:
 - **`MAJOR`**: Major architectural rewrite or breaking kernel/ABI milestone.
-- **`MINOR`**: New user-facing features or OS subsystems.
-- **`PATCH`**: Bugfixes, stability refinements, and minor tweaks.
+- **`MILESTONE`**: The last completed milestone (M6 is `0.6.x`).
+- **`PATCH`**: Bugfixes and new features.
 
 ---
 

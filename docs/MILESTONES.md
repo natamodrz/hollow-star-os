@@ -109,6 +109,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.
   - The dock can be up to twice as large, and hides while a window fills the screen (this can be switched off). Right click pins programs to it, or unpins them.
   - `userland/libgl` is an OpenGL ES 1.0 for programs, drawn by the processor. The 3D page of Tests shows it and measures its speed.
+  - Synaptics touchpads scroll with two fingers or at the right edge, and a tap with two fingers is a right click.
   - Files and the desktop: a rectangle selects several icons (also `Ctrl+A`), which can be dragged, copied and put into the Trash together.
   - The charge of the battery is beside the clock (read through ACPI), with a flash while it charges.
   - The pointer has the four colors of Deck and three sizes. It becomes a text bar over text, a hand over buttons, and arrows while a window moves.

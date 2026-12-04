@@ -2,31 +2,39 @@
 
 use libdelta::delta_abi::{POINTER_FLAG_PRESENT, POINTER_FLAG_REPORT, PointerPacket};
 
+use libtouch::{Report, Touchpad};
+
 use crate::Queue;
+use crate::controller::Device;
 
 const BUTTONS: u8 = 0b111;
 /// Set in the first byte of every report.
 const ALWAYS_SET: u8 = 1 << 3;
 const X_NEGATIVE: u8 = 1 << 4;
 const Y_NEGATIVE: u8 = 1 << 5;
+/// A touchpad that sends so many wrong bytes in a row is no touchpad.
+const MOST_WRONG: u32 = 200;
 const OVERFLOW: u8 = 0b11 << 6;
 
 pub struct Pointer {
-    /// Size of a report. `None` without a pointer.
-    length: Option<usize>,
+    device: Option<Device>,
+    touchpad: Touchpad,
+    wrong: u32,
     /// There is a mouse, maybe on another bus.
     present: bool,
-    report: [u8; 4],
+    report: [u8; libtouch::LENGTH],
     received: usize,
     events: Queue<PointerPacket, 32>,
 }
 
 impl Pointer {
-    pub const fn new(length: Option<usize>) -> Self {
+    pub fn new(device: Option<Device>) -> Self {
         Self {
-            length,
-            present: length.is_some(),
-            report: [0; 4],
+            device,
+            touchpad: Touchpad::default(),
+            wrong: 0,
+            present: device.is_some(),
+            report: [0; libtouch::LENGTH],
             received: 0,
             events: Queue::new(PointerPacket {
                 x: 0,
@@ -39,18 +47,59 @@ impl Pointer {
         }
     }
 
-    pub fn byte(&mut self, byte: u8) {
+    /// The touchpad does not do what it has promised.
+    pub fn is_confused(&self) -> bool {
+        self.wrong > MOST_WRONG
+    }
+
+    /// Whether a tap must end soon.
+    pub fn waits(&self) -> bool {
+        self.touchpad.waits()
+    }
+
+    pub fn tick(&mut self, now: u64) {
+        self.touch(|pad, out| pad.tick(now, out));
+    }
+
+    fn touch(&mut self, act: impl FnOnce(&mut Touchpad, &mut dyn FnMut(Report))) {
+        let mut pad = core::mem::take(&mut self.touchpad);
+        act(&mut pad, &mut |report| {
+            self.add(PointerPacket {
+                x: report.x,
+                y: report.y,
+                wheel: report.wheel,
+                buttons: report.buttons,
+                flags: POINTER_FLAG_PRESENT | POINTER_FLAG_REPORT,
+                _pad: 0,
+            });
+        });
+        self.touchpad = pad;
+    }
+
+    pub fn byte(&mut self, byte: u8, now: u64) {
+        let (length, fits) = match self.device {
+            None => return,
+            Some(Device::Touchpad) => (libtouch::LENGTH, libtouch::fits(byte, self.received)),
+            Some(Device::Mouse(length)) => (length, self.received > 0 || byte & ALWAYS_SET != 0),
+        };
         // Out of step: wait for the start of a report.
-        if self.length.is_none() || self.received == 0 && byte & ALWAYS_SET == 0 {
+        if !fits {
+            self.received = 0;
+            self.wrong += 1;
             return;
         }
         self.report[self.received] = byte;
         self.received += 1;
-        if Some(self.received) != self.length {
+        if self.received != length {
             return;
         }
         self.received = 0;
-        let [first, x, y, wheel] = self.report;
+        self.wrong = 0;
+        if self.device == Some(Device::Touchpad) {
+            let report = self.report;
+            return self.touch(|pad, out| pad.packet(report, now, out));
+        }
+        let [first, x, y, wheel, ..] = self.report;
         if first & OVERFLOW != 0 {
             return;
         }
@@ -60,7 +109,7 @@ impl Pointer {
         self.add(PointerPacket {
             x: signed(x, X_NEGATIVE),
             y: -signed(y, Y_NEGATIVE),
-            wheel: if self.length == Some(4) {
+            wheel: if length == 4 {
                 -((wheel << 4) as i8 >> 4)
             } else {
                 0

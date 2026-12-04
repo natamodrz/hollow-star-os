@@ -12,3 +12,4 @@ bench = false
 
 [dependencies]
 libdelta = { path = "../../userland/libdelta" }
+libtouch = { path = "../../userland/libtouch" }

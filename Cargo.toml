@@ -28,6 +28,7 @@ members = [
     "userland/libvector",
     "userland/libgma",
     "userland/libgl",
+    "userland/libtouch",
     "compat-arm64",
     "userland/desktop",
     "apps/calculator",
@@ -47,7 +48,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.8"
+version = "0.5.9"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

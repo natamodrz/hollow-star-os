@@ -110,6 +110,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - HD Audio codecs of Realtek get their speaker amplifier turned on through registers of the vendor (`start_amplifiers` in `hda.rs`). The System program shows the codec and the number of outputs.
 - `AUDIO_QUEUE` is another flag of `MSG_AUDIO_PLAY_PCM_SHM`: the sound starts when the previous one of the same program ends. `apps/player` streams files with it.
 - `userland/libvector` fills outlines with smooth edges, with whole numbers and without a heap, and draws `icons.txt` in any size and angle. Only `apps/tests` uses it so far.
+- `drv-ps2` lets Synaptics touchpads report where fingers are, and `userland/libtouch` turns that into movements, clicks and steps of a wheel. Other touchpads work as mice. If the data makes no sense, the touchpad becomes a mouse again.
 - `userland/libgl` draws 3D pictures with the functions of OpenGL ES 1.0 for whole numbers: light, textures, depth and smooth edges. The processor does the work. Only `apps/tests` uses it so far.
 - `apps/tests` tests sound, graphics, load (CPUs, memory, disk), input and 3D. `TESTS=1 ./delta.sh usb` (or `run`) builds it and puts it on the desktop as `Tests.hsapp`; releases are built without it. Its sound page reads the state of the HD Audio codec through `MSG_AUDIO_CODEC`.
 - Memory for sound controllers is not cached, because some of them do not ask the caches of the CPUs for new data.

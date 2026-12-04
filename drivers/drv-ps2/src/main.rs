@@ -9,14 +9,15 @@ mod controller;
 mod keyboard;
 mod pointer;
 
-use controller::Controller;
+use controller::{Controller, Device};
 use keyboard::Keyboard;
 use libdelta::delta_abi::{
     IpcMessage, KbdPacket, MSG_IRQ_NOTIFY, MSG_KBD_ACK, MSG_KBD_POINTER, MSG_KBD_READ,
     MSG_KBD_USB_KEY, MSG_KBD_USB_POINTER, SVC_KBD, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, irq_ack, irq_bind, port_create, port_recv, port_reply, println, service_register,
+    Result, irq_ack, irq_bind, port_create, port_recv, port_recv_timeout, port_reply, println,
+    service_register, uptime_ms,
 };
 use pointer::Pointer;
 
@@ -69,27 +70,42 @@ fn serve() -> Result<()> {
     // Early requests wait until the devices are ready.
     service_register(SVC_KBD, port)?;
     let controller = Controller;
-    let report = controller.start();
+    let device = controller.start();
     let mut keyboard = Keyboard::default();
-    let mut pointer = Pointer::new(report);
+    let mut pointer = Pointer::new(device);
     println!(
         "[input]  PS/2 keyboard{}",
-        if report.is_some() { " and pointer" } else { "" }
+        match device {
+            Some(Device::Touchpad) => " and Synaptics touchpad",
+            Some(Device::Mouse(_)) => " and pointer",
+            None => "",
+        }
     );
     let mut usb_driver = None;
     irq_bind(port, KEYBOARD_IRQ)?;
     irq_bind(port, POINTER_IRQ)?;
 
     loop {
-        let msg = port_recv(port)?;
+        let msg = if pointer.waits() {
+            let msg = port_recv_timeout(port, 20);
+            pointer.tick(uptime_ms());
+            let Ok(msg) = msg else { continue };
+            msg
+        } else {
+            port_recv(port)?
+        };
         let reply = match msg.tag {
             MSG_IRQ_NOTIFY => {
                 while let Some((byte, from_pointer)) = controller.input() {
                     if from_pointer {
-                        pointer.byte(byte);
+                        pointer.byte(byte, uptime_ms());
                     } else {
                         keyboard.byte(byte);
                     }
+                }
+                if pointer.is_confused() && device == Some(Device::Touchpad) {
+                    println!("[input]  The touchpad becomes a mouse");
+                    pointer = Pointer::new(Some(controller.start_mouse()));
                 }
                 irq_ack(msg.flags)?;
                 continue;

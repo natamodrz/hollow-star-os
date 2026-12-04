@@ -9,18 +9,20 @@ mod screen;
 mod shell;
 mod window;
 
-use libdelta::delta_abi::power::{MSG_POWER_STATUS, PowerStatusPacket as Battery};
+use libdelta::delta_abi::power::{
+    MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket as Battery,
+};
 use libdelta::delta_abi::{
     AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_HIDDEN,
     DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
-    DesktopPacket, IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PICTURE, LAUNCH_PROGRAM,
-    LAUNCH_SOUND, LAUNCH_TEXT, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
-    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER,
-    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
-    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn,
-    unpack_msg,
+    DesktopPacket, IpcMessage, KbdPacket, KeyCode, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_INFO,
+    LAUNCH_NOTICE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING,
+    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ,
+    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
+    SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -73,8 +75,9 @@ struct Child {
     pid: usize,
     /// Place in [`APPS`].
     app: Option<usize>,
-    /// What it shall open.
+    /// What it shall open, and the `LAUNCH_*` value.
     argument: Text<64>,
+    kind: u64,
 }
 
 /// Open menu and its selected entry.
@@ -134,6 +137,7 @@ struct Desktop {
     /// Step of the start that is shown until there is something else to see, and since when.
     boot: Option<(i32, u64)>,
     battery: Option<Battery>,
+    battery_warned: bool,
     /// When the user has chosen to restart or to switch off.
     end: Option<(End, u64)>,
     /// First start: only its window can be used.
@@ -197,6 +201,7 @@ fn serve() -> Result<()> {
         running: false,
         boot: Some((0, 0)),
         battery: None,
+        battery_warned: false,
         end: None,
         setup: false,
         time: None,
@@ -286,6 +291,7 @@ impl Desktop {
         let result = match msg.tag {
             MSG_POWER_STATUS => {
                 self.battery = unpack_msg(msg).filter(|battery: &Battery| battery.present != 0);
+                self.warn_of_battery();
                 self.screen.change(shell::topbar_area(self.screen.area));
                 Ok(DesktopPacket::empty())
             }
@@ -372,9 +378,10 @@ impl Desktop {
             }
             MSG_DESKTOP_LAUNCH => {
                 let text = packet.text_str();
-                let started = match packet.arg {
+                let started = match packet.arg & 0xFFFF_FFFF {
                     0 => self.launch(text, ""),
                     LAUNCH_FOLDER => self.launch("Files", text),
+                    LAUNCH_INFO..=LAUNCH_NOTICE => self.message(packet.arg, text),
                     LAUNCH_TEXT => self.launch("Notes", text),
                     LAUNCH_PROGRAM => self.launch("Terminal", text),
                     LAUNCH_SOUND => self.launch("Player", text),
@@ -488,6 +495,7 @@ impl Desktop {
         let screen = self.screen.area;
         let child = self.child(pid);
         let argument = child.map_or(Text::default(), |c| c.argument);
+        let kind = child.map_or(0, |c| c.kind);
         let background = flags & DESKTOP_BACKGROUND != 0;
         if background && &*argument != HOME {
             return Err(errno::EPERM);
@@ -498,6 +506,7 @@ impl Desktop {
             false => self.room(),
         };
         let mut reply = DesktopPacket::with_text(argument.as_bytes());
+        reply.arg = kind;
         let fit = |wanted: u32, most: i32| match wanted {
             0 => most,
             wanted => wanted.min(most as u32) as i32,
@@ -560,7 +569,16 @@ impl Desktop {
         children.find(|c| c.pid as u64 == pid)
     }
 
+    /// Opens a small window. The file program has them.
+    fn message(&mut self, kind: u64, text: &str) -> Result<()> {
+        self.start("Files", text, kind)
+    }
+
     fn launch(&mut self, name: &str, argument: &str) -> Result<()> {
+        self.start(name, argument, 0)
+    }
+
+    fn start(&mut self, name: &str, argument: &str, kind: u64) -> Result<()> {
         let program = match name {
             "Terminal" => TERMINAL,
             "Notes" => NOTES,
@@ -581,6 +599,7 @@ impl Desktop {
             pid: spawn_elf(name, program)?,
             app: APPS.iter().position(|app| app.name == name),
             argument: Text::from(argument),
+            kind,
         });
         Ok(())
     }
@@ -647,16 +666,53 @@ impl Desktop {
         }
     }
 
+    /// Says once that the battery is almost empty.
+    fn warn_of_battery(&mut self) {
+        const LOW: u8 = 10;
+        let power = POWER_FLAG_CHARGING | POWER_FLAG_EXTERNAL;
+        let low = |battery: &Battery| battery.percent <= LOW && battery.flags & power == 0;
+        if !self.battery.as_ref().is_some_and(low) {
+            self.battery_warned = false;
+        } else if self.running && !self.battery_warned {
+            let text = tr(
+                "The battery is almost empty. Plug in the charger.",
+                "Bateria jest prawie pusta. Podłącz ładowarkę.",
+            );
+            self.battery_warned = self.message(LAUNCH_WARNING, text).is_ok();
+        }
+    }
+
     /// Forgets programs that ended without closing their window.
     fn cleanup(&mut self) {
         let ended = |pid| !matches!(try_wait_pid(pid), Err(errno::EAGAIN | errno::EPERM));
         for i in 0..MAX_CHILDREN {
-            if let Some(pid) = self.children[i].map(|child| child.pid)
-                && ended(pid)
-                && !self.moves(pid as u64)
+            let Some(child) = self.children[i] else {
+                continue;
+            };
+            if self.moves(child.pid as u64) {
+                continue;
+            }
+            let code = try_wait_pid(child.pid);
+            if matches!(code, Err(errno::EAGAIN | errno::EPERM)) {
+                continue;
+            }
+            self.children[i] = None;
+            self.remove(child.pid as u64);
+            // Stopped by the kernel. The message itself or the icons could otherwise fail forever.
+            const FAULT: usize = 128;
+            if let Some(app) = child.app.filter(|_| code.is_ok_and(|code| code >= FAULT))
+                && child.kind == 0
+                && &*child.argument != HOME
             {
-                self.children[i] = None;
-                self.remove(pid as u64);
+                let mut text = Text::<64>::default();
+                let end = tr(
+                    "stopped because of an error.",
+                    "zatrzymał się z powodu błędu.",
+                );
+                text.push_str(APPS[app].label());
+                text.push_str(" ");
+                text.push_str(end);
+                let _ = self.message(LAUNCH_ERROR, &text);
             }
         }
         for i in (0..MAX_WINDOWS).rev() {

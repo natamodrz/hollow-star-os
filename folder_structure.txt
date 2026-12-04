@@ -51,7 +51,7 @@ hollow-star-os/
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
 ├── apps/
 │   ├── calculator/           # Calculator with exact decimals
-│   ├── files/                # Icons on the desktop, file windows and the Trash
+│   ├── files/                # Icons on the desktop, file windows, messages and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── help/                 # Pages about the system and its programs
 │   ├── mines/                # Game: find the fields without mines

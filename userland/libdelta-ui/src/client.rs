@@ -2,7 +2,7 @@
 
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_HIDDEN, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
-    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, KeyCode,
+    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, KeyCode, LAUNCH_ERROR,
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
     MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
@@ -145,9 +145,14 @@ impl Window {
 
     /// Path that the desktop has started this program for, before it opens a window.
     pub fn argument() -> Result<Text<64>> {
+        Self::purpose().map(|purpose| purpose.1)
+    }
+
+    /// Like [`Self::argument`], with the `LAUNCH_*` value.
+    pub fn purpose() -> Result<(u64, Text<64>)> {
         let port = service_lookup(SVC_DESKTOP)?;
         let reply = call(port, MSG_DESKTOP_CONNECT, 0, &DesktopPacket::empty())?;
-        Ok(Text::from(reply.text_str()))
+        Ok((reply.arg, Text::from(reply.text_str())))
     }
 
     /// Opens the picture behind all windows. Only one program may do this.
@@ -359,6 +364,17 @@ pub fn open_path(kind: u64, path: &str) -> Result<()> {
         &request,
     )
     .map(drop)
+}
+
+/// Says in a window what went wrong with a file.
+pub fn show_error(path: &str, code: isize) -> Result<()> {
+    open_path(LAUNCH_ERROR | (code.unsigned_abs() as u64) << 32, path)
+}
+
+/// Shows a window with a short text. `kind` is [`LAUNCH_ERROR`], `LAUNCH_WARNING` or
+/// `LAUNCH_NOTICE`.
+pub fn show_message(kind: u64, text: &str) -> Result<()> {
+    open_path(kind, &Text::<64>::from(text))
 }
 
 /// Lets the user drag a file to any window. `kind` is the `LAUNCH_*` value for its icon, or 0.

@@ -41,6 +41,20 @@ pub enum Kind {
     Trash,
 }
 
+impl Kind {
+    pub fn of(name: &str, is_dir: bool) -> Self {
+        match name.rsplit_once('.').map_or("", |n| n.1) {
+            "hsapp" | "elf" => Self::App,
+            _ if is_dir => Self::Folder,
+            "wav" | "WAV" | "m4a" => Self::Sound,
+            "stheme" => Self::SoundTheme,
+            "png" | "PNG" => Self::Picture,
+            "txt" | "md" | "cfg" | "log" | "toml" | "plist" | "" => Self::Text,
+            _ => Self::File,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Item {
     pub kind: Kind,
@@ -71,18 +85,8 @@ impl Item {
             "[FILE" => name.rsplit_once(" (").map_or(name, |n| n.0),
             _ => name.trim_end_matches('/'),
         };
-        let ending = name.rsplit_once('.').map_or("", |n| n.1);
-        let kind = match (tag, ending) {
-            (_, "hsapp" | "elf") => Kind::App,
-            ("[DIR", _) => Kind::Folder,
-            (_, "wav" | "WAV" | "m4a") => Kind::Sound,
-            (_, "stheme") => Kind::SoundTheme,
-            (_, "png" | "PNG") => Kind::Picture,
-            ("[PROC", _) | (_, "txt" | "md" | "cfg" | "log" | "toml" | "plist" | "") => Kind::Text,
-            _ => Kind::File,
-        };
         Some(Self {
-            kind,
+            kind: Kind::of(name, tag == "[DIR"),
             name: Text::from(name),
         })
     }

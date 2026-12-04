@@ -103,6 +103,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
   - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI, EHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave slower devices to the controllers beside them, if there are any.
   - USB sticks and other USB disks (FAT32, DeltaFS, ext2) appear on the desktop and in Files while the system runs, and can be ejected. Two fit at the same time.
+  - Windows with errors, warnings and information, also about files and folders.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations can be turned off, and the blur has a slider, for slow computers.
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.

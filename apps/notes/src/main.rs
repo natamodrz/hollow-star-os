@@ -78,6 +78,8 @@ struct Notes {
     document: &'static mut Document,
     /// When the first unsaved change was made.
     changed: Option<u64>,
+    /// The user knows that it cannot be saved.
+    told: bool,
     status: Text<40>,
     /// First visible line.
     top: usize,
@@ -93,6 +95,7 @@ fn run() -> Result<()> {
         path: Text::default(),
         document: Document::new()?,
         changed: None,
+        told: false,
         status: Text::default(),
         top: 0,
         bar: ScrollBar::default(),
@@ -203,13 +206,22 @@ impl Notes {
             });
             self.path = free.unwrap_or_default();
         }
-        let saved = fs::write(&self.path, self.document.bytes()).is_ok();
+        let result = fs::write(&self.path, self.document.bytes());
+        let saved = result.is_ok();
+        let failed = tr("Cannot be saved here", "Tu nie można zapisać");
+        // Once, because it is tried again and again.
+        if let Err(code) = result
+            && !self.told
+        {
+            let _ = client::show_error(&self.path, code);
+        }
+        self.told = !saved;
         // Tries again later if it failed.
         self.changed = (!saved).then(uptime_ms);
         self.status = Text::from(if saved {
             tr("Saved", "Zapisano")
         } else {
-            tr("Cannot be saved here", "Tu nie można zapisać")
+            failed
         });
         saved
     }

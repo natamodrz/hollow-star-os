@@ -191,6 +191,15 @@ pub const LAUNCH_TEXT: u64 = 2;
 pub const LAUNCH_PROGRAM: u64 = 3;
 pub const LAUNCH_SOUND: u64 = 4;
 pub const LAUNCH_PICTURE: u64 = 5;
+/// Shows what is known about a file or folder.
+pub const LAUNCH_INFO: u64 = 6;
+/// Asks whether a file or folder shall be deleted, or everything in the Trash.
+pub const LAUNCH_DELETE: u64 = 7;
+/// `text` is a message. For an error, it can also be a path, with the positive error number in the
+/// upper 32 bits of `arg`. The started program gets `arg` in the reply, too.
+pub const LAUNCH_ERROR: u64 = 8;
+pub const LAUNCH_WARNING: u64 = 9;
+pub const LAUNCH_NOTICE: u64 = 10;
 
 /// Plays a sound of the desktop, whose number is in the first byte. No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;

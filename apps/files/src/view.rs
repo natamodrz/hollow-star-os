@@ -3,8 +3,8 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PICTURE, LAUNCH_PROGRAM,
-    LAUNCH_SOUND, LAUNCH_TEXT, errno, pointer_btn,
+    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FOLDER, LAUNCH_INFO, LAUNCH_NOTICE,
+    LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
@@ -51,10 +51,7 @@ enum Action {
     Pin,
     Unpin,
     Eject,
-    // Only for the question before something is lost.
-    Cancel,
-    DeleteNow,
-    EmptyNow,
+    Info,
 }
 
 impl Action {
@@ -73,18 +70,16 @@ impl Action {
             Self::Pin => tr("Pin to the side", "Przypnij z boku"),
             Self::Unpin => tr("Unpin", "Odepnij"),
             Self::Eject => tr("Eject", "Wysuń"),
-            Self::Cancel => tr("Cancel", "Anuluj"),
-            Self::DeleteNow => tr("Yes, delete forever", "Tak, usuń na zawsze"),
-            Self::EmptyNow => tr("Yes, empty the Trash", "Tak, opróżnij Kosz"),
+            Self::Info => tr("Information", "Informacje"),
         }
     }
 }
 
 /// In one menu.
-const MOST_ACTIONS: usize = 5;
+const MOST_ACTIONS: usize = 6;
 
 /// In the order of their numbers.
-const ACTIONS: [Action; 13] = [
+const ACTIONS: [Action; 14] = [
     Action::Open,
     Action::Copy,
     Action::Paste,
@@ -98,6 +93,7 @@ const ACTIONS: [Action; 13] = [
     Action::Pin,
     Action::Unpin,
     Action::Eject,
+    Action::Info,
 ];
 
 /// Menus in the top bar.
@@ -110,7 +106,7 @@ pub fn menus(bar: &mut MenuBar) {
         }
     };
     use Action::*;
-    let file = [Open, NewFolder, NewText, Rename, ToTrash, EmptyTrash];
+    let file = [Open, Info, NewFolder, NewText, Rename, ToTrash, EmptyTrash];
     add(tr("File", "Plik"), &file);
     add(tr("Edit", "Edycja"), &[Copy, Paste]);
 }
@@ -159,7 +155,6 @@ pub struct View {
     name: Option<NewName>,
     press: Option<Press>,
     last_click: (usize, u64),
-    notice: Text<80>,
     time: Option<ClockPacket>,
     change: Rect,
     /// Of the wallpaper.
@@ -195,7 +190,6 @@ impl View {
             name: None,
             press: None,
             last_click: (0, 0),
-            notice: Text::default(),
             time: None,
             change: Rect::new(0, 0, 0, 0),
             movement: Movement::NONE,
@@ -361,17 +355,17 @@ impl View {
         match self.item(index).map(|item| item.kind) {
             Some(Kind::Trash) => &[Open, EmptyTrash],
             Some(Kind::Computer) => &[Open],
-            Some(Kind::Disk) => &[Open, Eject],
-            Some(_) if in_trash => &[Restore, Delete],
+            Some(Kind::Disk) => &[Open, Eject, Info],
+            Some(_) if in_trash => &[Restore, Delete, Info],
             // Partitions stay where they are.
-            Some(_) if &*self.dir == "/" => &[Open],
+            Some(_) if &*self.dir == "/" => &[Open, Info],
             // The Trash only has room for files of `/user`.
-            Some(_) if fs::is_removable(&self.dir) => &[Open, Copy, Rename, Delete],
-            Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash],
-            Some(_) => &[Open, Copy, Rename, ToTrash],
+            Some(_) if fs::is_removable(&self.dir) => &[Open, Copy, Rename, Delete, Info],
+            Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash, Info],
+            Some(_) => &[Open, Copy, Rename, ToTrash, Info],
             None if in_trash => &[EmptyTrash],
             None if &*self.dir == "/" => &[],
-            None => &[NewFolder, NewText, Paste],
+            None => &[NewFolder, NewText, Paste, Info],
         }
     }
 
@@ -586,7 +580,6 @@ impl View {
         if !self.home && up_button().contains(x, y) {
             return self.go_up();
         }
-        self.notice = Text::default();
         self.selected = self.hit(x, y);
         self.pinned = None;
         if let Some(path) = self.place(x, y) {
@@ -677,23 +670,13 @@ impl View {
         items::join(&self.dir, &item.map(|item| item.name).unwrap_or_default())
     }
 
-    fn report(&mut self, result: Result<()>) {
-        self.notice = Text::default();
+    /// Shows what went wrong with the selected file or the open folder.
+    fn report(&self, result: Result<()>) {
         if let Err(code) = result {
-            sound::play(Sound::Error);
-            let reason = match code {
-                -30 => tr("This place cannot be changed", "Tu nie można nic zmienić"),
-                -28 => tr("The disk is full", "Dysk jest pełny"),
-                -17 => tr("This name already exists", "Ta nazwa już istnieje"),
-                -2 => tr(
-                    "Not found. Is there a disk with /user?",
-                    "Nie znaleziono. Czy jest dysk z /user?",
-                ),
-                _ => tr("This did not work: error", "To się nie udało: błąd"),
-            };
-            self.notice.push_str(reason);
-            if !matches!(code, -30 | -28 | -17 | -2) {
-                let _ = write!(self.notice, " {code}");
+            let name = self.item(self.selected).map(|item| item.name);
+            let name = name.unwrap_or(Text::from(&*self.dir));
+            if client::show_error(&name, code).is_err() {
+                sound::play(Sound::Error);
             }
         }
     }
@@ -711,16 +694,6 @@ impl View {
         self.go_to(Path::from(if parent.is_empty() { "/" } else { parent }));
     }
 
-    /// Asks before files are lost.
-    fn ask(&mut self, actions: &'static [Action]) {
-        let near = match self.selected {
-            Some(index) => self.cell(index),
-            None => self.screen,
-        };
-        sound::play(Sound::Exclamation);
-        self.show_menu(near.x + near.w / 2, near.y + near.h / 2, actions);
-    }
-
     fn perform(&mut self, action: Action) {
         let index = self.selected.unwrap_or(0);
         let path = self.path(index);
@@ -731,11 +704,17 @@ impl View {
             Action::Rename => return self.start_name(),
             Action::ToTrash => path.and_then(|path| items::move_to(&path, TRASH)),
             Action::Restore => path.and_then(|path| items::move_to(&path, DESKTOP)),
-            Action::Cancel => return,
-            Action::Delete => return self.ask(&[Action::Cancel, Action::DeleteNow]),
-            Action::EmptyTrash => return self.ask(&[Action::Cancel, Action::EmptyNow]),
-            Action::DeleteNow => path.and_then(|path| items::delete(&path)),
-            Action::EmptyNow => items::empty(TRASH).inspect(|()| sound::play(Sound::Trash)),
+            // These windows do the rest.
+            Action::Delete => path.and_then(|path| open_path(LAUNCH_DELETE, &path)),
+            Action::EmptyTrash => open_path(LAUNCH_DELETE, TRASH),
+            Action::Info => {
+                let path = if self.selected.is_some() {
+                    path
+                } else {
+                    Ok(self.dir)
+                };
+                path.and_then(|path| open_path(LAUNCH_INFO, &path))
+            }
             Action::NewFolder => self.create(tr("New folder", "Nowy folder"), fs::make_dir),
             Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
                 fs::write(path, b"")
@@ -760,9 +739,8 @@ impl View {
         let result = path.and_then(|path| fs::eject(&path));
         self.report(result);
         if result.is_ok() {
-            sound::play(Sound::Asterisk);
-            let text = tr("You can unplug the disk now", "Możesz już odłączyć dysk");
-            self.notice = Text::from(text);
+            let text = tr("You can unplug the disk now.", "Możesz już odłączyć dysk.");
+            let _ = client::show_message(LAUNCH_NOTICE, text);
         }
         self.refresh();
     }
@@ -874,12 +852,6 @@ impl View {
                 self.places.draw(canvas, side, &self.dir);
             }
             self.draw_frame(canvas);
-        } else if !self.notice.is_empty() {
-            let w = font::TEXT.width(&self.notice) + 32;
-            let area = Rect::new((self.screen.w - w) / 2, 170, w, 30);
-            canvas.rounded(area, 8, PANEL, 240);
-            canvas.outline(area, 8, ACCENT);
-            canvas.text_centered(&font::TEXT, area, &self.notice, TEXT);
         }
         if let Some(menu) = &self.menu {
             let mut labels = [""; MOST_ACTIONS];
@@ -966,20 +938,13 @@ impl View {
 
         let footer = Rect::new(0, self.screen.h - FOOTER, w, FOOTER);
         canvas.fill(footer, PANEL);
-        let mut text = Text::<80>::from(&*self.notice);
-        if text.is_empty() {
-            let _ = match self.item(self.selected) {
-                Some(item) => write!(text, "{}", &*item.name),
-                None if self.count == 0 => write!(text, "{}", tr("Empty", "Pusto")),
-                None => write!(text, "{}: {}", tr("Items", "Elementy"), self.count),
-            };
-        }
-        let color = if self.notice.is_empty() {
-            MUTED
-        } else {
-            ACCENT_AMBER
+        let mut text = Text::<80>::default();
+        let _ = match self.item(self.selected) {
+            Some(item) => write!(text, "{}", &*item.name),
+            None if self.count == 0 => write!(text, "{}", tr("Empty", "Pusto")),
+            None => write!(text, "{}: {}", tr("Items", "Elementy"), self.count),
         };
-        canvas.text(&font::TEXT, 10, footer.y + 7, &text, color);
+        canvas.text(&font::TEXT, 10, footer.y + 7, &text, MUTED);
     }
 }
 

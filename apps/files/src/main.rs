@@ -3,10 +3,12 @@
 
 //! Files as icons: on the desktop behind all windows, and in windows of their own.
 
+mod dialog;
 mod items;
 mod places;
 mod view;
 
+use libdelta::delta_abi::LAUNCH_INFO;
 use libdelta::{println, uptime_ms};
 use libdelta_ui::client::{Event, Window};
 use view::View;
@@ -19,7 +21,13 @@ const HIDDEN_MS: u64 = 1000;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let opened = Window::argument().and_then(|path| match &*path {
+    let purpose = Window::purpose();
+    if let Ok((launch, text)) = &purpose
+        && launch & 0xFFFF_FFFF >= LAUNCH_INFO
+    {
+        return usize::from(dialog::run(*launch, text).is_err());
+    }
+    let opened = purpose.and_then(|(_, path)| match &*path {
         "desktop" => Ok((Window::background()?, None)),
         path => Ok((
             Window::resizable("Files", 710, 400)?,

@@ -300,7 +300,11 @@ impl Paint {
             });
             self.path = free.unwrap_or_default();
         }
-        let saved = self.picture.save(&self.path).is_ok();
+        let result = self.picture.save(&self.path);
+        if let Err(code) = result {
+            let _ = client::show_error(&self.path, code);
+        }
+        let saved = result.is_ok();
         self.changed &= !saved;
         self.foreign &= !saved;
         self.say(match saved {

@@ -162,6 +162,7 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - Dock: it hides while a visible window has the place of `full_room`, and the lowest line of the screen calls it back. Icons between the prepared sizes are made smaller from the largest one.
 - Pointer: programs say with `DESKTOP_POLL_TEXT` and `DESKTOP_POLL_HAND` what is under the pointer (`Window::event_over`). Movements alone do not draw their window again.
 - The clipboard uses the messages of Deck and holds up to 16 KiB of text. A copied file is its path.
+- Messages, questions before deleting, and information about files are small windows of the file program (`apps/files/src/dialog.rs`). Any program opens them with `MSG_DESKTOP_LAUNCH` (`client::show_error`, `client::show_message`, `LAUNCH_INFO`). The desktop uses them when a program crashes or the battery is almost empty.
 - Files on the desktop are in `/user/desktop`. The Trash is `/user/trash`; moving a file there only changes its directory entry (`MSG_VFS_RENAME`, DeltaFS only).
 - The desktop hands a path to the programs it starts in the reply to `MSG_DESKTOP_CONNECT`.
 - A program that lets the user drag a file hands its path to the desktop (`MSG_DESKTOP_DRAG`). The window where it is dropped gets the path. Files moves it, or copies it from another partition; Notes opens it; Terminal types its path.

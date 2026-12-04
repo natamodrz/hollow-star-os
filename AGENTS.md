@@ -6,7 +6,7 @@
 - **Kernel Name:** **Delta Kernel** (strict microkernel architecture, `#![no_std]` Rust).
 - **Primary Architecture Targets:**
   1. **`x86` (32-bit `i686` via `targets/i686-unknown-none.json`):** Classic netbooks and legacy laptops (Intel Atom N270/N280/N450 32-bit, Celeron M, Pentium M, VIA C7, Eee PC / Aspire One / NC10, `256 MiB – 2 GiB` RAM, BIOS/Multiboot + IA-32 UEFI).
-  2. **`x86_64` (64-bit `x86_64-unknown-none`):** 64-bit netbooks and dual-core PCs (Atom N450/N550/D525, Core 2 Duo, early Core i3/i5, `512 MiB – 8+ GiB` RAM, BIOS/Multiboot2 + UEFI).
+  2. **`x86_64` (64-bit `x86_64-unknown-none`):** normal amd64 desktops and laptops, 64-bit netbooks and dual-core PCs (Atom N450/N550/D525, Core 2 Duo, early Core i3/i5, `512 MiB – 8+ GiB` RAM, BIOS/Multiboot2 + UEFI).
 - **Portability Rule:** Never hardcode PC/board-specific I/O ports, PIC/APIC, or MMIO addresses inside `kernel/`. Always go through `hal-core` traits and `hal/board-pc` (or future board/ACPI abstractions).
 
 ## Core Architecture & Distinguishing Pillars

@@ -6,7 +6,7 @@ use libdelta::delta_abi::{DmaPageInfo, errno};
 use libdelta::io::Ports;
 use libdelta::{Result, dma_page, sleep};
 
-use crate::host::{Endpoint, Host, MAX_PACKET, Port, SLOTS, Token, wait};
+use crate::host::{Endpoint, Host, MAX_PACKET, Port, SLOTS, Speed, Token, wait};
 
 // Registers.
 const COMMAND: u16 = 0x00;
@@ -113,7 +113,11 @@ impl Host for Uhci {
         Port {
             connected: state & CONNECTED != 0,
             changed: state & CONNECTION_CHANGED != 0,
-            low_speed: state & LOW_SPEED != 0,
+            speed: if state & LOW_SPEED != 0 {
+                Speed::Low
+            } else {
+                Speed::Full
+            },
         }
     }
 
@@ -149,12 +153,12 @@ impl Host for Uhci {
         self.set(place + 8, token | target | u32::from(toggle) << 19 | length);
         self.set(place + 12, self.phys(BUFFERS + slot * MAX_PACKET));
         const THREE_TRIES: u32 = 3 << 27;
-        let speed = u32::from(to.low_speed) << 26;
+        let speed = u32::from(to.speed == Speed::Low) << 26;
         self.set(place + 4, ACTIVE | THREE_TRIES | speed);
         self.set(queue(slot) + 4, self.phys(place));
     }
 
-    fn done(&self, slot: usize) -> Option<Result<usize>> {
+    fn done(&mut self, slot: usize) -> Option<Result<usize>> {
         // Also makes waiting programs wait for real time.
         self.io.read_16(FRAME);
         let state = self.get(transfer(slot) + 4);

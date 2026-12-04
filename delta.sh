@@ -218,7 +218,7 @@ smoke_one() {
   local arch="$1" controller="$2" expected="$3"
   shift 3
   local commands=("$@")
-  local qemu_bin kernel_img mem_mb log_file sound
+  local qemu_bin kernel_img mem_mb log_file sound usb
   if [ "$arch" = "x86" ]; then
     qemu_bin="qemu-system-i386"
     kernel_img="target/kernel-x86.elf"
@@ -240,11 +240,14 @@ smoke_one() {
     disk+=(-device ich9-ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0)
     disk+=(-device intel-hda -device hda-output,audiodev=sound)
     disk+=(-device pci-ohci,id=usb -device usb-mouse,bus=usb.0)
+    disk+=(-device qemu-xhci,id=fast -device usb-kbd,bus=fast.0)
+    usb="Keyboard"
     sound="HD Audio"
   else
     disk+=(-device ide-hd,drive=disk,bus=ide.0 -device AC97,audiodev=sound)
     disk+=(-device piix3-usb-uhci,id=usb -device usb-mouse,bus=usb.0)
     sound="AC'97"
+    usb="Mouse"
   fi
 
   info "Running QEMU smoke test ($qemu_bin, $controller disk, timeout=${SMOKE_TIMEOUT}s, marker='$EXPECT_MARKER')..."
@@ -287,7 +290,7 @@ smoke_one() {
       else
         if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file" &&
           grep -qF "[screen] Desktop" "$log_file" && grep -qF "$sound is ready" "$log_file" &&
-          grep -qF "[usb]    Mouse" "$log_file"; then
+          grep -qF "[usb]    Mouse" "$log_file" && grep -qF "[usb]    $usb" "$log_file"; then
           found_marker=1
           break
         fi
@@ -318,7 +321,7 @@ smoke_one() {
   if [ "$found_marker" -eq 1 ]; then
     ok "Smoke test PASSED for $arch with $controller disk ('$EXPECT_MARKER')"
   else
-    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER', '$expected', the sound, the USB mouse or the desktop within ${SMOKE_TIMEOUT}s)"
+    err "Smoke test FAILED for $arch with $controller disk (missing '$EXPECT_MARKER', '$expected', the sound, the USB devices or the desktop within ${SMOKE_TIMEOUT}s)"
     exit 1
   fi
 }

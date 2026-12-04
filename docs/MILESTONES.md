@@ -76,7 +76,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Scope:**
   - `hal/board-pc/src/pci.rs` finds IDE and AHCI controllers. `drv-ata` drives both in Ring 3 and can reach only their registers.
   - `fs/` (`vfs-core`) contains the file systems without `unsafe` code and with host tests, including power failures at every write and damaged disks. `fs/vfsd` serves them as `svc.vfs`.
-  - DeltaFS is compatible with Plus in both directions, including volumes that Plus has grown. A failed write leaves the old file intact.
+  - DeltaFS is compatible with Deck in both directions, including volumes that Deck has grown. A failed write leaves the old file intact.
   - Shell commands `ls`, `cat`, `write`, `mkdir`, `rm`, `df`, `run`, `jobs`, and `&` for background programs.
   - `fs/examples/mkdisk.rs` creates disk images. `./delta.sh run` keeps one per architecture in `target/`.
 - **Acceptance:** `./delta.sh ci` boots both architectures with 4 CPUs and 1 CPU (`Milestone M5 OK`). It writes a file on an IDE disk, starts a program from that disk, then boots the same disk on an AHCI controller and reads the file.
@@ -93,23 +93,24 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 ### M6 — Netbook GUI, Multitasking & Audio (`x86` + `x86_64`) *(In progress)*
 - **Done:**
   - `drv-fb` shows frames on the screen the boot loader has set up, in any size and with 15 to 32 bits per pixel. `drv-ps2` reads the keyboard, mouse and touchpad.
-  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Plus: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings, Help, Calculator, Player (WAV) and Mines. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
+  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Deck: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings, Help, Calculator, Player (music with covers, playlists and a mini player) and Mines. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
   - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
-  - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Plus.
+  - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Deck.
   - Blurred glass behind the dock and Start. Windows fade and slide when they open, close or minimize.
-  - Windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Plus.
+  - Windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Deck.
   - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or a sound theme. Volume and sounds are in Settings.
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
-  - `drv-usb`: USB keyboards, mice and hubs on UHCI and OHCI controllers, also plugged in while the system runs. EHCI controllers leave their ports to these.
+  - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave their ports to these.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations can be turned off, and the blur has a slider, for slow computers.
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.
-  - Files has a list of places: pinned folders, disks, and the network, which has no driver yet.
+  - The pointer has the four colors of Deck and three sizes.
+  - Files has a list of places: pinned folders, disks with their names, and the network, which has no driver yet.
   - Programs have their own menus in the top bar (File, Edit, View), with Window and Help added by the desktop.
   - Start screen with the current step. Before it, the boot menu shows how much has been read from the USB stick.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
 - **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. It had no sound and was slow while Start was open; both were changed afterwards and wait for the next test.
-- **To do:** repeat the test on the netbook. USB keyboards depend on the BIOS on computers that only have EHCI or xHCI controllers.
+- **To do:** repeat the test on the netbook. USB keyboards depend on the BIOS on computers that only have EHCI controllers (Intel Core of about 2010 to 2012). The xHCI driver has only run in QEMU.
 - **Limits:**
   - The Player opens WAV files with 16 bits and AAC-LC (`.m4a`, 32 to 48 kHz). MP3 and protected files do not play.
   - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.

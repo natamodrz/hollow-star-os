@@ -10,13 +10,14 @@ mod host;
 mod input;
 mod ohci;
 mod uhci;
+mod xhci;
 
 use bus::Bus;
 use core::fmt::{self, Write};
 
 use libdelta::delta_abi::{
-    IpcMessage, KbdDiagPacket, MSG_KBD_ACK, SVC_USB, USB_EHCI, USB_OHCI, USB_UHCI, pack_msg,
-    unpack_msg,
+    IpcMessage, KbdDiagPacket, MSG_KBD_ACK, SVC_USB, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI,
+    pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, println, service_register, sleep,
@@ -25,13 +26,19 @@ use libdelta::{
 use libdelta_ui::Text;
 use ohci::Ohci;
 use uhci::Uhci;
+use xhci::Xhci;
 
 const MAX_BUSES: usize = 8;
 const TICK_MS: usize = 10;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there are only a few and no heap"
+)]
 enum AnyBus {
     Uhci(Bus<Uhci>),
     Ohci(Bus<Ohci>),
+    Xhci(Bus<Xhci>),
 }
 
 #[unsafe(no_mangle)]
@@ -59,6 +66,7 @@ fn delta_main() -> usize {
             match bus {
                 AnyBus::Uhci(bus) => bus.tick(),
                 AnyBus::Ohci(bus) => bus.tick(),
+                AnyBus::Xhci(bus) => bus.tick(),
             }
         }
         match port {
@@ -87,6 +95,7 @@ fn answer(msg: &IpcMessage, buses: &[Option<AnyBus>]) {
             match bus {
                 AnyBus::Uhci(bus) => bus.describe("UHCI", &mut line),
                 AnyBus::Ohci(bus) => bus.describe("OHCI", &mut line),
+                AnyBus::Xhci(bus) => bus.describe("xHCI", &mut line),
             }
         }
         reply.line = request.line;
@@ -100,6 +109,7 @@ fn open(kind: u32, registers: usize) -> Result<Option<AnyBus>> {
     Ok(match kind {
         USB_UHCI => Some(AnyBus::Uhci(Bus::new(Uhci::open(registers)?))),
         USB_OHCI => Some(AnyBus::Ohci(Bus::new(Ohci::open(registers)?))),
+        USB_XHCI => Some(AnyBus::Xhci(Bus::new(Xhci::open(registers)?))),
         _ => None,
     })
 }

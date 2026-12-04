@@ -20,7 +20,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// Error code for programs. The codes without a name in `delta-abi` match Plus.
+    /// Error code for programs. The codes without a name in `delta-abi` match Deck.
     pub const fn errno(self) -> isize {
         match self {
             Self::Io | Self::Damaged => errno::EIO,

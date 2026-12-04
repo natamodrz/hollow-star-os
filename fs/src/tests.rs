@@ -227,7 +227,7 @@ fn deltafs_survives_power_failure_at_any_time() {
 
 #[test]
 fn deltafs_groups_beyond_the_main_bitmap() {
-    // As Plus grows a volume: the bitmap covers 32768 blocks, then each group has its own.
+    // As Deck grows a volume: the bitmap covers 32768 blocks, then each group has its own.
     let mut disk = Ram::new(128);
     DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
     disk.sectors *= 3;

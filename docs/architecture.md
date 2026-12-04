@@ -148,10 +148,10 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - `apps/files` draws the picture behind all windows, including the wallpaper, so a slow disk never stops the pointer. The desktop restarts it if it ends. The same program shows folders in windows.
 - Settings are `key=value` lines in `/user/config/os.cfg`. After `MSG_DESKTOP_REFRESH_CFG` the desktop sends `KeyCode::Settings` to all programs, which then change their language at once. Without `setup_done=1` only `apps/setup` can be used.
 - Pages of Settings and Help are text files. Programs add their own as `/user/config/pages/<program>.settings` or `.help` (`libdelta_ui::pages::add`); those of the system are in `/system/pages`. The format is described in `libdelta-ui/src/pages.rs`. A page with a known name adds its entries to that page.
-- Diagnostic info in System comes from the kernel (`GetHardwareText`, format in `kernel/src/hardware.rs`), the sound driver, and the USB driver (`svc.usb`, with `MSG_KBD_DIAG` of Plus).
-- Menus in the top bar: a program sends them with `MSG_DESKTOP_SET_MENU` of Plus (`Window::set_menus`), and gets the key of the chosen entry. The desktop adds Window and Help.
+- Diagnostic info in System comes from the kernel (`GetHardwareText`, format in `kernel/src/hardware.rs`), the sound driver, and the USB driver (`svc.usb`, with `MSG_KBD_DIAG` of Deck).
+- Menus in the top bar: a program sends them with `MSG_DESKTOP_SET_MENU` of Deck (`Window::set_menus`), and gets the key of the chosen entry. The desktop adds Window and Help.
 - Resizing: the desktop sends `KeyCode::Resize` to programs that connected with `DESKTOP_RESIZABLE`. The program connects again with a picture of the new size, and the desktop shows the old one until the new one is presented.
-- The clipboard uses the messages of Plus and holds up to 16 KiB of text. A copied file is its path.
+- The clipboard uses the messages of Deck and holds up to 16 KiB of text. A copied file is its path.
 - Files on the desktop are in `/user/desktop`. The Trash is `/user/trash`; moving a file there only changes its directory entry (`MSG_VFS_RENAME`, DeltaFS only).
 - The desktop hands a path to the programs it starts in the reply to `MSG_DESKTOP_CONNECT`.
 - A program that lets the user drag a file hands its path to the desktop (`MSG_DESKTOP_DRAG`). The window where it is dropped gets the path. Files moves it, or copies it from another partition; Notes opens it; Terminal types its path.

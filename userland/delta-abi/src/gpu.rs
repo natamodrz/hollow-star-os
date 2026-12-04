@@ -1,7 +1,7 @@
 //! GPU service (`svc.gpu`) protocol: packets and status codes shared with Hollow Star OS+.
 //!
 //! Only the wire protocol is mirrored. The VideoCore IV register map, control-list and QPU
-//! encoders of the Plus `gpu.rs` are private to `drv-v3d` and have no PC counterpart, so a PC
+//! encoders of the Deck `gpu.rs` are private to `drv-v3d` and have no PC counterpart, so a PC
 //! without a GPU server simply reports `present = 0` / [`RENDERER_CPU`].
 
 /// Request / reply: GPU identification and active renderer ([`GpuInfoPacket`]).

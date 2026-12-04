@@ -44,7 +44,7 @@ pub const MSG_UART_WRITE: u64 = 1;
 pub const MSG_UART_ACK: u64 = 2;
 /// IPC tag asking the serial driver to read available input byte(s) without blocking.
 pub const MSG_UART_READ: u64 = 3;
-/// `flags` value for [`MSG_UART_READ`]: answer only when there is input (Standard edition; Plus
+/// `flags` value for [`MSG_UART_READ`]: answer only when there is input (Standard edition; Deck
 /// ignores it and answers at once).
 pub const UART_READ_WAIT: u32 = 1;
 
@@ -147,7 +147,7 @@ pub const MSG_DESKTOP_CLIP_SET: u64 = 0x70B;
 /// Reads one chunk of the system clipboard (`arg` = byte offset). Reply: `width` = total length,
 /// `text[..text_len]` = chunk at `arg`.
 pub const MSG_DESKTOP_CLIP_GET: u64 = 0x70C;
-/// Maximum clipboard size held by the compositor of Plus. The Standard edition allows
+/// Maximum clipboard size held by the compositor of Deck. The Standard edition allows
 /// [`CLIPBOARD_SIZE`].
 pub const CLIPBOARD_MAX: usize = 1024;
 pub const CLIPBOARD_SIZE: usize = 16 * 1024;
@@ -160,7 +160,7 @@ pub const MSG_DESKTOP_DRAG: u64 = 0x780;
 pub const MSG_DESKTOP_START_STEP: u64 = 0x781;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
-/// milliseconds (Standard edition; Plus ignores it and answers at once).
+/// milliseconds (Standard edition; Deck ignores it and answers at once).
 pub const DESKTOP_POLL_WAIT: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: also report movements without a button, as
 /// [`KeyCode::PointerDrag`] with `ch` 0 (Standard edition).
@@ -400,7 +400,7 @@ pub struct UartMmioInfo {
     pub virt_base: usize,
     /// Controller type (`0` = PL011, `1` = Mini-UART, `2` = PC 16550 I/O port).
     pub kind: u32,
-    /// IRQ to bind (Standard edition; padding on Plus).
+    /// IRQ to bind (Standard edition; padding on Deck).
     pub irq_num: u32,
 }
 
@@ -413,7 +413,7 @@ pub struct SdMmioInfo {
     pub virt_base: usize,
     /// For [`DISK_RAM`]: number of sectors.
     pub irq_num: u32,
-    /// Controller type on the Standard edition (padding on Plus).
+    /// Controller type on the Standard edition (padding on Deck).
     pub kind: u32,
 }
 
@@ -512,6 +512,7 @@ pub const AUDIO_HDA: u32 = 2;
 pub const USB_UHCI: u32 = 3;
 pub const USB_OHCI: u32 = 4;
 pub const USB_EHCI: u32 = 5;
+pub const USB_XHCI: u32 = 6;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]

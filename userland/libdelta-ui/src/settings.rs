@@ -1,4 +1,4 @@
-//! Settings of the user, as `key=value` lines that Plus understands too.
+//! Settings of the user, as `key=value` lines that Deck understands too.
 
 use crate::Text;
 

@@ -66,6 +66,7 @@ pub enum DeviceKind {
     Uhci,
     Ohci,
     Ehci,
+    Xhci,
     /// Disk image in memory.
     RamDisk,
     Screen(FramebufferInfo),

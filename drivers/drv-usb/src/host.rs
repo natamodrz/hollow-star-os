@@ -2,17 +2,31 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
+use libdelta::delta_abi::errno;
 use libdelta::{Result, sleep, uptime_ms};
 
 /// Transfers that can wait at the same time. Number 0 is for commands.
 pub const SLOTS: usize = 9;
 pub const MAX_PACKET: usize = 64;
+/// Addresses of devices, of which 0 is for new ones.
+pub const ADDRESSES: usize = 16;
+
+/// Address of the hub, where 0 is the controller, and number of the port.
+pub type Place = (u8, u8);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Speed {
+    Low,
+    #[default]
+    Full,
+    High,
+}
 
 #[derive(Clone, Copy)]
 pub struct Endpoint {
     pub address: u8,
     pub number: u8,
-    pub low_speed: bool,
+    pub speed: Speed,
     /// Largest number of bytes at once.
     pub packet: u8,
 }
@@ -28,7 +42,7 @@ pub struct Port {
     pub connected: bool,
     /// Something was plugged in or out.
     pub changed: bool,
-    pub low_speed: bool,
+    pub speed: Speed,
 }
 
 pub trait Host {
@@ -41,9 +55,67 @@ pub trait Host {
     /// Starts to transfer one packet.
     fn start(&mut self, slot: usize, to: &Endpoint, token: Token, toggle: bool, bytes: usize);
     /// Number of bytes once the transfer has ended.
-    fn done(&self, slot: usize) -> Option<Result<usize>>;
+    fn done(&mut self, slot: usize) -> Option<Result<usize>>;
     /// Afterwards, the controller does not use the slot.
     fn stop(&mut self, slot: usize);
+
+    /// Gets ready for a new device, which then answers to address 0.
+    fn prepare(&mut self, _address: u8, _place: Place, _speed: Speed) -> Result<()> {
+        Ok(())
+    }
+
+    /// Gives the new device its address.
+    fn set_address(&mut self, control: &Endpoint, address: u8) -> Result<()> {
+        const SET_ADDRESS: u8 = 5;
+        self.request(control, [0, SET_ADDRESS, address, 0, 0, 0, 0, 0], &mut [])
+    }
+
+    /// Gets ready for reports of a device, which is a hub if it has ports.
+    fn open(&mut self, _endpoint: &Endpoint, _hub_ports: u8) -> Result<()> {
+        Ok(())
+    }
+
+    /// The device is gone.
+    fn forget(&mut self, _address: u8) {}
+
+    /// Sends a command, and receives `data` if it asks for some.
+    fn request(&mut self, control: &Endpoint, request: [u8; 8], data: &mut [u8]) -> Result<()> {
+        self.write(0, &request);
+        self.packet(control, Token::Setup, false, 8)?;
+        let mut toggle = true;
+        for part in data.chunks_mut(control.packet.into()) {
+            let bytes = self.packet(control, Token::In, toggle, part.len())?;
+            self.read(0, &mut part[..bytes]);
+            toggle = !toggle;
+            if bytes < part.len() {
+                break;
+            }
+        }
+        let end = if data.is_empty() {
+            Token::In
+        } else {
+            Token::Out
+        };
+        self.packet(control, end, true, 0).map(drop)
+    }
+
+    fn packet(&mut self, to: &Endpoint, token: Token, toggle: bool, bytes: usize) -> Result<usize> {
+        const LIMIT_MS: u64 = 500;
+        self.start(0, to, token, toggle, bytes);
+        let mut result = None;
+        wait(LIMIT_MS, || {
+            result = self.done(0);
+            result.is_some()
+        });
+        match result {
+            Some(Ok(received)) => Ok(received.min(bytes)),
+            Some(error) => error,
+            None => {
+                self.stop(0);
+                Err(errno::EIO)
+            }
+        }
+    }
 
     fn write(&self, slot: usize, data: &[u8]) {
         for (i, byte) in data.iter().take(MAX_PACKET).enumerate() {

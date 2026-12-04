@@ -31,9 +31,11 @@ const HDA: u32 = 0x0403;
 const UHCI: u32 = 0x0C_0300;
 const OHCI: u32 = 0x0C_0310;
 const EHCI: u32 = 0x0C_0320;
+const XHCI: u32 = 0x0C_0330;
 
 const OHCI_BYTES: usize = 0x100;
 const EHCI_BYTES: usize = 0x100;
+const XHCI_BYTES: usize = 0x1_0000;
 
 const INTEL: u32 = 0x8086;
 const AMD: u32 = 0x1022;
@@ -185,7 +187,10 @@ pub fn usb_controllers() -> DeviceList {
 
 fn add_usb(device: &Function, found: &mut DeviceList) {
     let class = device.read(CLASS) >> 8;
-    let registers = u64::from(device.bar(0) & !0xF);
+    let mut registers = u64::from(device.bar(0) & !0xF);
+    if device.bar(0) & 4 != 0 {
+        registers |= u64::from(device.bar(1)) << 32;
+    }
     let mut ports = [PortRange::NONE; 2];
     let (kind, memory) = match class {
         UHCI => {
@@ -204,6 +209,13 @@ fn add_usb(device: &Function, found: &mut DeviceList) {
             take_from_bios(device);
             device.command(USE_MEMORY, 0);
             (DeviceKind::Ehci, Some((registers, EHCI_BYTES)))
+        }
+        XHCI if registers != 0 => {
+            if device.read(0) & 0xFFFF == INTEL {
+                take_shared_ports(device);
+            }
+            device.command(USE_MEMORY | BUS_MASTER, 0);
+            (DeviceKind::Xhci, Some((registers, XHCI_BYTES)))
         }
         _ => return,
     };
@@ -225,6 +237,17 @@ fn has_slower_controller(device: &Function) -> bool {
         let class = Function(device.0 & !FUNCTION | function).read(CLASS) >> 8;
         matches!(class, UHCI | OHCI)
     })
+}
+
+/// Some chipsets connect their ports to a slower controller until they are told otherwise.
+fn take_shared_ports(device: &Function) {
+    const SEVENTH_TO_NINTH_SERIES: [u32; 6] = [0x1E31, 0x8C31, 0x8CB1, 0x8D31, 0x9C31, 0x9CB1];
+    if SEVENTH_TO_NINTH_SERIES.contains(&(device.read(0) >> 16)) {
+        // Fast ports first, then all others. Each mask tells which ports can change.
+        for (ports, mask) in [(0xD8, 0xDC), (0xD0, 0xD4)] {
+            device.write(ports, device.read(mask));
+        }
+    }
 }
 
 fn take_from_bios(device: &Function) {

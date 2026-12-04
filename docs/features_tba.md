@@ -1,18 +1,18 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS (Standard, PC i netbooki)
 
-Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument powstał z `hollow-star-os-deck/docs/features_tba.md` i zachowuje tę samą numerację, więc `TBA-5` oznacza tu to samo co w Plusie. Etapy od `TBA-14` są na razie tylko w tej edycji. Treść jest dostosowana do komputerów `x86` i `x86_64`.
+Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument powstał z `hollow-star-os-deck/docs/features_tba.md` i zachowuje tę samą numerację, więc `TBA-5` oznacza tu to samo co w Decku. Etapy od `TBA-14` są na razie tylko w tej edycji. Treść jest dostosowana do komputerów `x86` i `x86_64`.
 
 > Zasady bez zmian: żadnych adresów sprzętu w `kernel/`, sterowniki w Ring 3, zgodność z kanonicznym `delta-abi` i przechodzące `./delta.sh ci` na obu architekturach. Wersje według `MAJOR.MINOR.PATCH`: etap `TBA-*` podnosi `MINOR`, poprawka podnosi `PATCH`.
 >
 > Jeśli etapu nie da się skończyć za jednym razem, brakującą część dopisujemy tutaj.
 
-## Najważniejsze różnice względem Plusa
+## Najważniejsze różnice względem Decka
 
-| Temat | Plus (Raspberry Pi) | Standard (PC) |
+| Temat | Deck (Raspberry Pi) | Standard (PC) |
 | :--- | :--- | :--- |
 | Aplikacje | Jedna na pełnym ekranie | Wiele okien naraz, pasek zadań, `Alt+Tab` |
 | Aplikacje w tle | Zamrażane jak w iOS | Działają dalej; na dysk trafia tylko nieużywana pamięć |
-| Wejście | USB przez DWC2 | Wbudowana klawiatura i touchpad PS/2, USB przez UHCI/OHCI/EHCI |
+| Wejście | USB przez DWC2 | Wbudowana klawiatura i touchpad PS/2, USB przez UHCI/OHCI/xHCI |
 | Grafika | VideoCore IV (`drv-v3d`) | VBE/GOP i CPU, potem Intel GMA |
 | Dysk | Karta SD rośnie przy pierwszym starcie | Instalator na dysk HDD/SSD, także obok innego systemu |
 | Zasilanie | Układy UPS na I2C | Bateria, pokrywa i uśpienie przez ACPI |
@@ -35,7 +35,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet |
 | **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI |
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji |
-| **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Plusem |
+| **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem |
 | **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji |
 | **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` |
@@ -48,8 +48,8 @@ Wszystkie etapy mają status **planowany**.
 
 ## TBA-0 — Klawiatura, touchpad i mysz
 - `drv-ps2`: kontroler i8042, klawiatura (także klawisze `Fn` zgłaszane jako zwykłe kody) i touchpad. Najpierw zwykły tryb myszy PS/2, potem protokoły Synaptics, ALPS i Elantech: przewijanie dwoma palcami i stuknięcie jako klik.
-- `drv-usb`: kontrolery UHCI, OHCI i EHCI znalezione na PCI, z obsługą podłączania w trakcie pracy. Raporty HID dekoduje `delta_abi::hid`, wspólne z Plusem.
-- Zdarzenia takie jak w Plusie: `PointerPacket`, `PointerClick`, `PointerDrag`, `Scroll`, `Super`.
+- `drv-usb`: kontrolery UHCI, OHCI i EHCI znalezione na PCI, z obsługą podłączania w trakcie pracy. Raporty HID dekoduje `delta_abi::hid`, wspólne z Deckiem.
+- Zdarzenia takie jak w Decku: `PointerPacket`, `PointerClick`, `PointerDrag`, `Scroll`, `Super`.
 - Diagnostyka wejścia w Ustawieniach i na ekranie, gdy nie wykryto klawiatury. Netbooki nie mają portu szeregowego.
 - **Gotowe, gdy:** na fizycznym netbooku działa wbudowana klawiatura i touchpad oraz mysz USB, a w QEMU przechodzą testy PS/2 i USB.
 
@@ -63,28 +63,28 @@ Wszystkie etapy mają status **planowany**.
 - **Gotowe, gdy:** trzy aplikacje działają w osobnych oknach, a muzyka gra w tle podczas przełączania.
 
 ## TBA-1.5 — Instalator na dysk
-Odpowiednik automatycznego powiększania `/user` z Plusa. Na PC system nie może sam zająć całego dysku, bo często jest tam Windows lub Linux.
+Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może sam zająć całego dysku, bo często jest tam Windows lub Linux.
 - Start z pendrive'a, płyty CD lub DVD w trybie live, a instalacja jako osobna aplikacja.
 - **Płyty CD i DVD:** obraz `.iso` (ISO 9660, El Torito) uruchamiany przez BIOS i UEFI, mieszczący się na płycie CD (700 MB). `drv-ata` obsługuje napędy IDE i SATA przez ATAPI. Po starcie system działa z pamięci, więc płytę można wyjąć.
 - **Dyski talerzowe (HDD):** instalacja na dyskach IDE i SATA, także starych. Partycje wyrównane do 4 KiB, pliki systemu zapisane obok siebie, żeby głowica mniej się przesuwała, i sprawdzanie zapisanych danych z pomijaniem uszkodzonych miejsc. Stan dysku (SMART) jest pokazywany przed instalacją.
 - Widok dysków i partycji (MBR i GPT). Do wyboru: wolne miejsce, wskazana partycja albo cały dysk.
 - Przed zapisem podsumowanie z listą partycji, które zostaną usunięte, i osobne potwierdzenie.
 - Rozruch BIOS i UEFI (`BOOTIA32.EFI`, `BOOTX64.EFI`) z zachowaniem wpisu istniejącego systemu.
-- `/user` zajmuje wybrane miejsce. DeltaFS v2 z Plusa znosi limit 1 GiB.
+- `/user` zajmuje wybrane miejsce. DeltaFS v2 z Decka znosi limit 1 GiB.
 - **Gotowe, gdy:** instalacja obok innego systemu w QEMU pozostawia tamten system sprawny, a instalacja z płyty na dysk talerzowy działa na prawdziwym komputerze.
 
 ## TBA-2 — DWM i grafika GPU
-- **2.1 CPU:** kompozycja tylko zmienionych obszarów, animacje taktowane czasem (`libdelta_ui::anim` z Plusa). SSE2 tam, gdzie procesor je ma.
+- **2.1 CPU:** kompozycja tylko zmienionych obszarów, animacje taktowane czasem (`libdelta_ui::anim` z Decka). SSE2 tam, gdzie procesor je ma.
 - **2.2 Tryb graficzny:** `drv-gma` dla Intel GMA 950 i 3150, czyli układów z większości netbooków. Zmiana rozdzielczości na żywo, VSync i sprzętowy kursor.
 - **2.3 Akceleracja:** kopiowanie i wypełnianie przez blitter, potem mieszanie warstw i blur na potoku 3D.
-- Każdy inny układ (Radeon, GeForce, VIA) działa przez VBE/GOP i CPU. Protokół `svc.gpu` jest wspólny z Plusem.
+- Każdy inny układ (Radeon, GeForce, VIA) działa przez VBE/GOP i CPU. Protokół `svc.gpu` jest wspólny z Deckiem.
 - **Gotowe, gdy:** przesuwanie okna nie rwie obrazu na Atomie N270, a brak sterownika GPU nie blokuje pulpitu.
 
 ## TBA-3 — Framework Neutron
 - `libneutron.dylib`: cykl życia aplikacji, kontrolki, listy, okna dialogowe i menu w Topbarze.
 - Arkusze stylów podobne do CSS (`flex`, `grid`, `padding`, `border-radius`, `transition`).
-- Układ musi reagować na zmianę rozmiaru okna, czego Plus nie potrzebuje.
-- API zgodne z Plusem, żeby ta sama aplikacja kompilowała się dla ARM64, `x86` i `x86_64`.
+- Układ musi reagować na zmianę rozmiaru okna, czego Deck nie potrzebuje.
+- API zgodne z Deckiem, żeby ta sama aplikacja kompilowała się dla ARM64, `x86` i `x86_64`.
 - **Gotowe, gdy:** jedna aplikacja systemowa działa na Neutronie w oknie o zmiennym rozmiarze.
 
 ## TBA-4 — Użytkownicy i ekran logowania
@@ -100,10 +100,10 @@ Odpowiednik automatycznego powiększania `/user` z Plusa. Na PC system nie może
 - **Gotowe, gdy:** aplikacja testowa nie odczyta plików innej aplikacji, także po tłumaczeniu z ARM64.
 
 ## TBA-6 — Pamięć wymiany i oszczędzanie energii
-W Plusie aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, więc oszczędzamy inaczej.
+W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, więc oszczędzamy inaczej.
 - **Pamięć wymiany:** przy braku RAM jądro zapisuje na dysk strony najdłużej nieużywane. Sterowniki, kompozytor i dźwięk zostają w RAM.
 - Zminimalizowane okna dostają niższy priorytet, ale nie są zatrzymywane.
-- **Bateria:** poziom i ładowanie z ACPI, zgłaszane przez `svc.power` tym samym pakietem co w Plusie.
+- **Bateria:** poziom i ładowanie z ACPI, zgłaszane przez `svc.power` tym samym pakietem co w Decku.
 - **Uśpienie:** zamknięcie pokrywy usypia komputer (ACPI S3). Hibernacja w późniejszym etapie.
 - **Procesor:** niższe taktowanie przy bezczynności (SpeedStep, PowerNow!) i kontrola temperatury.
 - **Gotowe, gdy:** przy 256 MiB RAM można otworzyć więcej okien, niż mieści pamięć, a dźwięk się nie zacina.
@@ -135,7 +135,7 @@ W Plusie aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej,
 - `delta-sdk` z szablonami aplikacji i pakowaniem `.hsapp`.
 - Wgrywanie, uruchamianie i logi przez Ethernet z komputera z macOS lub Linuksem.
 - Dostęp tylko po zalogowaniu hasłem administratora. Domyślnie wyłączony.
-- Podgląd procesów, wątków na każdym rdzeniu, pamięci i dysku. Ten sam program obsługuje Plusa.
+- Podgląd procesów, wątków na każdym rdzeniu, pamięci i dysku. Ten sam program obsługuje Decka.
 - **Gotowe, gdy:** połączenie bez hasła jest odrzucane, a z hasłem można uruchomić aplikację i zobaczyć jej logi.
 
 ## TBA-11 — Kod czytelny dla ludzi
@@ -151,7 +151,7 @@ W Plusie aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej,
 - **Gotowe, gdy:** uszkodzona aktualizacja kończy się automatycznym powrotem do działającej wersji.
 
 ## TBA-13 — Kompozycje systemu
-- Format `.hstheme` i schematy kolorów zgodne z Plusem, więc motywy można przenosić.
+- Format `.hstheme` i schematy kolorów zgodne z Deckiem, więc motywy można przenosić.
 - Dodatkowo na PC: wygląd ramek okien i tapety dla różnych proporcji ekranu.
 - Na słabszych komputerach motyw bez rozmycia i przezroczystości.
 - **Gotowe, gdy:** zmiana motywu od razu zmienia wszystkie otwarte okna i przetrwa restart.
@@ -213,3 +213,14 @@ Usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapi
 - **Ustawienia:** lista zainstalowanych paczek z aktualizacją i usuwaniem. Paczka może dodać własne strony do Ustawień i Pomocy.
 - `./delta.sh` dostaje polecenie do pakowania `.hspkg`.
 - **Gotowe, gdy:** sterownik z paczki działa po restarcie, a po jego usunięciu system wraca do poprzedniego stanu.
+
+## TBA-19 — Zwykłe komputery (amd64)
+
+Standard ma działać też na zwykłych komputerach stacjonarnych i laptopach, nie tylko na netbookach.
+
+- **Gotowe:** USB 3 (`drv-usb`, xHCI, sprawdzone w QEMU), start z UEFI i BIOS, dyski SATA, wiele procesorów.
+- **EHCI:** komputery z Intel Core z lat 2010–2012 nie mają wolniejszych kontrolerów obok EHCI, więc klawiatura i mysz USB zależą tam od BIOS-u.
+- **Dyski NVMe** i partycje GPT.
+- **Pamięć powyżej 4 GiB:** jądro używa teraz tylko pierwszych 4 GiB.
+- **Duże ekrany:** większe czcionki i ikony na ekranach 4K.
+- **Pendrive z zapisem:** teraz system z pendrive'a działa z pamięci i zapomina pliki.

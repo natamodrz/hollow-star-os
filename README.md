@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Vibe-Coded Project Notice:** This project is **vibe-coded** — built and iterated rapidly with AI coding assistance (`Google Antigravity` and `Claude Code`). While every kernel milestone is tested automatically under `qemu-system-i386` and `qemu-system-x86_64`, treat this OS and microkernel as experimental hobby software: review hardware requirements and back up important data before booting or installing on real netbooks or PCs.
 
-A modular, preemptive multitasking operating system written in **Rust** (`#![no_std]` **Delta Microkernel** + isolated Ring-3 userspace servers) designed for **netbooks and older PCs** (`x86` 32-bit `i686` and `x86_64` 64-bit), featuring a BeOS-inspired SMP scheduler, **DeltaFS** journaling storage, a modern frosted **Desktop Calibri UI** (lightened slate, **Golden Yellow & Amber** accents, concave-arc Hollow Star emblem + clean rounded/sharp desktop windows, blur & animations), and a transparent **ARM64 `.hsapp` binary translation layer** compatible with applications built for `hollow-star-os-deck`.
+A modular, preemptive multitasking operating system written in **Rust** (`#![no_std]` **Delta Microkernel** + isolated Ring-3 userspace servers) designed for **netbooks, older PCs and normal amd64 computers** (`x86` 32-bit `i686` and `x86_64` 64-bit), featuring a BeOS-inspired SMP scheduler, **DeltaFS** journaling storage, a modern frosted **Desktop Calibri UI** (lightened slate, **Golden Yellow & Amber** accents, concave-arc Hollow Star emblem + clean rounded/sharp desktop windows, blur & animations), and a transparent **ARM64 `.hsapp` binary translation layer** compatible with applications built for `hollow-star-os-deck`.
 
 ---
 

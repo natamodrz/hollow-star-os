@@ -5,7 +5,7 @@ use core::ptr::{read_volatile, write_volatile};
 use libdelta::delta_abi::{DmaPageInfo, errno};
 use libdelta::{Result, dma_page, sleep};
 
-use crate::host::{Endpoint, Host, MAX_PACKET, Port, SLOTS, Token, wait};
+use crate::host::{Endpoint, Host, MAX_PACKET, Port, SLOTS, Speed, Token, wait};
 
 // Registers.
 const CONTROL: usize = 0x04;
@@ -146,7 +146,11 @@ impl Host for Ohci {
         Port {
             connected: state & CONNECTED != 0,
             changed: state & CONNECTION_CHANGED != 0,
-            low_speed: state & LOW_SPEED != 0,
+            speed: if state & LOW_SPEED != 0 {
+                Speed::Low
+            } else {
+                Speed::Full
+            },
         }
     }
 
@@ -185,7 +189,7 @@ impl Host for Ohci {
         let last = start + bytes as u32;
         self.set(place + 12, if bytes > 0 { last - 1 } else { 0 });
         let target = u32::from(to.address) | u32::from(to.number) << 7;
-        let speed = u32::from(to.low_speed) << 13;
+        let speed = u32::from(to.speed == Speed::Low) << 13;
         self.set(queue(slot), target | speed | u32::from(to.packet) << 16);
         self.set(queue(slot) + 8, self.phys(place));
         if slot == 0 {
@@ -193,7 +197,7 @@ impl Host for Ohci {
         }
     }
 
-    fn done(&self, slot: usize) -> Option<Result<usize>> {
+    fn done(&mut self, slot: usize) -> Option<Result<usize>> {
         // Also makes waiting programs wait for real time.
         self.read(FRAME);
         if self.get(queue(slot) + 8) & !0xF != self.phys(LAST) {

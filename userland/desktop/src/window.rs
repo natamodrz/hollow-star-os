@@ -130,7 +130,7 @@ impl Window {
         }
     }
 
-    /// Changes the menus as Plus does: removes all, starts one, or adds an item.
+    /// Changes the menus as Deck does: removes all, starts one, or adds an item.
     pub fn set_menu(&mut self, packet: &DesktopPacket) {
         let Some(index) = packet.reserved.checked_sub(1) else {
             self.menus = Default::default();

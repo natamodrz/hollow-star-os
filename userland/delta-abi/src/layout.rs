@@ -1,5 +1,5 @@
 //! Compile-time check that every wire packet has the same layout on `i686`, `x86_64` and the
-//! AArch64 build of Hollow Star OS+ (reference values: Plus `f5efc10`).
+//! AArch64 build of Hollow Star OS+ (reference values: Deck `f5efc10`).
 //!
 //! `i686` aligns `u64` to 4 bytes, so a packet can silently lose its tail padding there and be
 //! rejected by `unpack_msg` in a translated ARM64 app. Such structs need `repr(C, align(8))`.

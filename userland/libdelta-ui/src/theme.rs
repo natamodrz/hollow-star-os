@@ -33,7 +33,7 @@ pub const MUTED: u32 = 0x0094_A3B8;
 pub const OK_GREEN: u32 = 0x003F_B950;
 pub const WARN_RED: u32 = 0x00FF_5370;
 
-/// Accent colors that the user can choose, the same as in Plus.
+/// Accent colors that the user can choose, the same as in Deck.
 pub struct Scheme {
     pub name: &'static str,
     pub polish: &'static str,

@@ -6,11 +6,9 @@ use libdelta::delta_abi::errno;
 use libdelta::{Result, println, sleep, uptime_ms};
 use libdelta_ui::sound::{self, Sound};
 
-use crate::host::{Endpoint, Host, MAX_PACKET, SLOTS, Token, wait};
+use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, SLOTS, Speed, Token};
 use crate::input::{self, Keyboard};
 
-/// Addresses of devices, of which 0 is for new ones.
-const ADDRESSES: usize = 16;
 const PORTS_MS: u64 = 100;
 const TRIES: usize = 3;
 const MAX_ERRORS: u8 = 20;
@@ -22,7 +20,6 @@ const TO_INTERFACE: u8 = 1;
 const TO_PORT: u8 = 3;
 const CLEAR: u8 = 1;
 const SET: u8 = 3;
-const SET_ADDRESS: u8 = 5;
 const GET_DESCRIPTOR: u8 = 6;
 const SET_CONFIGURATION: u8 = 9;
 const SET_IDLE: u8 = 10;
@@ -40,13 +37,11 @@ const PORT_RESET: u8 = 4;
 const PORT_POWER: u8 = 8;
 const CONNECTED: u16 = 1 << 0;
 const LOW_SPEED: u16 = 1 << 9;
+const HIGH_SPEED: u16 = 1 << 10;
 const CONNECTION_CHANGED: u16 = 1 << 0;
 const RESET_DONE: u16 = 1 << 4;
 /// Feature number of the first change.
 const CHANGES: u8 = 16;
-
-/// Address of the hub, where 0 is the controller, and number of the port.
-type Place = (u8, u8);
 
 #[derive(Default)]
 enum Kind {
@@ -70,7 +65,7 @@ struct Details {
     product: u16,
     /// Of the first interface.
     class: u8,
-    low_speed: bool,
+    speed: Speed,
 }
 
 pub struct Bus<H: Host> {
@@ -102,9 +97,13 @@ impl<H: Host> Bus<H> {
                 vendor,
                 product,
                 class,
-                low_speed,
+                speed,
             } = details;
-            let speed = if *low_speed { "low" } else { "full" };
+            let speed = match speed {
+                Speed::Low => "low",
+                Speed::Full => "full",
+                Speed::High => "high",
+            };
             if device.is_some() {
                 line(format_args!(
                     "device {vendor:04x}:{product:04x} {class} {speed}"
@@ -137,8 +136,8 @@ impl<H: Host> Bus<H> {
             sleep(100);
             for _ in 0..TRIES {
                 self.host.reset(port);
-                let low_speed = self.host.port(port).low_speed;
-                if self.attach((0, port), low_speed).is_ok() {
+                let speed = self.host.port(port).speed;
+                if self.attach((0, port), speed).is_ok() {
                     break;
                 }
             }
@@ -227,7 +226,12 @@ impl<H: Host> Bus<H> {
             }
             self.port_feature(&control, CLEAR, CHANGES + PORT_RESET, port)?;
             sleep(20);
-            if self.attach((hub, port), state.0 & LOW_SPEED != 0).is_ok() {
+            let speed = match state.0 {
+                state if state & LOW_SPEED != 0 => Speed::Low,
+                state if state & HIGH_SPEED != 0 => Speed::High,
+                _ => Speed::Full,
+            };
+            if self.attach((hub, port), speed).is_ok() {
                 break;
             }
         }
@@ -237,14 +241,14 @@ impl<H: Host> Bus<H> {
     fn hub_port(&mut self, control: &Endpoint, port: u8) -> Result<(u16, u16)> {
         let mut data = [0; 4];
         let request = [GET | CLASS | TO_PORT, 0, 0, 0, port, 0, 4, 0];
-        self.request(control, request, &mut data)?;
+        self.host.request(control, request, &mut data)?;
         let [a, b, c, d] = data;
         Ok((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])))
     }
 
     fn port_feature(&mut self, control: &Endpoint, what: u8, feature: u8, port: u8) -> Result<()> {
         let request = [CLASS | TO_PORT, what, feature, 0, port, 0, 0, 0];
-        self.request(control, request, &mut [])
+        self.host.request(control, request, &mut [])
     }
 
     /// Commands for a hub go to its endpoint 0.
@@ -278,26 +282,28 @@ impl<H: Host> Bus<H> {
         for port in 1..16 {
             self.detach((address as u8, port));
         }
+        self.host.forget(address as u8);
     }
 
     /// Prepares a device that has just been reset.
-    fn attach(&mut self, place: Place, low_speed: bool) -> Result<()> {
+    fn attach(&mut self, place: Place, speed: Speed) -> Result<()> {
         let free = self.devices[1..].iter().position(|d| d.is_none());
         let address = free.ok_or(errno::ENOMEM)? as u8 + 1;
         let mut control = Endpoint {
             address: 0,
             number: 0,
-            low_speed,
+            speed,
             packet: 8,
         };
+        self.host.prepare(address, place, speed)?;
         let mut data = [0; 256];
         self.descriptor(&control, DEVICE, &mut data[..8])?;
         control.packet = data[7].clamp(8, MAX_PACKET as u8);
-        self.request(&control, [0, SET_ADDRESS, address, 0, 0, 0, 0, 0], &mut [])?;
+        self.host.set_address(&control, address)?;
         sleep(10);
         control.address = address;
         let mut details = Details {
-            low_speed,
+            speed,
             ..Details::default()
         };
         if self.descriptor(&control, DEVICE, &mut data[..18]).is_ok() {
@@ -309,7 +315,7 @@ impl<H: Host> Bus<H> {
         self.descriptor(&control, CONFIGURATION, &mut data[..length])?;
         let number = data[5];
         let request = [0, SET_CONFIGURATION, number, 0, 0, 0, 0, 0];
-        self.request(&control, request, &mut [])?;
+        self.host.request(&control, request, &mut [])?;
         self.devices[usize::from(address)] = Some(place);
         // The first interface follows the configuration.
         if data[10] == INTERFACE {
@@ -358,11 +364,13 @@ impl<H: Host> Bus<H> {
             Kind::Mouse => "Mouse",
             Kind::Hub => "Hub",
         };
+        let mut ports = 0;
         if let Kind::Hub = kind {
             let mut data = [0; 8];
             let request = [GET | CLASS, GET_DESCRIPTOR, 0, HUB, 0, 0, 8, 0];
-            self.request(control, request, &mut data)?;
-            for port in 1..=data[2].min(15) {
+            self.host.request(control, request, &mut data)?;
+            ports = data[2].min(15);
+            for port in 1..=ports {
                 self.port_feature(control, SET, PORT_POWER, port)?;
             }
         } else {
@@ -370,9 +378,10 @@ impl<H: Host> Bus<H> {
             for command in [SET_PROTOCOL, SET_IDLE] {
                 let request = [CLASS | TO_INTERFACE, command, 0, 0, number, 0, 0, 0];
                 // Some devices only know one kind of report.
-                let _ = self.request(control, request, &mut []);
+                let _ = self.host.request(control, request, &mut []);
             }
         }
+        self.host.open(&from, ports)?;
         if let Kind::Mouse = kind {
             // Tells the desktop that there is a pointer.
             input::mouse([0; 4]);
@@ -392,45 +401,6 @@ impl<H: Host> Bus<H> {
     fn descriptor(&mut self, control: &Endpoint, kind: u8, data: &mut [u8]) -> Result<()> {
         let [low, high] = (data.len() as u16).to_le_bytes();
         let request = [GET, GET_DESCRIPTOR, 0, kind, 0, 0, low, high];
-        self.request(control, request, data)
-    }
-
-    /// Sends a command, and receives `data` if it asks for some.
-    fn request(&mut self, control: &Endpoint, request: [u8; 8], data: &mut [u8]) -> Result<()> {
-        self.host.write(0, &request);
-        self.packet(control, Token::Setup, false, 8)?;
-        let mut toggle = true;
-        for part in data.chunks_mut(control.packet.into()) {
-            let bytes = self.packet(control, Token::In, toggle, part.len())?;
-            self.host.read(0, &mut part[..bytes]);
-            toggle = !toggle;
-            if bytes < part.len() {
-                break;
-            }
-        }
-        let end = if data.is_empty() {
-            Token::In
-        } else {
-            Token::Out
-        };
-        self.packet(control, end, true, 0).map(drop)
-    }
-
-    fn packet(&mut self, to: &Endpoint, token: Token, toggle: bool, bytes: usize) -> Result<usize> {
-        const LIMIT_MS: u64 = 500;
-        self.host.start(0, to, token, toggle, bytes);
-        let mut result = None;
-        wait(LIMIT_MS, || {
-            result = self.host.done(0);
-            result.is_some()
-        });
-        match result {
-            Some(Ok(received)) => Ok(received.min(bytes)),
-            Some(error) => error,
-            None => {
-                self.host.stop(0);
-                Err(errno::EIO)
-            }
-        }
+        self.host.request(control, request, data)
     }
 }

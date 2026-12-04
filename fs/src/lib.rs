@@ -105,7 +105,7 @@ impl AnyFs {
         }
     }
 
-    /// Where the first file system of its kind appears. As on Plus, DeltaFS without a role is
+    /// Where the first file system of its kind appears. As on Deck, DeltaFS without a role is
     /// `/system` first and `/user` second.
     fn usual_name(&self, has_system: bool) -> &'static str {
         match self {

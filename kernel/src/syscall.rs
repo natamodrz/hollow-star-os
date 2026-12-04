@@ -3,7 +3,7 @@
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
-    USB_OHCI, USB_UHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
+    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -194,6 +194,7 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
                 DeviceKind::Hda => AUDIO_HDA,
                 DeviceKind::Ohci => USB_OHCI,
                 DeviceKind::Ehci => USB_EHCI,
+                DeviceKind::Xhci => USB_XHCI,
                 _ => return Err(errno::ENODEV),
             };
             (kind, proc::map_device(me, phys, bytes, Access::Device)?)

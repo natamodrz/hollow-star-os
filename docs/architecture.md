@@ -118,7 +118,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - `userland/libmedia` reads MP4 files, decodes AAC-LC and makes small versions of JPEG covers, all with whole numbers and without a heap. `MEDIA=song.m4a cargo test -p libmedia -- --ignored` decodes a file on the host, so it can be compared with another decoder. Playlists are `/user/music/*.m3u`, one path in each line.
 - A sound theme (`.stheme`, at most 8 MiB) is `HSTHEME1`, the number of sounds (`u32`), one entry of 24 bytes per sound (name in 16 bytes, start and length as `u32`), then the WAV files (16 bits). `libdelta_ui::sound::Sound` lists the names; a theme may leave sounds out. Themes are in `/system/sounds` and `/user/sounds`, and `sounds=` in the settings selects one.
 - Sound files are never part of the repository or of releases. `./delta.sh run` copies private ones from `~/system-sounds` to the local disk image (`SOUNDS=<folder>` changes the folder).
-- `drv-usb` gets its controllers from `GetUsbMmioInfo` (also `ControllerInfo`), looks for reports every 10 ms and sends them to `svc.kbd` (`MSG_KBD_USB_KEY`, `MSG_KBD_USB_POINTER`), which accepts them from one process only. Controllers that it cannot use stay with the BIOS, so that its PS/2 emulation keeps working.
+- `drv-usb` gets its controllers from `GetUsbMmioInfo` (also `ControllerInfo`), looks for reports every 10 ms and sends them to `svc.kbd` (`MSG_KBD_USB_KEY`, `MSG_KBD_USB_POINTER`), which accepts them from one process only. An EHCI controller without slower controllers beside it serves its ports itself, and the hubs behind it translate for slower devices.
 
 ### Disks & Files (Active from M5)
 

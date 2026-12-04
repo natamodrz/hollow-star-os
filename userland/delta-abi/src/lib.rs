@@ -617,6 +617,9 @@ pub enum KeyCode {
     Resize = 66,
 }
 
+/// Character of the arrow keys while Shift is held. Standard edition.
+pub const ARROW_SHIFT: u8 = 1;
+
 impl KeyCode {
     pub const fn from_u8(v: u8) -> Self {
         match v {

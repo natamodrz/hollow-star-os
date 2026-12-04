@@ -49,6 +49,10 @@ enum Action {
     NewText,
     Pin,
     Unpin,
+    // Only for the question before something is lost.
+    Cancel,
+    DeleteNow,
+    EmptyNow,
 }
 
 impl Action {
@@ -66,6 +70,9 @@ impl Action {
             Self::NewText => tr("New text file", "Nowy plik tekstowy"),
             Self::Pin => tr("Pin to the side", "Przypnij z boku"),
             Self::Unpin => tr("Unpin", "Odepnij"),
+            Self::Cancel => tr("Cancel", "Anuluj"),
+            Self::DeleteNow => tr("Yes, delete forever", "Tak, usuń na zawsze"),
+            Self::EmptyNow => tr("Yes, empty the Trash", "Tak, opróżnij Kosz"),
         }
     }
 }
@@ -338,6 +345,10 @@ impl View {
             Some(_) => &[Action::Unpin],
             None => self.actions(self.selected),
         };
+        self.show_menu(x, y, actions);
+    }
+
+    fn show_menu(&mut self, x: i32, y: i32, actions: &'static [Action]) {
         if actions.is_empty() {
             return;
         }
@@ -641,6 +652,16 @@ impl View {
         self.go_to(Path::from(if parent.is_empty() { "/" } else { parent }));
     }
 
+    /// Asks before files are lost.
+    fn ask(&mut self, actions: &'static [Action]) {
+        let near = match self.selected {
+            Some(index) => self.cell(index),
+            None => self.screen,
+        };
+        sound::play(Sound::Exclamation);
+        self.show_menu(near.x + near.w / 2, near.y + near.h / 2, actions);
+    }
+
     fn perform(&mut self, action: Action) {
         let index = self.selected.unwrap_or(0);
         let path = self.path(index);
@@ -651,8 +672,11 @@ impl View {
             Action::Rename => return self.start_name(),
             Action::ToTrash => path.and_then(|path| items::move_to(&path, TRASH)),
             Action::Restore => path.and_then(|path| items::move_to(&path, DESKTOP)),
-            Action::Delete => path.and_then(|path| items::delete(&path)),
-            Action::EmptyTrash => items::empty(TRASH).inspect(|()| sound::play(Sound::Trash)),
+            Action::Cancel => return,
+            Action::Delete => return self.ask(&[Action::Cancel, Action::DeleteNow]),
+            Action::EmptyTrash => return self.ask(&[Action::Cancel, Action::EmptyNow]),
+            Action::DeleteNow => path.and_then(|path| items::delete(&path)),
+            Action::EmptyNow => items::empty(TRASH).inspect(|()| sound::play(Sound::Trash)),
             Action::NewFolder => self.create(tr("New folder", "Nowy folder"), fs::make_dir),
             Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
                 fs::write(path, b"")

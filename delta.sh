@@ -255,8 +255,9 @@ smoke_one() {
   else
     disk+=(-device ide-hd,drive=disk,bus=ide.0 -device AC97,audiodev=sound)
     disk+=(-device piix3-usb-uhci,id=usb -device usb-mouse,bus=usb.0)
+    disk+=(-device usb-ehci,id=fast -device usb-kbd,bus=fast.0)
     sound="AC'97"
-    usb="Mouse"
+    usb="Keyboard"
   fi
 
   info "Running QEMU smoke test ($qemu_bin, $controller disk, timeout=${SMOKE_TIMEOUT}s, marker='$EXPECT_MARKER')..."

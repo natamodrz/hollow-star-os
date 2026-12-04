@@ -54,7 +54,6 @@ impl Screen {
 
     pub fn write(&mut self, bytes: &[u8]) {
         self.scrolled = 0;
-        self.selection = [0; 2];
         for &byte in bytes {
             self.partial[self.partial_len] = byte;
             self.partial_len += 1;
@@ -94,6 +93,9 @@ impl Screen {
         self.current = (self.current + 1) % LINES;
         self.finished = (self.finished + 1).min(LINES - 1);
         self.lines[self.current].fill('\0');
+        // The selected text moves up.
+        let line = Self::position(0, 0) - Self::position(1, 0);
+        self.selection = self.selection.map(|place| place.saturating_sub(line));
     }
 
     /// Positive = towards older lines.

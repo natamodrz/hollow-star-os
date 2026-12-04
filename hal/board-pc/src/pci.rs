@@ -176,8 +176,7 @@ fn add_sound(device: &Function, found: &mut DeviceList) {
     });
 }
 
-/// USB controllers for low and full speed, and the faster ones beside them. The BIOS keeps all
-/// others.
+/// All USB controllers.
 pub fn usb_controllers() -> DeviceList {
     let mut found = DeviceList::default();
     find(|device| {
@@ -207,9 +206,9 @@ fn add_usb(device: &Function, found: &mut DeviceList) {
             device.command(USE_MEMORY | BUS_MASTER, 0);
             (DeviceKind::Ohci, Some((registers, OHCI_BYTES)))
         }
-        EHCI if registers != 0 && has_slower_controller(device) => {
+        EHCI if registers != 0 => {
             take_from_bios(device);
-            device.command(USE_MEMORY, 0);
+            device.command(USE_MEMORY | BUS_MASTER, 0);
             (DeviceKind::Ehci, Some((registers, EHCI_BYTES)))
         }
         XHCI if registers != 0 => {
@@ -230,15 +229,6 @@ fn add_usb(device: &Function, found: &mut DeviceList) {
         memory,
         irq: 0,
     });
-}
-
-/// Such controllers share the ports, and have lower function numbers.
-fn has_slower_controller(device: &Function) -> bool {
-    const FUNCTION: u32 = 7 << 8;
-    (0..device.0 & FUNCTION).step_by(1 << 8).any(|function| {
-        let class = Function(device.0 & !FUNCTION | function).read(CLASS) >> 8;
-        matches!(class, UHCI | OHCI)
-    })
 }
 
 /// Some chipsets connect their ports to a slower controller until they are told otherwise.

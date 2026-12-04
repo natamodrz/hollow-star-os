@@ -2,7 +2,9 @@
 
 use core::fmt::{self, Write};
 
-use libdelta::delta_abi::power::{MSG_POWER_STATUS, POWER_FLAG_EXTERNAL, PowerStatusPacket};
+use libdelta::delta_abi::power::{
+    MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
+};
 use libdelta::delta_abi::{
     AudioPacket, IpcMessage, KbdDiagPacket, MSG_AUDIO_STATUS, MSG_KBD_DIAG, SVC_AUDIO, SVC_POWER,
     SVC_USB, errno, pack_msg, unpack_msg,
@@ -162,6 +164,11 @@ fn battery(out: &mut Report, none: &str) -> fmt::Result {
         let (percent, volts) = (status.percent, status.millivolts);
         writeln!(out, "{}: {percent}%", tr("Charge", "Naładowanie"))?;
         writeln!(out, "{}: {volts} mV", tr("Voltage", "Napięcie"))?;
+        let charging = match status.flags & POWER_FLAG_CHARGING {
+            0 => tr("no", "nie"),
+            _ => tr("yes", "tak"),
+        };
+        writeln!(out, "{}: {charging}", tr("Charging", "Ładuje się"))?;
     } else {
         writeln!(out, "{}: {none}", tr("Battery", "Bateria"))?;
     }

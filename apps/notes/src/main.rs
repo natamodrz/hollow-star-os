@@ -7,7 +7,7 @@ mod text;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode, LAUNCH_FOLDER, errno};
+use libdelta::delta_abi::{ARROW_SHIFT, CLIPBOARD_SIZE, KeyCode, LAUNCH_FOLDER, errno};
 use libdelta::{Result, clock, fs, println, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, Window};
 use libdelta_ui::i18n::tr;
@@ -258,12 +258,13 @@ impl Notes {
                 self.save();
                 return;
             }
-            Event::Key(key, _) => {
+            Event::Key(key, ch) => {
+                let select = ch == char::from(ARROW_SHIFT);
                 match key {
-                    KeyCode::Left => document.step(false),
-                    KeyCode::Right => document.step(true),
-                    KeyCode::Up => document.step_line(width, -1),
-                    KeyCode::Down => document.step_line(width, 1),
+                    KeyCode::Left => document.step(false, select),
+                    KeyCode::Right => document.step(true, select),
+                    KeyCode::Up => document.step_line(width, -1, select),
+                    KeyCode::Down => document.step_line(width, 1, select),
                     _ => return,
                 }
                 false

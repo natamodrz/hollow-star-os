@@ -15,7 +15,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 | **M3** | SMP & BeOS Scheduler | **Completed** (QEMU; not yet tested on a physical netbook) | ACPI `MADT`, Local APIC, `INIT-SIPI-SIPI` start of up to 8 CPUs, kernel threads and context switch, BeOS `1..=120` scheduler with RT tier and priority inheritance |
 | **M4** | Ring 3 Isolation, Capabilities & IPC | **Completed** (QEMU; not yet tested on a physical netbook) | Isolated Ring-3 processes, `delta-abi` system calls through `INT 0x80`, `Port*` + `Shm*`, `VmAllocate`/`VmProtect` (base for `.dkex`/`.dylib`), `drv-serial`, `init`, interactive shell that starts ELF programs |
 | **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | **Completed** (QEMU; not yet tested on a physical netbook) | Ring-3 `drv-ata` for IDE and AHCI disks (`svc.blk`), `vfsd` (`DeltaFS` + `FAT32` with long names + read-only `ext2`), programs started from disk, background jobs in the shell |
-| **M6** | Netbook GUI, Multitasking & Audio | **In progress** (desktop works in QEMU) | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `Help` program, desktop programs |
+| **M6** | Netbook GUI, Multitasking & Audio | **Completed** (QEMU and a netbook, eMachines eM250) | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `Help` program, desktop programs |
 | **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-deck` `.hsapp` bundles |
 | **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`), GitHub Releases via `gh` |
 
@@ -90,7 +90,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 
 ---
 
-### M6 — Netbook GUI, Multitasking & Audio (`x86` + `x86_64`) *(In progress)*
+### M6 — Netbook GUI, Multitasking & Audio (`x86` + `x86_64`) *(Completed)*
 - **Done:**
   - `drv-fb` shows frames on the screen the boot loader has set up, in any size and with 15 to 32 bits per pixel. `drv-ps2` reads the keyboard, mouse and touchpad.
   - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Deck: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings, Help, Calculator, Player (music with covers, playlists and a mini player) and Mines. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
@@ -100,23 +100,22 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - All windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Deck.
   - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or a sound theme. Volume and sounds are in Settings.
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
-  - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave their ports to these.
+  - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI, EHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave their ports to slower controllers beside them, if there are any.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations can be turned off, and the blur has a slider, for slow computers.
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.
   - The dock can be up to twice as large, and hides while a window fills the screen (this can be switched off).
-  - The charge of the battery is beside the clock (read through ACPI).
+  - The charge of the battery is beside the clock (read through ACPI), with a flash while it charges.
   - The pointer has the four colors of Deck and three sizes. It becomes a text bar over text, a hand over buttons, and arrows while a window moves.
   - Files has a list of places: pinned folders, disks with their names, and the network, which has no driver yet.
   - Programs have their own menus in the top bar (File, Edit, View), with Window and Help added by the desktop.
   - Start screen with the current step. Before it, the boot menu shows how much has been read from the USB stick.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
-- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. The second test showed that it is no longer slow while Start is open, but still has no sound. The third test showed that the sound works. The battery and the real screen size (1024x600) wait for the next test.
-- **To do:** repeat the test on the netbook. USB keyboards depend on the BIOS on computers that only have EHCI controllers (Intel Core of about 2010 to 2012). The xHCI driver has only run in QEMU.
+- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. The second test showed that it is no longer slow while Start is open, but still has no sound. The third test showed that the sound works. The fourth test showed that the battery and the real screen size (1024x600) work.
 - **Limits:**
+  - EHCI without slower controllers (Intel Core of about 2010 to 2012) and xHCI have only run in QEMU, which cannot test slower devices behind the hubs of EHCI. The flash of the battery has not been seen on a netbook yet.
   - The Player opens WAV files with 16 bits and AAC-LC (`.m4a`, 32 to 48 kHz). MP3 and protected files do not play.
-  - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.
+  - Only files on `/user` can go to the Trash.
   - The text shell speaks only English.
-  - Text can be selected in Notes with the mouse or `Ctrl+A`, not yet with Shift. New output in the Terminal removes the selection there.
   - A USB stick forgets the settings at restart, so `1st Setup` comes back each time.
   - Text mode shows only the start messages, because the shell then needs a serial port.

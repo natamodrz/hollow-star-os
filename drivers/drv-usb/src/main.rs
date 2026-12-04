@@ -15,6 +15,7 @@ mod xhci;
 use bus::Bus;
 use core::fmt::{self, Write};
 
+use ehci::Ehci;
 use libdelta::delta_abi::{
     IpcMessage, KbdDiagPacket, MSG_KBD_ACK, SVC_USB, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI,
     pack_msg, unpack_msg,
@@ -38,6 +39,7 @@ const TICK_MS: usize = 10;
 enum AnyBus {
     Uhci(Bus<Uhci>),
     Ohci(Bus<Ohci>),
+    Ehci(Bus<Ehci>),
     Xhci(Bus<Xhci>),
 }
 
@@ -48,15 +50,17 @@ fn delta_main() -> usize {
     let port = port_create(8).and_then(|port| service_register(SVC_USB, port).map(|()| port));
     let controllers = || (0..).map_while(|index| usb_controller(index).ok());
     // All memory is allocated first, because `init` compares free memory.
-    let slow = controllers().filter(|controller| controller.kind != USB_EHCI);
-    for (bus, controller) in buses.iter_mut().zip(slow) {
+    let mut free = buses.iter_mut();
+    for controller in controllers() {
         match open(controller.kind, controller.virt_base) {
-            Ok(opened) => *bus = opened,
+            Ok(None) => {}
+            Ok(opened) => {
+                if let Some(bus) = free.next() {
+                    *bus = opened;
+                }
+            }
             Err(code) => println!("[usb]    Controller failed: error {code}"),
         }
-    }
-    for controller in controllers().filter(|controller| controller.kind == USB_EHCI) {
-        ehci::give_ports_away(controller.virt_base);
     }
     println!("[usb]    {} controllers", buses.iter().flatten().count());
     // Devices need time after they got power.
@@ -66,6 +70,7 @@ fn delta_main() -> usize {
             match bus {
                 AnyBus::Uhci(bus) => bus.tick(),
                 AnyBus::Ohci(bus) => bus.tick(),
+                AnyBus::Ehci(bus) => bus.tick(),
                 AnyBus::Xhci(bus) => bus.tick(),
             }
         }
@@ -95,6 +100,7 @@ fn answer(msg: &IpcMessage, buses: &[Option<AnyBus>]) {
             match bus {
                 AnyBus::Uhci(bus) => bus.describe("UHCI", &mut line),
                 AnyBus::Ohci(bus) => bus.describe("OHCI", &mut line),
+                AnyBus::Ehci(bus) => bus.describe("EHCI", &mut line),
                 AnyBus::Xhci(bus) => bus.describe("xHCI", &mut line),
             }
         }
@@ -109,6 +115,7 @@ fn open(kind: u32, registers: usize) -> Result<Option<AnyBus>> {
     Ok(match kind {
         USB_UHCI => Some(AnyBus::Uhci(Bus::new(Uhci::open(registers)?))),
         USB_OHCI => Some(AnyBus::Ohci(Bus::new(Ohci::open(registers)?))),
+        USB_EHCI => Ehci::open(registers)?.map(|host| AnyBus::Ehci(Bus::new(host))),
         USB_XHCI => Some(AnyBus::Xhci(Bus::new(Xhci::open(registers)?))),
         _ => None,
     })

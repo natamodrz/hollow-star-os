@@ -209,6 +209,10 @@ fn draw_battery(canvas: &mut Canvas, right: i32, battery: &PowerStatusPacket) {
     let width = (case.w - 6) * i32::from(battery.percent) / 100;
     let charge = Rect::new(case.x + 3, case.y + 3, width.max(2), case.h - 6);
     canvas.rounded(charge, 2.min(charge.w / 2), color, 255);
+    if battery.flags & POWER_FLAG_CHARGING != 0 {
+        const SIZE: i32 = 15;
+        canvas.icon(&icons::CHARGING, case.x + (case.w - SIZE) / 2, 8, SIZE);
+    }
 }
 
 /// Place of the dock and its icons.

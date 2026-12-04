@@ -83,10 +83,12 @@ impl Document {
         !self.selection().is_empty() && self.insert("")
     }
 
-    /// Moves the cursor by one character.
-    pub fn step(&mut self, forward: bool) {
+    /// Moves the cursor by one character, and may select it.
+    pub fn step(&mut self, forward: bool, select: bool) {
         self.move_cursor(forward);
-        self.select_nothing();
+        if !select {
+            self.select_nothing();
+        }
     }
 
     pub fn select_nothing(&mut self) {
@@ -103,10 +105,12 @@ impl Document {
     }
 
     /// Moves the cursor up or down.
-    pub fn step_line(&mut self, width: i32, rows: isize) {
+    pub fn step_line(&mut self, width: i32, rows: isize, select: bool) {
         let (row, x) = self.position(width);
         if let Some(row) = row.checked_add_signed(rows) {
             self.place(width, row, x);
+        }
+        if !select {
             self.select_nothing();
         }
     }

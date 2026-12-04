@@ -75,8 +75,8 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 
 ## TBA-2 — DWM i grafika GPU
 - **2.1 CPU:** kompozycja tylko zmienionych obszarów, animacje taktowane czasem (`libdelta_ui::anim` z Decka). SSE2 tam, gdzie procesor je ma.
-- **2.2 Tryb graficzny:** własna rozdzielczość matrycy jest gotowa (`hal/board-pc/src/gma.rs`, czeka na test). Zostaje `drv-gma` dla Intel GMA 950 i 3150, czyli układów z większości netbooków. Zmiana rozdzielczości na żywo, VSync i sprzętowy kursor.
-- **2.3 Akceleracja (następna po testach rozdzielczości i baterii, na prośbę użytkownika):** kopiowanie i wypełnianie przez blitter, potem mieszanie warstw i blur na potoku 3D.
+- **2.2 Tryb graficzny:** własna rozdzielczość matrycy jest gotowa (`hal/board-pc/src/gma.rs`, działa na netbooku). Zostaje `drv-gma` dla Intel GMA 950 i 3150, czyli układów z większości netbooków. Zmiana rozdzielczości na żywo, VSync i sprzętowy kursor.
+- **2.3 Akceleracja (na prośbę użytkownika):** kopiowanie i wypełnianie przez blitter, potem mieszanie warstw i blur na potoku 3D.
 - Każdy inny układ (Radeon, GeForce, VIA) działa przez VBE/GOP i CPU. Protokół `svc.gpu` jest wspólny z Deckiem.
 - **Gotowe, gdy:** przesuwanie okna nie rwie obrazu na Atomie N270, a brak sterownika GPU nie blokuje pulpitu.
 
@@ -103,7 +103,7 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, więc oszczędzamy inaczej.
 - **Pamięć wymiany:** przy braku RAM jądro zapisuje na dysk strony najdłużej nieużywane. Sterowniki, kompozytor i dźwięk zostają w RAM.
 - Zminimalizowane okna dostają niższy priorytet, ale nie są zatrzymywane.
-- **Bateria (gotowe, czeka na test na netbooku):** poziom i ładowanie z ACPI, zgłaszane przez `svc.power` tym samym pakietem co w Decku.
+- **Bateria (gotowe, działa na netbooku):** poziom i ładowanie z ACPI, zgłaszane przez `svc.power` tym samym pakietem co w Decku.
 - **Uśpienie:** zamknięcie pokrywy usypia komputer (ACPI S3). Hibernacja w późniejszym etapie.
 - **Procesor:** niższe taktowanie przy bezczynności (SpeedStep, PowerNow!) i kontrola temperatury.
 - **Gotowe, gdy:** przy 256 MiB RAM można otworzyć więcej okien, niż mieści pamięć, a dźwięk się nie zacina.
@@ -218,8 +218,8 @@ Usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapi
 
 Standard ma działać też na zwykłych komputerach stacjonarnych i laptopach, nie tylko na netbookach.
 
-- **Gotowe:** USB 3 (`drv-usb`, xHCI, sprawdzone w QEMU), start z UEFI i BIOS, dyski SATA, wiele procesorów.
-- **EHCI:** komputery z Intel Core z lat 2010–2012 nie mają wolniejszych kontrolerów obok EHCI, więc klawiatura i mysz USB zależą tam od BIOS-u.
+- **Gotowe:** USB 3 (xHCI) i EHCI (`drv-usb`, sprawdzone w QEMU), start z UEFI i BIOS, dyski SATA, wiele procesorów.
+- **EHCI do sprawdzenia:** komputer z Intel Core z lat 2010–2012. QEMU nie ma wolniejszych urządzeń za hubem EHCI.
 - **Dyski NVMe** i partycje GPT.
 - **Pamięć powyżej 4 GiB:** jądro używa teraz tylko pierwszych 4 GiB.
 - **Duże ekrany:** większe czcionki i ikony na ekranach 4K.

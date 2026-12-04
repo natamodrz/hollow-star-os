@@ -1,6 +1,6 @@
 //! Translates scan codes (set 1) to key events, for the US layout with Polish letters.
 
-use libdelta::delta_abi::{KbdPacket, KeyCode};
+use libdelta::delta_abi::{ARROW_SHIFT, KbdPacket, KeyCode};
 
 use crate::Queue;
 
@@ -132,7 +132,11 @@ impl Keyboard {
             (_, false) => return self.character(code),
             _ => return,
         };
-        self.send(key, 0);
+        let arrow = matches!(
+            key,
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+        );
+        self.send(key, if arrow && self.shift { ARROW_SHIFT } else { 0 });
     }
 
     fn character(&mut self, code: u8) {

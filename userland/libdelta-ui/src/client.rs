@@ -1,12 +1,12 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_HIDDEN, DESKTOP_ON_TOP,
-    DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
-    DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_HIDDEN,
+    DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT,
+    DESKTOP_RESIZABLE, DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -348,24 +348,32 @@ pub fn settings_changed() -> Result<()> {
 
 /// Puts text on the clipboard.
 pub fn copy(text: &str) -> Result<()> {
+    set_text(0, text)
+}
+
+fn set_text(flags: u32, text: &str) -> Result<()> {
     let port = service_lookup(SVC_DESKTOP)?;
     for (i, part) in text.as_bytes().chunks(64).enumerate() {
         let mut request = DesktopPacket::with_text(part);
         request.arg = i as u64 * 64;
         request.width = text.len() as u32;
-        call(port, MSG_DESKTOP_CLIP_SET, 0, &request)?;
+        call(port, MSG_DESKTOP_CLIP_SET, flags, &request)?;
     }
     Ok(())
 }
 
 /// Copies the text of the clipboard to `buffer`.
 pub fn paste(buffer: &mut [u8; CLIPBOARD_SIZE]) -> Result<&str> {
+    get_text(0, buffer)
+}
+
+fn get_text(flags: u32, buffer: &mut [u8; CLIPBOARD_SIZE]) -> Result<&str> {
     let port = service_lookup(SVC_DESKTOP)?;
     let mut len = 0;
     loop {
         let mut request = DesktopPacket::empty();
         request.arg = len as u64;
-        let reply = call(port, MSG_DESKTOP_CLIP_GET, 0, &request)?;
+        let reply = call(port, MSG_DESKTOP_CLIP_GET, flags, &request)?;
         let part = &reply.text[..usize::from(reply.text_len).min(64)];
         let place = buffer.get_mut(len..len + part.len()).ok_or(errno::EIO)?;
         place.copy_from_slice(part);
@@ -406,6 +414,21 @@ pub fn drag_path(kind: u64, path: &str) -> Result<()> {
     let mut request = DesktopPacket::with_text(path.as_bytes());
     request.arg = kind;
     call(service_lookup(SVC_DESKTOP)?, MSG_DESKTOP_DRAG, 0, &request).map(drop)
+}
+
+/// Lets the user drag several files, one path per line. Windows that do not use [`dropped`] get the
+/// first one.
+pub fn drag_paths(kind: u64, paths: &str) -> Result<()> {
+    set_text(CLIP_DRAGGED, paths)?;
+    drag_path(kind, paths.lines().next().unwrap_or(""))
+}
+
+/// All files that came with [`Event::Drop`], one path per line.
+pub fn dropped<'a>(first: &'a str, buffer: &'a mut [u8; CLIPBOARD_SIZE]) -> &'a str {
+    match get_text(CLIP_DRAGGED, buffer) {
+        Ok(paths) if paths.lines().next() == Some(first) => paths,
+        _ => first,
+    }
 }
 
 /// Shared memory as pixels.

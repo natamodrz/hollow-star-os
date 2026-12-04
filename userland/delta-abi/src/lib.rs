@@ -169,6 +169,8 @@ pub const MSG_DESKTOP_CLIP_GET: u64 = 0x70C;
 /// [`CLIPBOARD_SIZE`].
 pub const CLIPBOARD_MAX: usize = 1024;
 pub const CLIPBOARD_SIZE: usize = 16 * 1024;
+/// Flag of the two above for the paths that are being dragged, one per line (Standard edition).
+pub const CLIP_DRAGGED: u32 = 1;
 /// Starts dragging the file `text` from the active window while a button is held. `arg` is a
 /// `LAUNCH_*` value for its icon, or 0. The window where it is dropped gets [`KeyCode::Drop`].
 /// Standard edition.

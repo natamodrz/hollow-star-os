@@ -13,7 +13,7 @@ use libdelta::delta_abi::power::{
     MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket as Battery,
 };
 use libdelta::delta_abi::{
-    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
+    AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
     DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
     DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KbdPacket, KeyCode,
     LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PICTURE, LAUNCH_PROGRAM,
@@ -187,8 +187,8 @@ struct Desktop {
     /// What the pointer looks like.
     /// Window whose title was clicked last, and when.
     title_click: (u64, u64),
-    clipboard: Shm,
-    clipboard_len: usize,
+    /// The clipboard, and the paths that are being dragged.
+    clips: [(Shm, usize); 2],
     /// Dock slot under the pointer.
     slot: Option<usize>,
 }
@@ -239,8 +239,10 @@ fn serve() -> Result<()> {
         grab: Grab::None,
         hovered: None,
         title_click: (0, 0),
-        clipboard: Shm::new(CLIPBOARD_SIZE)?,
-        clipboard_len: 0,
+        clips: [
+            (Shm::new(CLIPBOARD_SIZE)?, 0),
+            (Shm::new(CLIPBOARD_SIZE)?, 0),
+        ],
         slot: None,
     };
     println!("[screen] Desktop with {}x{} pixels", area.w, area.h);
@@ -303,6 +305,7 @@ impl Desktop {
     fn request(&mut self, msg: &IpcMessage) {
         let packet = unpack_msg::<DesktopPacket>(msg).unwrap_or(DesktopPacket::empty());
         let sender = msg.sender_pid;
+        let clip = usize::from(msg.flags & CLIP_DRAGGED != 0);
         let result = match msg.tag {
             MSG_POWER_STATUS => {
                 self.battery = unpack_msg(msg).filter(|battery: &Battery| battery.present != 0);
@@ -378,9 +381,10 @@ impl Desktop {
                     DesktopPacket::empty()
                 })
             }
-            MSG_DESKTOP_CLIP_SET => self.copy(&packet),
+            MSG_DESKTOP_CLIP_SET => self.copy(clip, &packet),
             MSG_DESKTOP_CLIP_GET => {
-                let text = &self.clipboard[..self.clipboard_len];
+                let (text, len) = &self.clips[clip];
+                let text = &text[..*len];
                 let part = text.get(packet.arg as usize..).unwrap_or(&[]);
                 let mut reply = DesktopPacket::with_text(part);
                 reply.width = text.len() as u32;
@@ -466,15 +470,15 @@ impl Desktop {
     }
 
     /// Takes a part of the new text for the clipboard.
-    fn copy(&mut self, part: &DesktopPacket) -> Result<DesktopPacket> {
+    fn copy(&mut self, clip: usize, part: &DesktopPacket) -> Result<DesktopPacket> {
         let (start, total) = (part.arg as usize, part.width as usize);
         let bytes = &part.text[..usize::from(part.text_len).min(64)];
         let end = start.saturating_add(bytes.len());
         if total > CLIPBOARD_SIZE || end > total {
             return Err(errno::ENOMEM);
         }
-        self.clipboard[start..end].copy_from_slice(bytes);
-        self.clipboard_len = total;
+        self.clips[clip].0[start..end].copy_from_slice(bytes);
+        self.clips[clip].1 = total;
         Ok(DesktopPacket::empty())
     }
 

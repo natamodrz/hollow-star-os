@@ -52,6 +52,8 @@ enum Action {
     Unpin,
     Eject,
     Info,
+    Keep,
+    DeleteAll,
 }
 
 impl Action {
@@ -71,6 +73,8 @@ impl Action {
             Self::Unpin => tr("Unpin", "Odepnij"),
             Self::Eject => tr("Eject", "Wysuń"),
             Self::Info => tr("Information", "Informacje"),
+            Self::Keep => tr("Keep", "Zostaw"),
+            Self::DeleteAll => tr("Yes, delete forever", "Tak, usuń na zawsze"),
         }
     }
 }
@@ -144,6 +148,10 @@ pub struct View {
     checksum: u32,
     trash_full: bool,
     selected: Option<usize>,
+    /// Several items, instead of the selected one.
+    marks: [bool; MAX_ITEMS],
+    /// Rectangle that marks items: where it started, and the pointer.
+    band: Option<[(i32, i32); 2]>,
     /// Rows above the visible ones.
     scroll: i32,
     bar: ScrollBar,
@@ -178,6 +186,8 @@ impl View {
             checksum: 0,
             trash_full: false,
             selected: None,
+            marks: [false; MAX_ITEMS],
+            band: None,
             scroll: 0,
             bar: ScrollBar::default(),
             places: if home {
@@ -243,11 +253,12 @@ impl View {
         let checksum = text.iter().fold(1, |sum: u32, byte| {
             (sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
         });
-        if checksum == self.checksum || self.name.is_some() || self.press.is_some() {
+        if checksum == self.checksum || self.busy() {
             return;
         }
         self.checksum = checksum;
         let selected = self.item(self.selected).map(|item| item.name);
+        self.marks.fill(false);
         self.items.fill(None);
         self.count = 0;
         if self.home {
@@ -282,6 +293,56 @@ impl View {
         }
         self.selected = selected.and_then(|name| self.find(&name));
         self.change_all();
+    }
+
+    /// The items must stay where they are.
+    fn busy(&self) -> bool {
+        self.name.is_some() || self.press.is_some() || self.band.is_some()
+    }
+
+    fn several(&self) -> bool {
+        self.marks.contains(&true)
+    }
+
+    /// Selects everything in an area.
+    fn mark(&mut self, area: Rect) {
+        let all = 0..self.count;
+        let inside = |i: &usize| !self.icon_area(*i).intersect(area).is_empty();
+        let inside: [bool; MAX_ITEMS] = core::array::from_fn(|i| all.contains(&i) && inside(&i));
+        for index in all {
+            if inside[index] != (self.marks[index] || self.selected == Some(index)) {
+                self.change(self.cell(index));
+            }
+        }
+        // One item has more actions.
+        let mut found = (0..self.count).filter(|i| inside[*i]);
+        self.selected = found.next().filter(|_| found.next().is_none());
+        self.marks = inside;
+        if let Some(index) = self.selected {
+            self.marks[index] = false;
+        }
+    }
+
+    /// Files and folders among the marked items.
+    fn marked(&self) -> impl Iterator<Item = usize> {
+        (0..self.count).filter(|i| {
+            let special =
+                |item: Item| matches!(item.kind, Kind::Computer | Kind::Disk | Kind::Trash);
+            self.marks[*i] && self.items[*i].is_some_and(|item| !special(item))
+        })
+    }
+
+    /// Their paths, one per line.
+    fn marked_paths<'a>(&self, buffer: &'a mut [u8; CLIPBOARD_SIZE]) -> Result<&'a str> {
+        let mut len = 0;
+        for index in self.marked() {
+            for part in [&*self.path(index)?, "\n"] {
+                let place = buffer.get_mut(len..len + part.len()).ok_or(errno::EINVAL)?;
+                place.copy_from_slice(part.as_bytes());
+                len += part.len();
+            }
+        }
+        core::str::from_utf8(&buffer[..len]).map_err(|_| errno::EINVAL)
     }
 
     fn add(&mut self, kind: Kind, name: &str) {
@@ -342,6 +403,11 @@ impl View {
         Rect::new(x, y, CELL_WIDTH, CELL_HEIGHT)
     }
 
+    fn icon_area(&self, index: usize) -> Rect {
+        let cell = self.cell(index);
+        Rect::new(cell.x + (cell.w - ICON) / 2, cell.y + 7, ICON, ICON)
+    }
+
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
         if !self.home && (x < self.side() || y < HEADER || y >= self.screen.h - FOOTER) {
             return None;
@@ -352,6 +418,14 @@ impl View {
     fn actions(&self, index: Option<usize>) -> &'static [Action] {
         use Action::*;
         let in_trash = &*self.dir == TRASH;
+        if index.is_none() && self.several() {
+            return match () {
+                () if in_trash => &[Restore, Delete],
+                () if &*self.dir == "/" => &[],
+                () if fs::is_removable(&self.dir) => &[Copy, Delete],
+                () => &[Copy, ToTrash],
+            };
+        }
         match self.item(index).map(|item| item.kind) {
             Some(Kind::Trash) => &[Open, EmptyTrash],
             Some(Kind::Computer) => &[Open],
@@ -465,7 +539,7 @@ impl View {
                 }
                 self.reload();
             }
-            Event::Release { .. } => self.press = None,
+            Event::Release { .. } => self.release(),
             Event::Drop { x, y, path } => self.receive(x, y, &path),
             Event::Scroll(steps) if !self.home => {
                 let last = self.rows().last();
@@ -552,12 +626,19 @@ impl View {
                 let place = place.unwrap_or(Rect::new(40, 60, 0, 0));
                 self.open_menu(place.x + place.w / 2, place.y + ICON);
             }
-            KeyCode::Esc => self.selected = None,
+            KeyCode::CtrlA => self.mark(self.screen),
+            KeyCode::Esc => self.unselect(),
             _ => {}
         }
     }
 
+    fn unselect(&mut self) {
+        self.selected = None;
+        self.marks.fill(false);
+    }
+
     fn select(&mut self, index: usize) {
+        self.marks.fill(false);
         self.selected = Some(index);
         if !self.home {
             let row = index as i32 / self.columns();
@@ -580,8 +661,20 @@ impl View {
         if !self.home && up_button().contains(x, y) {
             return self.go_up();
         }
-        self.selected = self.hit(x, y);
+        let hit = self.hit(x, y);
         self.pinned = None;
+        if let Some(item) = hit.filter(|item| self.marks[*item]) {
+            // All of them can be dragged.
+            if buttons & pointer_btn::LEFT == 0 {
+                self.open_menu(x, y);
+            } else {
+                self.last_click = (item, uptime_ms());
+                self.press = Some(Press { item, x, y });
+            }
+            return;
+        }
+        self.unselect();
+        self.selected = hit;
         if let Some(path) = self.place(x, y) {
             if self.places.ejects(&path, x) {
                 self.pinned = Some(path);
@@ -605,7 +698,12 @@ impl View {
         if buttons & pointer_btn::LEFT == 0 {
             return self.open_menu(x, y);
         }
-        let Some(item) = self.selected else { return };
+        let Some(item) = self.selected else {
+            if self.home || y >= HEADER && y < self.screen.h - FOOTER {
+                self.band = Some([(x, y); 2]);
+            }
+            return;
+        };
         let now = uptime_ms();
         if self.last_click.0 == item && now - self.last_click.1 < DOUBLE_CLICK_MS {
             self.last_click.1 = 0;
@@ -615,8 +713,26 @@ impl View {
         self.press = Some(Press { item, x, y });
     }
 
+    fn release(&mut self) {
+        if self.band.take().is_some() {
+            self.change_all();
+        }
+        // A click on one of several items selects it.
+        if let Some(press) = self.press.take().filter(|_| self.several()) {
+            self.select(press.item);
+            self.change_all();
+        }
+    }
+
     /// Lets the desktop move the item, so that it can leave this window.
     fn drag(&mut self, x: i32, y: i32) {
+        if let Some(band) = self.band {
+            let new = [band[0], (x, y)];
+            self.band = Some(new);
+            self.change(area_of(band));
+            self.change(area_of(new));
+            return self.mark(area_of(new).intersect(self.items_area()));
+        }
         let Some(press) = &self.press else { return };
         if (x - press.x).abs().max((y - press.y).abs()) < DRAG_START {
             return;
@@ -632,7 +748,13 @@ impl View {
             Some(Kind::Picture) => LAUNCH_PICTURE,
             Some(Kind::SoundTheme | Kind::File) => 0,
         };
-        let result = self.path(index).and_then(|path| drag_path(kind, &path));
+        let mut buffer = [0; CLIPBOARD_SIZE];
+        let result = if self.several() {
+            let paths = self.marked_paths(&mut buffer);
+            paths.and_then(|paths| client::drag_paths(kind, paths))
+        } else {
+            self.path(index).and_then(|path| drag_path(kind, &path))
+        };
         self.report(result);
     }
 
@@ -648,13 +770,18 @@ impl View {
             Some(item) if item.kind == Kind::Folder => items::join(&self.dir, &item.name),
             _ => Ok(self.dir),
         };
+        let mut buffer = [0; CLIPBOARD_SIZE];
+        let paths = client::dropped(path, &mut buffer);
         let result = dir.and_then(|dir| {
-            let parent = path.rsplit_once('/').map_or("", |p| p.0);
-            // Dropped where it was.
-            if &*dir == path || *dir == *parent {
-                return Ok(());
-            }
-            items::transfer(path, &dir)
+            let moves = paths.lines().map(|path| {
+                let parent = path.rsplit_once('/').map_or("", |p| p.0);
+                // Dropped where it was.
+                if &*dir == path || *dir == *parent {
+                    return Ok(());
+                }
+                items::transfer(path, &dir)
+            });
+            moves.fold(Ok(()), Result::and)
         });
         self.report(result);
         self.reload();
@@ -684,7 +811,7 @@ impl View {
     fn go_to(&mut self, dir: Path) {
         sound::play(Sound::Folder);
         self.dir = dir;
-        self.selected = None;
+        self.unselect();
         self.scroll = 0;
         self.reload();
     }
@@ -695,6 +822,9 @@ impl View {
     }
 
     fn perform(&mut self, action: Action) {
+        if self.selected.is_none() && self.several() && self.perform_all(action) {
+            return;
+        }
         let index = self.selected.unwrap_or(0);
         let path = self.path(index);
         let result = match action {
@@ -719,6 +849,8 @@ impl View {
             Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
                 fs::write(path, b"")
             }),
+            // Only for several items.
+            Action::Keep | Action::DeleteAll => return,
             Action::Pin => path.and_then(|path| self.places.pin(&path)),
             Action::Unpin => match self.pinned.take() {
                 Some(path) => self.places.unpin(&path),
@@ -735,6 +867,36 @@ impl View {
         }
     }
 
+    /// Does something with all marked items, if that is possible.
+    fn perform_all(&mut self, action: Action) -> bool {
+        let each: fn(&str) -> Result<()> = match action {
+            Action::Copy => {
+                let mut buffer = [0; CLIPBOARD_SIZE];
+                let paths = self.marked_paths(&mut buffer);
+                self.report(paths.and_then(client::copy));
+                return true;
+            }
+            Action::Delete => {
+                let first = self.marked().next().map(|i| self.icon_area(i));
+                let place = first.unwrap_or(self.items_area());
+                self.show_menu(place.x, place.y, &[Action::Keep, Action::DeleteAll]);
+                return true;
+            }
+            Action::DeleteAll => items::delete,
+            Action::ToTrash => |path| items::move_to(path, TRASH),
+            Action::Restore => |path| items::move_to(path, DESKTOP),
+            Action::Keep => return true,
+            _ => return false,
+        };
+        let results = self
+            .marked()
+            .map(|i| self.path(i).and_then(|path| each(&path)));
+        let result = results.fold(Ok(()), Result::and);
+        self.report(result);
+        self.reload();
+        true
+    }
+
     fn eject(&mut self, path: Result<Path>) {
         let result = path.and_then(|path| fs::eject(&path));
         self.report(result);
@@ -749,10 +911,12 @@ impl View {
     fn paste(&self) -> Result<()> {
         let mut buffer = [0; CLIPBOARD_SIZE];
         let path = client::paste(&mut buffer)?;
-        if path.is_empty() || path.len() > 64 {
+        // Other text can be there too.
+        if path.is_empty() || path.lines().any(|path| path.len() > 64) {
             return Err(errno::ENOENT);
         }
-        items::copy_to(path, &self.dir)
+        let mut copies = path.lines().map(|path| items::copy_to(path, &self.dir));
+        copies.try_for_each(|copy| copy)
     }
 
     /// Creates something and lets the user choose its name.
@@ -829,6 +993,20 @@ impl View {
         }
     }
 
+    /// Where icons are.
+    fn items_area(&self) -> Rect {
+        if self.home {
+            return self.screen;
+        }
+        let x = self.side();
+        Rect::new(
+            x,
+            HEADER,
+            self.screen.w - x,
+            self.screen.h - HEADER - FOOTER,
+        )
+    }
+
     fn clock_area(&self) -> Rect {
         Rect::new(self.screen.w / 2 - 150, 44, 300, 110)
     }
@@ -852,6 +1030,11 @@ impl View {
                 self.places.draw(canvas, side, &self.dir);
             }
             self.draw_frame(canvas);
+        }
+        if let Some(band) = self.band {
+            let area = area_of(band).intersect(self.items_area());
+            canvas.rounded(area, 2, ACCENT, 40);
+            canvas.outline(area, 2, MUTED);
         }
         if let Some(menu) = &self.menu {
             let mut labels = [""; MOST_ACTIONS];
@@ -889,12 +1072,13 @@ impl View {
             return;
         }
         let selected = self.selected == Some(index);
-        if selected {
-            canvas.rounded(cell.grow(-2), 8, ACCENT, 46);
-            canvas.outline(cell.grow(-2), 8, ACCENT);
+        let marked = selected || self.marks[index];
+        let icon = self.icon_area(index);
+        if marked {
+            canvas.rounded(icon.grow(4), 7, TEXT, 36);
+            canvas.outline(icon.grow(4), 7, MUTED);
         }
-        let x = cell.x + (cell.w - ICON) / 2;
-        canvas.icon(item.icon(self.trash_full), x, cell.y + 7, ICON);
+        canvas.icon(item.icon(self.trash_full), icon.x, icon.y, ICON);
         let label = Rect::new(cell.x + 4, cell.y + 59, cell.w - 8, 18);
         if let Some(new) = self.name.as_ref().filter(|_| selected) {
             let name = &new.text;
@@ -916,7 +1100,13 @@ impl View {
         }
         let name = font::TEXT.shorten(&item.name, label.w);
         let x = label.x + (label.w - font::TEXT.width(&name)) / 2;
-        canvas.shadowed(&font::TEXT, x, label.y + 4, &name, TEXT);
+        if marked {
+            let width = font::TEXT.width(&name) + 10;
+            canvas.rounded(Rect::new(x - 5, label.y + 1, width, 18), 5, ACCENT, 255);
+            canvas.text(&font::TEXT, x, label.y + 4, &name, BG);
+        } else {
+            canvas.shadowed(&font::TEXT, x, label.y + 4, &name, TEXT);
+        }
     }
 
     /// Path at the top and messages at the bottom of a window.
@@ -939,13 +1129,21 @@ impl View {
         let footer = Rect::new(0, self.screen.h - FOOTER, w, FOOTER);
         canvas.fill(footer, PANEL);
         let mut text = Text::<80>::default();
+        let marked = self.marks.iter().filter(|mark| **mark).count();
         let _ = match self.item(self.selected) {
+            None if marked > 0 => write!(text, "{}: {marked}", tr("Selected", "Wybrane")),
             Some(item) => write!(text, "{}", &*item.name),
             None if self.count == 0 => write!(text, "{}", tr("Empty", "Pusto")),
             None => write!(text, "{}: {}", tr("Items", "Elementy"), self.count),
         };
         canvas.text(&font::TEXT, 10, footer.y + 7, &text, MUTED);
     }
+}
+
+/// Between two points.
+fn area_of([a, b]: [(i32, i32); 2]) -> Rect {
+    let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+    Rect::new(x, y, (a.0 - b.0).abs() + 1, (a.1 - b.1).abs() + 1)
 }
 
 fn up_button() -> Rect {

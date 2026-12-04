@@ -14,6 +14,12 @@ impl Icon {
         let found = self.sizes.iter().find(|s| s.0 == size);
         found.map_or(&[], |s| s.1.as_chunks().0)
     }
+
+    /// Side length and pixels of the largest picture.
+    pub fn largest(&self) -> (i32, &'static [Pixel]) {
+        let largest = self.sizes.iter().max_by_key(|s| s.0);
+        largest.map_or((0, &[]), |s| (s.0, s.1.as_chunks().0))
+    }
 }
 
 /// Icon of 24 pixels by its name in `icons.txt`.

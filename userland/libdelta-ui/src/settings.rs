@@ -4,6 +4,15 @@ use crate::Text;
 
 pub type Settings = Text<1024>;
 
+/// Normal size of the icons in the dock.
+pub const DOCK_ICON: i32 = 34;
+
+/// Size of the icons in the dock, which the user chooses in percent.
+pub fn dock_icon(settings: &str) -> i32 {
+    let percent = get(settings, "dock_size").and_then(|value| value.parse().ok());
+    DOCK_ICON * percent.unwrap_or(100).clamp(100, 200) / 100
+}
+
 /// Value of a setting.
 pub fn get<'a>(settings: &'a str, key: &str) -> Option<&'a str> {
     let mut pairs = settings.lines().filter_map(|line| line.split_once('='));

@@ -20,12 +20,12 @@ const WHITE: u32 = 0x00F4_F1E8;
 const BLACK: u32 = 0x0005_0811;
 const LOGO_WIDTH: i32 = 46;
 
-/// Height of the dock with the space around it.
-pub const DOCK_SPACE: i32 = 62;
-const DOCK_HEIGHT: i32 = 52;
-const DOCK_ICON: i32 = 34;
-const DOCK_STEP: i32 = DOCK_ICON + 10;
+const DOCK_GAP: i32 = 10;
 const DOCK_EDGE: i32 = 12;
+/// Between the dock and the edges of the screen.
+const DOCK_MARGIN: i32 = 6;
+/// Above and below the icons.
+const DOCK_FRAME: i32 = 18;
 const DIVIDER: i32 = 14;
 /// Round corners of panels.
 const RADIUS: i32 = 12;
@@ -181,37 +181,87 @@ pub fn topbar(
     }
 }
 
-/// `others` is the number of open windows whose program has no place of its own in the dock.
-pub fn dock_area(screen: Rect, others: usize) -> Rect {
-    let last = dock_slot(screen, PINNED + others);
-    let y = screen.h - DOCK_HEIGHT - 6;
-    Rect::new(6, y, last.x + last.w + DOCK_EDGE - 6, DOCK_HEIGHT)
+/// Place of the dock and its icons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Dock {
+    screen: Rect,
+    /// Size of the icons.
+    icon: i32,
+    /// Open windows whose program has no place of its own in the dock.
+    pub others: usize,
+    pub hidden: bool,
 }
 
-/// Slot 0 opens Start. Programs follow, and then other open windows.
-pub fn dock_slot(screen: Rect, slot: usize) -> Rect {
-    let gap = if slot > 0 { DIVIDER } else { 0 };
-    let x = 6 + DOCK_EDGE + slot as i32 * DOCK_STEP + gap;
-    let y = screen.h - 6 - DOCK_HEIGHT + (DOCK_HEIGHT - DOCK_ICON) / 2;
-    Rect::new(x, y, DOCK_ICON, DOCK_ICON)
+impl Dock {
+    /// The icons get smaller than `icon` if there are too many.
+    pub fn new(screen: Rect, icon: i32, others: usize) -> Self {
+        let count = (PINNED + others + 1) as i32;
+        let room = screen.w - 2 * DOCK_MARGIN - 2 * DOCK_EDGE - DIVIDER;
+        Self {
+            screen,
+            icon: icon.min((room + DOCK_GAP) / count - DOCK_GAP),
+            others,
+            hidden: false,
+        }
+    }
+
+    fn height(&self) -> i32 {
+        self.icon + DOCK_FRAME
+    }
+
+    /// Height with the space around it.
+    pub fn space(&self) -> i32 {
+        self.height() + DOCK_GAP
+    }
+
+    /// Empty while the dock is hidden.
+    pub fn area(&self) -> Rect {
+        if self.hidden {
+            return Rect::new(0, 0, 0, 0);
+        }
+        let last = self.slot(PINNED + self.others);
+        let y = self.screen.h - self.height() - DOCK_MARGIN;
+        let width = last.x + last.w + DOCK_EDGE - DOCK_MARGIN;
+        Rect::new(DOCK_MARGIN, y, width, self.height())
+    }
+
+    /// Slot 0 opens Start. Programs follow, and then other open windows.
+    pub fn slot(&self, slot: usize) -> Rect {
+        let gap = if slot > 0 { DIVIDER } else { 0 };
+        let x = DOCK_MARGIN + DOCK_EDGE + slot as i32 * (self.icon + DOCK_GAP) + gap;
+        let y = self.screen.h - DOCK_MARGIN - self.height() + DOCK_FRAME / 2;
+        Rect::new(x, y, self.icon, self.icon)
+    }
+
+    /// Slot at a point.
+    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        let mut slots = 0..=PINNED + self.others;
+        slots.find(|slot| !self.hidden && self.slot(*slot).grow(5).contains(x, y))
+    }
+
+    /// Place of the name above a slot.
+    pub fn label_area(&self, slot: usize, name: &str) -> Rect {
+        let y = self.screen.h - self.height() - DOCK_MARGIN - 28;
+        Rect::new(self.slot(slot).x - 8, y, font::TEXT.width(name) + 20, 24)
+    }
 }
 
 /// `others` are the icons after the programs, and `hovered` is the slot under the pointer.
 pub fn dock(
     canvas: &mut Canvas,
-    screen: Rect,
+    dock: &Dock,
     others: &[&Icon],
     start: bool,
     hovered: Option<usize>,
     glass: &mut Glass,
     scratch: &mut [u32],
 ) {
-    let area = dock_area(screen, others.len());
+    let area = dock.area();
     panel(canvas, area, glass, scratch);
-    let divider = dock_slot(screen, 1).x - DIVIDER / 2 - 5;
+    let divider = dock.slot(1).x - (DIVIDER + DOCK_GAP) / 2;
     canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
     for slot in 0..=PINNED + others.len() {
-        let place = dock_slot(screen, slot);
+        let place = dock.slot(slot);
         if hovered == Some(slot) {
             canvas.rounded(place.grow(4), 9, TEXT, 30);
         }
@@ -220,31 +270,25 @@ pub fn dock(
             slot if slot <= PINNED => APPS[slot - 1].icon,
             slot => others[slot - PINNED - 1],
         };
-        canvas.icon(icon, place.x, place.y, DOCK_ICON);
+        canvas.scaled_icon(icon, place);
     }
     if start {
-        let place = dock_slot(screen, 0);
-        let line = Rect::new(place.x + 6, place.y + DOCK_ICON + 4, DOCK_ICON - 12, 3);
+        let place = dock.slot(0);
+        let line = Rect::new(place.x + 6, place.y + place.h + 4, place.w - 12, 3);
         canvas.rounded(line, 1, ACCENT, 255);
     }
 }
 
 /// Dot below a program that is open.
-pub fn dock_dot(canvas: &mut Canvas, screen: Rect, slot: usize) {
-    let place = dock_slot(screen, slot);
-    let dot = Rect::new(place.x + DOCK_ICON / 2 - 2, place.y + DOCK_ICON + 3, 4, 4);
+pub fn dock_dot(canvas: &mut Canvas, dock: &Dock, slot: usize) {
+    let place = dock.slot(slot);
+    let dot = Rect::new(place.x + place.w / 2 - 2, place.y + place.h + 3, 4, 4);
     canvas.rounded(dot, 2, TEXT, 255);
 }
 
-/// Name above a dock slot.
-pub fn dock_label_area(screen: Rect, slot: usize, name: &str) -> Rect {
-    let place = dock_slot(screen, slot);
-    let y = screen.h - DOCK_HEIGHT - 6 - 28;
-    Rect::new(place.x - 8, y, font::TEXT.width(name) + 20, 24)
-}
-
-pub fn dock_label(canvas: &mut Canvas, screen: Rect, slot: usize, name: &str) {
-    let area = dock_label_area(screen, slot, name);
+/// Name above a slot.
+pub fn dock_label(canvas: &mut Canvas, dock: &Dock, slot: usize, name: &str) {
+    let area = dock.label_area(slot, name);
     canvas.rounded(area, 6, PANEL, 255);
     canvas.outline(area, 6, ACCENT);
     canvas.text_centered(&font::TEXT, area, name, ACCENT_AMBER);

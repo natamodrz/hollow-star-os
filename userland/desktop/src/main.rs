@@ -31,7 +31,7 @@ use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, Glass, PINNED, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
+use shell::{APPS, Dock, Glass, PINNED, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
@@ -142,6 +142,14 @@ struct Desktop {
     /// For effects: as many pixels as the screen.
     scratch: Shm,
     dock_glass: Glass,
+    /// Size of its icons.
+    dock_icon: i32,
+    /// The dock makes room for windows that fill the screen.
+    dock_hides: bool,
+    /// It was called back with the pointer.
+    dock_called: bool,
+    /// How it was drawn.
+    dock: Dock,
     start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
@@ -190,7 +198,11 @@ fn serve() -> Result<()> {
         menu_start: None,
         now: 0,
         scratch: Shm::new((area.w * area.h * 4) as usize)?,
-        dock_glass: Glass::new(shell::dock_area(area, MAX_WINDOWS))?,
+        dock_glass: Glass::new(Rect::new(0, 0, area.w, 2 * settings::DOCK_ICON + 20))?,
+        dock_icon: settings::DOCK_ICON,
+        dock_hides: true,
+        dock_called: false,
+        dock: Dock::new(area, settings::DOCK_ICON, 0),
         start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
         effects: true,
@@ -376,6 +388,14 @@ impl Desktop {
                 let settings = settings::load();
                 self.menu_key = settings::menu_key(&settings);
                 self.look = shell::Pointer::new(&settings);
+                let old_room = self.full_room();
+                self.dock_icon = settings::dock_icon(&settings);
+                self.dock_hides = settings::get(&settings, "dock_hide") != Some("0");
+                let new_room = self.full_room();
+                let windows = self.windows.iter_mut().flatten();
+                for window in windows.filter(|w| w.content == old_room && old_room != new_room) {
+                    window.refill(new_room);
+                }
                 self.effects = settings::get(&settings, "effects") != Some("0");
                 let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
                 let blur = blur.unwrap_or(30).min(100);
@@ -411,11 +431,37 @@ impl Desktop {
         Ok(DesktopPacket::empty())
     }
 
-    /// Largest possible picture of a window.
+    /// Where new windows are.
     fn room(&self) -> Rect {
         let screen = self.screen.area;
         let top = TOPBAR_HEIGHT + TITLE_HEIGHT;
-        Rect::new(1, top, screen.w - 2, screen.h - top - shell::DOCK_SPACE - 1)
+        Rect::new(
+            1,
+            top,
+            screen.w - 2,
+            screen.h - top - self.dock_now().space() - 1,
+        )
+    }
+
+    /// Where windows are that fill the screen.
+    fn full_room(&self) -> Rect {
+        let mut room = self.room();
+        if self.dock_hides {
+            room.h = self.screen.area.h - room.y - 1;
+        }
+        room
+    }
+
+    /// How the dock must look now.
+    fn dock_now(&self) -> Dock {
+        Dock::new(self.screen.area, self.dock_icon, self.other(0).0)
+    }
+
+    /// Whether a window needs the place of the dock.
+    fn dock_hidden(&self) -> bool {
+        let room = self.full_room();
+        let mut windows = self.windows.iter().flatten();
+        self.dock_hides && !self.dock_called && windows.any(|w| w.visible() && w.content == room)
     }
 
     /// The first request tells the size of a window, and the second one brings its picture.
@@ -427,7 +473,11 @@ impl Desktop {
         if background && &*argument != HOME {
             return Err(errno::EPERM);
         }
-        let room = if background { screen } else { self.room() };
+        let room = match self.windows.iter().flatten().any(|w| w.pid == pid) {
+            _ if background => screen,
+            true => self.full_room(),
+            false => self.room(),
+        };
         let mut reply = DesktopPacket::with_text(argument.as_bytes());
         let fit = |wanted: u32, most: i32| match wanted {
             0 => most,
@@ -442,6 +492,7 @@ impl Desktop {
         if frame.len() < (w * h * 4) as usize {
             return Err(errno::EINVAL);
         }
+        let room = if background { screen } else { self.room() };
         let mut windows = self.windows.iter_mut().flatten();
         if let Some(window) = windows.find(|w| w.pid == pid && !background) {
             window.set_next(frame, (w, h), room);
@@ -782,7 +833,7 @@ impl Desktop {
 
     /// Lets a window fill the screen, or gives it its old size.
     fn fill(&mut self, index: usize) {
-        let room = self.room();
+        let room = self.full_room();
         if let Some(window) = &mut self.windows[index] {
             let full = window.toggle_full(room);
             sound::play(if full {
@@ -841,9 +892,7 @@ impl Desktop {
     }
 
     fn change_dock(&mut self) {
-        let screen = self.screen.area;
-        let dock = shell::dock_area(screen, self.other(0).0);
-        self.screen.change_top(dock);
+        self.screen.change_top(self.dock.area());
     }
 
     /// Menu entry at a point.
@@ -1070,8 +1119,7 @@ impl Desktop {
     fn drop_file(&mut self, path: Text<64>, x: i32, y: i32) {
         self.screen.change(shell::dragged_area(x, y));
         let screen = self.screen.area;
-        let dock = shell::dock_area(screen, self.other(0).0);
-        if dock.contains(x, y) || shell::topbar_area(screen).contains(x, y) {
+        if self.dock.area().contains(x, y) || shell::topbar_area(screen).contains(x, y) {
             return;
         }
         match self.window_at(x, y) {
@@ -1090,10 +1138,10 @@ impl Desktop {
     /// Moves the top window so that its title bar starts here.
     fn drag(&mut self, x: i32, y: i32) {
         let screen = self.screen.area;
+        let lowest = screen.h - self.dock.space() - TITLE_HEIGHT;
         let Some(window) = self.focused() else { return };
         let old = window.outer();
         window.content.x = x.clamp(80 - old.w, screen.w - 80) + 1;
-        let lowest = screen.h - shell::DOCK_SPACE - TITLE_HEIGHT;
         window.content.y = y.clamp(TOPBAR_HEIGHT, lowest) + TITLE_HEIGHT;
         let new = window.outer();
         if old != new {
@@ -1149,7 +1197,7 @@ impl Desktop {
             }
             return;
         }
-        if !self.setup && shell::dock_area(screen, self.other(0).0).contains(x, y) {
+        if !self.setup && self.dock.area().contains(x, y) {
             if let Some(slot) = self.slot {
                 self.press_slot(slot);
             }
@@ -1239,14 +1287,14 @@ impl Desktop {
         {
             self.set_menu(entry);
         }
-        let screen = self.screen.area;
-        let slot = |i: &usize| shell::dock_slot(screen, *i).grow(5).contains(x, y);
-        let slot = (0..=PINNED + self.other(0).0).find(slot);
+        // The lowest line of the screen calls the dock, which stays as long as the pointer does.
+        let called = y >= self.screen.area.h - 1 || self.dock.area().grow(8).contains(x, y);
+        self.dock_called = called && (self.dock_called || matches!(self.grab, Grab::None));
+        let slot = self.dock.hit(x, y);
         if slot != self.slot {
             for slot in [slot, self.slot].into_iter().flatten() {
                 let name = self.slot_name(slot);
-                self.screen
-                    .change(shell::dock_label_area(screen, slot, &name));
+                self.screen.change(self.dock.label_area(slot, &name));
             }
             self.change_dock();
             self.slot = slot;
@@ -1318,8 +1366,19 @@ impl Desktop {
         }
         self.shape = shape;
         // Start keeps its background while it is open, because that can hardly be seen through it.
-        let dock = shell::dock_area(self.screen.area, self.other(0).0);
-        if !self.screen.take_below().intersect(dock).is_empty() {
+        let mut dock = self.dock_now();
+        dock.hidden = self.dock_hidden();
+        if dock != self.dock {
+            self.screen.change(self.dock.area());
+            self.screen.change(dock.area());
+            if let Some(slot) = self.slot.filter(|_| dock.hidden) {
+                self.slot = None;
+                let name = self.slot_name(slot);
+                self.screen.change(self.dock.label_area(slot, &name));
+            }
+            self.dock = dock;
+        }
+        if !self.screen.take_below().intersect(dock.area()).is_empty() {
             self.dock_glass.forget();
         }
         for area in self.screen.take_changes() {
@@ -1334,7 +1393,7 @@ impl Desktop {
     /// Adds the panels that this area touches and that need a new background, which is made from
     /// all that is below them.
     fn with_glass(&self, mut area: Rect) -> Rect {
-        let dock = shell::dock_area(self.screen.area, self.other(0).0);
+        let dock = self.dock.area();
         let start = match self.menu {
             Menu::Start(_) => self.menu_area(self.menu),
             _ => Rect::new(0, 0, 0, 0),
@@ -1358,7 +1417,8 @@ impl Desktop {
             })
         };
         let lowest = self.windows.iter().rposition(covers);
-        let (others, _) = self.other(0);
+        let dock = self.dock;
+        let others = dock.others;
         let slots = PINNED + others;
         let label = self.slot.filter(|slot| *slot <= slots && !self.setup);
         let label = label.map(|slot| (slot, self.slot_name(slot)));
@@ -1436,11 +1496,11 @@ impl Desktop {
             };
             shell::topbar(&mut canvas, screen, title, self.time, &tabs, open);
         }
-        if !self.setup && !shell::dock_area(screen, others).intersect(area).is_empty() {
+        if !self.setup && !dock.area().intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));
             shell::dock(
                 &mut canvas,
-                screen,
+                &dock,
                 &icons[..others],
                 start,
                 self.slot,
@@ -1448,11 +1508,11 @@ impl Desktop {
                 scratch,
             );
             for (slot, _) in dots.iter().enumerate().filter(|dot| *dot.1) {
-                shell::dock_dot(&mut canvas, screen, slot);
+                shell::dock_dot(&mut canvas, &dock, slot);
             }
         }
         if let Some((slot, name)) = label {
-            shell::dock_label(&mut canvas, screen, slot, &name);
+            shell::dock_label(&mut canvas, &dock, slot, &name);
         }
         let (saved, scratch) = scratch.split_at_mut((menu_area.w * menu_area.h) as usize);
         if self.menu_start.is_some() {

@@ -267,6 +267,42 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws an icon in any size up to its largest one.
+    pub fn scaled_icon(&mut self, icon: &Icon, area: Rect) {
+        let size = area.w;
+        if !icon.pixels(size).is_empty() {
+            return self.icon(icon, area.x, area.y, size);
+        }
+        let (side, source) = icon.largest();
+        // Pixels of the icon below one pixel of the screen, and how much of them.
+        let below = |at: i32| {
+            let (start, end) = (at * side, (at + 1) * side);
+            let part = move |i: i32| end.min((i + 1) * size) - start.max(i * size);
+            (start / size..(end + size - 1) / size).map(move |i| (i, part(i) as u32))
+        };
+        for y in 0..size {
+            let (x0, row) = self.row(area.y + y, area.x, area.x + size);
+            for (x, pixel) in (x0 - area.x..).zip(row) {
+                let (mut color, mut coverage) = ([0; 3], 0);
+                for (from_y, part_y) in below(y) {
+                    for (from_x, part_x) in below(x) {
+                        let [parts @ .., alpha] = source[(from_y * side + from_x) as usize];
+                        let weight = part_x * part_y * u32::from(alpha);
+                        coverage += weight;
+                        for (sum, part) in color.iter_mut().zip(parts) {
+                            *sum += weight * u32::from(part);
+                        }
+                    }
+                }
+                if coverage > 0 {
+                    let [red, green, blue] = color.map(|sum| (sum / coverage) as u8);
+                    let color = u32::from_be_bytes([0, red, green, blue]);
+                    *pixel = lerp_color(*pixel, color, (coverage / (side * side) as u32) as u8);
+                }
+            }
+        }
+    }
+
     /// Like [`Self::icon`] with other colors instead of red, green and blue.
     pub fn colored_icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32, colors: [u32; 3]) {
         let colors = colors.map(|color| chosen(color).to_be_bytes());

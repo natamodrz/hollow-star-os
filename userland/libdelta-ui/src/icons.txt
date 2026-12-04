@@ -5,7 +5,7 @@
 # Shapes: rect x y width height radius, circle x y radius, line thickness x y x y ..., poly x y x y ...,
 # fade from to x y x y ... (a poly that changes its color diagonally, between two values of x + y)
 
-icon start 34
+icon start 68 34
  rect 2B3858 1A2238 2 2 44 44 10
  rect FFD166 F4B41A 10 10 7.5 7.5 2
  rect EDF2FA C5D0E2 20.2 10 7.5 7.5 2
@@ -17,7 +17,7 @@ icon start 34
  rect EDF2FA C5D0E2 20.2 30.5 7.5 7.5 2
  rect FFD166 F4B41A 30.5 30.5 7.5 7.5 2
 
-icon terminal 48 34 24
+icon terminal 68 48 34 24
  rect 49D067 2A8A42 2 4 44 40 9
  rect 1D3A30 0C1A1C 4 6 40 36 7
  circle FF6B6B E04848 10.5 12 1.8
@@ -26,7 +26,7 @@ icon terminal 48 34 24
  line 8CF5D0 5CE1C6 3.4 12 21 19 27.5 12 34
  line FFD166 F4B41A 3.4 24 34.5 34 34.5
 
-icon files 48 34 24
+icon files 68 48 34 24
  rect 2E6FD6 1E4FA6 3 8 20 14 4
  rect 2E6FD6 1B4796 3 12 42 30 5
  rect FFFFFF D5E4FA 9 15 30 16 2
@@ -39,7 +39,7 @@ icon folder 48 24
  rect FFE9B0 FFDF90 8 16 32 14 2
  rect FFD875 F4B41A 3 19 42 23 5
 
-icon notes 48 34 24
+icon notes 68 48 34 24
  rect FFF8E6 F1DFB4 5 4 38 40 6
  poly FFD166 F4A51A 5 10 11 4 37 4 43 10 43 15 5 15
  line A58B58 A58B58 2.2 11 22 35 22
@@ -49,7 +49,7 @@ icon notes 48 34 24
  line FFB648 F28C28 3.6 41 22 30 35.8
  line 3A2A18 3A2A18 2 28.2 38 27 39.5
 
-icon system 48 34 24
+icon system 68 48 34 24
  rect 55637E 323D55 2 5 44 31 6
  rect 16305E 0D1B38 5 8 38 25 3
  line F4B41A FFD166 2.6 9 25 16 25 20 14 26 29 30 20 33 25 39 25
@@ -89,7 +89,7 @@ icon file 48
  poly B4C1D8 93A3BF 30 3 40 13 30 13
  rect 93A3BF 7C8BA8 17 22 14 14 3 60%
 
-icon app 48 34 24
+icon app 68 48 34 24
  rect FFD166 C98A10 2 2 44 44 10
  rect 26324E 141B2C 4 4 40 40 8
  line FFD166 F4B41A 2.6 24 9 26.5 18.5 38 19 29.5 25.5 33 37 24 30.5 15 37 18.5 25.5 10 19 21.5 18.5 24 9
@@ -146,7 +146,7 @@ icon hand 24 36 48
  rect FF0000 00FF00 17 28 24 15 7
  line FF0000 FF0000 4.5 8 26 19 38
 
-icon settings 48 34 24
+icon settings 68 48 34 24
  line 93A3BF 63718C 8.5 6.00 24.00 42.00 24.00
  line 93A3BF 63718C 8.5 11.27 11.27 36.73 36.73
  line 93A3BF 63718C 8.5 24.00 6.00 24.00 42.00
@@ -154,7 +154,7 @@ icon settings 48 34 24
  circle C5D0E2 7C8BA8 24 24 15.5
  circle FFD166 F4B41A 24 24 8.5
  circle 26324E 141B2C 24 24 5.5
-icon help 48 34 24
+icon help 68 48 34 24
  circle 7DD3FC 2563EB 24 24 20
  line FFFFFF E6EEFF 4.5 17.5 18.5 18.6 15.4 21 13.4 24 12.7 27 13.4 29.4 15.4 30.5 18.5 29.6 21.4 27 23.6 24.8 25.6 24 28.5
  circle FFFFFF E6EEFF 24 35 2.8
@@ -166,14 +166,14 @@ icon sound 48 24
  circle A78BFA 6D4AE0 17.5 34.5 4
  circle A78BFA 6D4AE0 28.5 31.5 4
 
-icon player 48 34 24
+icon player 68 48 34 24
  rect A78BFA 5B3BC4 2 2 44 44 10
  line FFFFFF E9E2FF 3.4 19 33 19 15.5 34 12 34 29.5
  line FFFFFF E9E2FF 3.4 19 20.5 34 17
  circle FFFFFF E9E2FF 14.8 33.5 5
  circle FFFFFF E9E2FF 29.8 30 5
 
-icon calculator 48 34 24
+icon calculator 68 48 34 24
  rect C5D0E2 8292AE 7 2 34 44 7
  rect 26324E 141B2C 11 6 26 10 3
  rect FFFFFF E4EBF6 11 20 7 6 2
@@ -184,7 +184,7 @@ icon calculator 48 34 24
  rect FFD166 F4B41A 30 28.5 7 14 2
  rect FFFFFF E4EBF6 11 37 16.5 5.5 2
 
-icon mines 48 34 24
+icon mines 68 48 34 24
  rect 5CE07C 2A8A42 2 2 44 44 10
  line 1A2238 0C1220 4 24 9 24 39
  line 1A2238 0C1220 4 9 24 39 24
@@ -276,3 +276,10 @@ icon mini 24
 icon mouse 24
  rect EDF2FA 9FB0CE 12 5 24 38 12
  rect FFD166 F4B41A 22 11 4 10 2
+
+icon dock 24
+ rect 3D82EA 16305E 3 5 42 38 6
+ rect EDF2FA C5D0E2 8 28 32 11 4
+ rect FFD166 F4B41A 11 30.5 6 6 1.5
+ rect 49D067 2A8A42 21 30.5 6 6 1.5
+ rect 3D82EA 1E4FA6 31 30.5 6 6 1.5

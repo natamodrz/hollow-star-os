@@ -13,7 +13,7 @@ use libdelta_ui::scroll::{self, ScrollBar};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
-    menu, wallpaper,
+    menu, settings, wallpaper,
 };
 
 use crate::items::{self, DESKTOP, Item, Kind, Path, TRASH};
@@ -26,7 +26,8 @@ const ICON: i32 = 48;
 
 /// The desktop's top bar and dock cover these parts of the background.
 const HOME_TOP: i32 = 42;
-const HOME_BOTTOM: i32 = 64;
+/// Around the icons of the dock.
+const HOME_BOTTOM: i32 = 30;
 const HEADER: i32 = 40;
 const FOOTER: i32 = 24;
 
@@ -125,6 +126,8 @@ struct Press {
 
 pub struct View {
     screen: Rect,
+    /// Size of the icons in the dock.
+    dock_icon: i32,
     /// Behind all windows.
     home: bool,
     dir: Path,
@@ -159,6 +162,7 @@ impl View {
         }
         let mut view = Self {
             screen: Rect::new(0, 0, width, height),
+            dock_icon: settings::dock_icon(&settings::load()),
             home,
             dir: path.unwrap_or(Path::from(DESKTOP)),
             items: [None; MAX_ITEMS],
@@ -297,7 +301,8 @@ impl View {
             let y = self.screen.h - CELL_HEIGHT - 6;
             (self.screen.w - CELL_WIDTH - 8, y)
         } else {
-            let rows = ((self.screen.h - HOME_TOP - HOME_BOTTOM) / CELL_HEIGHT).max(1);
+            let rows =
+                ((self.screen.h - HOME_TOP - HOME_BOTTOM - self.dock_icon) / CELL_HEIGHT).max(1);
             let (column, row) = (i / rows, i % rows);
             (8 + column * CELL_WIDTH, HOME_TOP + row * CELL_HEIGHT)
         };
@@ -338,7 +343,7 @@ impl View {
         }
         let mut bounds = self.screen;
         if self.home {
-            bounds.h -= HOME_BOTTOM;
+            bounds.h -= HOME_BOTTOM + self.dock_icon;
         }
         let mut labels = [""; MOST_ACTIONS];
         let area = menu::area(x, y, labels_of(actions, &mut labels), bounds);
@@ -400,6 +405,7 @@ impl View {
                 self.change_all();
             }
             Event::Settings => {
+                self.dock_icon = settings::dock_icon(&settings::load());
                 self.change_all();
                 if !self.home {
                     self.places.read_pins();

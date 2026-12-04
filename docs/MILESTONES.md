@@ -104,6 +104,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations can be turned off, and the blur has a slider, for slow computers.
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.
+  - The dock can be up to twice as large, and hides while a window fills the screen (this can be switched off).
   - The pointer has the four colors of Deck and three sizes. It becomes a text bar over text, a hand over buttons, and arrows while a window moves.
   - Files has a list of places: pinned folders, disks with their names, and the network, which has no driver yet.
   - Programs have their own menus in the top bar (File, Edit, View), with Window and Help added by the desktop.

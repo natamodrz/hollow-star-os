@@ -224,3 +224,12 @@ Standard ma działać też na zwykłych komputerach stacjonarnych i laptopach, n
 - **Pamięć powyżej 4 GiB:** jądro używa teraz tylko pierwszych 4 GiB.
 - **Duże ekrany:** większe czcionki i ikony na ekranach 4K.
 - **Pendrive z zapisem:** teraz system z pendrive'a działa z pamięci i zapomina pliki.
+
+## TBA-20 — Grafika wektorowa
+
+Ikony i czcionki są już zapisane jako kształty (`icons.txt`, `glyphs.txt`), ale zamieniają się w obrazki podczas budowania systemu. Działający system umie je tylko zmniejszać.
+
+- **Rysowanie w systemie:** linie, krzywe, wielokąty i przejścia kolorów z gładkimi krawędziami w `libdelta-ui`, na liczbach całkowitych (programy nie używają FPU).
+- **Ikony i czcionki w każdej wielkości:** ostre także na dużych ekranach (razem z TBA-19). Gotowe obrazki zostają w pamięci, żeby nie spowalniać netbooków.
+- **Pliki SVG:** podgląd prostych obrazków z Plików oraz ikony programów z `.hspkg`.
+- **Gotowe, gdy:** ikona powiększona do 256 pikseli ma gładkie krawędzie, a przeciąganie okien na netbooku nie zwalnia.

@@ -10,6 +10,10 @@ icon = appearance
 accent = Color|Kolor
 blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 % 30
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
+[Dock|Dock]
+icon = dock
+dock_size = Size|Wielkość; 100..200 % 100
+dock_hide = When a window fills the screen|Gdy okno wypełnia ekran; 1 Hide the dock|Schowaj dock; 0 Keep the dock|Zostaw dock
 [Pointer|Kursor]
 icon = mouse
 cursor = Color|Kolor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy

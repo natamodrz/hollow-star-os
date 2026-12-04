@@ -269,6 +269,15 @@ impl Window {
         old.is_none()
     }
 
+    /// Goes on filling the screen, which has more or less room now.
+    pub fn refill(&mut self, room: Rect) {
+        let restore = self.restore;
+        self.start_resize(false);
+        self.place = Some((room.x, room.y));
+        self.resize(room.w, room.h);
+        self.restore = restore;
+    }
+
     /// `room` is where windows may be.
     pub fn set_next(&mut self, frame: Shm, (width, height): (i32, i32), room: Rect) {
         if self.asked.is_none() {

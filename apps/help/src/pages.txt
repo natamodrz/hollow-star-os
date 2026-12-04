@@ -11,6 +11,7 @@ Alt + Tab = Next window|Następne okno
 Alt + F4, Ctrl + Q = Close the window|Zamknij okno
 Mouse|Mysz = Drag windows and their edges|Przeciągaj okna i ich krawędzie
 2 clicks on a title|2 kliknięcia tytułu = Fill the screen|Okno na cały ekran
+Bottom edge|Dolny brzeg = Show the hidden dock|Pokaż schowany dock
 Top bar|Górny pasek = Menus of the program|Menu programu
 [Typing|Pisanie]
 icon = keyboard

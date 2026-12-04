@@ -110,6 +110,9 @@ impl Labels {
     }
 }
 
+/// Place, shape and look of the pointer.
+type Drawn = (i32, i32, Shape, shell::Pointer);
+
 /// What happens while the left button is held.
 #[derive(Clone, Copy)]
 enum Grab {
@@ -167,6 +170,10 @@ struct Desktop {
     /// Animations.
     effects: bool,
     look: shell::Pointer,
+    /// The pointer on the screen: where, how it looks, and its area.
+    shown: Option<(Drawn, Rect)>,
+    /// What is below it. Programs may be drawing their pictures when it moves.
+    under: Shm,
     /// Position, once the pointer has moved.
     pointer: Option<(i32, i32)>,
     buttons: u8,
@@ -174,7 +181,6 @@ struct Desktop {
     /// Title button under the pointer.
     hovered: Option<(u64, Part)>,
     /// What the pointer looks like.
-    shape: Shape,
     /// Window whose title was clicked last, and when.
     title_click: (u64, u64),
     clipboard: Shm,
@@ -221,11 +227,12 @@ fn serve() -> Result<()> {
         menu_key: true,
         effects: true,
         look: shell::Pointer::NORMAL,
+        shown: None,
+        under: Shm::new(shell::Pointer::PIXELS * 4)?,
         pointer: None,
         buttons: 0,
         grab: Grab::None,
         hovered: None,
-        shape: Shape::Program(Pointer::Arrow),
         title_click: (0, 0),
         clipboard: Shm::new(CLIPBOARD_SIZE)?,
         clipboard_len: 0,
@@ -1232,8 +1239,6 @@ impl Desktop {
         let x = (old_x + i32::from(report.x)).clamp(0, screen.w - 1);
         let y = (old_y + i32::from(report.y)).clamp(0, screen.h - 1);
         if self.pointer != Some((x, y)) {
-            self.screen.change_top(self.look.area(old_x, old_y));
-            self.screen.change_top(self.look.area(x, y));
             self.pointer = Some((x, y));
         }
         let pressed = report.buttons & !self.buttons;
@@ -1558,13 +1563,6 @@ impl Desktop {
     }
 
     fn draw(&mut self) {
-        let shape = self.shape();
-        if let Some((x, y)) = self.pointer
-            && shape != self.shape
-        {
-            self.screen.change_top(self.look.area(x, y));
-        }
-        self.shape = shape;
         // Start keeps its background while it is open, because that can hardly be seen through it.
         let mut dock = self.dock_now();
         dock.hidden = self.dock_hidden();
@@ -1581,12 +1579,38 @@ impl Desktop {
         if !self.screen.take_below().intersect(dock.area()).is_empty() {
             self.dock_glass.forget();
         }
-        for area in self.screen.take_changes() {
+        let mut areas = self.screen.take_changes();
+        let visible = self.running && self.boot.is_none() && self.end.is_none();
+        let pointer = self.pointer.filter(|_| visible);
+        let pointer = pointer.map(|(x, y)| (x, y, self.shape(), self.look));
+        let moved = self.shown.map(|shown| shown.0) != pointer;
+        if !moved && areas.iter().all(|area| area.is_empty()) {
+            return;
+        }
+        let old = self.shown.take().map(|shown| shown.1);
+        if let Some(old) = old {
+            self.screen.canvas().restore(old, pixels(&mut self.under));
+        }
+        for area in &mut areas {
             if !area.is_empty() {
-                let area = self.with_glass(area);
-                self.draw_area(area);
-                self.screen.show(area);
+                *area = self.with_glass(*area);
+                self.draw_area(*area);
             }
+        }
+        if let Some(drawn @ (x, y, shape, look)) = pointer {
+            let area = look.area(x, y).intersect(self.screen.area);
+            let mut canvas = self.screen.canvas();
+            canvas.save(area, pixels(&mut self.under));
+            look.draw(&mut canvas, x, y, shape);
+            self.shown = Some((drawn, area));
+        }
+        if moved {
+            for area in [old, self.shown.map(|shown| shown.1)].into_iter().flatten() {
+                screen::add(&mut areas, area);
+            }
+        }
+        for area in areas.into_iter().filter(|area| !area.is_empty()) {
+            self.screen.show(area);
         }
     }
 
@@ -1746,11 +1770,8 @@ impl Desktop {
             let part = (self.now.saturating_sub(start)).min(MOTION_MS) * 255 / MOTION_MS;
             canvas.fade(menu_area, saved, part as u8);
         }
-        if let Some((x, y)) = self.pointer {
-            if let Grab::File(_, icon) = self.grab {
-                shell::dragged(&mut canvas, icon, x, y);
-            }
-            self.look.draw(&mut canvas, x, y, self.shape);
+        if let (Some((x, y)), Grab::File(_, icon)) = (self.pointer, self.grab) {
+            shell::dragged(&mut canvas, icon, x, y);
         }
     }
 }

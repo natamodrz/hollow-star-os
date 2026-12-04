@@ -443,11 +443,15 @@ fn virtual_path(path: &str) -> Option<&str> {
     matches!(first, "" | "dev" | "proc").then_some(path)
 }
 
-/// Type, start and size of the primary partitions.
+/// Type, start and size of the primary partitions, or of the first usual ones of a GPT.
 pub fn partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
+    const PROTECTS_GPT: u8 = 0xEE;
     let mut sector = [0; SECTOR];
     if disk.read(0, &mut sector).is_err() || u16_at(&sector, 510) != 0xAA55 {
         return [None; 4];
+    }
+    if (0..4).any(|i| sector[450 + i * 16] == PROTECTS_GPT) {
+        return gpt_partitions(disk);
     }
     core::array::from_fn(|i| {
         let entry = &sector[446 + i * 16..][..16];
@@ -455,6 +459,49 @@ pub fn partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
         let valid = start > 0 && sectors > 0 && start + sectors <= disk.sectors();
         valid.then_some((entry[4], start, sectors))
     })
+}
+
+fn gpt_partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
+    // Beginning of their identifiers. Data can also be exFAT or NTFS, which do not open.
+    const DATA: [u8; 8] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44];
+    const LINUX: [u8; 8] = [0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47];
+    const ENTRY: usize = 128;
+    let mut found = [None; 4];
+    let mut sector = [0; SECTOR];
+    if disk.read(1, &mut sector).is_err() || !sector.starts_with(b"EFI PART") {
+        return found;
+    }
+    let number =
+        |data: &[u8], at| u64::from(u32_at(data, at)) | u64::from(u32_at(data, at + 4)) << 32;
+    let (table, size) = (number(&sector, 72), u32_at(&sector, 84));
+    if size as usize != ENTRY {
+        return found;
+    }
+    let count = u32_at(&sector, 80).min(128) as usize;
+    let mut places = found.iter_mut();
+    for i in 0..count.div_ceil(SECTOR / ENTRY) as u64 {
+        if table
+            .checked_add(i)
+            .is_none_or(|at| disk.read(at, &mut sector).is_err())
+        {
+            break;
+        }
+        for entry in sector.as_chunks::<ENTRY>().0 {
+            let kind = match entry {
+                _ if entry.starts_with(&DATA) => PARTITION_FAT32,
+                _ if entry.starts_with(&LINUX) => PARTITION_LINUX,
+                _ => continue,
+            };
+            let (start, last) = (number(entry, 32), number(entry, 40));
+            if start > 0
+                && (start..disk.sectors()).contains(&last)
+                && let Some(place) = places.next()
+            {
+                *place = Some((kind, start, last - start + 1));
+            }
+        }
+    }
+    found
 }
 
 /// Text that is cut off at the end of the buffer.

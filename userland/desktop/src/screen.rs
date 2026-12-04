@@ -16,6 +16,21 @@ pub struct Screen {
     below: Rect,
 }
 
+/// Adds an area, together with others that are close.
+pub fn add(areas: &mut [Rect; 4], area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let touches = |c: &&mut Rect| !c.grow(8).intersect(area).is_empty() && !c.is_empty();
+    if let Some(change) = areas.iter_mut().find(touches) {
+        *change = change.union(area);
+    } else if let Some(free) = areas.iter_mut().find(|c| c.is_empty()) {
+        *free = area;
+    } else {
+        areas[0] = areas[0].union(area);
+    }
+}
+
 impl Screen {
     pub fn open() -> Result<Self> {
         // The driver has the same priority. It ends at once if it does not know the pixel format.
@@ -49,18 +64,7 @@ impl Screen {
 
     /// Like [`Self::change`], if only panels, menus and the pointer changed there.
     pub fn change_top(&mut self, area: Rect) {
-        let area = area.intersect(self.area);
-        if area.is_empty() {
-            return;
-        }
-        let touches = |c: &&mut Rect| !c.grow(8).intersect(area).is_empty() && !c.is_empty();
-        if let Some(change) = self.changes.iter_mut().find(touches) {
-            *change = change.union(area);
-        } else if let Some(free) = self.changes.iter_mut().find(|c| c.is_empty()) {
-            *free = area;
-        } else {
-            self.changes[0] = self.changes[0].union(area);
-        }
+        add(&mut self.changes, area.intersect(self.area));
     }
 
     pub fn take_below(&mut self) -> Rect {

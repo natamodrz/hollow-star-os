@@ -273,7 +273,12 @@ fn usb_devices(out: &mut Report) -> fmt::Result {
             "224" => "Bluetooth",
             _ => tr("Unknown", "Nieznane"),
         };
-        writeln!(out, "{}: {kind} ({id})", tr("Connected", "Podłączone"))?;
+        write!(out, "{}: {kind} ({id})", tr("Connected", "Podłączone"))?;
+        match words.nth(1) {
+            Some("0") if class == "8" => writeln!(out, ", {}", tr("no answer", "nie odpowiada"))?,
+            Some(mib) if class == "8" => writeln!(out, ", {mib} MiB")?,
+            _ => writeln!(out)?,
+        }
     }
     Ok(())
 }

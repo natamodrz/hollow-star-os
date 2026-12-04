@@ -6,8 +6,11 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::KeyCode;
-use libdelta::{Result, println, service_lookup};
+use libdelta::delta_abi::{
+    AudioPacket, IpcMessage, KeyCode, MSG_AUDIO_SET_VOL, MSG_SOUND_SETTINGS, SVC_AUDIO, SVC_SOUNDS,
+    pack_msg,
+};
+use libdelta::{Result, port_call, port_send, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::{self, tr};
 use libdelta_ui::sidebar::{self, Sidebar};
@@ -190,8 +193,16 @@ impl<'a> Row<'a> {
             _ => {}
         }
         settings::save(&settings::set(&settings::load(), self.key, value))?;
-        settings::load();
-        client::settings_changed()?;
+        if self.key == "vol" {
+            // Nothing on the screen changes, so only the sounds must know.
+            port_send(
+                service_lookup(SVC_SOUNDS)?,
+                &IpcMessage::new(MSG_SOUND_SETTINGS),
+            )?;
+        } else {
+            settings::load();
+            client::settings_changed()?;
+        }
         if matches!(self.key, "sounds" | "vol") {
             sound::play(Sound::Notice);
         }
@@ -244,6 +255,15 @@ impl<'a> Row<'a> {
             let name = font::TEXT.shorten(name, area.w - 6);
             canvas.text_centered(&font::TEXT, place, &name, TEXT);
         }
+    }
+}
+
+/// Changes the volume at once, before it is saved.
+fn set_volume(volume: i32) {
+    let mut request = AudioPacket::EMPTY;
+    request.volume = volume as u8;
+    if let Ok(audio) = service_lookup(SVC_AUDIO) {
+        let _ = port_call(audio, &pack_msg(MSG_AUDIO_SET_VOL, &request));
     }
 }
 
@@ -384,6 +404,9 @@ fn delta_main() -> usize {
             continue;
         }
         let Some(row) = rows[active] else { continue };
+        if let Some(volume) = level.or(new).filter(|_| row.key == "vol") {
+            set_volume(volume);
+        }
         let mut value = choice.map(|choice| row.choices[choice].0);
         if let Some(new) = new
             && slider.is_none_or(|(row, slider)| new != row.level(&all, &slider))

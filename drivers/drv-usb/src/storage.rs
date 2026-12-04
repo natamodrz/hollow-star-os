@@ -11,6 +11,8 @@ const MAX_SECTORS: usize = 128;
 /// How often disks with exchangeable cards are asked for one.
 const CHECK_MS: u64 = 2000;
 const FIRST_CHECKS_MS: u64 = 300;
+/// Cheap sticks do not answer correctly right after they were plugged in.
+const START_MS: u64 = 700;
 
 // Commands of SCSI.
 const TEST_READY: u8 = 0x00;
@@ -55,7 +57,7 @@ impl Storage {
             exchangeable: false,
             sectors: 0,
             number: 0,
-            next_check: 0,
+            next_check: uptime_ms() + START_MS,
             checks: 0,
         }
     }

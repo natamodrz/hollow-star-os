@@ -518,3 +518,31 @@ fn fat32_renames_and_moves() {
     fs.rename(disk, "Four", "Five/Four").unwrap();
     assert_eq!(fs.rename(disk, "Five", "Five/Four/x"), Err(Error::BadName));
 }
+
+#[test]
+fn finds_partitions_of_a_gpt() {
+    let mut disk = partitioned();
+    let mut sector = [0; SECTOR];
+    sector[450] = 0xEE;
+    sector[454] = 1;
+    sector[458] = 0xFF;
+    sector[510..].copy_from_slice(&[0x55, 0xAA]);
+    disk.write(0, &sector).unwrap();
+    sector = [0; SECTOR];
+    sector[..8].copy_from_slice(b"EFI PART");
+    (sector[72], sector[80], sector[84]) = (2, 128, 128);
+    disk.write(1, &sector).unwrap();
+    for i in 2..34 {
+        disk.write(i, &[0; SECTOR]).unwrap();
+    }
+    // The first entry only starts computers.
+    sector = [0; SECTOR];
+    sector[..4].copy_from_slice(&[0x28, 0x73, 0x2A, 0xC1]);
+    (sector[32], sector[40]) = (40, 49);
+    let data = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44];
+    sector[128..136].copy_from_slice(&data);
+    (sector[160], sector[168]) = (50, 99);
+    disk.write(2, &sector).unwrap();
+    let expected = [Some((crate::PARTITION_FAT32, 50, 50)), None, None, None];
+    assert_eq!(crate::partitions(&mut disk), expected);
+}

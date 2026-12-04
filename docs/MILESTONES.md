@@ -118,7 +118,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Limits:**
   - EHCI without slower controllers (Intel Core of about 2010 to 2012) and xHCI have only run in QEMU, which cannot test slower devices behind the hubs of EHCI. The flash of the battery has not been seen on a netbook yet.
   - The Player opens WAV files with 16 bits and AAC-LC (`.m4a`, 32 to 48 kHz). MP3 and protected files do not play.
-  - USB disks have only been tested in QEMU. Those with GPT, exFAT or NTFS, and those behind USB 3 hubs at full speed, do not open. Controllers with USB 1.1 only are slow.
+  - USB disks have only been tested in QEMU. Those with exFAT or NTFS, and those behind USB 3 hubs at full speed, do not open. Controllers with USB 1.1 only are slow.
   - Only files on `/user` can go to the Trash.
   - The text shell speaks only English.
   - A USB stick forgets the settings at restart, so `1st Setup` comes back each time.

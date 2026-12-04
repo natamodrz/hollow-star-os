@@ -538,7 +538,7 @@ pub enum Shape {
 }
 
 /// Colors and size of the pointer.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Pointer {
     size: i32,
     /// Inside, tail and edge.
@@ -566,6 +566,9 @@ impl Pointer {
         };
         Self { size, colors }
     }
+
+    /// Pixels of the largest area.
+    pub const PIXELS: usize = 72 * 72;
 
     pub fn area(&self, x: i32, y: i32) -> Rect {
         let half = self.size / 2;

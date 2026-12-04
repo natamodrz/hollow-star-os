@@ -99,7 +99,7 @@ impl<H: Host> Bus<H> {
     /// Writes lines for the user, see `SVC_USB`.
     pub fn describe(&self, kind: &str, line: &mut impl FnMut(fmt::Arguments)) {
         line(format_args!("controller {kind} {}", self.host.ports()));
-        for (device, details) in self.devices.iter().zip(&self.details) {
+        for (address, details) in self.details.iter().enumerate() {
             let Details {
                 vendor,
                 product,
@@ -112,9 +112,12 @@ impl<H: Host> Bus<H> {
                 Speed::High => "high",
                 Speed::Super => "super",
             };
-            if device.is_some() {
+            if self.devices[address].is_some() {
+                let mut disks = self.disks.iter().flatten();
+                let disk = disks.find(|disk| usize::from(disk.address()) == address);
+                let mib = disk.map_or(0, |disk| disk.sectors / 2048);
                 line(format_args!(
-                    "device {vendor:04x}:{product:04x} {class} {speed}"
+                    "device {vendor:04x}:{product:04x} {class} {speed} {mib}"
                 ));
             }
         }

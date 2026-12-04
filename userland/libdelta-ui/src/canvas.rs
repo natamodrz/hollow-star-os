@@ -166,6 +166,15 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Removes what was drawn since [`Self::save`].
+    pub fn restore(&mut self, area: Rect, copy: &[u32]) {
+        let rows = copy.chunks_exact(area.w.max(1) as usize);
+        for (y, row) in (area.y..area.y + area.h).zip(rows) {
+            let start = (y * self.width + area.x) as usize;
+            self.pixels[start..start + row.len()].copy_from_slice(row);
+        }
+    }
+
     /// Makes what was drawn since [`Self::save`] transparent.
     pub fn fade(&mut self, area: Rect, copy: &[u32], alpha: u8) {
         let rows = copy.chunks_exact(area.w.max(1) as usize);

@@ -2,8 +2,9 @@
 
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
-    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps,
-    SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
+    FIRMWARE_TABLE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SERVICE_FOR_CHILDREN, ScreenInfo,
+    SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo,
+    WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -114,6 +115,16 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::VmAllocate => proc::vm_allocate(me, a),
         SyscallId::VmProtect => proc::vm_protect(me, a, b, c).map(done),
 
+        SyscallId::MapFirmware => {
+            let devices = proc::devices(me.pid);
+            let allowed = devices
+                .iter()
+                .any(|device| device.kind == DeviceKind::Firmware);
+            if !allowed || !board::is_firmware(a as u64, b) {
+                return Err(errno::EPERM);
+            }
+            proc::map_device(me, a as u64, b, Access::Device)
+        }
         SyscallId::GetHardwareText => hardware::read(me, a, b, c),
 
         SyscallId::GetFbMmioInfo => {
@@ -197,6 +208,7 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
                 DeviceKind::Ohci => USB_OHCI,
                 DeviceKind::Ehci => USB_EHCI,
                 DeviceKind::Xhci => USB_XHCI,
+                DeviceKind::Firmware => FIRMWARE_TABLE,
                 _ => return Err(errno::ENODEV),
             };
             (kind, proc::map_device(me, phys, bytes, Access::Device)?)

@@ -13,6 +13,7 @@ fn main() {
         "drv-fb",
         "drv-ps2",
         "drv-rtc",
+        "drv-power",
         "desktop",
         "init",
     ]);

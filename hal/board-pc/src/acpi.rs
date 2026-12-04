@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use hal_core::CpuTopology;
+use hal_core::{CpuTopology, Device, DeviceKind, DeviceList, PortRange};
 
 use crate::port::{inw, io_wait, outb, outw};
 
@@ -145,6 +145,64 @@ unsafe fn visit_tables(rsdp_phys: u64, mut visit: impl FnMut(&'static [u8]) -> b
     }
 }
 
+/// Tables with code, and the ports that this code needs for batteries.
+///
+/// # Safety
+///
+/// As for [`find_table`].
+pub unsafe fn code(rsdp_phys: u64) -> DeviceList {
+    let mut found = DeviceList::default();
+    let device = |ports, memory| Device {
+        kind: DeviceKind::Firmware,
+        ports,
+        memory,
+        irq: 0,
+    };
+    // The embedded controller, and requests to the BIOS.
+    let ports = [
+        [PortRange::new(0x62, 1), PortRange::new(0x66, 1)],
+        [PortRange::new(0xB2, 2), PortRange::NONE],
+    ];
+    for ports in ports {
+        found.add(device(ports, None));
+    }
+    let mut add = |table: &[u8]| {
+        let place = (table.as_ptr() as u64, table.len());
+        let device = device([PortRange::NONE; 2], Some(place));
+        // Some tables are in both lists.
+        if !found.iter().any(|known| *known == device) {
+            found.add(device);
+        }
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let Some(dsdt) = find_table(rsdp_phys, b"FACP").and_then(|fadt| find_dsdt(fadt)) else {
+            return DeviceList::NONE;
+        };
+        add(dsdt);
+        visit_tables(rsdp_phys, |table| {
+            if table.starts_with(b"SSDT") {
+                add(table);
+            }
+            false
+        });
+    }
+    found
+}
+
+/// # Safety
+///
+/// As for [`find_table`].
+unsafe fn find_dsdt(fadt: &[u8]) -> Option<&'static [u8]> {
+    // New tables may have the address only in the longer field.
+    let dsdt = match long(fadt, 40)? {
+        0 => u64::from(long(fadt, 140)?) | u64::from(long(fadt, 144)?) << 32,
+        dsdt => dsdt.into(),
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { read_sdt(dsdt) }
+}
+
 /// How to switch the computer off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerOff {
@@ -163,13 +221,8 @@ impl PowerOff {
     pub unsafe fn find(rsdp_phys: u64) -> Option<Self> {
         // SAFETY: guaranteed by the caller.
         let fadt = unsafe { find_table(rsdp_phys, b"FACP") }?;
-        // New tables may have the address of the DSDT only in the longer field.
-        let dsdt = match long(fadt, 40)? {
-            0 => u64::from(long(fadt, 140)?) | u64::from(long(fadt, 144)?) << 32,
-            dsdt => dsdt.into(),
-        };
         // SAFETY: guaranteed by the caller.
-        Self::parse(fadt, unsafe { read_sdt(dsdt) }?)
+        Self::parse(fadt, unsafe { find_dsdt(fadt) }?)
     }
 
     fn parse(fadt: &[u8], dsdt: &[u8]) -> Option<Self> {

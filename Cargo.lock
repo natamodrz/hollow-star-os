@@ -58,6 +58,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "drv-power"
+version = "0.5.0"
+dependencies = [
+ "libaml",
+ "libdelta",
+]
+
+[[package]]
 name = "drv-ps2"
 version = "0.5.0"
 dependencies = [
@@ -143,6 +151,10 @@ dependencies = [
  "ipc-core",
  "sched-core",
 ]
+
+[[package]]
+name = "libaml"
+version = "0.5.0"
 
 [[package]]
 name = "libdelta"

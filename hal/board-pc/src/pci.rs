@@ -271,6 +271,35 @@ fn take_from_bios(device: &Function) {
     device.write(owner + 4, 0xE000_0000);
 }
 
+/// Graphics of netbooks with Intel Atom.
+pub struct IntelGraphics {
+    pub registers: u32,
+    pub memory: u32,
+    /// Bytes of main memory that belong to the graphics.
+    pub reserved: u32,
+}
+
+pub fn intel_graphics() -> Option<IntelGraphics> {
+    // GMA 950 in 945GM and 945GME, GMA 3150 in Atom N4xx.
+    const DEVICES: [u32; 4] = [0x27A2_8086, 0x27AE_8086, 0xA011_8086, 0xA012_8086];
+    const MIB: [u32; 8] = [0, 1, 4, 8, 16, 32, 48, 64];
+    let mut found = None;
+    find(|device| {
+        if DEVICES.contains(&device.read(0)) {
+            let bridge = Function(1 << 31);
+            let size = MIB[(bridge.read(0x50) >> 20 & 7) as usize] << 20;
+            found = Some(IntelGraphics {
+                registers: device.bar(0) & !0xF,
+                memory: device.bar(2) & !0xF,
+                // The end has the table that describes this memory.
+                reserved: size.saturating_sub(512 << 10),
+            });
+        }
+        found.is_some()
+    });
+    found.filter(|gma| gma.registers != 0 && gma.memory != 0)
+}
+
 /// Memory of the graphics adapter that QEMU and Bochs emulate.
 pub fn bochs_screen() -> Option<u64> {
     const VENDOR_AND_DEVICE: u32 = 0x1111_1234;

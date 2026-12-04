@@ -4,13 +4,14 @@ use core::cmp::Ordering;
 use core::fmt::Write;
 
 use libdelta::delta_abi::ClockPacket;
+use libdelta::delta_abi::power::{POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket};
 use libdelta::{Result, Shm};
 use libdelta_ui::client::{self, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT,
-    Rect, TEXT, Text, font, settings,
+    Rect, TEXT, Text, WARN_RED, font, settings,
 };
 
 use crate::window::Edge;
@@ -155,6 +156,7 @@ pub fn topbar(
     screen: Rect,
     title: &str,
     time: Option<ClockPacket>,
+    battery: Option<PowerStatusPacket>,
     tabs: &Tabs,
     open: Option<usize>,
 ) {
@@ -170,6 +172,7 @@ pub fn topbar(
         }
         canvas.text(&font::TEXT, area.x + 10, 10, tab, TEXT);
     }
+    let mut right = screen.w - 14;
     if let Some(time) = time {
         let mut text = Text::<24>::default();
         let (day, month) = (time.day, time.month);
@@ -178,14 +181,34 @@ pub fn topbar(
             "{:02}:{:02}   {day:02}.{month:02}",
             time.hour, time.minute
         );
-        canvas.text(
-            &font::BOLD,
-            screen.w - font::BOLD.width(&text) - 14,
-            10,
-            &text,
-            TEXT,
-        );
+        right -= font::BOLD.width(&text);
+        canvas.text(&font::BOLD, right, 10, &text, TEXT);
+        right -= 18;
     }
+    if let Some(battery) = battery {
+        draw_battery(canvas, right, &battery);
+    }
+}
+
+/// `right`: where the text ends.
+fn draw_battery(canvas: &mut Canvas, right: i32, battery: &PowerStatusPacket) {
+    const LOW: u8 = 15;
+    let connected = battery.flags & (POWER_FLAG_EXTERNAL | POWER_FLAG_CHARGING) != 0;
+    let color = match battery.percent {
+        _ if connected => OK_GREEN,
+        0..=LOW => WARN_RED,
+        _ => TEXT,
+    };
+    let mut text = Text::<8>::default();
+    let _ = write!(text, "{}%", battery.percent);
+    let x = right - font::BOLD.width(&text);
+    canvas.text(&font::BOLD, x, 10, &text, TEXT);
+    let case = Rect::new(x - 34, 9, 25, 13);
+    canvas.outline(case, 4, TEXT);
+    canvas.rounded(Rect::new(case.x + case.w + 1, 13, 2, 5), 1, TEXT, 255);
+    let width = (case.w - 6) * i32::from(battery.percent) / 100;
+    let charge = Rect::new(case.x + 3, case.y + 3, width.max(2), case.h - 6);
+    canvas.rounded(charge, 2.min(charge.w / 2), color, 255);
 }
 
 /// Place of the dock and its icons.

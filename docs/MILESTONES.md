@@ -105,12 +105,13 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations can be turned off, and the blur has a slider, for slow computers.
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.
   - The dock can be up to twice as large, and hides while a window fills the screen (this can be switched off).
+  - The charge of the battery is beside the clock (read through ACPI).
   - The pointer has the four colors of Deck and three sizes. It becomes a text bar over text, a hand over buttons, and arrows while a window moves.
   - Files has a list of places: pinned folders, disks with their names, and the network, which has no driver yet.
   - Programs have their own menus in the top bar (File, Edit, View), with Window and Help added by the desktop.
   - Start screen with the current step. Before it, the boot menu shows how much has been read from the USB stick.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
-- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. The second test showed that it is no longer slow while Start is open, but still has no sound. The sound driver was changed afterwards and waits for the next test.
+- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. The second test showed that it is no longer slow while Start is open, but still has no sound. The third test showed that the sound works. The battery and the real screen size (1024x600) wait for the next test.
 - **To do:** repeat the test on the netbook. USB keyboards depend on the BIOS on computers that only have EHCI controllers (Intel Core of about 2010 to 2012). The xHCI driver has only run in QEMU.
 - **Limits:**
   - The Player opens WAV files with 16 bits and AAC-LC (`.m4a`, 32 to 48 kHz). MP3 and protected files do not play.

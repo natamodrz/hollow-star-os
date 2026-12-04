@@ -36,6 +36,7 @@ static DRV_USB: &[u8] = include_bytes!(env!("PROGRAM_DRV_USB"));
 static DRV_ATA: &[u8] = include_bytes!(env!("PROGRAM_DRV_ATA"));
 static DRV_FB: &[u8] = include_bytes!(env!("PROGRAM_DRV_FB"));
 static DRV_PS2: &[u8] = include_bytes!(env!("PROGRAM_DRV_PS2"));
+static DRV_POWER: &[u8] = include_bytes!(env!("PROGRAM_DRV_POWER"));
 static DRV_RTC: &[u8] = include_bytes!(env!("PROGRAM_DRV_RTC"));
 static DESKTOP: &[u8] = include_bytes!(env!("PROGRAM_DESKTOP"));
 static INIT: &[u8] = include_bytes!(env!("PROGRAM_INIT"));
@@ -256,6 +257,10 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
         if usb != DeviceList::NONE {
             start("USB driver", DRV_USB, Priority::URGENT, usb);
         }
+    }
+    let firmware = active_board.firmware();
+    if firmware != DeviceList::NONE && screen.is_some() {
+        start("battery driver", DRV_POWER, Priority::NORMAL, firmware);
     }
     // What does not fit is missing, which does no harm.
     let _ = hardware::describe(&active_board, screen.map(|device| device.kind));

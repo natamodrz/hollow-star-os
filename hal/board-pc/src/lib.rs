@@ -6,6 +6,7 @@
 pub mod acpi;
 mod bochs;
 pub mod cpuid;
+mod gma;
 pub mod lapic;
 pub mod pci;
 pub mod pic8259;
@@ -77,13 +78,15 @@ pub struct PcBoard {
     cpus: CpuTopology,
     acpi: Option<acpi::Summary>,
     power_off: Option<acpi::PowerOff>,
+    gma: Option<gma::Report>,
+    firmware: DeviceList,
     boot_info: BootInfo,
 }
 
 impl PcBoard {
     pub const NAME: &str = "PC / Netbook (IBM-PC Compatible)";
 
-    pub fn init(boot_info: BootInfo) -> Self {
+    pub fn init(mut boot_info: BootInfo) -> Self {
         let mut console = PcConsole::new();
         console.init();
         let pic = Pic8259::new();
@@ -123,6 +126,14 @@ impl PcBoard {
         // SAFETY: as in `probe_cpus`.
         let power_off = rsdp_phys.and_then(|rsdp| unsafe { acpi::PowerOff::find(rsdp) });
 
+        // SAFETY: as in `probe_cpus`.
+        let firmware = rsdp_phys.map_or(DeviceList::NONE, |rsdp| unsafe { acpi::code(rsdp) });
+        // The boot menu has an entry for the case that this does not work.
+        let keep = boot_info.cmdline_str().contains("screen=bios");
+        let screen = boot_info.framebuffer.as_mut().filter(|_| !keep);
+        // SAFETY: as in `probe_cpus`.
+        let gma = screen.and_then(|screen| unsafe { gma::use_panel(screen) });
+
         Self {
             console,
             pic,
@@ -131,6 +142,8 @@ impl PcBoard {
             cpus,
             acpi,
             power_off,
+            gma,
+            firmware,
             boot_info,
         }
     }
@@ -250,6 +263,9 @@ impl Board for PcBoard {
         if let Some(acpi) = &self.acpi {
             acpi.describe(out)?;
         }
+        if let Some(gma) = &self.gma {
+            gma.describe(out)?;
+        }
         pci::describe(out)
     }
 
@@ -293,6 +309,10 @@ impl Board for PcBoard {
             memory: None,
             irq: 0,
         }
+    }
+
+    fn firmware(&self) -> DeviceList {
+        self.firmware
     }
 
     fn halt_forever(&self) -> ! {

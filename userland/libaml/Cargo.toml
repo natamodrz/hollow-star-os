@@ -1,0 +1,6 @@
+[package]
+name = "libaml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs the ACPI code of the BIOS without a heap, to read batteries"

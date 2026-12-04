@@ -2,9 +2,10 @@
 
 use core::fmt::{self, Write};
 
+use libdelta::delta_abi::power::{MSG_POWER_STATUS, POWER_FLAG_EXTERNAL, PowerStatusPacket};
 use libdelta::delta_abi::{
-    AudioPacket, IpcMessage, KbdDiagPacket, MSG_AUDIO_STATUS, MSG_KBD_DIAG, SVC_AUDIO, SVC_USB,
-    errno, pack_msg, unpack_msg,
+    AudioPacket, IpcMessage, KbdDiagPacket, MSG_AUDIO_STATUS, MSG_KBD_DIAG, SVC_AUDIO, SVC_POWER,
+    SVC_USB, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, fs, hardware_text, port_call, service_lookup};
 use libdelta_ui::Text;
@@ -88,6 +89,19 @@ fn write(out: &mut Report, hardware: &str) -> fmt::Result {
         writeln!(out, "{}: {size}, {bits} {depth}", tr("Screen", "Ekran"))?;
     }
     devices(out, hardware, device, &["03"])?;
+    if let Some((result, state)) = find("gma").and_then(|gma| gma.split_once(": ")) {
+        writeln!(out, "{}: {result}", tr("Panel size", "Wymiary matrycy"))?;
+        for part in [0..4, 4..8, 8..11] {
+            write!(out, "{}:", tr("Registers", "Rejestry"))?;
+            for value in state.split(' ').skip(part.start).take(part.len()) {
+                write!(out, " {value}")?;
+            }
+            out.write_char('\n')?;
+        }
+    }
+
+    writeln!(out, "\n{}", tr("Battery", "Bateria"))?;
+    battery(out, none)?;
 
     writeln!(out, "\n{}", tr("Sound", "Dźwięk"))?;
     devices(out, hardware, device, &["04"])?;
@@ -136,6 +150,38 @@ fn write(out: &mut Report, hardware: &str) -> fmt::Result {
         "00", "05", "06", "07", "08", "09", "0b", "0c00", "0c05", "10", "11", "ff",
     ];
     devices(out, hardware, device, &known)
+}
+
+fn battery(out: &mut Report, none: &str) -> fmt::Result {
+    let ask = |tag| port_call(service_lookup(SVC_POWER)?, &IpcMessage::new(tag));
+    let status = ask(MSG_POWER_STATUS).ok();
+    let Some(status) = status.and_then(|msg| unpack_msg::<PowerStatusPacket>(&msg)) else {
+        return writeln!(out, "{}: {none}", tr("Battery", "Bateria"));
+    };
+    if status.present != 0 {
+        let (percent, volts) = (status.percent, status.millivolts);
+        writeln!(out, "{}: {percent}%", tr("Charge", "Naładowanie"))?;
+        writeln!(out, "{}: {volts} mV", tr("Voltage", "Napięcie"))?;
+    } else {
+        writeln!(out, "{}: {none}", tr("Battery", "Bateria"))?;
+    }
+    let power = match status.flags & POWER_FLAG_EXTERNAL {
+        0 => tr("battery", "bateria"),
+        _ => tr("power supply", "zasilacz"),
+    };
+    writeln!(out, "{}: {power}", tr("Power", "Zasilanie"))?;
+    match ask(MSG_KBD_DIAG)
+        .ok()
+        .and_then(|msg| unpack_msg::<KbdDiagPacket>(&msg))
+    {
+        Some(line) => writeln!(
+            out,
+            "{}: {}",
+            tr("BIOS code", "Kod BIOS-u"),
+            line.text_str()
+        ),
+        None => Ok(()),
+    }
 }
 
 /// Writes all PCI devices whose class starts with one of `classes`.

@@ -4,16 +4,21 @@ use crate::sync::IrqSpinLock;
 use board_pc::PcBoard;
 use board_pc::acpi::PowerOff;
 use board_pc::lapic::LocalApic;
-use hal_core::{BootInfo, InterruptController, LocalIrq, SerialConsole, Timer};
+use hal_core::{
+    BootInfo, InterruptController, LocalIrq, MemoryKind, MemoryRegion, SerialConsole, Timer,
+};
 
 pub const NAME: &str = PcBoard::NAME;
 
 /// Several CPUs may change IRQ masks at the same time.
 static IRQ_MASKS: IrqSpinLock<()> = IrqSpinLock::new(());
 
+/// What the BIOS uses memory for.
+static MEMORY: IrqSpinLock<Option<BootInfo>> = IrqSpinLock::new(None);
 static POWER_OFF: IrqSpinLock<Option<PowerOff>> = IrqSpinLock::new(None);
 
 pub fn init(boot_info: BootInfo) -> PcBoard {
+    *MEMORY.lock() = Some(boot_info);
     let board = PcBoard::init(boot_info);
     *POWER_OFF.lock() = board.power_off();
     board
@@ -50,6 +55,20 @@ pub fn power_off() {
     if let Some(power_off) = power_off {
         power_off.run();
     }
+}
+
+/// Whether a range of physical memory belongs to the BIOS and not to the system.
+pub fn is_firmware(start: u64, len: usize) -> bool {
+    let inside = |region: &&MemoryRegion| {
+        let end = region.base.0 + region.size;
+        region.base.0 <= start && start.saturating_add(len as u64) <= end
+    };
+    let memory = MEMORY.lock();
+    let region = memory.iter().flat_map(BootInfo::regions).find(inside);
+    region.is_some_and(|region| {
+        use MemoryKind::{AcpiNvs, AcpiReclaimable, Reserved};
+        matches!(region.kind, AcpiNvs | AcpiReclaimable | Reserved)
+    })
 }
 
 pub fn irq_handle() -> impl InterruptController {

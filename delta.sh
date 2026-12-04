@@ -15,7 +15,7 @@ SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libmedia libvector vfs-core compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libaml libmedia libvector vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds calculator player mines" \
+  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds calculator player mines" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086

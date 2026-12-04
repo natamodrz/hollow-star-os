@@ -9,6 +9,7 @@ mod screen;
 mod shell;
 mod window;
 
+use libdelta::delta_abi::power::{MSG_POWER_STATUS, PowerStatusPacket as Battery};
 use libdelta::delta_abi::{
     AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HAND,
     DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket,
@@ -130,6 +131,7 @@ struct Desktop {
     running: bool,
     /// Step of the start that is shown until there is something else to see, and since when.
     boot: Option<(i32, u64)>,
+    battery: Option<Battery>,
     /// When the user has chosen to restart or to switch off.
     end: Option<(End, u64)>,
     /// First start: only its window can be used.
@@ -192,6 +194,7 @@ fn serve() -> Result<()> {
         children: [None; MAX_CHILDREN],
         running: false,
         boot: Some((0, 0)),
+        battery: None,
         end: None,
         setup: false,
         time: None,
@@ -279,6 +282,11 @@ impl Desktop {
         let packet = unpack_msg::<DesktopPacket>(msg).unwrap_or(DesktopPacket::empty());
         let sender = msg.sender_pid;
         let result = match msg.tag {
+            MSG_POWER_STATUS => {
+                self.battery = unpack_msg(msg).filter(|battery: &Battery| battery.present != 0);
+                self.screen.change(shell::topbar_area(self.screen.area));
+                Ok(DesktopPacket::empty())
+            }
             MSG_DESKTOP_CONNECT => self.connect(sender, msg.flags, &packet),
             MSG_DESKTOP_PRESENT | MSG_DESKTOP_POLL_KEY => {
                 let screen = &mut self.screen;
@@ -1512,7 +1520,15 @@ impl Desktop {
                 Menu::Bar(bar, _) => Some(bar),
                 _ => None,
             };
-            shell::topbar(&mut canvas, screen, title, self.time, &tabs, open);
+            shell::topbar(
+                &mut canvas,
+                screen,
+                title,
+                self.time,
+                self.battery,
+                &tabs,
+                open,
+            );
         }
         if !self.setup && !dock.area().intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));

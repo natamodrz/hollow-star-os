@@ -322,6 +322,25 @@ pub fn usb_controller(index: usize) -> Result<ControllerInfo> {
     controller(SyscallId::GetUsbMmioInfo, index)
 }
 
+/// Table `index` with ACPI code. Only for drivers that run it.
+pub fn firmware_table(index: usize) -> Result<&'static [u8]> {
+    /// The first two devices only have ports.
+    const FIRST: usize = 2;
+    let start = usb_controller(FIRST + index)?.virt_base as *const u8;
+    // SAFETY: the kernel mapped the whole table, which starts with its name and length, and
+    // nobody changes it.
+    unsafe {
+        let length = start.add(4).cast::<u32>().read_unaligned();
+        Ok(core::slice::from_raw_parts(start, length as usize))
+    }
+}
+
+/// Maps memory of the BIOS. Only for drivers that run ACPI code.
+pub fn map_firmware(physical: u64, bytes: usize) -> Result<usize> {
+    let physical = usize::try_from(physical).map_err(|_| delta_abi::errno::EINVAL)?;
+    call(SyscallId::MapFirmware, [physical, bytes, 0, 0])
+}
+
 fn controller(kind: SyscallId, index: usize) -> Result<ControllerInfo> {
     let mut info = ControllerInfo {
         virt_base: 0,

@@ -74,6 +74,8 @@ pub enum DeviceKind {
     Input,
     /// Date and time.
     Clock,
+    /// Table with code of the BIOS, or the ports that it uses.
+    Firmware,
 }
 
 /// Consecutive I/O ports.
@@ -143,6 +145,8 @@ pub trait Board {
     fn screen(&self) -> Option<Device>;
     fn input_devices(&self) -> DeviceList;
     fn clock(&self) -> Device;
+    /// What is needed to run the code of the BIOS. Empty if there is none.
+    fn firmware(&self) -> DeviceList;
     /// Writes lines about the hardware for the user, see `kernel/src/hardware.rs`.
     fn describe(&self, out: &mut dyn Write) -> fmt::Result;
     fn halt_forever(&self) -> !;

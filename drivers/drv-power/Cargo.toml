@@ -1,0 +1,15 @@
+[package]
+name = "drv-power"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 battery driver server for Hollow Star OS (svc.power)"
+
+[[bin]]
+name = "drv-power"
+test = false
+bench = false
+
+[dependencies]
+libaml = { path = "../../userland/libaml" }
+libdelta = { path = "../../userland/libdelta" }

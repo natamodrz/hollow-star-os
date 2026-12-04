@@ -265,6 +265,9 @@ pub enum SyscallId {
     /// Copies text about the hardware (Standard edition): `arg0 = buffer, arg1 = length,
     /// arg2 = offset in the text`. Returns the number of bytes, 0 at the end.
     GetHardwareText = 96,
+    /// Maps memory of the BIOS (Standard edition): `arg0 = physical address, arg1 = bytes`. Only
+    /// for drivers that run ACPI code.
+    MapFirmware = 97,
 }
 
 impl SyscallId {
@@ -305,6 +308,7 @@ impl SyscallId {
             50 => Some(Self::VmAllocate),
             51 => Some(Self::VmProtect),
             96 => Some(Self::GetHardwareText),
+            97 => Some(Self::MapFirmware),
             _ => None,
         }
     }
@@ -523,6 +527,8 @@ pub const USB_UHCI: u32 = 3;
 pub const USB_OHCI: u32 = 4;
 pub const USB_EHCI: u32 = 5;
 pub const USB_XHCI: u32 = 6;
+/// Table with ACPI code.
+pub const FIRMWARE_TABLE: u32 = 7;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]

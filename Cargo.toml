@@ -23,6 +23,7 @@ members = [
     "userland/selftest",
     "userland/libdelta-ui",
     "userland/libmedia",
+    "userland/libvector",
     "compat-arm64",
     "userland/desktop",
     "apps/calculator",
@@ -37,6 +38,7 @@ members = [
     "apps/sounds",
     "apps/system",
     "apps/terminal",
+    "apps/vector-test",
 ]
 
 [workspace.package]

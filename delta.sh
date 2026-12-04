@@ -15,7 +15,7 @@ SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libmedia vfs-core compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libmedia libvector vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -64,6 +64,10 @@ selected_arches() {
   esac
 }
 
+# Programs for tests on real computers, which are no part of the system.
+TESTS="${TESTS:-}"
+[ "$TESTS" = "0" ] && TESTS=""
+
 # Cargo flags for building freestanding code for one architecture.
 target_flags() {
   local arch="$1"
@@ -101,6 +105,10 @@ build_one() {
     # shellcheck disable=SC2086
     cargo build --release "${flags[@]}" $(printf -- '--package %s ' $packages)
   done
+  if [ -n "$TESTS" ]; then
+    info "Building test programs for $arch: vector-test"
+    cargo build --release "${flags[@]}" --package vector-test
+  fi
   info "Building kernel for $arch (profile=$PROFILE)..."
   cargo build --package kernel "${flags[@]}" ${profile[@]+"${profile[@]}"}
 
@@ -176,6 +184,7 @@ make_disk() {
   local arch="$1" image="$2" host_target sounds=()
   shift 2
   while IFS= read -r line; do sounds+=("$line"); done < <(sound_files)
+  [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/vector-test=/user/desktop/Vector.elf")
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
     "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec" \
@@ -348,6 +357,8 @@ cmd_run() {
   export SOUNDS="${SOUNDS-$HOME/system-sounds}"
   if [ ! -f "$disk" ]; then
     make_disk "$ARCH" "$disk"
+  elif [ -n "$TESTS" ]; then
+    make_disk "$ARCH" "$disk" --add
   elif [ -d "$SOUNDS" ] && { [ ! -f "$disk.sounds" ] ||
     [ -n "$(find "$SOUNDS" tools/stheme.py -newer "$disk.sounds" | head -1)" ]; }; then
     make_disk "$ARCH" "$disk" --add
@@ -434,6 +445,7 @@ case "${1:-}" in
     echo "  SMOKE_TIMEOUT=10        Smoke timeout in seconds"
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
+    echo "  TESTS=1                 Puts test programs on the desktop (with run and usb)"
     echo "  SMOKE_MEM=2048M         RAM in the smoke test"
     exit 1
     ;;

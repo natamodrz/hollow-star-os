@@ -44,6 +44,7 @@ hollow-star-os/
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── libmedia/             # AAC music, MP4 files and JPEG covers without a heap
+│   ├── libvector/            # Smooth shapes and icons in any size
 │   └── libdelta-ui/          # Desktop theme, fonts, icons, drawing and the window client for programs
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
 ├── apps/
@@ -58,7 +59,8 @@ hollow-star-os/
 │   ├── setup/                # First start: language and first steps
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
-│   └── terminal/             # Window with a shell
+│   ├── terminal/             # Window with a shell
+│   └── vector-test/          # Shows and measures vector graphics (only with TESTS=1)
 └── tools/
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)

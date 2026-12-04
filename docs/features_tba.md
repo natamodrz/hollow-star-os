@@ -229,7 +229,8 @@ Standard ma działać też na zwykłych komputerach stacjonarnych i laptopach, n
 
 Ikony i czcionki są już zapisane jako kształty (`icons.txt`, `glyphs.txt`), ale zamieniają się w obrazki podczas budowania systemu. Działający system umie je tylko zmniejszać.
 
-- **Rysowanie w systemie:** linie, krzywe, wielokąty i przejścia kolorów z gładkimi krawędziami w `libdelta-ui`, na liczbach całkowitych (programy nie używają FPU).
+- **Gotowe:** `userland/libvector` rysuje linie, koła, wielokąty i przejścia kolorów z gładkimi krawędziami, na liczbach całkowitych (programy nie używają FPU). Program `vector-test` pokazuje ikony w każdej wielkości i mierzy prędkość. Trafia na pulpit tylko z `TESTS=1`.
+- **Krzywe** i połączenie z `libdelta-ui`, jeśli netbook okaże się dość szybki.
 - **Ikony i czcionki w każdej wielkości:** ostre także na dużych ekranach (razem z TBA-19). Gotowe obrazki zostają w pamięci, żeby nie spowalniać netbooków.
 - **Pliki SVG:** podgląd prostych obrazków z Plików oraz ikony programów z `.hspkg`.
 - **Gotowe, gdy:** ikona powiększona do 256 pikseli ma gładkie krawędzie, a przeciąganie okien na netbooku nie zwalnia.

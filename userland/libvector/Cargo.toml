@@ -1,0 +1,6 @@
+[package]
+name = "libvector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Draws smooth shapes in any size without a heap or floating point"

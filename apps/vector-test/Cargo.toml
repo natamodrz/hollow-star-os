@@ -1,0 +1,16 @@
+[package]
+name = "vector-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shows and measures vector graphics, only built on request"
+
+[[bin]]
+name = "vector-test"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }
+libvector = { path = "../../userland/libvector" }

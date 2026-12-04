@@ -26,6 +26,7 @@
 - **Safety:** Minimize `unsafe` blocks; every `unsafe` block MUST carry a `// SAFETY:` comment explaining the invariant.
 - **Verification:** Every milestone MUST pass `./delta.sh ci` (`fmt`, `clippy -D warnings`, host unit tests, and non-blocking headless smoke tests in **both `qemu-system-i386` and `qemu-system-x86_64`**) before physical netbook testing.
 - **Never run `./delta.sh run` interactively** from an automated agent turn — always use `./delta.sh smoke` or `./delta.sh ci`.
+- **Version:** Whenever a bug is fixed or a feature is added, increase `MINOR` by 1 (`0.6.0` → `0.7.0`) in `Cargo.toml` and `tools/deltafs/Cargo.toml`, in the same commit.
 - **Packaging & Releases:** Never create a `releases/` directory in Git. Keep test images under `target/` only. Publish official releases only via GitHub Releases (`gh release create`) when explicitly requested by the user. Keep `first-prompt.txt` ignored in `.gitignore`.
 
 ## Cross-Agent Ecosystem Memory & Constant Sync Rule (Mandatory)

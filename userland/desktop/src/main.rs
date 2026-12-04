@@ -13,16 +13,17 @@ use libdelta::delta_abi::power::{
     MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket as Battery,
 };
 use libdelta::delta_abi::{
-    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_HIDDEN,
-    DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
-    DesktopPacket, IpcMessage, KbdPacket, KeyCode, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_INFO,
-    LAUNCH_NOTICE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING,
-    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
-    SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
+    DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
+    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KbdPacket, KeyCode,
+    LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PICTURE, LAUNCH_PROGRAM,
+    LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
+    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT,
+    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD,
+    SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -128,6 +129,7 @@ struct Desktop {
     /// From the lowest to the top one.
     windows: [Option<Window>; MAX_WINDOWS],
     last_number: u32,
+    last_used: u32,
     /// Picture behind all windows, with the icons.
     home: Option<Window>,
     /// The icons get the keys, not the top window.
@@ -195,6 +197,7 @@ fn serve() -> Result<()> {
         screen,
         windows: [const { None }; MAX_WINDOWS],
         last_number: 0,
+        last_used: 0,
         home: None,
         home_active: false,
         children: [None; MAX_CHILDREN],
@@ -372,6 +375,7 @@ impl Desktop {
                 Ok(reply)
             }
             MSG_DESKTOP_DRAG => self.drag_file(sender, &packet),
+            MSG_DESKTOP_MOVE => self.hold(sender),
             MSG_DESKTOP_EXIT_TO_SHELL => {
                 self.remove(sender);
                 Ok(DesktopPacket::empty())
@@ -414,13 +418,17 @@ impl Desktop {
                 let settings = settings::load();
                 self.menu_key = settings::menu_key(&settings);
                 self.look = shell::Pointer::new(&settings);
-                let old_room = self.full_room();
+                let old_rooms = [false, true].map(|b| self.full_room(b));
                 self.dock_icon = settings::dock_icon(&settings);
                 self.dock_hides = settings::get(&settings, "dock_hide") != Some("0");
-                let new_room = self.full_room();
+                let new_rooms = [false, true].map(|b| self.full_room(b));
                 let windows = self.windows.iter_mut().flatten();
-                for window in windows.filter(|w| w.content == old_room && old_room != new_room) {
-                    window.refill(new_room);
+                for window in windows {
+                    let [old, new] =
+                        [old_rooms, new_rooms].map(|r| r[usize::from(window.borderless)]);
+                    if window.content == old && old != new {
+                        window.refill(new);
+                    }
                 }
                 self.effects = settings::get(&settings, "effects") != Some("0");
                 let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
@@ -458,22 +466,27 @@ impl Desktop {
     }
 
     /// Where new windows are.
-    fn room(&self) -> Rect {
+    fn room(&self, borderless: bool) -> Rect {
         let screen = self.screen.area;
-        let top = TOPBAR_HEIGHT + TITLE_HEIGHT;
+        let (title, border) = if borderless {
+            (0, 0)
+        } else {
+            (TITLE_HEIGHT, 1)
+        };
+        let top = TOPBAR_HEIGHT + title;
         Rect::new(
-            1,
+            border,
             top,
-            screen.w - 2,
-            screen.h - top - self.dock_now().space() - 1,
+            screen.w - 2 * border,
+            screen.h - top - self.dock_now().space() - border,
         )
     }
 
     /// Where windows are that fill the screen.
-    fn full_room(&self) -> Rect {
-        let mut room = self.room();
+    fn full_room(&self, borderless: bool) -> Rect {
+        let mut room = self.room(borderless);
         if self.dock_hides {
-            room.h = self.screen.area.h - room.y - 1;
+            room.h = self.screen.area.h - room.y - room.x;
         }
         room
     }
@@ -485,9 +498,9 @@ impl Desktop {
 
     /// Whether a window needs the place of the dock.
     fn dock_hidden(&self) -> bool {
-        let room = self.full_room();
         let mut windows = self.windows.iter().flatten();
-        self.dock_hides && !self.dock_called && windows.any(|w| w.visible() && w.content == room)
+        let fills = |w: &Window| w.visible() && w.content == self.full_room(w.borderless);
+        self.dock_hides && !self.dock_called && windows.any(fills)
     }
 
     /// The first request tells the size of a window, and the second one brings its picture.
@@ -500,10 +513,18 @@ impl Desktop {
         if background && &*argument != HOME {
             return Err(errno::EPERM);
         }
-        let room = match self.windows.iter().flatten().any(|w| w.pid == pid) {
+        // The user may have changed what the program has asked for.
+        let known = self.windows.iter().flatten().find(|w| w.pid == pid);
+        let changed = flags ^ known.map_or(0, |w| w.flags);
+        let wanted = flags & DESKTOP_BORDERLESS != 0;
+        let borderless = match known {
+            Some(window) if changed & DESKTOP_BORDERLESS == 0 => window.borderless,
+            _ => wanted,
+        };
+        let room = match known {
             _ if background => screen,
-            true => self.full_room(),
-            false => self.room(),
+            Some(_) => self.full_room(borderless),
+            None => self.room(borderless),
         };
         let mut reply = DesktopPacket::with_text(argument.as_bytes());
         reply.arg = kind;
@@ -520,10 +541,21 @@ impl Desktop {
         if frame.len() < (w * h * 4) as usize {
             return Err(errno::EINVAL);
         }
-        let room = if background { screen } else { self.room() };
-        let mut windows = self.windows.iter_mut().flatten();
-        if let Some(window) = windows.find(|w| w.pid == pid && !background) {
-            window.set_next(frame, (w, h), room);
+        let room = if background {
+            screen
+        } else {
+            self.room(borderless)
+        };
+        let find = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.pid == pid);
+        if let Some(index) = self.windows.iter().position(find).filter(|_| !background)
+            && let Some(window) = &mut self.windows[index]
+        {
+            window.set_next(frame, (w, h), room, borderless);
+            window.flags = flags;
+            if changed & DESKTOP_ON_TOP != 0 {
+                window.on_top = flags & DESKTOP_ON_TOP != 0;
+                self.arrange(index);
+            }
             return Ok(reply);
         }
         self.remove(pid);
@@ -533,7 +565,8 @@ impl Desktop {
         }
         self.home_active = false;
         self.last_number += 1;
-        let free = self.windows.iter_mut().find(|w| w.is_none());
+        self.last_used += 1;
+        let free = self.windows.iter().position(Option::is_none);
         let free = free.ok_or(errno::ENOMEM)?;
         // New windows do not hide each other completely.
         let shift = match self.setup {
@@ -546,7 +579,12 @@ impl Desktop {
         let content = Rect::new(place(room.x, room.w, w), place(room.y, room.h, h), w, h);
         let mut window = Window::new(pid, self.last_number, request, frame, content);
         window.resizable = flags & DESKTOP_RESIZABLE != 0;
-        *free = Some(window);
+        window.on_top = flags & DESKTOP_ON_TOP != 0;
+        window.borderless = borderless;
+        window.flags = flags;
+        window.used = self.last_used;
+        self.windows[free] = Some(window);
+        self.arrange(free);
         Ok(reply)
     }
 
@@ -734,13 +772,15 @@ impl Desktop {
         }
     }
 
-    /// Top window that can be seen. `None` if the icons on the desktop are active.
+    /// Window that gets the keys: the last one that was active and can be seen. `None` if the icons
+    /// on the desktop are active.
     fn focus(&self) -> Option<usize> {
         if self.home_active {
             return None;
         }
-        let visible = |w: &Option<Window>| w.as_ref().is_some_and(Window::visible);
-        self.windows.iter().rposition(visible)
+        let used = |i: &usize| self.windows[*i].as_ref().map(|w| w.used);
+        let visible = |i: &usize| self.windows[*i].as_ref().is_some_and(Window::visible);
+        (0..MAX_WINDOWS).filter(visible).max_by_key(used)
     }
 
     fn focused(&mut self) -> Option<&mut Window> {
@@ -756,16 +796,29 @@ impl Desktop {
         }
     }
 
-    /// Shows window `index` above all others.
+    /// Makes window `index` the active one, above the others.
     fn raise(&mut self, index: usize) {
         self.home_active = false;
-        if let Some(window) = &mut self.windows[index]
-            && core::mem::take(&mut window.minimized)
-        {
-            window.motion = Some((uptime_ms(), false));
+        self.last_used += 1;
+        if let Some(window) = &mut self.windows[index] {
+            window.used = self.last_used;
+            if core::mem::take(&mut window.minimized) {
+                window.motion = Some((uptime_ms(), false));
+            }
         }
+        self.arrange(index);
+    }
+
+    /// Puts window `index` above all others of its kind. Those that stay on top come last.
+    fn arrange(&mut self, index: usize) {
         let count = self.windows.iter().flatten().count();
         self.windows[index..count].rotate_left(1);
+        let on_top = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.on_top);
+        if !on_top(&self.windows[count - 1])
+            && let Some(first) = self.windows[..count].iter().position(on_top)
+        {
+            self.windows[first..count].rotate_right(1);
+        }
         self.screen.change(self.screen.area);
     }
 
@@ -884,7 +937,17 @@ impl Desktop {
                     labels.add(tr("Close\tAlt+F4", "Zamknij\tAlt+F4"));
                     labels.add(tr("Minimize", "Minimalizuj"));
                     labels.add(tr("Next window\tAlt+Tab", "Następne okno\tAlt+Tab"));
-                    if self.menu_window().is_some_and(|w| w.resizable) {
+                    let window = self.menu_window();
+                    let mut option = |name, on: fn(&Window) -> bool| {
+                        let mut text = Text::<40>::from(name);
+                        if window.is_some_and(on) {
+                            text.push_str("\t✓");
+                        }
+                        labels.add(&text);
+                    };
+                    option(tr("Always on top", "Zawsze na wierzchu"), |w| w.on_top);
+                    option(tr("Without a border", "Bez ramki"), |w| w.borderless);
+                    if window.is_some_and(|w| w.resizable) {
                         labels.add(tr("Fill the screen", "Cały ekran"));
                     }
                 }
@@ -908,6 +971,13 @@ impl Desktop {
                 (0, _) => self.close_focused(),
                 (1, Some(index)) => self.minimize(index),
                 (2, _) => self.next_window(),
+                (3, Some(index)) => {
+                    if let Some(window) = &mut self.windows[index] {
+                        window.on_top = !window.on_top;
+                    }
+                    self.arrange(index);
+                }
+                (4, Some(index)) => self.toggle_border(index),
                 (_, Some(index)) => self.fill(index),
                 _ => {}
             },
@@ -923,7 +993,8 @@ impl Desktop {
 
     /// Lets a window fill the screen, or gives it its old size.
     fn fill(&mut self, index: usize) {
-        let room = self.full_room();
+        let borderless = |w: &Window| w.borderless;
+        let room = self.full_room(self.windows[index].as_ref().is_some_and(borderless));
         if let Some(window) = &mut self.windows[index] {
             let full = window.toggle_full(room);
             sound::play(if full {
@@ -934,11 +1005,22 @@ impl Desktop {
         }
     }
 
-    /// The lowest window comes up, so repeating it shows all of them.
+    fn toggle_border(&mut self, index: usize) {
+        let rooms = [false, true].map(|b| self.full_room(b));
+        if let Some(window) = &mut self.windows[index] {
+            let old = usize::from(window.borderless);
+            window.toggle_border([rooms[old], rooms[1 - old]]);
+            self.screen.change(self.screen.area);
+        }
+    }
+
+    /// The window that was not active for the longest time comes up, so repeating it shows all of
+    /// them.
     fn next_window(&mut self) {
-        let open = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.ready && !w.closing);
-        if let Some(lowest) = self.windows.iter().position(open) {
-            self.raise(lowest);
+        let windows = self.windows.iter().enumerate();
+        let open = windows.filter_map(|(i, w)| Some((i, w.as_ref().filter(|w| w.open())?)));
+        if let Some((oldest, _)) = open.min_by_key(|(_, w)| w.used) {
+            self.raise(oldest);
         }
     }
 
@@ -1241,14 +1323,25 @@ impl Desktop {
         }
     }
 
-    /// Moves the top window so that its title bar starts here.
+    /// The window of this program follows the pointer.
+    fn hold(&mut self, sender: u64) -> Result<DesktopPacket> {
+        let (x, y) = self.pointer.ok_or(errno::EPERM)?;
+        let window = self.focused().filter(|window| window.pid == sender);
+        let outer = window.ok_or(errno::EPERM)?.outer();
+        if self.buttons & pointer_btn::LEFT != 0 {
+            self.grab = Grab::Move(x - outer.x, y - outer.y);
+        }
+        Ok(DesktopPacket::empty())
+    }
+
+    /// Moves the active window so that its title bar starts here.
     fn drag(&mut self, x: i32, y: i32) {
         let screen = self.screen.area;
         let lowest = screen.h - self.dock.space() - TITLE_HEIGHT;
         let Some(window) = self.focused() else { return };
         let old = window.outer();
-        window.content.x = x.clamp(80 - old.w, screen.w - 80) + 1;
-        window.content.y = y.clamp(TOPBAR_HEIGHT, lowest) + TITLE_HEIGHT;
+        window.content.x += x.clamp(80 - old.w, screen.w - 80) - old.x;
+        window.content.y += y.clamp(TOPBAR_HEIGHT, lowest) - old.y;
         let new = window.outer();
         if old != new {
             let both = old.union(new).grow(window::SHADOW + 2);
@@ -1258,7 +1351,8 @@ impl Desktop {
 
     /// Moves an edge of the top window, which had the place `start`.
     fn resize(&mut self, edge: Edge, x: i32, y: i32, start: Rect) {
-        let room = self.room();
+        let borderless = self.focused().is_some_and(|w| w.borderless);
+        let room = self.room(borderless);
         let size = |size: i32, change: i32, least: i32, most: i32| match change {
             0 => size,
             change => (size + change).clamp(least.min(most), most),

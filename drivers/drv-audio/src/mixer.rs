@@ -5,7 +5,9 @@ use libdelta::{Result, Shm};
 
 use crate::RATE;
 
-const VOICES: usize = 8;
+const VOICES: usize = 16;
+/// Sounds of one program at the same time, so that the others always find room.
+const MAX_OWN: usize = 8;
 
 enum Source {
     /// Samples, how many of them belong to one moment, and the number of moments.
@@ -118,6 +120,10 @@ impl Mixer {
     }
 
     fn add(&mut self, owner: u64, source: Source, rate: u32, waits: bool) -> Result<()> {
+        let own = self.voices.iter().flatten().filter(|v| v.owner == owner);
+        if own.count() >= MAX_OWN {
+            return Err(errno::EAGAIN);
+        }
         self.last_number += 1;
         let free = self.voices.iter_mut().find(|voice| voice.is_none());
         *free.ok_or(errno::EAGAIN)? = Some(Voice {

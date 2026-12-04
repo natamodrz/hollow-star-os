@@ -357,6 +357,8 @@ fn run() -> Result<()> {
                 window.least = pair(view::SIZE);
                 window.most = (usize::MAX, usize::MAX);
             }
+            // Music stays in sight while other windows are used.
+            window.set_style(mini, mini);
             let (width, height) = pair(if mini { view::MINI_SIZE } else { full });
             window.resize(width, height)?;
             changed = true;
@@ -392,6 +394,9 @@ fn run() -> Result<()> {
         }
         match event {
             Some(Event::Key(key, character)) if !player.key(key, character) => return Ok(()),
+            Some(Event::Click { x, y, .. }) if mini && player.hit(x, y).is_none() => {
+                window.follow_pointer();
+            }
             Some(Event::Click { x, y, .. }) => player.click(x, y),
             Some(Event::Scroll(up)) if !mini => {
                 let first = player.first.saturating_add_signed(-isize::from(up));

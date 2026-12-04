@@ -64,6 +64,8 @@ pub struct Window {
     pub pid: u64,
     /// Newer windows have higher numbers.
     pub number: u32,
+    /// Windows that were active later have higher numbers.
+    pub used: u32,
     title: [u8; 64],
     title_len: usize,
     frame: Shm,
@@ -84,6 +86,12 @@ pub struct Window {
     /// What the program wants the pointer to look like.
     pub pointer: Pointer,
     pub resizable: bool,
+    /// Stays above the others.
+    pub on_top: bool,
+    /// No title bar and no border.
+    pub borderless: bool,
+    /// What the program has asked for.
+    pub flags: u32,
     /// Size that the user wants.
     wanted: (i32, i32),
     /// Size that the program was told and has not used yet.
@@ -92,8 +100,8 @@ pub struct Window {
     pub from_left: bool,
     /// Where the picture moves when the size changes.
     place: Option<(i32, i32)>,
-    /// Picture of another size that is not finished.
-    next: Option<(Shm, i32, i32)>,
+    /// Picture of another size that is not finished, and whether it has no border.
+    next: Option<(Shm, i32, i32, bool)>,
     /// Place before the window has filled the screen.
     restore: Option<Rect>,
     /// When the window started to appear or, with `true`, to vanish.
@@ -108,6 +116,7 @@ impl Window {
         Self {
             pid,
             number,
+            used: 0,
             title: request.text,
             title_len: usize::from(request.text_len).min(request.text.len()),
             frame,
@@ -121,6 +130,9 @@ impl Window {
             hovers: false,
             pointer: Pointer::Arrow,
             resizable: false,
+            on_top: false,
+            borderless: false,
+            flags: 0,
             wanted: (content.w, content.h),
             asked: None,
             from_left: false,
@@ -195,6 +207,9 @@ impl Window {
 
     /// Content, border and title bar.
     pub fn outer(&self) -> Rect {
+        if self.borderless {
+            return self.content;
+        }
         let Rect { x, y, w, h } = self.content;
         Rect::new(x - 1, y - TITLE_HEIGHT, w + 2, h + TITLE_HEIGHT + 1)
     }
@@ -229,6 +244,22 @@ impl Window {
             x: side,
             y: low.into(),
         })
+    }
+
+    /// Shows or hides the title bar and the border. `full` is where windows fill the screen before
+    /// and after that.
+    pub fn toggle_border(&mut self, full: [Rect; 2]) {
+        self.borderless = !self.borderless;
+        if self.content == full[0] {
+            self.refill(full[1]);
+        }
+        // The title bar needs its place below the top bar.
+        for place in [Some(&mut self.content), self.restore.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            place.y = place.y.max(full[1].y);
+        }
     }
 
     /// Asks the program for a picture of another size.
@@ -279,7 +310,13 @@ impl Window {
     }
 
     /// `room` is where windows may be.
-    pub fn set_next(&mut self, frame: Shm, (width, height): (i32, i32), room: Rect) {
+    pub fn set_next(
+        &mut self,
+        frame: Shm,
+        (width, height): (i32, i32),
+        room: Rect,
+        borderless: bool,
+    ) {
         if self.asked.is_none() {
             // The program itself wants another size.
             let place =
@@ -288,12 +325,12 @@ impl Window {
             let y = place(self.content.y, room.y, room.h, height);
             self.place = Some((x, y));
         }
-        self.next = Some((frame, width, height));
+        self.next = Some((frame, width, height, borderless));
     }
 
     /// Shows the picture of another size if there is one. Returns whether there was.
     pub fn take_next(&mut self) -> bool {
-        let Some((frame, w, h)) = self.next.take() else {
+        let Some((frame, w, h, borderless)) = self.next.take() else {
             return false;
         };
         let Rect { x, y, .. } = self.content;
@@ -305,6 +342,7 @@ impl Window {
         let (x, y) = self.place.take().unwrap_or((x, y));
         self.content = Rect::new(x, y, w, h);
         self.frame = frame;
+        self.borderless = borderless;
         if self.asked.take().is_none_or(|asked| asked == self.wanted) {
             self.wanted = (w, h);
         }
@@ -318,6 +356,9 @@ impl Window {
             let area = outer.grow(ring);
             let area = Rect::new(area.x, area.y + 2, area.w, area.h);
             shadow_ring(canvas, area, (SHADOW + 1 - ring) as u8 * 6);
+        }
+        if self.borderless {
+            return self.draw_content(canvas);
         }
         canvas.fill(outer, EDGE);
         let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, TITLE_HEIGHT - 2);

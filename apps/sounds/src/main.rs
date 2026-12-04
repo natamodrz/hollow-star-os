@@ -7,7 +7,8 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::{
     AUDIO_STEREO, AudioPacket, IpcMessage, MSG_AUDIO_PLAY_PCM_SHM, MSG_AUDIO_PLAY_TONE,
-    MSG_AUDIO_SET_VOL, MSG_SOUND_PLAY, SVC_AUDIO, SVC_SOUNDS, errno, pack_msg, unpack_msg,
+    MSG_AUDIO_SET_VOL, MSG_AUDIO_STOP, MSG_SOUND_PLAY, SVC_AUDIO, SVC_SOUNDS, errno, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv, service_lookup, service_register, sleep,
@@ -34,6 +35,7 @@ fn serve() -> Result<()> {
     let audio = find_audio()?;
     let mut theme = load(audio, None);
     play(audio, &theme, Sound::Startup);
+    let mut last = Sound::Startup;
     loop {
         let msg = port_recv(port)?;
         if msg.tag != MSG_SOUND_PLAY {
@@ -43,6 +45,11 @@ fn serve() -> Result<()> {
         let number = msg.payload().first().copied();
         let mut sounds = Sound::ALL.iter().map(|s| s.0);
         if let Some(sound) = sounds.find(|s| Some(*s as u8) == number) {
+            // Many copies of a sound at once would be very loud.
+            if sound == last {
+                let _ = port_call(audio, &IpcMessage::new(MSG_AUDIO_STOP));
+            }
+            last = sound;
             play(audio, &theme, sound);
         }
     }
@@ -51,6 +58,7 @@ fn serve() -> Result<()> {
 /// Chosen sounds.
 struct Theme {
     name: Text<32>,
+    volume: u8,
     /// Stays in memory, so that sounds never wait for the disk.
     file: Option<Shm>,
 }
@@ -71,19 +79,22 @@ fn load(audio: usize, old: Option<Theme>) -> Theme {
     let text = settings::load();
     let mut request = AudioPacket::EMPTY;
     let volume = settings::get(&text, "vol").and_then(|v| v.parse().ok());
-    request.volume = volume.unwrap_or(80);
+    // Never suddenly loud if the settings cannot be read.
+    let known = old.as_ref().map_or(80, |old| old.volume);
+    let volume = volume.unwrap_or(known);
+    request.volume = volume;
     let _ = port_call(audio, &pack_msg(MSG_AUDIO_SET_VOL, &request));
 
     let name = settings::sounds(&text);
     if let Some(old) = old.filter(|old| old.name == name) {
-        return old;
+        return Theme { volume, ..old };
     }
     let file = settings::THEMES.iter().find_map(|dir| {
         let mut path = Text::<64>::default();
         let _ = write!(path, "{dir}/{}.stheme", &*name);
         fs::read(&path).ok()
     });
-    Theme { name, file }
+    Theme { name, volume, file }
 }
 
 fn play(audio: usize, theme: &Theme, sound: Sound) {

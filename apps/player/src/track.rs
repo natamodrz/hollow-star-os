@@ -42,6 +42,8 @@ pub struct Track {
     paused_at: u64,
     /// End of what the driver has got, in moments.
     sent: u64,
+    /// The next part if the driver had no room for it: samples, channels and moments.
+    waiting: Option<(Shm, u16, u64)>,
 }
 
 impl Track {
@@ -58,6 +60,7 @@ impl Track {
             start: None,
             paused_at: 0,
             sent: 0,
+            waiting: None,
         })
     }
 
@@ -127,6 +130,7 @@ impl Track {
     pub fn play(&mut self) -> Result<()> {
         let now = self.call(MSG_AUDIO_STATUS, 0, &AudioPacket::EMPTY)?;
         self.sent = (self.paused_at * self.rate() / 1000).min(self.moments);
+        self.waiting = None;
         if let Some(Format::Aac(file, song, config, cursor)) = &mut self.format {
             self.decoder.restart(*config);
             let frame = self.sent / FRAME as u64;
@@ -167,18 +171,44 @@ impl Track {
 
     /// Gives the driver the next part if it needs one.
     fn send(&mut self) -> Result<()> {
-        let until = (self.position() + AHEAD_MS) * self.rate() / 1000;
+        let rate = self.rate();
+        let until = (self.position() + AHEAD_MS) * rate / 1000;
         if self.sent >= until.min(self.moments) {
             return Ok(());
         }
-        let rate = self.rate() as u32;
-        let (part, channels) = match &mut self.format {
+        let (part, channels, moments) = match self.waiting.take() {
+            Some(part) => part,
+            None => self.next_part()?,
+        };
+        // Playing has paused if the driver had nothing left.
+        let late = (self.position() * self.rate() / 1000).saturating_sub(self.sent);
+        if let Some(start) = &mut self.start {
+            *start = start.wrapping_add(late * 1000 * DRIVER_RATE / rate);
+        }
+        let audio = self.audio.ok_or(errno::ENODEV)?;
+        part.allow(audio)?;
+        let mut request = AudioPacket::EMPTY;
+        request.shm_id = part.id() as u64;
+        request.sample_count = part.len() as u32 / 2;
+        request.freq_hz = rate as _;
+        let stereo = if channels == 2 { AUDIO_STEREO } else { 0 };
+        match self.call(MSG_AUDIO_PLAY_PCM_SHM, AUDIO_QUEUE | stereo, &request) {
+            Ok(_) => self.sent += moments,
+            Err(errno::EAGAIN) => self.waiting = Some((part, channels, moments)),
+            Err(code) => return Err(code),
+        }
+        Ok(())
+    }
+
+    /// Samples, channels and moments.
+    fn next_part(&mut self) -> Result<(Shm, u16, u64)> {
+        Ok(match &mut self.format {
             Some(Format::Wav(wav)) => {
                 let moments = (u64::from(wav.rate) / 2).min(self.moments - self.sent);
                 let offset = wav.start as u64 + self.sent * frame(wav);
                 let bytes = (moments * frame(wav)) as usize;
-                self.sent += moments;
-                (fs::read_part(&self.path, offset, bytes)?, wav.channels)
+                let part = fs::read_part(&self.path, offset, bytes)?;
+                (part, wav.channels, moments)
             }
             Some(Format::Aac(file, song, config, cursor)) => {
                 let channels = u16::from(config.channels);
@@ -189,20 +219,10 @@ impl Track {
                 for frame in samples.chunks_exact_mut(size) {
                     decode(file, song, cursor, self.decoder, frame);
                 }
-                self.sent += (FRAMES * FRAME) as u64;
-                (part, channels)
+                (part, channels, (FRAMES * FRAME) as u64)
             }
             None => return Err(errno::EINVAL),
-        };
-        let audio = self.audio.ok_or(errno::ENODEV)?;
-        part.allow(audio)?;
-        let mut request = AudioPacket::EMPTY;
-        request.shm_id = part.id() as u64;
-        request.sample_count = part.len() as u32 / 2;
-        request.freq_hz = rate as _;
-        let stereo = if channels == 2 { AUDIO_STEREO } else { 0 };
-        self.call(MSG_AUDIO_PLAY_PCM_SHM, AUDIO_QUEUE | stereo, &request)
-            .map(drop)
+        })
     }
 
     fn call(&self, tag: u64, flags: u32, request: &AudioPacket) -> Result<AudioPacket> {

@@ -13,6 +13,7 @@ Mouse|Mysz = Drag windows and their edges|Przeciągaj okna i ich krawędzie
 2 clicks on a title|2 kliknięcia tytułu = Fill the screen|Okno na cały ekran
 Bottom edge|Dolny brzeg = Show the hidden dock|Pokaż schowany dock
 Top bar|Górny pasek = Menus of the program|Menu programu
+Menu Window|Menu Okno = Always on top, no border|Zawsze na wierzchu, bez ramki
 [Typing|Pisanie]
 icon = keyboard
 Right Alt + letter|Prawy Alt + litera = Type a Polish letter|Wpisz polską literę

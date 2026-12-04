@@ -1,11 +1,12 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_HIDDEN, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
-    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, KeyCode, LAUNCH_ERROR,
-    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_HIDDEN, DESKTOP_ON_TOP,
+    DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
+    DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -136,6 +137,11 @@ impl Window {
         Self::connect(title, width, height, DESKTOP_RESIZABLE)
     }
 
+    /// Like [`Self::open`], but the window stays above the others.
+    pub fn on_top(title: &str, width: usize, height: usize) -> Result<Self> {
+        Self::connect(title, width, height, DESKTOP_ON_TOP)
+    }
+
     /// Like [`Self::resizable`], but the window never gets smaller than this.
     pub fn growable(title: &str, width: usize, height: usize) -> Result<Self> {
         let mut window = Self::resizable(title, width, height)?;
@@ -212,6 +218,24 @@ impl Window {
         request.shm_id = frame.id() as u64;
         call(port, MSG_DESKTOP_CONNECT, flags, &request)?;
         Ok((frame, width))
+    }
+
+    /// Chooses whether the window stays above the others, and whether it has a title bar and a
+    /// border. Call [`Self::resize`] afterwards.
+    pub fn set_style(&mut self, on_top: bool, borderless: bool) {
+        self.flags &= !(DESKTOP_ON_TOP | DESKTOP_BORDERLESS);
+        if on_top {
+            self.flags |= DESKTOP_ON_TOP;
+        }
+        if borderless {
+            self.flags |= DESKTOP_BORDERLESS;
+        }
+    }
+
+    /// Moves the window with the pointer until the button is released. For windows without a title
+    /// bar.
+    pub fn follow_pointer(&self) {
+        let _ = call(self.port, MSG_DESKTOP_MOVE, 0, &DesktopPacket::empty());
     }
 
     /// Asks for another size. The window changes with the next picture.

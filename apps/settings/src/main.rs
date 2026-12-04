@@ -385,7 +385,9 @@ fn delta_main() -> usize {
         }
         let Some(row) = rows[active] else { continue };
         let mut value = choice.map(|choice| row.choices[choice].0);
-        if let Some(new) = new {
+        if let Some(new) = new
+            && slider.is_none_or(|(row, slider)| new != row.level(&all, &slider))
+        {
             let mut text = Text::default();
             let _ = write!(text, "{new}");
             value = Some(text);

@@ -166,6 +166,11 @@ impl Player {
         }
         self.draw_current(canvas);
         self.draw_time(canvas);
+        if self.mini {
+            // It has no other border.
+            let (w, h) = self.size;
+            canvas.outline(Rect::new(0, 0, w, h), 0, BORDER);
+        }
     }
 
     fn draw_lists(&self, canvas: &mut Canvas) {

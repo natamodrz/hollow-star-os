@@ -176,6 +176,9 @@ pub const MSG_DESKTOP_DRAG: u64 = 0x780;
 /// The start of the system has reached step `arg` (Standard edition). Only accepted until the first
 /// [`MSG_DESKTOP_REFRESH_CFG`].
 pub const MSG_DESKTOP_START_STEP: u64 = 0x781;
+/// The active window follows the pointer until the button is released, as if its title bar was held
+/// (Standard edition).
+pub const MSG_DESKTOP_MOVE: u64 = 0x782;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Deck ignores it and answers at once).
@@ -193,6 +196,10 @@ pub const DESKTOP_BACKGROUND: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the program understands [`KeyCode::Resize`]
 /// (Standard edition).
 pub const DESKTOP_RESIZABLE: u32 = 2;
+/// `flags` value for [`MSG_DESKTOP_CONNECT`]: the window stays above the others (Standard edition).
+pub const DESKTOP_ON_TOP: u32 = 4;
+/// `flags` value for [`MSG_DESKTOP_CONNECT`]: no title bar and no border (Standard edition).
+pub const DESKTOP_BORDERLESS: u32 = 8;
 /// `arg` values for [`MSG_DESKTOP_LAUNCH`] when `text` is a path instead of a program (Standard
 /// edition). The started program gets the path as `text` in the reply to
 /// [`MSG_DESKTOP_CONNECT`].

@@ -91,7 +91,11 @@ pub fn run(launch: u64, argument: &str) -> Result<()> {
     };
     // Only for the height.
     let height = dialog.draw(&mut Canvas::new(&mut [0], 1)).max(EDGE + ICON) + 10 + FOOTER;
-    let mut window = Window::open(title, WIDTH as usize, height as usize)?;
+    let open = match kind {
+        LAUNCH_INFO => Window::open,
+        _ => Window::on_top,
+    };
+    let mut window = open(title, WIDTH as usize, height as usize)?;
     dialog.show(&mut window);
     if let Some(sound) = sound {
         sound::play(sound);

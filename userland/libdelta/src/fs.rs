@@ -29,6 +29,16 @@ pub struct Partition<'a> {
     pub writable: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DiskInfo<'a> {
+    /// Its most important folder.
+    pub path: &'a str,
+    /// What the disk calls itself.
+    pub name: &'a str,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
 pub fn stat(path: &str) -> Result<Stat> {
     let reply = request(MSG_VFS_STAT, path, None)?;
     Ok(Stat {
@@ -103,6 +113,24 @@ pub fn partitions(mut visit: impl FnMut(Partition)) -> Result<()> {
             total_bytes: stat.total_bytes,
             free_bytes: stat.free_bytes,
             writable: stat.writable != 0,
+        });
+    }
+    Ok(())
+}
+
+/// Calls `visit` for each disk that has a usable partition.
+pub fn disks(mut visit: impl FnMut(DiskInfo)) -> Result<()> {
+    let text = read_part("/proc/disks", 0, 1024)?;
+    for line in core::str::from_utf8(&text).unwrap_or("").lines() {
+        let mut parts = line.splitn(4, ' ');
+        let path = parts.next().unwrap_or("/");
+        let mut size = || parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let (total_bytes, free_bytes) = (size(), size());
+        visit(DiskInfo {
+            path,
+            name: parts.next().unwrap_or(""),
+            total_bytes,
+            free_bytes,
         });
     }
     Ok(())

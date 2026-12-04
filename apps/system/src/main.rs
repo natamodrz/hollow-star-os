@@ -207,10 +207,12 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
     let usage = |free: u64, total: u64| Some(100 - free.min(total) * 100 / total.max(1));
     let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));
     line(canvas, tr("Memory", "Pamięć"), text, usage(free, total));
-    let _ = fs::partitions(|disk| {
+    let _ = fs::disks(|disk| {
         let (free, total) = (disk.free_bytes, disk.total_bytes);
         let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));
-        line(canvas, disk.path, text, usage(free, total));
+        let name = format_args!("{}", disk.name);
+        line(canvas, tr("Disk", "Dysk"), name, None);
+        line(canvas, "", text, usage(free, total));
     });
     Ok(())
 }

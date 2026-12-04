@@ -238,7 +238,7 @@ impl<D: Disk> Vfs<D> {
                 }
             }
             Some("proc") => {
-                let _ = write!(text, "[PROC] version\n[PROC] mounts\n");
+                let _ = write!(text, "[PROC] version\n[PROC] mounts\n[PROC] disks\n");
             }
             Some(_) => return Err(Error::NotDir),
             None => self.on(path, |fs, disk, path| {
@@ -285,8 +285,10 @@ impl<D: Disk> Vfs<D> {
         self.on(from, |fs, disk, path| fs.rename(disk, path, to))
     }
 
-    /// Calls `visit` for each mounted partition.
-    pub fn statistics(&mut self, mut visit: impl FnMut(VfsPartitionStat)) {
+    fn each_mount(
+        &mut self,
+        mut visit: impl FnMut(&'static str, usize, &mut dyn FileSystem, &mut Partition),
+    ) {
         for mount in self.mounts.iter_mut().flatten() {
             let Some(disk) = &mut self.disks[mount.disk] else {
                 continue;
@@ -296,11 +298,17 @@ impl<D: Disk> Vfs<D> {
                 start: mount.start,
                 sectors: mount.sectors,
             };
-            let fs = mount.fs.get();
+            visit(mount.name, mount.disk, mount.fs.get(), &mut partition);
+        }
+    }
+
+    /// Calls `visit` for each mounted partition.
+    pub fn statistics(&mut self, mut visit: impl FnMut(VfsPartitionStat)) {
+        self.each_mount(|name, _, fs, partition| {
             let mut stat = VfsPartitionStat {
-                total_bytes: mount.sectors * SECTOR as u64,
-                free_bytes: fs.free_bytes(&mut partition).unwrap_or(0),
-                mount_len: mount.name.len() as u8 + 1,
+                total_bytes: partition.sectors * SECTOR as u64,
+                free_bytes: fs.free_bytes(partition).unwrap_or(0),
+                mount_len: name.len() as u8 + 1,
                 fs_len: fs.name().len() as u8,
                 writable: fs.writable().into(),
                 expandable: 0,
@@ -308,10 +316,10 @@ impl<D: Disk> Vfs<D> {
                 fs_type: [0; 12],
             };
             stat.mount[0] = b'/';
-            stat.mount[1..=mount.name.len()].copy_from_slice(mount.name.as_bytes());
+            stat.mount[1..=name.len()].copy_from_slice(name.as_bytes());
             stat.fs_type[..fs.name().len()].copy_from_slice(fs.name().as_bytes());
             visit(stat);
-        }
+        });
     }
 
     /// Writes a file of `/proc` without its first `skip` bytes. Returns its whole length.
@@ -328,6 +336,24 @@ impl<D: Disk> Vfs<D> {
                     let fs = mount.fs.get();
                     let access = if fs.writable() { "rw" } else { "ro" };
                     let _ = writeln!(text, "/dev/disk{disk} /{name} {} {access}", fs.name());
+                }
+            }
+            // The folder to open for each disk, its size and free space, and its name.
+            "proc/disks" => {
+                for number in 0..MAX_DISKS {
+                    let (mut total, mut free, mut folder) = (0, 0, "");
+                    self.each_mount(|name, disk, fs, partition| {
+                        if disk == number {
+                            total += partition.sectors * SECTOR as u64;
+                            free += fs.free_bytes(partition).unwrap_or(0);
+                            if folder.is_empty() || matches!(name, "user" | "system") {
+                                folder = name;
+                            }
+                        }
+                    });
+                    if let Some(disk) = self.disks[number].as_ref().filter(|_| total > 0) {
+                        let _ = writeln!(text, "/{folder} {total} {free} {}", disk.name());
+                    }
                 }
             }
             _ => return Err(Error::NotFound),

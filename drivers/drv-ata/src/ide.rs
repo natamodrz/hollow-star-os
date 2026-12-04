@@ -6,7 +6,7 @@ use libdelta::Result;
 use libdelta::delta_abi::errno;
 
 use crate::irq::Irq;
-use crate::{SECTOR, capacity};
+use crate::{Name, SECTOR, capacity, name};
 
 const DATA: u16 = 0;
 const COUNT: u16 = 2;
@@ -118,6 +118,7 @@ pub struct Disk {
     second: bool,
     long: bool,
     pub sectors: u64,
+    pub name: Name,
 }
 
 impl Disk {
@@ -178,18 +179,19 @@ pub fn probe(ports: usize, irq: Irq, found: &mut dyn FnMut(Disk)) {
     };
     channel.write_port(channel.control, 0); // interrupts on
     for second in [false, true] {
-        if let Some((sectors, long)) = identify(&channel, second) {
+        if let Some((sectors, long, name)) = identify(&channel, second) {
             found(Disk {
                 channel,
                 second,
                 long,
                 sectors,
+                name,
             });
         }
     }
 }
 
-fn identify(channel: &Channel, second: bool) -> Option<(u64, bool)> {
+fn identify(channel: &Channel, second: bool) -> Option<(u64, bool, Name)> {
     const NO_CHANNEL: u8 = 0xFF;
     channel.select(0xA0 | u8::from(second) << 4);
     if matches!(channel.read(STATUS), 0 | NO_CHANNEL) {
@@ -209,5 +211,6 @@ fn identify(channel: &Channel, second: bool) -> Option<(u64, bool)> {
     channel.wait(PROBE_MS, DATA_READY).ok()?;
     let mut data = [0; SECTOR];
     channel.receive(&mut data);
-    Some(capacity(&data)).filter(|(sectors, _)| *sectors > 0)
+    let (sectors, long) = capacity(&data);
+    (sectors > 0).then(|| (sectors, long, name(&data)))
 }

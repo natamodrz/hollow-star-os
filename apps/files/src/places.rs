@@ -9,9 +9,9 @@ use libdelta_ui::{
 
 use crate::items::{DESKTOP, Path};
 
-pub const WIDTH: i32 = 154;
+pub const WIDTH: i32 = 172;
 /// Narrower windows have no list.
-const NARROWEST: i32 = 380;
+const NARROWEST: i32 = 400;
 const TITLE: i32 = 24;
 const ROW: i32 = 28;
 const MAX_PINS: usize = 6;
@@ -26,15 +26,17 @@ pub const FOLDERS: [&str; 2] = [DOCUMENTS, MUSIC];
 pub struct Places {
     pins: [Option<Path>; MAX_PINS],
     disks: [Option<Path>; MAX_DISKS],
+    disk_names: [Text<40>; MAX_DISKS],
 }
 
 impl Places {
     pub fn new() -> Self {
         let mut places = Self::default();
-        let mut free = places.disks.iter_mut();
-        let _ = fs::partitions(|disk| {
-            if let Some(free) = free.next() {
-                *free = Some(Path::from(disk.path));
+        let mut free = places.disks.iter_mut().zip(&mut places.disk_names);
+        let _ = fs::disks(|disk| {
+            if let Some((path, name)) = free.next() {
+                *path = Some(Path::from(disk.path));
+                *name = Text::from(disk.name);
             }
         });
         places.read_pins();
@@ -139,7 +141,14 @@ impl Places {
             if &**path == open {
                 canvas.rounded(row, 6, ACCENT_DIM, 255);
             }
-            let (icon, name) = describe(path, titles == 2);
+            let disk = self
+                .disks
+                .iter()
+                .position(|disk| disk.as_ref() == Some(path));
+            let (icon, name) = match disk {
+                Some(disk) if titles == 2 => ("disk", &*self.disk_names[disk]),
+                _ => describe(path),
+            };
             if let Some(icon) = icons::small(icon) {
                 canvas.icon(icon, row.x + 6, row.y + 1, 24);
             }
@@ -151,10 +160,9 @@ impl Places {
 }
 
 /// Icon and name of a folder.
-fn describe(path: &str, disk: bool) -> (&'static str, &str) {
+fn describe(path: &str) -> (&'static str, &str) {
     let name = path.rsplit_once('/').map_or(path, |p| p.1);
     match path {
-        _ if disk => ("disk", name),
         DESKTOP => ("computer", tr("Desktop", "Pulpit")),
         DOCUMENTS => ("text", tr("Documents", "Dokumenty")),
         MUSIC => ("player", tr("Music", "Muzyka")),

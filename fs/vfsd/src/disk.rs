@@ -15,6 +15,7 @@ pub struct RemoteDisk<'a> {
     server: usize,
     number: usize,
     sectors: u64,
+    name: [u8; 40],
     buffer: &'a RefCell<Shm>,
 }
 
@@ -24,9 +25,11 @@ impl<'a> RemoteDisk<'a> {
             server,
             number,
             sectors: 0,
+            name: [0; _],
             buffer,
         };
         disk.sectors = disk.request(MSG_SD_INFO, 0, 0)?.lba;
+        disk.name.copy_from_slice(&buffer.borrow()[..40]);
         Ok(disk)
     }
 
@@ -50,6 +53,11 @@ impl<'a> RemoteDisk<'a> {
 impl Disk for RemoteDisk<'_> {
     fn sectors(&self) -> u64 {
         self.sectors
+    }
+
+    fn name(&self) -> &str {
+        let name = core::str::from_utf8(&self.name).unwrap_or("");
+        name.trim_matches([' ', '\0'])
     }
 
     fn read(&mut self, mut lba: u64, data: &mut [u8]) -> Result<()> {

@@ -29,6 +29,10 @@ impl Disk for Ram {
         self.sectors
     }
 
+    fn name(&self) -> &str {
+        "A test"
+    }
+
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
         assert!(data.len().is_multiple_of(SECTOR));
         for (i, sector) in data.chunks_mut(SECTOR).enumerate() {
@@ -310,6 +314,12 @@ fn one_tree_for_all_partitions() {
     let size = vfs.stat("/proc/mounts").unwrap().size as usize;
     assert_eq!(vfs.read("/proc/mounts", 0, &mut out), Ok(size));
     assert!(out.starts_with(b"/dev/disk0 /boot FAT32 rw\n"));
+
+    let size = vfs.read("/proc/disks", 0, &mut out).unwrap();
+    let text = str::from_utf8(&out[..size]).unwrap();
+    let folders = text.lines().map(|line| line.split(' ').next().unwrap());
+    assert!(folders.eq(["/user", "/disk1"]));
+    assert!(text.lines().all(|line| line.ends_with(" test")));
 
     let mut mounts = Vec::new();
     vfs.statistics(|stat| mounts.push((stat.mount[1], stat.free_bytes > 9 << 20)));

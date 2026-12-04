@@ -7,7 +7,7 @@ use libdelta::delta_abi::{DmaPageInfo, errno};
 use libdelta::{Result, dma_page};
 
 use crate::irq::Irq;
-use crate::{MAX_SECTORS, SECTOR, capacity};
+use crate::{MAX_SECTORS, Name, SECTOR, capacity, name};
 
 // Controller registers.
 const CONTROL: usize = 0x04;
@@ -86,6 +86,7 @@ pub struct Disk {
     control: DmaPageInfo,
     buffer: [DmaPageInfo; BUFFER_PAGES],
     pub sectors: u64,
+    pub name: Name,
 }
 
 impl Disk {
@@ -207,6 +208,7 @@ pub fn probe(registers: usize, irq: Irq, found: &mut dyn FnMut(Disk)) -> Result<
             control: dma_page()?,
             buffer,
             sectors: 0,
+            name: [b' '; _],
         };
         // Ports without a working SATA disk are skipped.
         if start(&mut disk).is_ok() {
@@ -252,6 +254,7 @@ fn start(disk: &mut Disk) -> Result<()> {
     match capacity(&data) {
         (sectors, true) => {
             disk.sectors = sectors;
+            disk.name = name(&data);
             Ok(())
         }
         _ => Err(errno::ENODEV),

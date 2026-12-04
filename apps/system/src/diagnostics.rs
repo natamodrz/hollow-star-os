@@ -116,6 +116,10 @@ fn write(out: &mut Report, hardware: &str) -> fmt::Result {
 
     writeln!(out, "\n{}", tr("Disks", "Dyski"))?;
     devices(out, hardware, tr("Controller", "Kontroler"), &["01"])?;
+    let _ = fs::disks(|disk| {
+        let gib = disk.total_bytes / (1024 * 1024 * 1024);
+        let _ = writeln!(out, "{}: {}, {gib} GiB", tr("Disk", "Dysk"), disk.name);
+    });
     let _ = fs::partitions(|disk| {
         let mib = disk.total_bytes / (1024 * 1024);
         let partition = tr("Partition", "Partycja");

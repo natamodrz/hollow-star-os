@@ -40,6 +40,10 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// Disk with 512-byte sectors. Buffers hold whole sectors.
 pub trait Disk {
     fn sectors(&self) -> u64;
+    /// What the disk calls itself.
+    fn name(&self) -> &str {
+        ""
+    }
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()>;
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<()>;
     /// Returns when everything written so far survives a power failure.
@@ -133,6 +137,10 @@ impl<'a, D: Disk> Cached<'a, D> {
 impl<D: Disk> Disk for Cached<'_, D> {
     fn sectors(&self) -> u64 {
         self.disk.sectors()
+    }
+
+    fn name(&self) -> &str {
+        self.disk.name()
     }
 
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {

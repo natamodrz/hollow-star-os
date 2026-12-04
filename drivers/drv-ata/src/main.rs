@@ -22,6 +22,8 @@ const SECTOR: usize = 512;
 /// Longest transfer of one command.
 const MAX_SECTORS: usize = 128;
 const MAX_DISKS: usize = 8;
+/// Name that a disk reports, filled up with spaces.
+type Name = [u8; 40];
 
 #[allow(
     clippy::large_enum_variant,
@@ -39,6 +41,14 @@ impl Disk {
             Self::Ide(disk) => disk.sectors,
             Self::Ahci(disk) => disk.sectors,
             Self::Ram(disk) => disk.sectors,
+        }
+    }
+
+    fn name(&self) -> &Name {
+        match self {
+            Self::Ide(disk) => &disk.name,
+            Self::Ahci(disk) => &disk.name,
+            Self::Ram(_) => b"RAM disk                                ",
         }
     }
 
@@ -90,7 +100,16 @@ impl Disks {
         let disk = self.0.get_mut(request.status as usize);
         let disk = disk.and_then(Option::as_mut).ok_or(errno::ENODEV)?;
         match tag {
-            MSG_SD_INFO => request.lba = disk.sectors(),
+            MSG_SD_INFO => {
+                request.lba = disk.sectors();
+                // The name is for those who bring memory for it.
+                if request.shm_id != 0
+                    && let Ok(mut memory) = Shm::open(request.shm_id as usize)
+                    && let Some(place) = memory.first_chunk_mut()
+                {
+                    *place = *disk.name();
+                }
+            }
             MSG_SD_FLUSH => disk.flush()?,
             MSG_SD_READ | MSG_SD_WRITE => {
                 let end = request.lba.checked_add(request.count.into());
@@ -161,6 +180,14 @@ fn serve() -> Result<()> {
         };
         let _ = port_reply(&msg, &reply);
     }
+}
+
+/// Name of the disk in the answer to an IDENTIFY command, where each pair of letters is swapped.
+fn name(identify: &[u8]) -> Name {
+    core::array::from_fn(|i| match identify[54 + (i ^ 1)] {
+        letter @ b' '..=b'~' => letter,
+        _ => b' ',
+    })
 }
 
 /// Number of sectors from the answer to an IDENTIFY command, and whether the disk supports

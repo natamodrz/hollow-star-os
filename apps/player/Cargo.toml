@@ -13,3 +13,4 @@ bench = false
 [dependencies]
 libdelta = { path = "../../userland/libdelta" }
 libdelta-ui = { path = "../../userland/libdelta-ui" }
+libmedia = { path = "../../userland/libmedia" }

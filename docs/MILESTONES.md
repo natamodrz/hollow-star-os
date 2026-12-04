@@ -111,7 +111,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. It had no sound and was slow while Start was open; both were changed afterwards and wait for the next test.
 - **To do:** repeat the test on the netbook. USB keyboards depend on the BIOS on computers that only have EHCI or xHCI controllers.
 - **Limits:**
-  - The Player opens only uncompressed WAV files with 16 bits.
+  - The Player opens WAV files with 16 bits and AAC-LC (`.m4a`, 32 to 48 kHz). MP3 and protected files do not play.
   - Only files on `/user` can go to the Trash. Deleting from the Trash does not ask again.
   - The text shell speaks only English.
   - Text can be selected in Notes with the mouse or `Ctrl+A`, not yet with Shift. New output in the Terminal removes the selection there.

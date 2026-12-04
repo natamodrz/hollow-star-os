@@ -70,7 +70,7 @@ impl Item {
         let kind = match (tag, ending) {
             (_, "hsapp" | "elf") => Kind::App,
             ("[DIR", _) => Kind::Folder,
-            (_, "wav" | "WAV") => Kind::Sound,
+            (_, "wav" | "WAV" | "m4a") => Kind::Sound,
             (_, "stheme") => Kind::SoundTheme,
             ("[PROC", _) | (_, "txt" | "md" | "cfg" | "log" | "toml" | "plist" | "") => Kind::Text,
             _ => Kind::File,

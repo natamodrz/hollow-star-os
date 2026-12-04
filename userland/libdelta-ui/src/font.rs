@@ -21,13 +21,20 @@ pub struct Glyph {
 }
 
 impl Font {
-    /// Unknown characters look like `?`.
+    /// Unknown characters look like `?`, typographic ones like those on the keyboard.
     pub fn glyph(&self, character: char) -> Option<&'static Glyph> {
         let find = |c: char| {
             let found = self.glyphs.binary_search_by_key(&c, |g| g.character);
             found.ok().map(|i| &self.glyphs[i])
         };
-        find(character).or_else(|| find('?'))
+        let simple = match character {
+            '‘' | '’' | '‚' => '\'',
+            '“' | '”' | '„' => '"',
+            '‐'..='―' => '-',
+            '\u{A0}' => ' ',
+            _ => '?',
+        };
+        find(character).or_else(|| find(simple))
     }
 
     /// Coverage of the glyph's pixels, row by row.

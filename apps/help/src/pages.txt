@@ -35,7 +35,10 @@ Backspace = Delete a digit|Usuń cyfrę
 [Player|Odtwarzacz]
 icon = player
 Space|Spacja = Play or pause|Graj lub pauza
-Left, Right|Lewo, prawo = Other file|Inny plik
+Left, Right|Lewo, prawo = Other song|Inny utwór
+M = Mini player|Mini odtwarzacz
+N = New playlist|Nowa playlista
++ = Add the song to a playlist|Dodaj utwór do playlisty
 [Mines|Saper]
 icon = mines
 Click, Space|Kliknięcie, Spacja = Open a field|Odkryj pole

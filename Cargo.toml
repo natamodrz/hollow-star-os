@@ -22,6 +22,7 @@ members = [
     "userland/shell",
     "userland/selftest",
     "userland/libdelta-ui",
+    "userland/libmedia",
     "compat-arm64",
     "userland/desktop",
     "apps/calculator",

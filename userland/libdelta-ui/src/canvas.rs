@@ -267,6 +267,27 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Like [`Self::icon`] with other colors instead of red, green and blue.
+    pub fn colored_icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32, colors: [u32; 3]) {
+        let colors = colors.map(|color| chosen(color).to_be_bytes());
+        let pixels = icon.pixels(size);
+        for (i, source) in pixels.chunks_exact(size.max(1) as usize).enumerate() {
+            let (x0, row) = self.row(y + i as i32, x, x + size);
+            let visible = source.iter().skip((x0 - x) as usize);
+            for (pixel, [parts @ .., coverage]) in row.iter_mut().zip(visible) {
+                if *coverage == 0 {
+                    continue;
+                }
+                let mixed = core::array::from_fn(|i| {
+                    let parts = parts.iter().zip(&colors);
+                    let sum: u32 = parts.map(|(p, c)| u32::from(*p) * u32::from(c[i])).sum();
+                    (sum / 255).min(255) as u8
+                });
+                *pixel = lerp_color(*pixel, u32::from_be_bytes(mixed), *coverage);
+            }
+        }
+    }
+
     /// Draws text with a soft shadow, for pictures as background.
     pub fn shadowed(&mut self, font: &Font, x: i32, y: i32, text: &str, color: u32) {
         self.text(font, x + 1, y + 1, text, 0);

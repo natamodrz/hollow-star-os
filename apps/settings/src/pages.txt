@@ -10,6 +10,10 @@ icon = appearance
 accent = Color|Kolor
 blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 % 30
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
+[Pointer|Kursor]
+icon = mouse
+cursor = Color|Kolor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy
+cursor_size = Size|Wielkość; 1 Normal|Zwykła; 2 Large|Duża; 3 Huge|Ogromna
 [Keyboard|Klawiatura]
 icon = keyboard
 menu_key = F2 key|Klawisz F2; 1 ★ menu|Menu ★; 0 For programs|Dla programów

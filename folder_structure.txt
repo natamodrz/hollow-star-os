@@ -43,6 +43,7 @@ hollow-star-os/
 │   ├── desktop/              # Windows, top bar, dock, Start and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
+│   ├── libmedia/             # AAC music, MP4 files and JPEG covers without a heap
 │   └── libdelta-ui/          # Desktop theme, fonts, icons, drawing and the window client for programs
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
 ├── apps/
@@ -52,7 +53,7 @@ hollow-star-os/
 │   ├── help/                 # Pages about the system and its programs
 │   ├── mines/                # Game: find the fields without mines
 │   ├── notes/                # Text editor
-│   ├── player/               # Plays WAV files
+│   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player
 │   ├── settings/             # Pages with the settings of the system and its programs
 │   ├── setup/                # First start: language and first steps
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)

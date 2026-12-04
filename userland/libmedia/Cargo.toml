@@ -1,0 +1,8 @@
+[package]
+name = "libmedia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reads AAC music and JPEG pictures without a heap or floating point"
+
+[dependencies]

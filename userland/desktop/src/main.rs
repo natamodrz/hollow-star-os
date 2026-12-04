@@ -147,6 +147,7 @@ struct Desktop {
     menu_key: bool,
     /// Animations.
     effects: bool,
+    look: shell::Pointer,
     /// Position, once the pointer has moved.
     pointer: Option<(i32, i32)>,
     buttons: u8,
@@ -193,6 +194,7 @@ fn serve() -> Result<()> {
         start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
         effects: true,
+        look: shell::Pointer::NORMAL,
         pointer: None,
         buttons: 0,
         grab: Grab::None,
@@ -369,6 +371,7 @@ impl Desktop {
                 }
                 let settings = settings::load();
                 self.menu_key = settings::menu_key(&settings);
+                self.look = shell::Pointer::new(&settings);
                 self.effects = settings::get(&settings, "effects") != Some("0");
                 let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
                 let blur = blur.unwrap_or(30).min(100);
@@ -437,7 +440,7 @@ impl Desktop {
         }
         let mut windows = self.windows.iter_mut().flatten();
         if let Some(window) = windows.find(|w| w.pid == pid && !background) {
-            window.set_next(frame, w, h);
+            window.set_next(frame, (w, h), room);
             return Ok(reply);
         }
         self.remove(pid);
@@ -989,8 +992,8 @@ impl Desktop {
         let x = (old_x + i32::from(report.x)).clamp(0, screen.w - 1);
         let y = (old_y + i32::from(report.y)).clamp(0, screen.h - 1);
         if self.pointer != Some((x, y)) {
-            self.screen.change_top(shell::pointer_area(old_x, old_y));
-            self.screen.change_top(shell::pointer_area(x, y));
+            self.screen.change_top(self.look.area(old_x, old_y));
+            self.screen.change_top(self.look.area(x, y));
             self.pointer = Some((x, y));
         }
         let pressed = report.buttons & !self.buttons;
@@ -1432,12 +1435,8 @@ impl Desktop {
             if let Grab::File(_, icon) = self.grab {
                 shell::dragged(&mut canvas, icon, x, y);
             }
-            shell::pointer(
-                &mut canvas,
-                x,
-                y,
-                self.edge.filter(|_| self.menu == Menu::None),
-            );
+            let edge = self.edge.filter(|_| self.menu == Menu::None);
+            self.look.draw(&mut canvas, x, y, edge);
         }
     }
 }

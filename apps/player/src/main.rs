@@ -1,293 +1,382 @@
 #![no_std]
 #![no_main]
 
-//! Plays WAV files of any length.
+//! Plays music, with playlists and a small window for the corner of the screen.
 
+mod file;
+mod library;
 mod track;
-
-use core::fmt::Write;
+mod view;
 
 use libdelta::delta_abi::KeyCode;
-use libdelta::{fs, println};
+use libdelta::{Result, println};
+use libdelta_ui::Text;
 use libdelta_ui::client::{Event, MenuBar, Window};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
-    icons,
-};
+use libdelta_ui::scroll::ScrollBar;
+use library::{LARGE, Library, MAX_LISTS, Name, Songs};
 use track::Track;
+use view::{Hit, ROWS};
 
-const WIDTH: i32 = 420;
-const HEIGHT: i32 = 380;
-const EDGE: i32 = 16;
-const LIST: i32 = 128;
-const ROW: i32 = 26;
-const ROWS: usize = 8;
-const MAX_FILES: usize = 64;
-/// Searched without a chosen file.
-const FOLDERS: [&str; 2] = ["/user/music", "/user/desktop"];
+/// What the buttons at the bottom of the sidebar and the menus do.
+const NEW_LIST: char = 'n';
+const DELETE_LIST: char = 'D';
+const MINI: char = 'm';
+const ADD: char = '+';
+const REMOVE: char = '-';
 
-type Name = Text<60>;
-
-struct Player {
-    folder: Text<64>,
-    files: [Name; MAX_FILES],
-    count: usize,
+pub struct Player {
+    library: &'static mut Library,
+    track: Track,
+    /// The playlist that is open, or all songs.
+    list: Option<usize>,
+    /// Songs in the window.
+    shown: Songs,
     selected: usize,
-    /// Number of the open file, and the file.
-    track: Option<(usize, Track)>,
+    first: usize,
+    /// Songs that play one after the other, and the current one.
+    queue: Songs,
+    at: usize,
     failed: bool,
+    mini: bool,
+    /// Song that gets into a playlist as soon as one is chosen.
+    adding: Option<usize>,
+    /// Name of a new playlist while it is typed.
+    naming: Option<Name>,
+    picture: [u32; LARGE * LARGE],
+    has_picture: bool,
+    pictured: Option<usize>,
+    scroll: ScrollBar,
 }
 
 impl Player {
-    fn new(path: &str) -> Self {
+    fn new(path: &str) -> Result<Self> {
         let mut player = Self {
-            folder: Text::default(),
-            files: [Name::default(); MAX_FILES],
-            count: 0,
+            library: Library::new()?,
+            track: Track::new()?,
+            list: None,
+            shown: Songs::NONE,
             selected: 0,
-            track: None,
+            first: 0,
+            queue: Songs::NONE,
+            at: 0,
             failed: false,
+            mini: false,
+            adding: None,
+            naming: None,
+            picture: [0; LARGE * LARGE],
+            has_picture: false,
+            pictured: None,
+            scroll: ScrollBar::default(),
         };
-        if let Some((folder, name)) = path.rsplit_once('/') {
-            player.read_folder(folder);
-            let files = &player.files[..player.count];
-            if let Some(index) = files.iter().position(|file| **file == *name) {
-                player.start(index);
-            }
-        } else {
-            for folder in FOLDERS {
-                if player.count == 0 {
-                    player.read_folder(folder);
-                }
-            }
-        }
-        player
+        player.open_list(None);
+        player.open_path(path);
+        Ok(player)
     }
 
-    fn read_folder(&mut self, folder: &str) {
-        self.folder = Text::from(folder);
-        let list = fs::list(folder);
-        let text = list.as_deref().map_or(Ok(""), core::str::from_utf8);
-        for line in text.unwrap_or("").lines() {
-            let name = line.split_once(']').map_or("", |part| part.1.trim_start());
-            let name = name.rsplit_once(" (").map_or(name, |part| part.0);
-            if is_sound(name) && self.count < MAX_FILES {
-                self.files[self.count] = Name::from(name);
-                self.count += 1;
-            }
+    fn open_path(&mut self, path: &str) {
+        let Some(song) = self.library.find(path) else {
+            return;
+        };
+        self.open_list(None);
+        let index = self.shown.iter().position(|other| other == song);
+        if let Some(index) = index {
+            self.select(index);
+            self.start(index);
         }
     }
 
+    fn open_list(&mut self, list: Option<usize>) {
+        self.list = list;
+        self.shown = match list {
+            Some(list) => self.library.list(list),
+            None => self.library.all,
+        };
+        (self.selected, self.first) = (0, 0);
+    }
+
+    /// The selected song is always visible.
+    fn select(&mut self, index: usize) {
+        self.selected = index.min(self.shown.len().saturating_sub(1));
+        self.first = self.first.min(self.selected);
+        self.first = self.first.max((self.selected + 1).saturating_sub(ROWS));
+    }
+
+    fn scroll_to(&mut self, first: usize) {
+        self.first = first.min(self.shown.len().saturating_sub(ROWS));
+    }
+
+    /// Plays a song of the window and then those below.
     fn start(&mut self, index: usize) {
-        self.track = None;
-        self.selected = index;
-        let mut path = Text::<128>::default();
-        let _ = write!(path, "{}/{}", &*self.folder, &*self.files[index]);
-        let track = Track::open(&path).and_then(|mut track| track.play().map(|()| track));
-        self.failed = track.is_err();
-        self.track = track.ok().map(|track| (index, track));
+        self.queue = self.shown;
+        self.play(index);
+    }
+
+    fn play(&mut self, at: usize) {
+        self.at = at;
+        if let Some(song) = self.queue.get(at) {
+            self.failed = self.track.open(&self.library.songs[song].path).is_err();
+        }
+    }
+
+    /// The song that plays or has been stopped.
+    fn current(&self) -> Option<usize> {
+        self.queue.get(self.at)
     }
 
     /// Plays or pauses.
     fn toggle(&mut self) {
-        match &mut self.track {
-            Some((_, track)) if track.plays() => track.pause(),
-            Some((_, track)) => self.failed = track.play().is_err(),
-            None if self.count > 0 => self.start(self.selected),
+        if self.track.plays() {
+            self.track.pause();
+        } else if self.track.is_open() {
+            self.failed = self.track.play().is_err();
+        } else {
+            self.start(self.selected);
+        }
+    }
+
+    /// Starts the next song or, with -1, the one before.
+    fn skip(&mut self, by: isize) {
+        let next = self.at.checked_add_signed(by);
+        if let Some(next) = next.filter(|next| *next < self.queue.len()) {
+            self.play(next);
+        }
+    }
+
+    /// Returns whether another song has started.
+    fn tick(&mut self) -> bool {
+        let ended = self.track.tick();
+        if ended {
+            self.track.pause();
+            self.track.seek(0);
+            self.skip(1);
+        }
+        ended
+    }
+
+    /// Does a part of the work that can wait. Returns whether something changed, or `None` if
+    /// everything is done.
+    fn work(&mut self) -> Option<bool> {
+        let current = self.current();
+        if self.pictured != current
+            && let Some(song) = current
+        {
+            // Its texts come first.
+            if self.library.learn_song(song) {
+                return Some(true);
+            }
+            self.pictured = current;
+            self.has_picture = self.library.look(song, &mut self.picture);
+            return Some(true);
+        }
+        if self.mini {
+            return None;
+        }
+        for row in self.first..self.first + ROWS {
+            if let Some(song) = self.shown.get(row)
+                && (self.library.learn_song(song) || self.library.see(song))
+            {
+                return Some(true);
+            }
+        }
+        self.library.learn().map(|()| false)
+    }
+
+    fn add_to(&mut self, list: usize) {
+        if let Some(song) = self.adding.take() {
+            let mut songs = self.library.list(list);
+            if !songs.iter().any(|other| other == song) {
+                songs.push(song);
+                let name = self.library.lists[list];
+                self.failed = self.library.save(&name, &songs).is_err();
+            }
+            if self.list == Some(list) {
+                self.shown = songs;
+            }
+        } else {
+            self.open_list(Some(list));
+        }
+    }
+
+    fn remove_selected(&mut self) {
+        if let Some(list) = self.list {
+            self.shown.remove(self.selected);
+            let name = self.library.lists[list];
+            self.failed = self.library.save(&name, &self.shown).is_err();
+            self.select(self.selected);
+            self.scroll_to(self.first);
+        }
+    }
+
+    fn new_list(&mut self) {
+        if self.library.list_count < MAX_LISTS {
+            self.naming = Some(Name::default());
+        }
+    }
+
+    /// Keys while a new playlist gets its name.
+    fn type_name(&mut self, key: KeyCode, character: char) {
+        let Some(name) = &mut self.naming else { return };
+        match key {
+            KeyCode::Backspace => name.pop(),
+            KeyCode::Char if !character.is_control() => {
+                name.push(character);
+            }
+            KeyCode::Enter => {
+                if let Ok(list) = self.library.create(name) {
+                    self.naming = None;
+                    self.add_to(list);
+                    self.open_list(Some(list));
+                }
+            }
+            KeyCode::Esc => (self.naming, self.adding) = (None, None),
+            _ => {}
+        }
+    }
+
+    /// Returns whether the program goes on.
+    fn key(&mut self, key: KeyCode, character: char) -> bool {
+        if self.naming.is_some() {
+            self.type_name(key, character);
+            return true;
+        }
+        match (key, character) {
+            (KeyCode::Up, _) => self.select(self.selected.saturating_sub(1)),
+            (KeyCode::Down, _) => self.select(self.selected + 1),
+            (KeyCode::Left, _) => self.skip(-1),
+            (KeyCode::Right, _) => self.skip(1),
+            (KeyCode::Enter, _) => self.start(self.selected),
+            (KeyCode::Esc, _) if self.adding.is_some() => self.adding = None,
+            (KeyCode::Esc, _) if self.mini => self.mini = false,
+            (KeyCode::Esc, _) => return false,
+            (_, ' ') => self.toggle(),
+            (_, MINI) => self.mini = !self.mini,
+            (_, NEW_LIST) => self.new_list(),
+            (_, ADD) => self.adding = self.shown.get(self.selected),
+            (_, REMOVE) => self.remove_selected(),
+            (_, DELETE_LIST) => {
+                if let Some(list) = self.list {
+                    self.failed = self.library.delete(list).is_err();
+                    self.open_list(None);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        match self.hit(x, y) {
+            Some(Hit::Song(index)) if index == self.selected => self.start(index),
+            Some(Hit::Song(index)) => self.select(index),
+            Some(Hit::Cover(index)) => {
+                self.select(index);
+                self.start(index);
+            }
+            Some(Hit::Change(index)) => {
+                self.select(index);
+                match self.list {
+                    Some(_) => self.remove_selected(),
+                    None => self.adding = self.shown.get(index),
+                }
+            }
+            Some(Hit::All) => {
+                self.adding = None;
+                self.open_list(None);
+            }
+            Some(Hit::List(list)) => self.add_to(list),
+            Some(Hit::NewList) => self.new_list(),
+            Some(Hit::Previous) => self.skip(-1),
+            Some(Hit::Toggle) => self.toggle(),
+            Some(Hit::Next) => self.skip(1),
+            Some(Hit::Mini) => self.mini = !self.mini,
+            Some(Hit::Time(part)) => self.track.seek(self.track.length() * part / 1000),
             None => {}
         }
     }
-
-    /// Starts the next file or, with -1, the one before.
-    fn skip(&mut self, by: isize) {
-        let current = self.track.as_ref().map_or(self.selected, |track| track.0);
-        if let Some(next) = current.checked_add_signed(by).filter(|i| *i < self.count) {
-            self.start(next);
-        }
-    }
-
-    fn tick(&mut self) {
-        if let Some((_, track)) = &mut self.track
-            && track.tick()
-        {
-            track.pause();
-            track.seek(0);
-            self.skip(1);
-        }
-    }
-
-    /// Number of the first file that the list shows.
-    fn first(&self) -> usize {
-        let last = self.count.saturating_sub(ROWS);
-        self.selected.saturating_sub(ROWS / 2).min(last)
-    }
-
-    fn draw(&self, canvas: &mut Canvas) {
-        canvas.fill(canvas.clip(), BG);
-        let (title, at, length, plays) = match &self.track {
-            Some((index, track)) => {
-                let title = font::BOLD.shorten(&self.files[*index], WIDTH - 2 * EDGE);
-                (title, track.position(), track.length(), track.plays())
-            }
-            None if self.failed => {
-                let text = tr(
-                    "This file cannot be played",
-                    "Tego pliku nie da się odtworzyć",
-                );
-                (Text::from(text), 0, 0, false)
-            }
-            None => (
-                Text::from(tr("Nothing is playing", "Nic nie gra")),
-                0,
-                0,
-                false,
-            ),
-        };
-        canvas.text(&font::BOLD, EDGE, 16, &title, TEXT);
-        let bar = bar();
-        canvas.rounded(bar, 3, PANEL_ALT, 255);
-        let done = (bar.w as u64 * at).checked_div(length).unwrap_or(0) as i32;
-        if done > 0 {
-            canvas.rounded(Rect::new(bar.x, bar.y, done.max(6), bar.h), 3, ACCENT, 255);
-            canvas.rounded(
-                Rect::new(bar.x + done - 6, bar.y - 3, 12, 12),
-                6,
-                ACCENT_AMBER,
-                255,
-            );
-        }
-        let mut time = Text::<32>::default();
-        let (at, length) = (at / 1000, length / 1000);
-        let _ = write!(
-            time,
-            "{}:{:02} / {}:{:02}",
-            at / 60,
-            at % 60,
-            length / 60,
-            length % 60
-        );
-        canvas.text(&font::TEXT, EDGE, 84, &time, MUTED);
-        let play = if plays { &icons::PAUSE } else { &icons::PLAY };
-        for (i, icon) in [&icons::PREVIOUS, play, &icons::NEXT]
-            .into_iter()
-            .enumerate()
-        {
-            let area = button(i);
-            canvas.rounded(area, 8, PANEL_ALT, 255);
-            canvas.outline(area, 8, if i == 1 { ACCENT } else { BORDER });
-            canvas.icon(
-                icon,
-                area.x + (area.w - 24) / 2,
-                area.y + (area.h - 24) / 2,
-                24,
-            );
-        }
-
-        let list = Rect::new(EDGE, LIST, WIDTH - 2 * EDGE, ROWS as i32 * ROW + 8);
-        canvas.rounded(list, 8, PANEL, 255);
-        canvas.outline(list, 8, BORDER);
-        if self.count == 0 {
-            let text = tr(
-                "No WAV files in /user/music or on the desktop",
-                "Brak plików WAV w /user/music i na pulpicie",
-            );
-            canvas.text_centered(&font::TEXT, list, text, MUTED);
-        }
-        for i in self.first()..self.count.min(self.first() + ROWS) {
-            let area = row(i - self.first());
-            if i == self.selected {
-                canvas.rounded(area, 5, PANEL_ALT, 255);
-            }
-            let current = self.track.as_ref().is_some_and(|track| track.0 == i);
-            let color = if current { ACCENT_AMBER } else { TEXT };
-            let name = font::TEXT.shorten(&self.files[i], area.w - 20);
-            canvas.text(&font::TEXT, area.x + 10, area.y + 8, &name, color);
-        }
-        let hint = tr(
-            "[Space] Play or pause   [Enter] Play this",
-            "[Spacja] Graj lub pauza   [Enter] Graj to",
-        );
-        canvas.text(&font::TEXT, EDGE, HEIGHT - 22, hint, MUTED);
-    }
-}
-
-fn is_sound(name: &str) -> bool {
-    let ending = name.rsplit_once('.').map_or("", |part| part.1);
-    ending.eq_ignore_ascii_case("wav")
-}
-
-fn bar() -> Rect {
-    Rect::new(EDGE, 48, WIDTH - 2 * EDGE, 6)
-}
-
-fn button(index: usize) -> Rect {
-    Rect::new(WIDTH - EDGE - (3 - index as i32) * 52 + 6, 74, 46, 36)
-}
-
-fn row(index: usize) -> Rect {
-    let y = LIST + 4 + index as i32 * ROW;
-    Rect::new(EDGE + 4, y, WIDTH - 2 * EDGE - 8, ROW)
 }
 
 fn menus(bar: &mut MenuBar) {
+    let key = KeyCode::Char;
     bar.menu(tr("Playback", "Odtwarzanie"))
         .item(
             tr("Play or pause\tSpace", "Graj lub pauza\tSpacja"),
-            KeyCode::Char,
+            key,
             ' ',
         )
         .item(tr("Next\t→", "Następny\t→"), KeyCode::Right, '\0')
-        .item(tr("Previous\t←", "Poprzedni\t←"), KeyCode::Left, '\0');
+        .item(tr("Previous\t←", "Poprzedni\t←"), KeyCode::Left, '\0')
+        .item(tr("Mini player\tM", "Mini odtwarzacz\tM"), key, MINI);
+    bar.menu(tr("Playlist", "Playlista"))
+        .item(tr("New playlist…\tN", "Nowa playlista…\tN"), key, NEW_LIST)
+        .item(tr("Add this song…\t+", "Dodaj ten utwór…\t+"), key, ADD)
+        .item(
+            tr("Remove this song\t-", "Usuń z niej ten utwór\t-"),
+            key,
+            REMOVE,
+        )
+        .item(tr("Delete playlist", "Usuń playlistę"), key, DELETE_LIST);
 }
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let path = Window::argument().unwrap_or_default();
-    let mut window = match Window::open("Player", WIDTH as usize, HEIGHT as usize) {
-        Ok(window) => window,
-        Err(code) => {
-            println!("No window: error {code}");
-            return 1;
-        }
-    };
+    run().map_or_else(
+        |code| {
+            println!("[player] Error {code}");
+            1
+        },
+        |()| 0,
+    )
+}
+
+fn run() -> Result<()> {
+    let path: Text<64> = Window::argument().unwrap_or_default();
+    let (width, height) = view::size(false);
+    let mut window = Window::open("Player", width as usize, height as usize)?;
     window.set_menus(menus);
-    let mut player = Player::new(&path);
+    let mut player = Player::new(&path)?;
+    let mut mini = false;
+    let mut changed = true;
     loop {
-        player.tick();
-        player.draw(&mut window.canvas());
-        window.present();
-        match window.event(200) {
-            Some(Event::Key(key, character)) => match (key, character) {
-                (KeyCode::Up, _) => player.selected = player.selected.saturating_sub(1),
-                (KeyCode::Down, _) if player.selected + 1 < player.count => player.selected += 1,
-                (KeyCode::Left, _) => player.skip(-1),
-                (KeyCode::Right, _) => player.skip(1),
-                (KeyCode::Enter, _) if player.count > 0 => player.start(player.selected),
-                (_, ' ') => player.toggle(),
-                (KeyCode::Esc, _) => return 0,
-                _ => {}
-            },
-            Some(Event::Click { x, y, .. }) => {
-                let first = player.first();
-                let visible = 0..ROWS.min(player.count);
-                if let Some(index) = visible.into_iter().find(|i| row(*i).contains(x, y)) {
-                    player.start(first + index);
-                } else if bar().grow(8).contains(x, y)
-                    && let Some((_, track)) = &mut player.track
-                {
-                    let part = (x - EDGE).clamp(0, bar().w) as u64;
-                    track.seek(track.length() * part / bar().w as u64);
-                } else {
-                    match (0..3).find(|i| button(*i).contains(x, y)) {
-                        Some(0) => player.skip(-1),
-                        Some(1) => player.toggle(),
-                        Some(_) => player.skip(1),
-                        None => {}
-                    }
-                }
+        changed |= player.tick();
+        if player.mini != mini {
+            mini = player.mini;
+            let (width, height) = view::size(mini);
+            window.resize(width as usize, height as usize)?;
+            changed = true;
+        }
+        if changed {
+            player.draw(&mut window.canvas());
+            window.present();
+        } else if player.track.plays() {
+            let area = player.draw_time(&mut window.canvas());
+            window.present_part(area);
+        }
+        // Waits only if there is nothing to do.
+        let event = window.event(0);
+        let worked = if event.is_none() { player.work() } else { None };
+        changed = worked == Some(true);
+        let event = match worked {
+            Some(_) => continue,
+            None => event.or_else(|| window.event(250)),
+        };
+        changed |= event.is_some();
+        if !mini
+            && let Some(event) = &event
+            && let Some(first) = player.scroll.react(event, &player.scroll_view())
+        {
+            player.scroll_to(first as usize);
+            continue;
+        }
+        match event {
+            Some(Event::Key(key, character)) if !player.key(key, character) => return Ok(()),
+            Some(Event::Click { x, y, .. }) => player.click(x, y),
+            Some(Event::Scroll(up)) if !mini => {
+                let first = player.first.saturating_add_signed(-isize::from(up));
+                player.scroll_to(first);
             }
-            Some(Event::Drop { path, .. }) if is_sound(&path) => player = Player::new(&path),
+            Some(Event::Drop { path, .. }) => player.open_path(&path),
+            Some(Event::Hover { .. }) => changed = false,
             _ => {}
         }
     }

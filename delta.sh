@@ -15,7 +15,7 @@ SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui vfs-core compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libmedia vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -353,7 +353,14 @@ cmd_run() {
   ARCH="$ARCH" QEMU_DISPLAY="$QEMU_DISPLAY" ./run-qemu.sh
 }
 
-# Puts files on the desktop of the disk that `run` uses.
+# Paths have at most 64 bytes. Titles do not get lost, because they are inside the file.
+music_name() {
+  python3 -c 'import os, sys
+name, ending = os.path.splitext(os.path.basename(sys.argv[1]))
+print(name.encode()[:52 - len(ending)].decode(errors="ignore").strip() + ending)' "$1"
+}
+
+# Puts files on the desktop of the disk that `run` uses. Music gets into its own folder.
 cmd_put() {
   local disk="target/disk-$ARCH.img" host_target file files=()
   [ "$ARCH" = "all" ] && disk="target/disk-x86_64.img"
@@ -362,12 +369,15 @@ cmd_put() {
     exit 1
   fi
   for file in "$@"; do
-    files+=("$file=/user/desktop/$(basename "$file")")
+    case "$file" in
+      *.m4a) files+=("$file=/user/music/$(music_name "$file")") ;;
+      *) files+=("$file=/user/desktop/$(basename "$file")") ;;
+    esac
   done
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
     --add "$disk" "${files[@]}"
-  ok "Copied to the desktop of $disk"
+  ok "Copied to $disk"
 }
 
 cmd_gdb() {

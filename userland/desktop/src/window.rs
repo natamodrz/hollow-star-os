@@ -266,7 +266,16 @@ impl Window {
         old.is_none()
     }
 
-    pub fn set_next(&mut self, frame: Shm, width: i32, height: i32) {
+    /// `room` is where windows may be.
+    pub fn set_next(&mut self, frame: Shm, (width, height): (i32, i32), room: Rect) {
+        if self.asked.is_none() {
+            // The program itself wants another size.
+            let place =
+                |at: i32, start: i32, room: i32, size: i32| at.min(start + room - size).max(start);
+            let x = place(self.content.x, room.x, room.w, width);
+            let y = place(self.content.y, room.y, room.h, height);
+            self.place = Some((x, y));
+        }
         self.next = Some((frame, width, height));
     }
 
@@ -284,7 +293,7 @@ impl Window {
         let (x, y) = self.place.take().unwrap_or((x, y));
         self.content = Rect::new(x, y, w, h);
         self.frame = frame;
-        if self.asked.take() == Some(self.wanted) {
+        if self.asked.take().is_none_or(|asked| asked == self.wanted) {
             self.wanted = (w, h);
         }
         self.ask_size();

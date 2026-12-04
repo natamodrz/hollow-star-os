@@ -1,63 +1,112 @@
-//! One open file, which is read while it plays.
+//! The song that plays. Its file is read and decoded on the way.
 
 use libdelta::delta_abi::{
     AUDIO_QUEUE, AUDIO_STEREO, AudioPacket, IpcMessage, MSG_AUDIO_PLAY_PCM_SHM, MSG_AUDIO_STATUS,
     MSG_AUDIO_STOP, SVC_AUDIO, errno, pack_msg, unpack_msg,
 };
-use libdelta::{Result, fs, port_call, service_lookup};
-use libdelta_ui::Text;
+use libdelta::{Result, Shm, fs, port_call, service_lookup, vm_allocate};
 use libdelta_ui::sound::Wav;
+use libmedia::aac::{Config, Decoder, FRAME};
+use libmedia::mp4::{Cursor, Song, Sound, Source};
 
+use crate::file::File;
+use crate::library::Path;
+
+const PAGE_SIZE: usize = 4096;
 const HEADER: usize = 4096;
 /// The driver always has this much.
 const AHEAD_MS: u64 = 2000;
-const PART_MS: u64 = 1000;
-/// Sounds of the driver per millisecond.
-const FRAMES: u64 = 48;
+/// Moments of the driver per millisecond.
+const DRIVER_RATE: u64 = 48;
+/// Frames that are decoded at once, about half a second.
+const FRAMES: usize = 20;
+/// Longest frame that AAC allows for two channels.
+const LONGEST_FRAME: usize = 1536;
+
+enum Format {
+    Wav(Wav),
+    Aac(File, Song, Config, Cursor),
+}
 
 pub struct Track {
-    path: Text<128>,
-    audio: usize,
-    wav: Wav,
-    bytes: u64,
+    audio: Option<usize>,
+    path: Path,
+    format: Option<Format>,
+    decoder: &'static mut Decoder,
+    /// Length in moments.
+    moments: u64,
     /// What the driver had played in total when this would have been at its start.
     start: Option<u64>,
-    /// Where to continue.
+    /// Where to continue, in milliseconds.
     paused_at: u64,
-    /// End of what the driver has got.
+    /// End of what the driver has got, in moments.
     sent: u64,
 }
 
 impl Track {
-    pub fn open(path: &str) -> Result<Self> {
-        let header = fs::read_part(path, 0, HEADER)?;
-        let wav = Wav::parse(&header).ok_or(errno::EINVAL)?;
-        let size = header[wav.start - 4..wav.start].first_chunk();
-        let size = u32::from_le_bytes(*size.ok_or(errno::EINVAL)?) as usize;
-        let room = fs::stat(path)?.size - wav.start;
+    pub fn new() -> Result<Self> {
+        let memory = vm_allocate(size_of::<Decoder>().div_ceil(PAGE_SIZE))?;
+        // SAFETY: nobody else uses the new pages, and all fields may be zero.
+        let decoder = unsafe { &mut *memory.cast::<Decoder>() };
         Ok(Self {
-            path: Text::from(path),
-            audio: service_lookup(SVC_AUDIO)?,
-            bytes: size.min(room) as u64,
-            wav,
+            audio: service_lookup(SVC_AUDIO).ok(),
+            path: Path::default(),
+            format: None,
+            decoder,
+            moments: 0,
             start: None,
             paused_at: 0,
             sent: 0,
         })
     }
 
-    fn frame(&self) -> u64 {
-        u64::from(self.wav.channels) * 2
+    /// Starts another song.
+    pub fn open(&mut self, path: &str) -> Result<()> {
+        self.pause();
+        self.format = None;
+        self.paused_at = 0;
+        self.path = Path::from(path);
+        let mut file = File::open(path)?;
+        let format = match Song::open(&mut file) {
+            Some(song) => {
+                let Sound::Aac(config) = song.sound else {
+                    return Err(errno::EINVAL);
+                };
+                self.moments = u64::from(song.frames) * FRAME as u64;
+                Format::Aac(file, song, config, Cursor::default())
+            }
+            None => {
+                let header = fs::read_part(path, 0, HEADER)?;
+                let wav = Wav::parse(&header).ok_or(errno::EINVAL)?;
+                let size = header[wav.start - 4..wav.start].first_chunk();
+                let size = u32::from_le_bytes(*size.ok_or(errno::EINVAL)?).into();
+                let room = file.size() - wav.start as u64;
+                self.moments = room.min(size) / frame(&wav);
+                Format::Wav(wav)
+            }
+        };
+        self.format = Some(format);
+        self.play()
     }
 
-    /// Place in the file after this time.
-    fn byte_at(&self, ms: u64) -> u64 {
-        (ms * u64::from(self.wav.rate) / 1000 * self.frame()).min(self.bytes)
+    pub fn is_open(&self) -> bool {
+        self.format.is_some()
+    }
+
+    fn rate(&self) -> u64 {
+        match &self.format {
+            Some(Format::Wav(wav)) => u64::from(wav.rate).max(1),
+            Some(Format::Aac(_, _, config, _)) => config.rate.into(),
+            None => 1,
+        }
     }
 
     /// In milliseconds.
     pub fn length(&self) -> u64 {
-        self.bytes / self.frame() * 1000 / u64::from(self.wav.rate.max(1))
+        match self.format {
+            Some(_) => self.moments * 1000 / self.rate(),
+            None => 0,
+        }
     }
 
     pub fn plays(&self) -> bool {
@@ -69,22 +118,36 @@ impl Track {
             return self.paused_at;
         };
         let now = self.call(MSG_AUDIO_STATUS, 0, &AudioPacket::EMPTY);
-        let played = now.map_or(0, |reply| reply.frames_mixed.wrapping_sub(start));
-        (played / FRAMES).min(self.length())
+        // The song starts a little later than it was sent.
+        let played = now.map_or(0, |reply| reply.frames_mixed.wrapping_sub(start) as i64);
+        (played.max(0) as u64 / DRIVER_RATE).min(self.length())
     }
 
     pub fn play(&mut self) -> Result<()> {
         let now = self.call(MSG_AUDIO_STATUS, 0, &AudioPacket::EMPTY)?;
-        self.sent = self.byte_at(self.paused_at);
+        self.sent = (self.paused_at * self.rate() / 1000).min(self.moments);
+        if let Some(Format::Aac(file, song, config, cursor)) = &mut self.format {
+            self.decoder.restart(*config);
+            let frame = self.sent / FRAME as u64;
+            self.sent = frame * FRAME as u64;
+            // A frame completes the one before.
+            *cursor = Cursor::at(file, song, frame.saturating_sub(1) as u32);
+            if frame > 0 {
+                let mut unused = [0; 2 * FRAME];
+                decode(file, song, cursor, self.decoder, &mut unused);
+            }
+        }
         // Earlier than the driver has started if the place is far in the file.
-        self.start = Some(now.frames_mixed.wrapping_sub(self.paused_at * FRAMES));
+        self.start = Some(now.frames_mixed.wrapping_sub(self.paused_at * DRIVER_RATE));
         self.send()
     }
 
     pub fn pause(&mut self) {
-        self.paused_at = self.position();
-        self.start = None;
-        let _ = self.call(MSG_AUDIO_STOP, 0, &AudioPacket::EMPTY);
+        if self.plays() {
+            self.paused_at = self.position();
+            self.start = None;
+            let _ = self.call(MSG_AUDIO_STOP, 0, &AudioPacket::EMPTY);
+        }
     }
 
     pub fn seek(&mut self, ms: u64) {
@@ -101,32 +164,51 @@ impl Track {
         self.plays() && (self.send().is_err() || self.position() >= self.length())
     }
 
+    /// Gives the driver the next part if it needs one.
     fn send(&mut self) -> Result<()> {
-        let until = self.byte_at(self.position() + AHEAD_MS);
-        while self.sent < until {
-            let bytes = self.byte_at(PART_MS).min(self.bytes - self.sent);
-            let offset = self.wav.start as u64 + self.sent;
-            let part = fs::read_part(&self.path, offset, bytes as usize)?;
-            part.allow(self.audio)?;
-            let mut request = AudioPacket::EMPTY;
-            request.shm_id = part.id() as u64;
-            request.sample_count = part.len() as u32 / 2;
-            request.freq_hz = self.wav.rate;
-            let stereo = if self.wav.channels == 2 {
-                AUDIO_STEREO
-            } else {
-                0
-            };
-            self.call(MSG_AUDIO_PLAY_PCM_SHM, AUDIO_QUEUE | stereo, &request)?;
-            self.sent += bytes;
+        let until = (self.position() + AHEAD_MS) * self.rate() / 1000;
+        if self.sent >= until.min(self.moments) {
+            return Ok(());
         }
-        Ok(())
+        let rate = self.rate() as u32;
+        let (part, channels) = match &mut self.format {
+            Some(Format::Wav(wav)) => {
+                let moments = (u64::from(wav.rate) / 2).min(self.moments - self.sent);
+                let offset = wav.start as u64 + self.sent * frame(wav);
+                let bytes = (moments * frame(wav)) as usize;
+                self.sent += moments;
+                (fs::read_part(&self.path, offset, bytes)?, wav.channels)
+            }
+            Some(Format::Aac(file, song, config, cursor)) => {
+                let channels = u16::from(config.channels);
+                let size = FRAME * usize::from(channels);
+                let mut part = Shm::new(FRAMES * size * 2)?;
+                // SAFETY: every bit pattern is a valid `i16`.
+                let samples = unsafe { part.align_to_mut::<i16>().1 };
+                for frame in samples.chunks_exact_mut(size) {
+                    decode(file, song, cursor, self.decoder, frame);
+                }
+                self.sent += (FRAMES * FRAME) as u64;
+                (part, channels)
+            }
+            None => return Err(errno::EINVAL),
+        };
+        let audio = self.audio.ok_or(errno::ENODEV)?;
+        part.allow(audio)?;
+        let mut request = AudioPacket::EMPTY;
+        request.shm_id = part.id() as u64;
+        request.sample_count = part.len() as u32 / 2;
+        request.freq_hz = rate as _;
+        let stereo = if channels == 2 { AUDIO_STEREO } else { 0 };
+        self.call(MSG_AUDIO_PLAY_PCM_SHM, AUDIO_QUEUE | stereo, &request)
+            .map(drop)
     }
 
     fn call(&self, tag: u64, flags: u32, request: &AudioPacket) -> Result<AudioPacket> {
+        let audio = self.audio.ok_or(errno::ENODEV)?;
         let mut msg: IpcMessage = pack_msg(tag, request);
         msg.flags = flags;
-        let reply: AudioPacket = unpack_msg(&port_call(self.audio, &msg)?).ok_or(errno::EIO)?;
+        let reply: AudioPacket = unpack_msg(&port_call(audio, &msg)?).ok_or(errno::EIO)?;
         match reply.status {
             0 => Ok(reply),
             code => Err(code as isize),
@@ -134,8 +216,35 @@ impl Track {
     }
 }
 
+/// Bytes of each moment.
+fn frame(wav: &Wav) -> u64 {
+    u64::from(wav.channels) * 2
+}
+
+/// Writes the next frame, or silence if there is none.
+fn decode(
+    file: &mut File,
+    song: &Song,
+    cursor: &mut Cursor,
+    decoder: &mut Decoder,
+    out: &mut [i16],
+) {
+    let mut data = [0; LONGEST_FRAME];
+    let part = cursor.next(file, song);
+    let decoded = part.is_some_and(|part| {
+        let data = data.get_mut(..part.len());
+        data.is_some_and(|data| {
+            file.read(part.start, data);
+            decoder.decode(data, out).is_ok()
+        })
+    });
+    if !decoded {
+        out.fill(0);
+    }
+}
+
 impl Drop for Track {
     fn drop(&mut self) {
-        let _ = self.call(MSG_AUDIO_STOP, 0, &AudioPacket::EMPTY);
+        self.pause();
     }
 }

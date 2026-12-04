@@ -159,6 +159,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "libmedia"
+version = "0.5.0"
+
+[[package]]
 name = "mines"
 version = "0.5.0"
 dependencies = [
@@ -180,6 +184,7 @@ version = "0.5.0"
 dependencies = [
  "libdelta",
  "libdelta-ui",
+ "libmedia",
 ]
 
 [[package]]

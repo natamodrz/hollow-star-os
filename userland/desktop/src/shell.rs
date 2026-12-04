@@ -10,12 +10,14 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT,
-    Rect, TEXT, Text, font,
+    Rect, TEXT, Text, font, settings,
 };
 
 use crate::window::Edge;
 
 pub const TOPBAR_HEIGHT: i32 = 30;
+const WHITE: u32 = 0x00F4_F1E8;
+const BLACK: u32 = 0x0005_0811;
 const LOGO_WIDTH: i32 = 46;
 
 /// Height of the dock with the space around it.
@@ -426,20 +428,54 @@ pub fn dragged(canvas: &mut Canvas, icon: &Icon, x: i32, y: i32) {
     canvas.faded_icon(icon, area.x, area.y, area.w, 190);
 }
 
-pub fn pointer_area(x: i32, y: i32) -> Rect {
-    Rect::new(x - 12, y - 12, 34, 35)
+/// What the pointer looks like.
+#[derive(Clone, Copy)]
+pub struct Pointer {
+    size: i32,
+    /// Inside, tail and edge.
+    colors: [u32; 3],
 }
 
-/// `edge` is the one that can be moved here.
-pub fn pointer(canvas: &mut Canvas, x: i32, y: i32, edge: Option<Edge>) {
-    let Some(edge) = edge else {
-        return canvas.icon(&icons::POINTER, x - 2, y - 1, 24);
+impl Pointer {
+    pub const NORMAL: Self = Self {
+        size: 24,
+        colors: [WHITE, ACCENT, BLACK],
     };
-    let arrows = match (edge.x, edge.y) {
-        (0, _) => &icons::DOWN,
-        (_, 0) => &icons::ACROSS,
-        (1, _) => &icons::FALLING,
-        _ => &icons::RISING,
-    };
-    canvas.icon(arrows, x - 12, y - 12, 24);
+
+    /// The colors have the same numbers as on Deck.
+    pub fn new(settings: &str) -> Self {
+        let colors = match settings::get(settings, "cursor") {
+            Some("1") => [ACCENT, ACCENT_AMBER, BLACK],
+            Some("2") => [0x0010_141C, ACCENT, WHITE],
+            Some("3") => [0x005C_E1E6, WHITE, BLACK],
+            _ => Self::NORMAL.colors,
+        };
+        let size = match settings::get(settings, "cursor_size") {
+            Some("2") => 36,
+            Some("3") => 48,
+            _ => 24,
+        };
+        Self { size, colors }
+    }
+
+    pub fn area(&self, x: i32, y: i32) -> Rect {
+        let half = self.size / 2;
+        Rect::new(x - half, y - half, self.size + half, self.size + half)
+    }
+
+    /// `edge` is the one that can be moved here.
+    pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, edge: Option<Edge>) {
+        let size = self.size;
+        let Some(edge) = edge else {
+            let (x, y) = (x - size / 12, y - size / 24);
+            return canvas.colored_icon(&icons::POINTER, x, y, size, self.colors);
+        };
+        let arrows = match (edge.x, edge.y) {
+            (0, _) => &icons::DOWN,
+            (_, 0) => &icons::ACROSS,
+            (1, _) => &icons::FALLING,
+            _ => &icons::RISING,
+        };
+        canvas.colored_icon(arrows, x - size / 2, y - size / 2, size, self.colors);
+    }
 }

@@ -178,6 +178,12 @@ impl Window {
         Ok((frame, width))
     }
 
+    /// Asks for another size. The window changes with the next picture.
+    pub fn resize(&mut self, width: usize, height: usize) -> Result<()> {
+        (self.frame, self.width) = Self::new_frame(self.port, "", width, height, self.flags)?;
+        Ok(())
+    }
+
     pub fn canvas(&mut self) -> Canvas<'_> {
         Canvas::new(pixels(&mut self.frame), self.width)
     }

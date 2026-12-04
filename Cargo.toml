@@ -38,7 +38,7 @@ members = [
     "apps/sounds",
     "apps/system",
     "apps/terminal",
-    "apps/vector-test",
+    "apps/tests",
 ]
 
 [workspace.package]

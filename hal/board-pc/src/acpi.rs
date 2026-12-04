@@ -4,6 +4,8 @@ use core::fmt;
 
 use hal_core::CpuTopology;
 
+use crate::port::{inw, io_wait, outb, outw};
+
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
 
 /// Validates an ACPI v1 (20-byte) or v2 (36-byte) RSDP candidate in physical memory.
@@ -67,7 +69,7 @@ pub fn find_rsdp(boot_hint: Option<u64>) -> Option<u64> {
 
 const SDT_HEADER_LEN: usize = 36;
 /// Larger tables than this are treated as corrupt.
-const MAX_SDT_LEN: usize = 256 * 1024;
+const MAX_SDT_LEN: usize = 1024 * 1024;
 
 /// Reads the ACPI table at `phys` if its length and checksum are valid.
 ///
@@ -141,6 +143,102 @@ unsafe fn visit_tables(rsdp_phys: u64, mut visit: impl FnMut(&'static [u8]) -> b
             }
         }
     }
+}
+
+/// How to switch the computer off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerOff {
+    /// Control ports. The second one is 0 on most computers.
+    ports: [u16; 2],
+    /// Value for each port that means "off".
+    types: [u8; 2],
+    /// Port and value that make the BIOS hand over the control ports.
+    enable: (u16, u8),
+}
+
+impl PowerOff {
+    /// # Safety
+    ///
+    /// As for [`find_table`].
+    pub unsafe fn find(rsdp_phys: u64) -> Option<Self> {
+        // SAFETY: guaranteed by the caller.
+        let fadt = unsafe { find_table(rsdp_phys, b"FACP") }?;
+        // New tables may have the address of the DSDT only in the longer field.
+        let dsdt = match long(fadt, 40)? {
+            0 => u64::from(long(fadt, 140)?) | u64::from(long(fadt, 144)?) << 32,
+            dsdt => dsdt.into(),
+        };
+        // SAFETY: guaranteed by the caller.
+        Self::parse(fadt, unsafe { read_sdt(dsdt) }?)
+    }
+
+    fn parse(fadt: &[u8], dsdt: &[u8]) -> Option<Self> {
+        let port = |at| Some(long(fadt, at)? as u16);
+        let first = port(64)?;
+        (first != 0).then_some(())?;
+        Some(Self {
+            ports: [first, port(68)?],
+            types: off_types(dsdt)?,
+            enable: (port(48)?, *fadt.get(52)?),
+        })
+    }
+
+    /// Returns only if the computer stays on.
+    pub fn run(self) {
+        const ACPI_ENABLED: u16 = 1;
+        const TYPE: u16 = 7 << 10;
+        const SLEEP: u16 = 1 << 13;
+        // SAFETY: ACPI names these ports for exactly this purpose.
+        unsafe {
+            let enabled = || inw(self.ports[0]) & ACPI_ENABLED != 0;
+            if !enabled() && self.enable.0 != 0 && self.enable.1 != 0 {
+                outb(self.enable.0, self.enable.1);
+                pause_until(enabled);
+            }
+            for sleep in [0, SLEEP] {
+                for (port, kind) in self.ports.into_iter().zip(self.types) {
+                    if port != 0 {
+                        let value = inw(port) & !(TYPE | SLEEP) | u16::from(kind & 7) << 10;
+                        outw(port, value | sleep);
+                    }
+                }
+            }
+        }
+        pause_until(|| false);
+    }
+}
+
+/// Waits for about three seconds at most.
+fn pause_until(done: impl Fn() -> bool) {
+    for _ in 0..3_000_000 {
+        if done() {
+            return;
+        }
+        io_wait();
+    }
+}
+
+fn long(table: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(table.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Finds the package `_S5_` in the code of the BIOS. Its first two numbers are for the two ports.
+fn off_types(dsdt: &[u8]) -> Option<[u8; 2]> {
+    const PACKAGE: u8 = 0x12;
+    const BYTE: u8 = 0x0A;
+    let mut found = dsdt.windows(5).enumerate();
+    let (start, _) = found.find(|(_, name)| *name == [b'_', b'S', b'5', b'_', PACKAGE])?;
+    // The length of the package has up to three more bytes. One byte is the number of entries.
+    let more = usize::from(*dsdt.get(start + 5)? >> 6);
+    let mut rest = dsdt.get(start + 7 + more..)?;
+    let mut next = || {
+        // 0 and 1 stand for themselves.
+        let skip = usize::from(*rest.first()? == BYTE);
+        let value = *rest.get(skip)?;
+        rest = &rest[skip + 1..];
+        Some(value)
+    };
+    Some([next()?, next()?])
 }
 
 /// What the user can see about ACPI.
@@ -246,6 +344,25 @@ mod tests {
         t.extend([1, 0, 0, 0]);
         entries.iter().for_each(|e| t.extend(*e));
         t
+    }
+
+    #[test]
+    fn finds_how_to_switch_off() {
+        let mut fadt = [0; 116];
+        (fadt[48], fadt[52]) = (0xB2, 0xA0);
+        (fadt[64], fadt[65]) = (0x04, 0x10);
+        let long = b"....\x08_S5_\x12\x0A\x04\x0A\x07\x01\x00\x00";
+        let off = PowerOff {
+            ports: [0x1004, 0],
+            types: [7, 1],
+            enable: (0xB2, 0xA0),
+        };
+        assert_eq!(PowerOff::parse(&fadt, long), Some(off));
+        assert_eq!(off_types(b"_S5_\x12\x46\x00\x04\x00\x0A\x05"), Some([0, 5]));
+        assert_eq!(off_types(b"_S5_\x12\x06\x04\x0A"), None);
+        assert_eq!(PowerOff::parse(&fadt[..60], long), None);
+        fadt[64..66].fill(0);
+        assert_eq!(PowerOff::parse(&fadt, long), None);
     }
 
     #[test]

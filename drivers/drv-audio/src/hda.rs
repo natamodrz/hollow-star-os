@@ -424,14 +424,31 @@ impl Device {
         self.write_32(self.stream + STREAM_LIST, list as u32);
         self.write_32(self.stream + STREAM_LIST + 4, 0);
         // After a restart of the computer, QEMU only starts a stream that has been stopped.
+        // Real controllers need a moment for each change.
         for run in [RUN, 0, RUN] {
             self.write_32(control, STREAM << 20 | run);
+            let _ = wait(20, || self.read_32(control) & RUN == run);
         }
         Ok(())
     }
 
     pub fn position(&mut self) -> usize {
         self.read_32(self.stream + STREAM_POSITION) as usize % RING
+    }
+
+    /// Sends a harmless command for a test program.
+    pub fn ask(&mut self, command: u32) -> Result<u32> {
+        const BEEP: u32 = 0x70A;
+        let allowed = match command >> 16 & 0xF {
+            // Volume, registers of the vendor, and everything that only reads.
+            3 | 5 | 0xA..=0xD | 0xF => true,
+            _ => command >> 8 & 0xFFF == BEEP,
+        };
+        let codec = self.outputs.iter().flatten().next();
+        match codec.map(|output| output.codec) {
+            Some(codec) if allowed => self.call(codec, 0, command & 0x0FFF_FFFF),
+            _ => Err(errno::EINVAL),
+        }
     }
 
     pub fn check_jack(&mut self) -> bool {

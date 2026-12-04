@@ -112,6 +112,11 @@ pub const MSG_AUDIO_PLAY_PCM_SHM: u64 = 0x506;
 pub const AUDIO_STEREO: u32 = 1;
 /// Starts when the sounds that the program has sent before have ended (Standard edition).
 pub const AUDIO_QUEUE: u32 = 2;
+/// Asks a part of the HD Audio codec for its state, for tests (Standard edition). `shm_id` has the
+/// node and the command as in the HD Audio specification, the answer comes in `frames_mixed`, and
+/// `sample_count` tells which byte of its memory the controller plays. Only commands that read,
+/// change the volume or beep are allowed.
+pub const MSG_AUDIO_CODEC: u64 = 0x580;
 pub const MSG_AUDIO_ACK: u64 = 0x5FF;
 
 /// Keyboard server IPC opcodes (`svc.kbd`).

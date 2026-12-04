@@ -109,14 +109,21 @@ pub fn translated(title: &str) -> &str {
     }
 }
 
-pub fn system_menu() -> [&'static str; 4] {
+pub fn system_menu() -> [&'static str; 5] {
     tr(
-        ["About this computer", "Settings", "Help", "Restart"],
+        [
+            "About this computer",
+            "Settings",
+            "Help",
+            "Restart",
+            "Switch off",
+        ],
         [
             "O tym komputerze",
             "Ustawienia",
             "Pomoc",
             "Uruchom ponownie",
+            "Wyłącz komputer",
         ],
     )
 }
@@ -398,9 +405,25 @@ pub fn boot(canvas: &mut Canvas, screen: Rect, step: i32) {
     }
 }
 
-pub fn restarting(canvas: &mut Canvas, screen: Rect) {
+/// How the work with the computer ends.
+#[derive(Clone, Copy)]
+pub enum End {
+    Restart,
+    Off,
+    /// The computer cannot switch itself off.
+    Failed,
+}
+
+pub fn ending(canvas: &mut Canvas, screen: Rect, end: End) {
     canvas.tint(screen, 0, 150);
-    let text = tr("Restarting…", "Uruchamianie ponownie…");
+    let text = match end {
+        End::Restart => tr("Restarting…", "Uruchamianie ponownie…"),
+        End::Off => tr("Switching off…", "Wyłączanie…"),
+        End::Failed => tr(
+            "You can now switch the computer off.",
+            "Możesz teraz wyłączyć komputer przyciskiem.",
+        ),
+    };
     canvas.text_centered(&font::TITLE, screen, text, TEXT);
 }
 

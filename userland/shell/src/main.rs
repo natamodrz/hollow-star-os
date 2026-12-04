@@ -7,7 +7,7 @@ mod jobs;
 
 use jobs::Jobs;
 use libdelta::delta_abi::{VFS_MAX_PATH, errno};
-use libdelta::{fs, print, println, read_char, reboot, spawn_elf, sys_caps};
+use libdelta::{fs, power_off, print, println, read_char, reboot, spawn_elf, sys_caps};
 
 static HELLO: &[u8] = include_bytes!(env!("PROGRAM_HELLO_APP"));
 
@@ -25,6 +25,7 @@ jobs                 programs running in the background
 info                 computer, memory and uptime
 echo <text>          print text
 reboot               restart the computer
+poweroff             switch the computer off
 'run' and 'hello' continue in the background with '&' at the end.";
 
 #[unsafe(no_mangle)]
@@ -105,6 +106,7 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
         }
         "echo" => println!("{rest}"),
         "reboot" => drop(reboot()?),
+        "poweroff" => drop(power_off()?),
         _ => println!("Unknown command '{command}'. Type 'help' for commands."),
     }
     Ok(())

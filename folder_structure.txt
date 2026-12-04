@@ -15,7 +15,7 @@ hollow-star-os/
 │   ├── architecture.md       # Microkernel, memory/GDT/IDT, delta-abi, DeltaFS, and ARM64 .hsapp translation spec
 │   ├── scheduler.md          # BeOS-inspired SMP priority scheduler (1..=120, RT tier, IPC priority inheritance)
 │   ├── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
-│   └── features_tba.md       # Planned features TBA-0..20, adapted from Deck to PCs (Polish)
+│   └── features_tba.md       # Planned features TBA-0..21, adapted from Deck to PCs (Polish)
 ├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context, PMM, IRQ, threads, SMP, processes, system calls, Shm, boot self-test)
 │   ├── elf-core/             # ELF32/ELF64 program parser with host tests
 │   ├── ipc-core/             # Ports, capabilities, calls, services and IRQ lines with host tests
@@ -60,7 +60,7 @@ hollow-star-os/
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
 │   ├── terminal/             # Window with a shell
-│   └── vector-test/          # Shows and measures vector graphics (only with TESTS=1)
+│   └── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
 └── tools/
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)

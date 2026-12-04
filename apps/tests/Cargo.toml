@@ -1,12 +1,12 @@
 [package]
-name = "vector-test"
+name = "tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shows and measures vector graphics, only built on request"
+description = "Tests sound, graphics, load and input, only built on request"
 
 [[bin]]
-name = "vector-test"
+name = "tests"
 test = false
 bench = false
 

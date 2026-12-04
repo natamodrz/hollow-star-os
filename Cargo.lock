@@ -253,7 +253,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "vector-test"
+name = "tests"
 version = "0.5.0"
 dependencies = [
  "libdelta",

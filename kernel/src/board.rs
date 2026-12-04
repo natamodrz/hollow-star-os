@@ -2,6 +2,7 @@
 
 use crate::sync::IrqSpinLock;
 use board_pc::PcBoard;
+use board_pc::acpi::PowerOff;
 use board_pc::lapic::LocalApic;
 use hal_core::{BootInfo, InterruptController, LocalIrq, SerialConsole, Timer};
 
@@ -10,8 +11,12 @@ pub const NAME: &str = PcBoard::NAME;
 /// Several CPUs may change IRQ masks at the same time.
 static IRQ_MASKS: IrqSpinLock<()> = IrqSpinLock::new(());
 
+static POWER_OFF: IrqSpinLock<Option<PowerOff>> = IrqSpinLock::new(None);
+
 pub fn init(boot_info: BootInfo) -> PcBoard {
-    PcBoard::init(boot_info)
+    let board = PcBoard::init(boot_info);
+    *POWER_OFF.lock() = board.power_off();
+    board
 }
 
 pub fn emergency_console() -> impl SerialConsole {
@@ -36,6 +41,14 @@ pub fn reboot() -> ! {
     PcBoard::reboot();
     loop {
         crate::arch::wait_for_interrupt();
+    }
+}
+
+/// Returns only if the computer cannot be switched off.
+pub fn power_off() {
+    let power_off = *POWER_OFF.lock();
+    if let Some(power_off) = power_off {
+        power_off.run();
     }
 }
 

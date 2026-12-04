@@ -51,6 +51,28 @@ pub fn io_wait() {
     unsafe { outb(0x80, 0) };
 }
 
+/// Reads 16 bits from I/O port `port`.
+///
+/// # Safety
+///
+/// As for [`inb`].
+pub unsafe fn inw(port: u16) -> u16 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let value: u16;
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            asm!("in ax, dx", out("ax") value, in("dx") port, options(nomem, nostack, preserves_flags));
+        }
+        value
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let _ = port;
+        u16::MAX
+    }
+}
+
 /// Writes 16 bits to I/O port `port`.
 ///
 /// # Safety

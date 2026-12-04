@@ -76,6 +76,7 @@ pub struct PcBoard {
     info: BoardInfo,
     cpus: CpuTopology,
     acpi: Option<acpi::Summary>,
+    power_off: Option<acpi::PowerOff>,
     boot_info: BootInfo,
 }
 
@@ -119,6 +120,8 @@ impl PcBoard {
         let cpus = probe_cpus(rsdp_phys);
         // SAFETY: as in `probe_cpus`.
         let acpi = rsdp_phys.map(|rsdp| unsafe { acpi::Summary::new(rsdp) });
+        // SAFETY: as in `probe_cpus`.
+        let power_off = rsdp_phys.and_then(|rsdp| unsafe { acpi::PowerOff::find(rsdp) });
 
         Self {
             console,
@@ -127,6 +130,7 @@ impl PcBoard {
             info,
             cpus,
             acpi,
+            power_off,
             boot_info,
         }
     }
@@ -155,6 +159,11 @@ impl PcBoard {
             port::outb(0xCF9, 0x06);
             port::outb(0x64, 0xFE);
         }
+    }
+
+    /// Tells how the PC can be switched off, if it can.
+    pub fn power_off(&self) -> Option<acpi::PowerOff> {
+        self.power_off
     }
 
     pub fn irq_handle() -> Pic8259 {

@@ -149,6 +149,8 @@ fn add_sound(device: &Function, found: &mut DeviceList) {
         if vendor == INTEL {
             // Normal priority on the bus. Some BIOSes leave another one, which disturbs the sound.
             device.write(0x44, device.read(0x44) & !7);
+            // Asks the caches of the CPUs for newer data. The upper half is the status.
+            device.write(0x78, device.read(0x78) & 0xFFFF & !(1 << 11));
         }
         (DeviceKind::Hda, none, memory)
     } else if class == AC97 && matches!(vendor, INTEL | AMD | NVIDIA) {

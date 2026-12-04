@@ -2,8 +2,8 @@
 
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
-    POWER_CMD_REBOOT, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
-    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
+    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps,
+    SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -38,8 +38,10 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::GetSysCaps => user::write_value(me.space, a, &system_info()).map(done),
         SyscallId::PowerControl => match a {
             POWER_CMD_REBOOT => board::reboot(),
-            // Switching off needs the ACPI driver (TBA-6).
-            delta_abi::POWER_CMD_SHUTDOWN => Err(errno::ENOSYS),
+            POWER_CMD_SHUTDOWN => {
+                board::power_off();
+                Err(errno::ENODEV)
+            }
             _ => Err(errno::EINVAL),
         },
 

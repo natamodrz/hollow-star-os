@@ -17,12 +17,13 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
     MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
     MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO,
-    SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
+    SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
-    println, reboot, service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
+    power_off, println, reboot, service_lookup, service_register, spawn_elf, try_wait_pid,
+    uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::i18n::tr;
@@ -31,7 +32,7 @@ use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, Dock, Glass, PINNED, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
+use shell::{APPS, Dock, End, Glass, PINNED, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
@@ -129,8 +130,8 @@ struct Desktop {
     running: bool,
     /// Step of the start that is shown until there is something else to see, and since when.
     boot: Option<(i32, u64)>,
-    /// When the user has chosen to restart.
-    restart: Option<u64>,
+    /// When the user has chosen to restart or to switch off.
+    end: Option<(End, u64)>,
     /// First start: only its window can be used.
     setup: bool,
     time: Option<ClockPacket>,
@@ -191,7 +192,7 @@ fn serve() -> Result<()> {
         children: [None; MAX_CHILDREN],
         running: false,
         boot: Some((0, 0)),
-        restart: None,
+        end: None,
         setup: false,
         time: None,
         menu: Menu::None,
@@ -231,10 +232,10 @@ fn serve() -> Result<()> {
             continue;
         }
         last_frame = now;
-        if let Some(start) = desktop.restart {
+        if let Some((end, start)) = desktop.end {
             let waited = now - start;
             if waited > RESTART_MAX_MS || (waited > RESTART_MIN_MS && !sounds_play()) {
-                let _ = reboot();
+                desktop.finish(end);
             }
         } else if desktop.running {
             desktop.read_input();
@@ -366,9 +367,11 @@ impl Desktop {
                 };
                 started.map(|()| DesktopPacket::empty())
             }
-            MSG_DESKTOP_POWER if packet.arg == POWER_CMD_REBOOT as u64 => {
-                reboot().map(|_| DesktopPacket::empty())
-            }
+            MSG_DESKTOP_POWER => match packet.arg as usize {
+                POWER_CMD_REBOOT => reboot().map(|_| DesktopPacket::empty()),
+                POWER_CMD_SHUTDOWN => power_off().map(|_| DesktopPacket::empty()),
+                _ => Err(errno::EINVAL),
+            },
             MSG_DESKTOP_START_STEP if !self.running => {
                 // The language is known as soon as the disks are.
                 if packet.arg > 1 {
@@ -923,11 +926,26 @@ impl Desktop {
             Menu::System(1) => self.open("Settings"),
             Menu::System(2) => self.open("Help"),
             Menu::Bar(bar, item) => self.choose_bar(bar, item),
-            _ => {
-                sound::play(Sound::Shutdown);
-                self.restart = Some(uptime_ms());
+            Menu::System(3) => self.end(End::Restart),
+            _ => self.end(End::Off),
+        }
+    }
+
+    fn end(&mut self, end: End) {
+        sound::play(Sound::Shutdown);
+        self.end = Some((end, uptime_ms()));
+        self.screen.change(self.screen.area);
+    }
+
+    /// Called when the last sound has ended.
+    fn finish(&mut self, end: End) {
+        match end {
+            End::Restart => drop(reboot()),
+            End::Off if power_off().is_err() => {
+                self.end = Some((End::Failed, uptime_ms()));
                 self.screen.change(self.screen.area);
             }
+            End::Off | End::Failed => {}
         }
     }
 
@@ -1484,8 +1502,8 @@ impl Desktop {
         if !self.running {
             return;
         }
-        if self.restart.is_some() {
-            return shell::restarting(&mut canvas, screen);
+        if let Some((end, _)) = self.end {
+            return shell::ending(&mut canvas, screen, end);
         }
         if !self.setup && !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());

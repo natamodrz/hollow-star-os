@@ -9,9 +9,9 @@ mod hda;
 mod mixer;
 
 use libdelta::delta_abi::{
-    AUDIO_HDA, AudioPacket, DmaPageInfo, IpcMessage, MSG_AUDIO_ACK, MSG_AUDIO_PLAY_PCM_SHM,
-    MSG_AUDIO_PLAY_TONE, MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS, MSG_AUDIO_STOP, SVC_AUDIO, errno,
-    pack_msg, unpack_msg,
+    AUDIO_HDA, AudioPacket, DmaPageInfo, IpcMessage, MSG_AUDIO_ACK, MSG_AUDIO_CODEC,
+    MSG_AUDIO_PLAY_PCM_SHM, MSG_AUDIO_PLAY_TONE, MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS,
+    MSG_AUDIO_STOP, SVC_AUDIO, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, dma_page, port_create, port_recv_timeout, port_reply, println, service_register, sleep,
@@ -53,6 +53,14 @@ impl Output {
         match self {
             Self::Ac97(_) => (0, 1),
             Self::Hda(device) => (device.codec, device.outputs() as u16),
+        }
+    }
+
+    /// Sends a command of a test program to the codec.
+    fn ask(&mut self, command: u32) -> Result<u32> {
+        match self {
+            Self::Ac97(_) => Err(errno::ENODEV),
+            Self::Hda(device) => device.ask(command),
         }
     }
 
@@ -103,6 +111,12 @@ fn serve() -> Result<()> {
                     packet.rt_priority = 110;
                     if msg.tag == MSG_AUDIO_STATUS {
                         (packet.sample_count, packet.duration_ms) = output.description();
+                    }
+                    if msg.tag == MSG_AUDIO_CODEC {
+                        let answer = output.ask(packet.shm_id as u32);
+                        packet.status = answer.err().unwrap_or(0) as i32;
+                        packet.frames_mixed = answer.unwrap_or(0).into();
+                        packet.sample_count = output.position() as u32;
                     }
                     pack_msg(MSG_AUDIO_ACK, &packet)
                 }
@@ -175,7 +189,7 @@ fn handle(mixer: &mut Mixer, msg: &IpcMessage, request: &AudioPacket) -> Result<
             mixer.stop(msg.sender_pid);
             Ok(())
         }
-        MSG_AUDIO_STATUS => Ok(()),
+        MSG_AUDIO_STATUS | MSG_AUDIO_CODEC => Ok(()),
         _ => Err(errno::ENOSYS),
     }
 }

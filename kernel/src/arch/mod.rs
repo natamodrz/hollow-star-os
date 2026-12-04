@@ -116,6 +116,12 @@ pub fn enable_irqs() {
     }
 }
 
+/// Writes everything in the caches of this CPU to memory, and empties them.
+pub fn flush_caches() {
+    // SAFETY: the contents of memory stay the same.
+    unsafe { core::arch::asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
 #[inline]
 pub fn wait_for_interrupt() {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

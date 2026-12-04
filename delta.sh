@@ -106,8 +106,8 @@ build_one() {
     cargo build --release "${flags[@]}" $(printf -- '--package %s ' $packages)
   done
   if [ -n "$TESTS" ]; then
-    info "Building test programs for $arch: vector-test"
-    cargo build --release "${flags[@]}" --package vector-test
+    info "Building test programs for $arch: tests"
+    cargo build --release "${flags[@]}" --package tests
   fi
   info "Building kernel for $arch (profile=$PROFILE)..."
   cargo build --package kernel "${flags[@]}" ${profile[@]+"${profile[@]}"}
@@ -184,7 +184,7 @@ make_disk() {
   local arch="$1" image="$2" host_target sounds=()
   shift 2
   while IFS= read -r line; do sounds+=("$line"); done < <(sound_files)
-  [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/vector-test=/user/desktop/Vector.elf")
+  [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
     "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec" \

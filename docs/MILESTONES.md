@@ -66,7 +66,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Programs cannot use the FPU or SSE, because the kernel does not save their registers yet.
   - 32-bit `x86` has no `NX` protection: data pages can be executed there. The same applies to `x86_64` PCs whose CPU or BIOS does not offer it.
   - Programs get memory from the first 768 MiB on `x86` and the first 4 GiB on `x86_64`.
-  - `PowerControl` can restart the computer but not switch it off (TBA-6).
+  - `PowerControl` restarts the computer, or switches it off through ACPI (switching off is only tested in QEMU).
   - The shell needs a serial port until the keyboard and screen drivers of M6.
   - `SYSENTER` and `SYSCALL` are not used; `INT 0x80` works on every supported CPU.
 
@@ -110,7 +110,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Programs have their own menus in the top bar (File, Edit, View), with Window and Help added by the desktop.
   - Start screen with the current step. Before it, the boot menu shows how much has been read from the USB stick.
   - USB stick image (`./delta.sh usb`, `tools/flash_usb.py`) for BIOS and UEFI, 32-bit and 64-bit. It runs from memory, so files are lost at restart.
-- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. It had no sound and was slow while Start was open; both were changed afterwards and wait for the next test.
+- **Checked:** `./delta.sh ci`, and the USB image in QEMU with 32-bit and 64-bit BIOS and UEFI. First test on a netbook (eMachines eM250 KAV60, Atom N270): the desktop runs. The second test showed that it is no longer slow while Start is open, but still has no sound. The sound driver was changed afterwards and waits for the next test.
 - **To do:** repeat the test on the netbook. USB keyboards depend on the BIOS on computers that only have EHCI controllers (Intel Core of about 2010 to 2012). The xHCI driver has only run in QEMU.
 - **Limits:**
   - The Player opens WAV files with 16 bits and AAC-LC (`.m4a`, 32 to 48 kHz). MP3 and protected files do not play.

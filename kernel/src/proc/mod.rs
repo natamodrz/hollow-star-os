@@ -301,16 +301,24 @@ pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
     if !devices(me.pid).iter().any(uses_memory) {
         return Err(errno::EPERM);
     }
+    // Sound controllers may read the memory without asking the caches of the CPUs.
+    let sound = |device: &Device| matches!(device.kind, Ac97 | Hda);
+    let uncached = devices(me.pid).iter().any(sound);
+    let access = if uncached {
+        Access::Device
+    } else {
+        Access::ReadWrite
+    };
     let address = me
         .space
         .find_free(SHM_AREA.start, SHM_AREA.end, 1)
         .ok_or(errno::ENOMEM)?;
     let frame = pmm::alloc_zeroed_frame().ok_or(errno::ENOMEM)?;
-    if me
-        .space
-        .map(address, frame, Access::ReadWrite, true)
-        .is_none()
-    {
+    if uncached {
+        // The zeros must not overwrite later data.
+        crate::arch::flush_caches();
+    }
+    if me.space.map(address, frame, access, true).is_none() {
         pmm::free_frame(frame).expect("frame was just allocated");
         return Err(errno::ENOMEM);
     }

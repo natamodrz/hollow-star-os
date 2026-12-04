@@ -345,7 +345,13 @@ impl Channel {
         let (old, new) = (self.had_kaiser, self.layout.kaiser);
         let sequence = self.layout.sequence;
         if sequence == EIGHT_SHORT {
-            for (i, values) in self.frequencies.chunks_exact_mut(SHORT).enumerate() {
+            for (i, values) in self
+                .frequencies
+                .as_chunks_mut::<SHORT>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
                 cosine(values);
                 let first = short_window(if i == 0 { old } else { new });
                 let place = &mut mixed[448 + i * SHORT..][..2 * SHORT];
@@ -592,7 +598,7 @@ impl Filter {
             };
             let order = self.order;
             let sum: i64 = (weights[..order].iter().zip(&previous))
-                .map(|(weight, value)| weight * value >> 4)
+                .map(|(weight, value)| (weight * value) >> 4)
                 .sum();
             let value = (i64::from(values[i]) - (sum >> 16)).clamp(-LIMIT, LIMIT);
             values[i] = value as i32;

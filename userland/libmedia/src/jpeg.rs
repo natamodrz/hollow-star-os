@@ -166,8 +166,8 @@ pub fn decode(data: &[u8], scratch: &mut [u8], out: &mut [u32]) -> Option<(usize
 
     // Two points for each block, or one.
     let points = match width.max(height) {
-        ..=2048 => 2,
-        ..=4096 => 1,
+        0..=2048 => 2,
+        2049..=4096 => 1,
         _ => return None,
     };
     let (small_width, small_height) = ((width * points).div_ceil(8), (height * points).div_ceil(8));
@@ -216,9 +216,9 @@ pub fn decode(data: &[u8], scratch: &mut [u8], out: &mut [u32]) -> Option<(usize
                     row[(x - left) * component.across / across]
                 });
                 let light = light + 128;
-                let red_part = light + (red * 359 >> 8);
+                let red_part = light + ((red * 359) >> 8);
                 let green_part = light - ((blue * 88 + red * 183) >> 8);
-                let blue_part = light + (blue * 454 >> 8);
+                let blue_part = light + ((blue * 454) >> 8);
                 let [r, g, b] =
                     [red_part, green_part, blue_part].map(|part| part.clamp(0, 255) as u32);
                 out[y * small_width + x] = r << 16 | g << 8 | b;

@@ -255,6 +255,7 @@ impl Library {
                 self.list_count += usize::from(place.len() == name.len());
             }
         });
+        #[expect(clippy::unnecessary_sort_by, reason = "the key would be borrowed")]
         self.lists[..self.list_count].sort_unstable_by(|a, b| (**a).cmp(&**b));
     }
 

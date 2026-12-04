@@ -23,6 +23,7 @@ const FRAMES: usize = 20;
 /// Longest frame that AAC allows for two channels.
 const LONGEST_FRAME: usize = 1536;
 
+#[expect(clippy::large_enum_variant, reason = "there is only one and no heap")]
 enum Format {
     Wav(Wav),
     Aac(File, Song, Config, Cursor),

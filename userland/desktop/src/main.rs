@@ -145,7 +145,7 @@ struct Desktop {
     start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
-    /// Animations and blur.
+    /// Animations.
     effects: bool,
     /// Position, once the pointer has moved.
     pointer: Option<(i32, i32)>,
@@ -370,7 +370,10 @@ impl Desktop {
                 let settings = settings::load();
                 self.menu_key = settings::menu_key(&settings);
                 self.effects = settings::get(&settings, "effects") != Some("0");
-                (self.dock_glass.blur, self.start_glass.blur) = (self.effects, self.effects);
+                let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
+                let blur = blur.unwrap_or(30).min(100);
+                self.dock_glass.set_blur(blur);
+                self.start_glass.set_blur(blur);
                 let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
                 // Without a place for the settings, the questions would come back every time.
                 self.setup = !finished

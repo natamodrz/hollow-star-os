@@ -363,12 +363,16 @@ pub fn inside(panel: Rect) -> Rect {
     Rect::new(panel.x, panel.y + RADIUS, panel.w, panel.h - 2 * RADIUS)
 }
 
+const MAX_BLUR: usize = 24;
+/// How much of the panel's own color is in its glass, of 255.
+const TINT: u8 = 165;
+
 /// Blurred background of a panel. Making it takes long, so it is kept.
 pub struct Glass {
     pixels: Shm,
     area: Rect,
-    /// Otherwise nothing can be seen through the panel, which is faster.
-    pub blur: bool,
+    /// In pixels. With 0, nothing can be seen through the panel, which is faster.
+    blur: usize,
 }
 
 impl Glass {
@@ -376,8 +380,14 @@ impl Glass {
         Ok(Self {
             pixels: Shm::new((area.w * area.h * 4) as usize)?,
             area: Rect::new(0, 0, 0, 0),
-            blur: true,
+            blur: 0,
         })
+    }
+
+    /// Changes the blur, from 0 to 100.
+    pub fn set_blur(&mut self, percent: usize) {
+        self.blur = (percent * MAX_BLUR).div_ceil(100);
+        self.forget();
     }
 
     pub fn fits(&self, area: Rect) -> bool {
@@ -392,13 +402,13 @@ impl Glass {
 
 fn panel(canvas: &mut Canvas, area: Rect, glass: &mut Glass, scratch: &mut [u32]) {
     let picture = pixels(&mut glass.pixels);
-    if !glass.blur {
+    if glass.blur == 0 {
         glass.area = area;
     }
-    if glass.area != area && canvas.frost(area, PANEL, 190, picture, scratch) {
+    if glass.area != area && canvas.frost(area, PANEL, (TINT, glass.blur), picture, scratch) {
         glass.area = area;
     }
-    if glass.blur && glass.area == area {
+    if glass.blur > 0 && glass.area == area {
         canvas.glass(area, RADIUS, picture);
     } else {
         canvas.rounded(area, RADIUS, PANEL, 255);

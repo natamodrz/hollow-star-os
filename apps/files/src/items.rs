@@ -9,6 +9,8 @@ use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Text, client, settings};
 
+use crate::places;
+
 pub type Path = Text<64>;
 
 pub const DESKTOP: &str = "/user/desktop";
@@ -113,6 +115,9 @@ pub fn prepare() {
         let _ = fs::write(path, text.as_bytes());
     }
     let _ = fs::make_dir(TRASH);
+    for folder in places::FOLDERS {
+        let _ = fs::make_dir(folder);
+    }
 }
 
 pub fn join(dir: &str, name: &str) -> Result<Path> {

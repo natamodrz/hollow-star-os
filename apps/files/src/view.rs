@@ -17,6 +17,7 @@ use libdelta_ui::{
 };
 
 use crate::items::{self, DESKTOP, Item, Kind, Path, TRASH};
+use crate::places::Places;
 
 const MAX_ITEMS: usize = 150;
 const CELL_WIDTH: i32 = 94;
@@ -45,6 +46,8 @@ enum Action {
     EmptyTrash,
     NewFolder,
     NewText,
+    Pin,
+    Unpin,
 }
 
 impl Action {
@@ -60,12 +63,17 @@ impl Action {
             Self::EmptyTrash => tr("Empty the Trash", "Opróżnij Kosz"),
             Self::NewFolder => tr("New folder", "Nowy folder"),
             Self::NewText => tr("New text file", "Nowy plik tekstowy"),
+            Self::Pin => tr("Pin to the side", "Przypnij z boku"),
+            Self::Unpin => tr("Unpin", "Odepnij"),
         }
     }
 }
 
+/// In one menu.
+const MOST_ACTIONS: usize = 5;
+
 /// In the order of their numbers.
-const ACTIONS: [Action; 10] = [
+const ACTIONS: [Action; 12] = [
     Action::Open,
     Action::Copy,
     Action::Paste,
@@ -76,6 +84,8 @@ const ACTIONS: [Action; 10] = [
     Action::EmptyTrash,
     Action::NewFolder,
     Action::NewText,
+    Action::Pin,
+    Action::Unpin,
 ];
 
 /// Menus in the top bar.
@@ -127,6 +137,9 @@ pub struct View {
     /// Rows above the visible ones.
     scroll: i32,
     bar: ScrollBar,
+    places: Places,
+    /// Pinned folder whose menu is open.
+    pinned: Option<Path>,
     menu: Option<Menu>,
     /// New name of the selected item.
     name: Option<NewName>,
@@ -155,6 +168,12 @@ impl View {
             selected: None,
             scroll: 0,
             bar: ScrollBar::default(),
+            places: if home {
+                Places::default()
+            } else {
+                Places::new()
+            },
+            pinned: None,
             menu: None,
             name: None,
             press: None,
@@ -250,14 +269,30 @@ impl View {
     }
 
     fn columns(&self) -> i32 {
-        ((self.screen.w - 12) / CELL_WIDTH).max(1)
+        ((self.screen.w - self.side() - 12) / CELL_WIDTH).max(1)
+    }
+
+    /// Width of the list of places.
+    fn side(&self) -> i32 {
+        if self.home {
+            0
+        } else {
+            Places::width(self.screen.w)
+        }
+    }
+
+    /// Place from the list at a point.
+    fn place(&self, x: i32, y: i32) -> Option<Path> {
+        let inside = x < self.side() && (HEADER..self.screen.h - FOOTER).contains(&y);
+        self.places.hit(HEADER, x, y).filter(|_| inside)
     }
 
     fn cell(&self, index: usize) -> Rect {
         let i = index as i32;
         let (x, y) = if !self.home {
             let (column, row) = (i % self.columns(), i / self.columns() - self.scroll);
-            (6 + column * CELL_WIDTH, HEADER + 8 + row * CELL_HEIGHT)
+            let x = self.side() + 6 + column * CELL_WIDTH;
+            (x, HEADER + 8 + row * CELL_HEIGHT)
         } else if index + 1 == self.count {
             let y = self.screen.h - CELL_HEIGHT - 6;
             (self.screen.w - CELL_WIDTH - 8, y)
@@ -270,7 +305,7 @@ impl View {
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        if !self.home && (y < HEADER || y >= self.screen.h - FOOTER) {
+        if !self.home && (x < self.side() || y < HEADER || y >= self.screen.h - FOOTER) {
             return None;
         }
         (0..self.count).find(|i| self.cell(*i).grow(-4).contains(x, y))
@@ -285,6 +320,7 @@ impl View {
             Some(_) if in_trash => &[Restore, Delete],
             // Partitions stay where they are.
             Some(_) if &*self.dir == "/" => &[Open],
+            Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash],
             Some(_) => &[Open, Copy, Rename, ToTrash],
             None if in_trash => &[EmptyTrash],
             None if &*self.dir == "/" => &[],
@@ -293,7 +329,10 @@ impl View {
     }
 
     fn open_menu(&mut self, x: i32, y: i32) {
-        let actions = self.actions(self.selected);
+        let actions = match self.pinned {
+            Some(_) => &[Action::Unpin],
+            None => self.actions(self.selected),
+        };
         if actions.is_empty() {
             return;
         }
@@ -301,7 +340,7 @@ impl View {
         if self.home {
             bounds.h -= HOME_BOTTOM;
         }
-        let mut labels = [""; 4];
+        let mut labels = [""; MOST_ACTIONS];
         let area = menu::area(x, y, labels_of(actions, &mut labels), bounds);
         self.menu = Some(Menu {
             actions,
@@ -354,6 +393,9 @@ impl View {
             }
             Event::Settings => {
                 self.change_all();
+                if !self.home {
+                    self.places.read_pins();
+                }
                 self.reload();
             }
             Event::Release { .. } => self.press = None,
@@ -473,6 +515,23 @@ impl View {
         }
         self.notice = Text::default();
         self.selected = self.hit(x, y);
+        self.pinned = None;
+        if let Some(path) = self.place(x, y) {
+            if buttons & pointer_btn::LEFT != 0 {
+                return match fs::stat(&path) {
+                    Ok(_) => self.go_to(path),
+                    Err(code) => self.report(Err(code)),
+                };
+            }
+            if self.places.is_pinned(&path) {
+                self.pinned = Some(path);
+                self.open_menu(x, y);
+            }
+            return;
+        }
+        if x < self.side() {
+            return;
+        }
         if buttons & pointer_btn::LEFT == 0 {
             return self.open_menu(x, y);
         }
@@ -510,7 +569,9 @@ impl View {
     fn receive(&mut self, x: i32, y: i32, path: &str) {
         self.change_all();
         let target = self.hit(x, y);
+        let place = self.place(x, y);
         let dir = match self.item(target) {
+            _ if place.is_some() => place.ok_or(errno::ENOENT),
             Some(item) if item.kind == Kind::Trash => Ok(Path::from(TRASH)),
             Some(item) if item.kind == Kind::Folder => items::join(&self.dir, &item.name),
             _ => Ok(self.dir),
@@ -582,6 +643,11 @@ impl View {
             Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
                 fs::write(path, b"")
             }),
+            Action::Pin => path.and_then(|path| self.places.pin(&path)),
+            Action::Unpin => match self.pinned.take() {
+                Some(path) => self.places.unpin(&path),
+                None => Ok(()),
+            },
         };
         self.report(result);
         if action != Action::Open {
@@ -685,6 +751,11 @@ impl View {
         }
         if !self.home {
             self.rows().draw(canvas, self.bar.held());
+            let height = self.screen.h - HEADER - FOOTER;
+            let side = Rect::new(0, HEADER, self.side(), height);
+            if side.w > 0 {
+                self.places.draw(canvas, side, &self.dir);
+            }
             self.draw_frame(canvas);
         } else if !self.notice.is_empty() {
             let w = font::TEXT.width(&self.notice) + 32;
@@ -694,7 +765,7 @@ impl View {
             canvas.text_centered(&font::TEXT, area, &self.notice, TEXT);
         }
         if let Some(menu) = &self.menu {
-            let mut labels = [""; 4];
+            let mut labels = [""; MOST_ACTIONS];
             let labels = labels_of(menu.actions, &mut labels);
             menu::draw(canvas, menu.area, labels, menu.selected);
         }
@@ -799,7 +870,10 @@ fn up_button() -> Rect {
     Rect::new(8, 7, 30, 26)
 }
 
-fn labels_of<'a>(actions: &[Action], labels: &'a mut [&'static str; 4]) -> &'a [&'static str] {
+fn labels_of<'a>(
+    actions: &[Action],
+    labels: &'a mut [&'static str; MOST_ACTIONS],
+) -> &'a [&'static str] {
     for (label, action) in labels.iter_mut().zip(actions) {
         *label = action.label();
     }

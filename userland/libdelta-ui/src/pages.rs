@@ -8,7 +8,7 @@
 //!
 //! Texts are `English|Polish`. Lines with `=` are entries of the page above. In Settings these are
 //! the key in the settings file, the title, and the choices with their values, or a range like
-//! `0..100 %` for a slider. In Help they are a key and what it does. A page with the same English name as another one adds to it.
+//! `0..100 % 80` for a slider, with its unit and first value. In Help they are a key and what it does. A page with the same English name as another one adds to it.
 
 use crate::i18n::tr;
 

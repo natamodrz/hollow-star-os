@@ -19,7 +19,7 @@ use libdelta_ui::{
 };
 
 const WIDTH: i32 = 660;
-const HEIGHT: i32 = 400;
+const HEIGHT: i32 = 426;
 const LEFT: i32 = sidebar::WIDTH + 24;
 const ROOM: i32 = WIDTH - LEFT - 24;
 const TOP: i32 = 56;
@@ -46,15 +46,26 @@ struct Slider<'a> {
     min: i32,
     max: i32,
     unit: &'a str,
+    /// Used until the user chooses a value.
+    standard: i32,
 }
 
 impl<'a> Slider<'a> {
-    /// Reads text like `0..100 %`.
+    /// Reads text like `0..100 % 80`.
     fn new(text: &'a str) -> Option<Self> {
-        let (range, unit) = text.split_once(' ').unwrap_or((text, ""));
+        let mut words = text.split(' ');
+        let range = words.next()?;
+        let unit = words.next().unwrap_or("");
+        let standard = words.next().and_then(|word| word.parse().ok());
         let (min, max) = range.split_once("..")?;
         let (min, max) = (min.parse().ok()?, max.parse().ok()?);
-        (min < max).then_some(Self { min, max, unit })
+        let standard = standard.unwrap_or(min);
+        (min < max).then_some(Self {
+            min,
+            max,
+            unit,
+            standard,
+        })
     }
 }
 
@@ -108,8 +119,9 @@ impl<'a> Row<'a> {
     /// Value of a slider.
     fn level(&self, all: &str, slider: &Slider) -> i32 {
         let value = settings::get(all, self.key).and_then(|value| value.parse().ok());
-        let standard = if self.key == "vol" { 80 } else { slider.min };
-        value.unwrap_or(standard).clamp(slider.min, slider.max)
+        value
+            .unwrap_or(slider.standard)
+            .clamp(slider.min, slider.max)
     }
 
     /// Value of a slider at a point.

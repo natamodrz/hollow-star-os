@@ -119,18 +119,17 @@ impl<'a> Canvas<'a> {
         &self,
         area: Rect,
         color: u32,
-        alpha: u8,
+        (alpha, radius): (u8, usize),
         glass: &mut [u32],
         scratch: &mut [u32],
     ) -> bool {
-        const BLUR: usize = 7;
         let size = (area.w * area.h) as usize;
         let whole = area.intersect(Rect::new(0, 0, self.width, self.height)) == area;
         let Some(glass) = glass.get_mut(..size).filter(|_| whole) else {
             return false;
         };
         self.save(area, glass);
-        blur(glass, scratch, area.w as usize, BLUR);
+        blur(glass, scratch, area.w as usize, radius);
         let color = chosen(color);
         for pixel in glass {
             *pixel = lerp_color(*pixel, color, alpha);

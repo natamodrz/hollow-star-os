@@ -4,6 +4,7 @@
 //! Files as icons: on the desktop behind all windows, and in windows of their own.
 
 mod items;
+mod places;
 mod view;
 
 use libdelta::{println, uptime_ms};
@@ -18,7 +19,7 @@ fn delta_main() -> usize {
     let opened = Window::argument().and_then(|path| match &*path {
         "desktop" => Ok((Window::background()?, None)),
         path => Ok((
-            Window::resizable("Files", 560, 380)?,
+            Window::resizable("Files", 710, 400)?,
             Some(if path.is_empty() { "/" } else { path }.into()),
         )),
     });

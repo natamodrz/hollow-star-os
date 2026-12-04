@@ -106,6 +106,8 @@ mkdir disk
 ```
 The folder then shows the DeltaFS partitions, which you can read and write. A real disk works too, for example `/dev/disk4` or `/dev/sdb`, but usually needs `sudo`. Nothing has to be installed on macOS; Linux needs `fusermount3` (package `fuse3`). Close the folder (`umount disk`, on Linux `fusermount3 -u disk`) before you unplug the disk or start the system from it. Real disks have not been tested yet.
 
+`deltafs --format <partition>` (the program is in `tools/deltafs`) makes an empty partition usable, for example for music on the rest of the USB stick. The Player finds songs in its `music` folder.
+
 ---
 
 ## Documentation

@@ -1,6 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 //! Shows the DeltaFS partitions of a disk or disk image as a folder: `deltafs <disk> <folder>`.
+//! `deltafs --format <partition>` makes an empty partition usable.
 //!
 //! The file system code is the one of Hollow Star OS. macOS reaches it through its own NFS client,
 //! Linux through FUSE. Neither needs an extension or an administrator.
@@ -24,6 +25,7 @@ use tree::Tree;
 /// Tells the program to do the work instead of starting a copy of itself.
 const SERVE: &str = "--serve";
 const READY: &str = "ready";
+const FORMAT: &str = "--format";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
@@ -40,8 +42,12 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             };
         }
+        [format, disk] if format.as_os_str() == FORMAT => tree::format(disk).map_err(Into::into),
         [disk, folder] => start(disk, folder),
-        _ => Err("usage: deltafs <disk or disk image> <empty folder>".into()),
+        _ => Err(
+            "usage: deltafs <disk or disk image> <empty folder>, or deltafs --format <partition>"
+                .into(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

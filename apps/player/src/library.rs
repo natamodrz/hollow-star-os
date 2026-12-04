@@ -15,6 +15,8 @@ pub type Name = Text<24>;
 
 pub const FOLDER: &str = "/user/music";
 const DESKTOP: &str = "/user/desktop";
+/// The same folder on disks that can be unplugged.
+const PLUGGED: [&str; 4] = ["/usb1/music", "/usb2/music", "/usb3/music", "/usb4/music"];
 pub const MAX_SONGS: usize = 256;
 pub const MAX_LISTS: usize = 12;
 /// Folders inside each other.
@@ -134,6 +136,9 @@ impl Library {
         let library = unsafe { &mut *memory.cast::<Self>() };
         library.read_folder(FOLDER, DEPTH);
         library.read_folder(DESKTOP, 1);
+        for folder in PLUGGED {
+            library.read_folder(folder, DEPTH);
+        }
         library.sort();
         library.read_lists();
         Ok(library)

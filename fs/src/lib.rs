@@ -412,13 +412,16 @@ impl<D: Disk> Vfs<D> {
             // The folder to open for each disk, its size and free space, and its name.
             "proc/disks" => {
                 for number in 0..ALL_DISKS {
-                    let (mut total, mut free, mut folder) = (0, 0, "");
+                    let (mut total, mut free, mut folder, mut largest) = (0, 0, "", 0);
                     self.each_mount(|name, disk, fs, partition| {
                         if disk == number {
                             total += partition.sectors * SECTOR as u64;
                             free += fs.free_bytes(partition).unwrap_or(0);
-                            if folder.is_empty() || matches!(name, "user" | "system") {
+                            // Other disks may start with a small partition for booting.
+                            let usual = matches!(name, "user" | "system");
+                            if usual || partition.sectors > largest {
                                 folder = name;
+                                largest = if usual { u64::MAX } else { partition.sectors };
                             }
                         }
                     });

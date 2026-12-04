@@ -474,6 +474,11 @@ fn disks_come_and_go() {
     let expected: String = expected.iter().map(|n| format!("[DIR]  {n}/\n")).collect();
     assert_eq!(str::from_utf8(&out[..len]), Ok(&*expected));
     vfs.write("/usb4/a", b"stick").unwrap();
+    // The largest partition stands for the disk.
+    let len = vfs.read("/proc/disks", 0, &mut out).unwrap();
+    let text = str::from_utf8(&out[..len]).unwrap();
+    let folders: Vec<_> = text.lines().filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(folders, ["/user", "/usb4", "/usb1"]);
 
     assert_eq!(vfs.place_of("/usb1"), Ok(1));
     assert_eq!(vfs.place_of("/usb4/"), Ok(0));

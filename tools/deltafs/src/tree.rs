@@ -133,6 +133,23 @@ fn keep_order(file: &File) -> std::io::Result<()> {
     file.sync_data()
 }
 
+/// Creates an empty file system on a partition without data.
+pub fn format(path: &Path) -> std::result::Result<(), String> {
+    let name = path.display();
+    let mut image = Image::open(path).map_err(|e| format!("{name}: {e}"))?;
+    // Partition tables and all usual file systems start here.
+    let mut start = [0; 128 * SECTOR];
+    let read = image.read(0, &mut start);
+    read.map_err(|_| format!("{name} is too small"))?;
+    if start.iter().any(|byte| *byte != 0) {
+        return Err(format!(
+            "{name} has data. Fill its first 64 KiB with zeros if you do not need it"
+        ));
+    }
+    DeltaFs::format(&mut image, 0, "DATA").map_err(|e| format!("{name}: {e:?}"))?;
+    image.file.sync_all().map_err(|e| format!("{name}: {e}"))
+}
+
 struct Volume {
     name: String,
     start: u64,
@@ -644,12 +661,8 @@ mod tests {
         let path = folder.join(format!("deltafs-test-{}.img", std::process::id()));
         let file = File::create(&path).unwrap();
         file.set_len(4 << 20).unwrap();
-        let mut image = Image {
-            sectors: 8192,
-            file: File::options().read(true).write(true).open(&path).unwrap(),
-        };
-        DeltaFs::format(&mut image, ROLE_USER, "USER").unwrap();
-        drop(image);
+        format(&path).unwrap();
+        assert!(format(&path).unwrap_err().contains("has data"));
 
         let mut tree = Tree::open(&path, &folder).unwrap();
         let first = tree.create(ROOT, "first").unwrap();

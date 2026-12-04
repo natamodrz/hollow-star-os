@@ -3,7 +3,7 @@
 //! Transparent ARM64 (`.hsapp`) binary compatibility layer for Hollow Star OS.
 //!
 //! Dispatches native `EM_386` / `EM_X86_64` executables directly in Ring 3
-//! while preparing `EM_AARCH64` binaries from `hollow-star-os-plus` for
+//! while preparing `EM_AARCH64` binaries from `hollow-star-os-deck` for
 //! software translation and `svc #0` -> `delta-abi` syscall bridging in M7.
 
 use delta_abi::elf_machine::{EM_386, EM_AARCH64, EM_X86_64};

@@ -1,6 +1,6 @@
 # Planowane funkcje (`TBA`) — Hollow Star OS (Standard, PC i netbooki)
 
-Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument powstał z `hollow-star-os-plus/docs/features_tba.md` i zachowuje tę samą numerację, więc `TBA-5` oznacza tu to samo co w Plusie. Etapy od `TBA-14` są na razie tylko w tej edycji. Treść jest dostosowana do komputerów `x86` i `x86_64`.
+Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument powstał z `hollow-star-os-deck/docs/features_tba.md` i zachowuje tę samą numerację, więc `TBA-5` oznacza tu to samo co w Plusie. Etapy od `TBA-14` są na razie tylko w tej edycji. Treść jest dostosowana do komputerów `x86` i `x86_64`.
 
 > Zasady bez zmian: żadnych adresów sprzętu w `kernel/`, sterowniki w Ring 3, zgodność z kanonicznym `delta-abi` i przechodzące `./delta.sh ci` na obu architekturach. Wersje według `MAJOR.MINOR.PATCH`: etap `TBA-*` podnosi `MINOR`, poprawka podnosi `PATCH`.
 >

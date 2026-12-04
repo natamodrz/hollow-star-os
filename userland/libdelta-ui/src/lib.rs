@@ -2,7 +2,7 @@
 
 //! Shared UI design system for Hollow Star OS (Standard Edition).
 //!
-//! Synchronized with `FEATURES_AND_UX.md` and `hollow-star-os-plus/userland/libdelta-ui`:
+//! Synchronized with `FEATURES_AND_UX.md` and `hollow-star-os-deck/userland/libdelta-ui`:
 //! - Lightened deep-slate dark theme (`BG #131926`, `PANEL #1B2336`, `PANEL_ALT #222C42`)
 //! - **Golden Yellow (`#F4B41A`)** + **Warm Amber (`#FFD166`)** primary accents
 //! - Concave-arc sharp-tip **Hollow Star** logo (`draw_arc_star`) + clean subtle convex

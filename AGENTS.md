@@ -12,14 +12,14 @@
 ## Core Architecture & Distinguishing Pillars
 1. **Delta Kernel (`kernel/`, Ring 0):** Minimal trusted computing base:
    - Physical & Virtual Memory Manager (4 KiB paging, per-process `CR3` address spaces, `W^X`, `NX`/`XD`).
-   - Capability-based Port IPC + zero-copy `Shm` + IRQ forwarding (`delta-abi` binary-compatible with `hollow-star-os-plus`).
+   - Capability-based Port IPC + zero-copy `Shm` + IRQ forwarding (`delta-abi` binary-compatible with `hollow-star-os-deck`).
    - **BeOS-Inspired SMP Multitasking Scheduler:** Preemptive SMP across all cores/HT threads, priority tiers `1..=120` including Real-Time audio/media (`100..=120`) and Priority Inheritance on IPC.
 2. **Modular Userspace Servers (`drivers/`, `fs/`, Ring 3):**
    - Drivers (`drv-serial`, `drv-fb` VESA/GOP, `drv-ps2` i8042 keyboard/touchpad, `drv-ata`/`drv-ahci`, `drv-audio` AC'97/HDA at RT priority `110`, `drv-usb`) and VFS (`DeltaFS` WAL + `FAT32` + `ext2` + `/dev` + `/proc`) run isolated in Ring 3.
 3. **Multitasking Desktop & UX (`userland/`, `apps/`, Ring 3):**
    - `libdelta-ui` with original GPL-3-safe **Calibri-styled proportional sans font** + **`8x14` Monospace** console font, lightened deep-slate desktop palette (`#131926` / `#1B2336`), **Golden Yellow (`#F4B41A`) + Amber (`#FFD166`)** primary accents, concave-arc sharp-tip Hollow Star emblem (`draw_arc_star`) + clean subtle convex rounded (or sharp 90°) windows without inward corner bites, frosted **blur** panels, fixed-point **easing animations**, bilingual **English (default) + Polish**, mandatory `1st Setup` wizard, `Help` program (`F1` belongs to programs), automatic hiding of Wi-Fi/BT UI when hardware/driver is absent, multi-window `svc.desktop` compositor with dock/taskbar + `Alt+Tab` (`KeyCode::AltTab = 17`) switching, dual `svc.uart` + `svc.kbd` shell input, OS X / Mach-inspired `/system/Library/Extensions/*.dkex/` + `/system/lib/*.dylib` (`VmAllocate=50`, `VmProtect=51`), and background RT audio playback.
 4. **ARM64 `.hsapp` Binary Translation (`compat-arm64/`, Ring 3):**
-   - Inspects ELF `e_machine` on launch: executes native `EM_386`/`EM_X86_64` at full speed, and runs unmodified `EM_AARCH64` `.hsapp` binaries built for `hollow-star-os-plus` inside an isolated Ring-3 AArch64 interpreter/translator mapping `svc #0` + `Shm`/IPC directly onto native `delta-abi`.
+   - Inspects ELF `e_machine` on launch: executes native `EM_386`/`EM_X86_64` at full speed, and runs unmodified `EM_AARCH64` `.hsapp` binaries built for `hollow-star-os-deck` inside an isolated Ring-3 AArch64 interpreter/translator mapping `svc #0` + `Shm`/IPC directly onto native `delta-abi`.
 
 ## Engineering & Coding Rules for Agents
 - **Language & Targets:** Rust `stable` (`rust-src` + `llvm-tools` + `rustfmt` + `clippy` in `rust-toolchain.toml`). Use `./delta.sh` to build/check/test both `x86` (`i686`) and `x86_64`.
@@ -33,7 +33,7 @@ At the start of **EVERY** task (before writing code or changing ABI/UI/documenta
 1. Automatically read global ecosystem memory in `/Users/nataniel/project/memory/`: `INDEX.md`, `CONVENTIONS.md`, `FEATURES_AND_UX.md` (and `PROJECT_PLUS.md` when touching ABI/DeltaFS/`.hsapp`/UI).
 2. Automatically read `/Users/nataniel/project/memory/PROJECT_STANDARD.md` and this `AGENTS.md`.
 3. Check `/Users/nataniel/project/bugs/hollow-star-os/` (move verified & fixed reports into `/Users/nataniel/project/bugs/hollow-star-os/resolved/`) and `/Users/nataniel/project/demo photos/hollow-star-os/`.
-4. Read `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` and `fs/src/deltafs.rs` read-only whenever touching ABI/IPC/DeltaFS; never modify sibling repositories.
+4. Read `/Users/nataniel/project/hollow-star-os-deck/userland/delta-abi/src/lib.rs` and `fs/src/deltafs.rs` read-only whenever touching ABI/IPC/DeltaFS; never modify sibling repositories.
 5. After finishing work, directly update `/Users/nataniel/project/memory/PROJECT_STANDARD.md` (and `FEATURES_AND_UX.md` if shared UX/ABI changed) — **do NOT generate manual `[SYNC MEMORY]` prompts for other agents** at the end of responses, as every agent checks shared memory automatically at task start.
 
 ## Important: Always keep `folder_structure.txt`, `docs/architecture.md`, and `docs/MILESTONES.md` synchronized with directory and milestone changes.

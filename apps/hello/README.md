@@ -1,6 +1,6 @@
 # Hello.hsapp
 
-Demo application bundle matching the cross-edition `.hsapp` layout shared with `hollow-star-os-plus`:
+Demo application bundle matching the cross-edition `.hsapp` layout shared with `hollow-star-os-deck`:
 
 ```text
 Hello.hsapp/

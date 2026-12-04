@@ -16,7 +16,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 | **M4** | Ring 3 Isolation, Capabilities & IPC | **Completed** (QEMU; not yet tested on a physical netbook) | Isolated Ring-3 processes, `delta-abi` system calls through `INT 0x80`, `Port*` + `Shm*`, `VmAllocate`/`VmProtect` (base for `.dkex`/`.dylib`), `drv-serial`, `init`, interactive shell that starts ELF programs |
 | **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | **Completed** (QEMU; not yet tested on a physical netbook) | Ring-3 `drv-ata` for IDE and AHCI disks (`svc.blk`), `vfsd` (`DeltaFS` + `FAT32` with long names + read-only `ext2`), programs started from disk, background jobs in the shell |
 | **M6** | Netbook GUI, Multitasking & Audio | **In progress** (desktop works in QEMU) | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `Help` program, desktop programs |
-| **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-plus` `.hsapp` bundles |
+| **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-deck` `.hsapp` bundles |
 | **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`), GitHub Releases via `gh` |
 
 ---

@@ -2,7 +2,7 @@
 
 //! Shared Delta Kernel <-> Ring-3 Userspace ABI definitions.
 //!
-//! Kept binary-compatible with `hollow-star-os-plus/userland/delta-abi/src/lib.rs`
+//! Kept binary-compatible with `hollow-star-os-deck/userland/delta-abi/src/lib.rs`
 //! so both native x86/x86_64 `.hsapp` binaries and ARM64 (`EM_AARCH64`) binaries
 //! running inside `compat-arm64` share identical syscall IDs, service names,
 //! 128-byte `IpcMessage`, `Shm` semantics, and packet structs.
@@ -207,7 +207,7 @@ pub mod elf_machine {
 /// Software interrupt for system calls on `x86` and `x86_64` (Standard edition).
 pub const SYSCALL_VECTOR: u8 = 0x80;
 
-/// System call numbers shared identically with `hollow-star-os-plus`.
+/// System call numbers shared identically with `hollow-star-os-deck`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum SyscallId {

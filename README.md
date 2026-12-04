@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Vibe-Coded Project Notice:** This project is **vibe-coded** — built and iterated rapidly with AI coding assistance (`Google Antigravity` and `Claude Code`). While every kernel milestone is tested automatically under `qemu-system-i386` and `qemu-system-x86_64`, treat this OS and microkernel as experimental hobby software: review hardware requirements and back up important data before booting or installing on real netbooks or PCs.
 
-A modular, preemptive multitasking operating system written in **Rust** (`#![no_std]` **Delta Microkernel** + isolated Ring-3 userspace servers) designed for **netbooks and older PCs** (`x86` 32-bit `i686` and `x86_64` 64-bit), featuring a BeOS-inspired SMP scheduler, **DeltaFS** journaling storage, a modern frosted **Desktop Calibri UI** (lightened slate, **Golden Yellow & Amber** accents, concave-arc Hollow Star emblem + clean rounded/sharp desktop windows, blur & animations), and a transparent **ARM64 `.hsapp` binary translation layer** compatible with applications built for `hollow-star-os-plus`.
+A modular, preemptive multitasking operating system written in **Rust** (`#![no_std]` **Delta Microkernel** + isolated Ring-3 userspace servers) designed for **netbooks and older PCs** (`x86` 32-bit `i686` and `x86_64` 64-bit), featuring a BeOS-inspired SMP scheduler, **DeltaFS** journaling storage, a modern frosted **Desktop Calibri UI** (lightened slate, **Golden Yellow & Amber** accents, concave-arc Hollow Star emblem + clean rounded/sharp desktop windows, blur & animations), and a transparent **ARM64 `.hsapp` binary translation layer** compatible with applications built for `hollow-star-os-deck`.
 
 ---
 
@@ -20,7 +20,7 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
   - Dual-architecture support for **`x86` (32-bit `i686`)** and **`x86_64` (64-bit AMD64)** with Multiboot1/Multiboot2 (and upcoming UEFI) boot support, GDT/IDT fault diagnostics, `CR3` per-process virtual address spaces, and `W^X` protection.
   - **BeOS-Inspired SMP Multitasking (`M3`):** Preemptive SMP scheduler with priority tiers `1..=120`, a dedicated **Real-Time tier (`100..=120`)** for glitch-free background audio, and IPC Priority Inheritance.
 - **ARM64 `.hsapp` Compatibility Layer (`compat-arm64/`, `M7`):**
-  - Shares the canonical **`delta-abi`** (`userland/delta-abi`) syscall numbers (`0..=51`), `128`-byte `IpcMessage`, `Shm`, `svc.desktop` / `svc.vfs` / `svc.audio` packet formats, **DeltaFS** WAL filesystem, and `<AppName>.hsapp/` bundle layout with `hollow-star-os-plus`.
+  - Shares the canonical **`delta-abi`** (`userland/delta-abi`) syscall numbers (`0..=51`), `128`-byte `IpcMessage`, `Shm`, `svc.desktop` / `svc.vfs` / `svc.audio` packet formats, **DeltaFS** WAL filesystem, and `<AppName>.hsapp/` bundle layout with `hollow-star-os-deck`.
   - Dispatches native `EM_386`/`EM_X86_64` executables directly in Ring 3 and runs unmodified `EM_AARCH64` `.hsapp` apps inside an isolated Ring-3 ARM64 translator bridging `svc #0` and `Shm` onto native syscalls.
 - **Modular Netbook Desktop & UX (`userland/libdelta-ui`, `M6`):**
   - **Desktop Visual System:** Lightened deep-slate theme (`#131926` / `#1B2336`) accented with **Golden Yellow (`#F4B41A`)** and **Amber (`#FFD166`)**, concave-arc sharp-tip Hollow Star branding alongside clean convex-rounded / sharp `90°` window silhouettes (no inward corner bites), integer **frosted glass blur**, and smooth fixed-point **animations**.

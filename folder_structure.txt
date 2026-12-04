@@ -35,7 +35,7 @@ hollow-star-os/
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images on the development computer
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)
 ├── userland/
-│   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-plus (+ HID, power, SD, GPU packets, layout checks)
+│   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and files, print!/println!
 │   ├── init/                 # First process: starts the file server, the self-test and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup

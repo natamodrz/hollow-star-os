@@ -2,7 +2,7 @@
 
 ## 1. Vision & Core Principles
 
-**Hollow Star OS** (Standard Edition) brings the **Delta Microkernel**, **BeOS-inspired preemptive multitasking**, **DeltaFS WAL**, and **`.hsapp` application ecosystem** from `hollow-star-os-plus` to **netbooks and older PCs** across two first-class CPU architectures:
+**Hollow Star OS** (Standard Edition) brings the **Delta Microkernel**, **BeOS-inspired preemptive multitasking**, **DeltaFS WAL**, and **`.hsapp` application ecosystem** from `hollow-star-os-deck` to **netbooks and older PCs** across two first-class CPU architectures:
 
 1. **`x86` (32-bit IA-32 / `i686`):** Intel Atom N270/N280/N450 (32-bit mode), Celeron M, Pentium M, VIA C7, Eee PC / Aspire One class (`256 MiB – 2 GiB` RAM, Legacy BIOS Multiboot1/Multiboot2 and IA-32 UEFI).
 2. **`x86_64` (64-bit AMD64):** Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB – 8+ GiB` RAM, Legacy BIOS Multiboot2 and x86_64 UEFI).
@@ -14,7 +14,7 @@
 - **True Preemptive Multitasking:**
   - BeOS-inspired SMP scheduler (`1..=120`, Real-Time audio/media tier `100..=120`, IPC Priority Inheritance), isolated per-process `CR3` address spaces, and a multi-window `svc.desktop` compositor supporting background playback while foreground apps run.
 - **ARM64 `.hsapp` Binary Compatibility (`compat-arm64/`):**
-  - Transparent ELF `e_machine` dispatch: native `EM_386`/`EM_X86_64` binaries execute directly in Ring 3, while unmodified `EM_AARCH64` `.hsapp/exec` binaries compiled for `hollow-star-os-plus` execute inside a Ring-3 AArch64 interpreter/translator mapping `svc #0` + `Shm` + `IpcMessage` directly onto native `delta-abi`.
+  - Transparent ELF `e_machine` dispatch: native `EM_386`/`EM_X86_64` binaries execute directly in Ring 3, while unmodified `EM_AARCH64` `.hsapp/exec` binaries compiled for `hollow-star-os-deck` execute inside a Ring-3 AArch64 interpreter/translator mapping `svc #0` + `Shm` + `IpcMessage` directly onto native `delta-abi`.
 
 ---
 
@@ -86,10 +86,10 @@ Everything a program can use lies below 2 GiB, so an address returned by a syste
 
 ## 4. Canonical `delta-abi` & Cross-Edition Compatibility
 
-`userland/delta-abi` mirrors `/Users/nataniel/project/hollow-star-os-plus/userland/delta-abi/src/lib.rs` verbatim for all user-visible syscall IDs (`0..=46` plus Mach-like `VmAllocate=50` and `VmProtect=51` with `vm_prot` W^X enforcement), error codes (`errno`), capability rights (`SEND`, `RECEIVE`, `MANAGE`), `128`-byte `IpcMessage`, service names (`svc.uart`, `svc.sd`/`svc.blk`, `svc.vfs`, `svc.fb`, `svc.audio`, `svc.kbd`, `svc.desktop`), and packet layouts (`DesktopPacket`, `VfsPacket`, `AudioPacket`, `FbPacket`, `KbdPacket`, `SysCaps`, `VfsPartitionStat`, `SdIoPacket`), as well as the OS X / Mach-inspired `/system/Library/Extensions/*.dkex/` driver bundle and `/system/lib/*.dylib` shared library hierarchy.
+`userland/delta-abi` mirrors `/Users/nataniel/project/hollow-star-os-deck/userland/delta-abi/src/lib.rs` verbatim for all user-visible syscall IDs (`0..=46` plus Mach-like `VmAllocate=50` and `VmProtect=51` with `vm_prot` W^X enforcement), error codes (`errno`), capability rights (`SEND`, `RECEIVE`, `MANAGE`), `128`-byte `IpcMessage`, service names (`svc.uart`, `svc.sd`/`svc.blk`, `svc.vfs`, `svc.fb`, `svc.audio`, `svc.kbd`, `svc.desktop`), and packet layouts (`DesktopPacket`, `VfsPacket`, `AudioPacket`, `FbPacket`, `KbdPacket`, `SysCaps`, `VfsPartitionStat`, `SdIoPacket`), as well as the OS X / Mach-inspired `/system/Library/Extensions/*.dkex/` driver bundle and `/system/lib/*.dylib` shared library hierarchy.
 
 ### Sync State & Layout Guard
-- Synced with `hollow-star-os-plus` `f5efc10`. `hid.rs`, `power.rs` and `sd.rs` are verbatim copies; `gpu.rs` mirrors only the `svc.gpu` packets, not the VideoCore IV encoders.
+- Synced with `hollow-star-os-deck` `f5efc10`. `hid.rs`, `power.rs` and `sd.rs` are verbatim copies; `gpu.rs` mirrors only the `svc.gpu` packets, not the VideoCore IV encoders.
 - `layout.rs` checks the size and field offsets of every wire packet at compile time on each target. `i686` aligns `u64` to 4 bytes, so `SysCaps`, `AudioPacket` and `VfsPacket` use `repr(C, align(8))` to keep their AArch64 size.
 
 ### System Calls (Active from M4)

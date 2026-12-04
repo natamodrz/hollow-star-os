@@ -7,7 +7,7 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::{KeyCode, pointer_btn};
 use libdelta::{println, uptime_ms};
-use libdelta_ui::client::{Event, MenuBar, Window};
+use libdelta_ui::client::{Event, MenuBar, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
@@ -22,7 +22,8 @@ const CELL: i32 = 34;
 const EDGE: i32 = 14;
 const HEADER: i32 = 58;
 const WIDTH: i32 = SIZE as i32 * CELL + 2 * EDGE;
-const HEIGHT: i32 = WIDTH + HEADER - EDGE + 26;
+const FOOTER: i32 = 40;
+const HEIGHT: i32 = HEADER + SIZE as i32 * CELL + FOOTER;
 
 const COLORS: [u32; 8] = [
     0x7DD3FC, 0x5CE07C, 0xFF8A8A, 0xC4B5FD, 0xFFB86B, 0x5CE1C6, 0xF4F1E8, 0x93A3BF,
@@ -171,22 +172,28 @@ impl Game {
         canvas.text(&font::TITLE, EDGE + 44, 22, &left, TEXT);
         let mut time = Text::<24>::default();
         let _ = write!(time, "{}:{:02}", seconds / 60, seconds % 60);
-        let x = WIDTH - EDGE - font::TITLE.width(&time);
+        let x = canvas.width() - EDGE - font::TITLE.width(&time);
         canvas.text(&font::TITLE, x, 22, &time, TEXT);
         let middle = Rect::new(EDGE + 70, 12, x - EDGE - 76, 34);
         canvas.text_centered(&font::TEXT, middle, text, ACCENT_AMBER);
 
         let ended = matches!(self.state, State::Won(_) | State::Lost(_));
         for (i, field) in self.fields.iter().enumerate() {
-            let area = area(i);
+            let area = area(canvas, i);
+            let size = match area.w {
+                56.. => 48,
+                40.. => 34,
+                _ => 24,
+            };
+            let (icon_x, icon_y) = (area.x + (area.w - size) / 2, area.y + (area.h - size) / 2);
             let shown = field.open || ended && field.mine;
             canvas.rounded(area, 6, if shown { PANEL } else { PANEL_ALT }, 255);
             let chosen = i == self.selected;
             canvas.outline(area, 6, if chosen { ACCENT } else { BORDER });
             if field.mine && shown {
-                canvas.icon(&icons::MINE, area.x + 3, area.y + 3, 24);
+                canvas.icon(&icons::MINE, icon_x, icon_y, size);
             } else if field.flag {
-                canvas.icon(&icons::FLAG, area.x + 3, area.y + 3, 24);
+                canvas.icon(&icons::FLAG, icon_x, icon_y, size);
             } else if field.open {
                 let count = self.mines_around(i);
                 if count > 0 {
@@ -197,13 +204,17 @@ impl Game {
             }
         }
         let hint = tr("Right button or F: flag", "Prawy przycisk lub F: flaga");
-        canvas.text(&font::TEXT, EDGE, HEIGHT - 24, hint, MUTED);
+        canvas.text(&font::TEXT, EDGE, canvas.height() - 24, hint, MUTED);
     }
 }
 
-fn area(index: usize) -> Rect {
+fn area(canvas: &Canvas, index: usize) -> Rect {
     let (column, row) = ((index % SIZE) as i32, (index / SIZE) as i32);
-    Rect::new(EDGE + column * CELL, HEADER + row * CELL, CELL, CELL).grow(-2)
+    let count = SIZE as i32;
+    let (w, h) = (canvas.width(), canvas.height() - HEADER - FOOTER);
+    let cell = ((w - 2 * EDGE) / count).min(h / count);
+    let (left, top) = ((w - count * cell) / 2, HEADER + (h - count * cell) / 2);
+    Rect::new(left + column * cell, top + row * cell, cell, cell).grow(-2)
 }
 
 fn menus(bar: &mut MenuBar) {
@@ -214,7 +225,7 @@ fn menus(bar: &mut MenuBar) {
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let mut window = match Window::open("Mines", WIDTH as usize, HEIGHT as usize) {
+    let mut window = match Window::growable("Mines", WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("No window: error {code}");
@@ -227,7 +238,7 @@ fn delta_main() -> usize {
         game.draw(&mut window.canvas());
         window.present();
         let at = game.selected;
-        match window.event(1000) {
+        match window.event_over(1000, |_, _| Pointer::Arrow) {
             Some(Event::Key(key, character)) => match (key, character) {
                 (KeyCode::Left, _) => game.selected = (at + FIELDS - 1) % FIELDS,
                 (KeyCode::Right, _) => game.selected = (at + 1) % FIELDS,
@@ -240,7 +251,8 @@ fn delta_main() -> usize {
                 _ => {}
             },
             Some(Event::Click { x, y, buttons }) => {
-                if let Some(index) = (0..FIELDS).find(|i| area(*i).contains(x, y)) {
+                let canvas = &window.canvas();
+                if let Some(index) = (0..FIELDS).find(|i| area(canvas, *i).contains(x, y)) {
                     game.selected = index;
                     if buttons & pointer_btn::RIGHT != 0 {
                         game.mark(index);

@@ -5,7 +5,7 @@
 
 use libdelta::delta_abi::KeyCode;
 use libdelta::println;
-use libdelta_ui::client::{Event, Window};
+use libdelta_ui::client::{Event, Pointer, Window};
 use libdelta_ui::sidebar::{self, Sidebar};
 use libdelta_ui::{ACCENT_AMBER, BG, Canvas, TEXT, Text, font, pages, settings};
 
@@ -19,7 +19,7 @@ const LINE: i32 = 28;
 fn delta_main() -> usize {
     // Page that was asked for.
     let wanted = Window::argument().unwrap_or_default();
-    let mut window = match Window::open("Help", WIDTH as usize, HEIGHT as usize) {
+    let mut window = match Window::growable("Help", WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("No window: error {code}");
@@ -36,10 +36,11 @@ fn delta_main() -> usize {
     let found = bar.titles().position(|page| pages::same(page, &wanted));
     bar.selected = found.unwrap_or(0);
     loop {
+        bar.height = window.canvas().height();
         draw(&mut window.canvas(), &bar);
         window.present();
         let count = bar.count();
-        match window.event(1000) {
+        match window.event_over(1000, |x, y| Pointer::hand(bar.hit(x, y).is_some())) {
             Some(Event::Key(KeyCode::Up, _)) => bar.selected = (bar.selected + count - 1) % count,
             Some(Event::Key(KeyCode::Down | KeyCode::Tab, _)) => {
                 bar.selected = (bar.selected + 1) % count;

@@ -7,7 +7,7 @@ use libdelta::delta_abi::{
     errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
-use libdelta_ui::client::{self, Event, MenuBar, drag_path, open_path};
+use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
 use libdelta_ui::sound::{self, Sound};
@@ -360,6 +360,14 @@ impl View {
             visible: h / CELL_HEIGHT,
             first: self.scroll,
         }
+    }
+
+    /// Icons can be clicked too, but a hand over all of them would be too much.
+    pub fn pointer(&self, x: i32, y: i32) -> Pointer {
+        Pointer::hand(match &self.menu {
+            Some(menu) => menu::hit(menu.area, menu.actions.len(), x, y).is_some(),
+            None => !self.home && (up_button().contains(x, y) || self.place(x, y).is_some()),
+        })
     }
 
     pub fn react(&mut self, event: Event) {

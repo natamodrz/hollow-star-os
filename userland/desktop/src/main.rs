@@ -10,28 +10,28 @@ mod shell;
 mod window;
 
 use libdelta::delta_abi::{
-    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER,
-    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KbdPacket, KeyCode,
-    LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
-    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
-    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT,
-    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn,
-    unpack_msg,
+    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HAND,
+    DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket,
+    IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
+    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ,
+    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, PointerPacket, SVC_AUDIO,
+    SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
     println, reboot, service_lookup, service_register, spawn_elf, try_wait_pid, uptime_ms,
 };
-use libdelta_ui::client::pixels;
+use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, Glass, PINNED, START_COLUMNS, TOPBAR_HEIGHT, Tabs};
+use shell::{APPS, Glass, PINNED, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 12;
@@ -154,8 +154,8 @@ struct Desktop {
     grab: Grab,
     /// Title button under the pointer.
     hovered: Option<(u64, Part)>,
-    /// Edge of a window under the pointer.
-    edge: Option<Edge>,
+    /// What the pointer looks like.
+    shape: Shape,
     /// Window whose title was clicked last, and when.
     title_click: (u64, u64),
     clipboard: Shm,
@@ -199,7 +199,7 @@ fn serve() -> Result<()> {
         buttons: 0,
         grab: Grab::None,
         hovered: None,
-        edge: None,
+        shape: Shape::Program(Pointer::Arrow),
         title_click: (0, 0),
         clipboard: Shm::new(CLIPBOARD_SIZE)?,
         clipboard_len: 0,
@@ -308,6 +308,10 @@ impl Desktop {
                             0
                         };
                         window.hovers = msg.flags & DESKTOP_POLL_HOVER != 0;
+                        window.pointer = match msg.flags {
+                            flags if flags & DESKTOP_POLL_TEXT != 0 => Pointer::Text,
+                            flags => Pointer::hand(flags & DESKTOP_POLL_HAND != 0),
+                        };
                         let now = uptime_ms();
                         window.read(*msg, now + wait);
                         return window.answer_reader(now);
@@ -1252,10 +1256,6 @@ impl Desktop {
             part @ (Part::Close | Part::Minimize) => Some((w.pid, part)),
             _ => None,
         });
-        self.edge = match (self.grab, window.and_then(|w| w.part(x, y))) {
-            (Grab::Resize(edge, ..), _) | (Grab::None, Some(Part::Edge(edge))) => Some(edge),
-            _ => None,
-        };
         if hovered != self.hovered {
             for pid in [hovered, self.hovered].into_iter().flatten().map(|h| h.0) {
                 let mut windows = self.windows.iter().flatten();
@@ -1269,7 +1269,54 @@ impl Desktop {
         }
     }
 
+    /// What the pointer looks like now.
+    fn shape(&self) -> Shape {
+        let arrow = Shape::Program(Pointer::Arrow);
+        let hand = |clickable| Shape::Program(Pointer::hand(clickable));
+        let Some((x, y)) = self.pointer else {
+            return arrow;
+        };
+        let program = |window: Option<&Window>| window.map_or(arrow, |w| Shape::Program(w.pointer));
+        let active = match self.focus() {
+            Some(index) => self.windows[index].as_ref(),
+            None => self.home.as_ref(),
+        };
+        match self.grab {
+            Grab::Move(..) => return Shape::Move,
+            Grab::Resize(edge, ..) => return Shape::Edge(edge),
+            Grab::Content => return program(active),
+            Grab::File(..) => return arrow,
+            Grab::None => {}
+        }
+        let bar = y < TOPBAR_HEIGHT && !self.setup;
+        if bar && (shell::logo_area().contains(x, y) || self.tab_at(x, y).is_some()) {
+            return hand(true);
+        }
+        if bar || self.menu != Menu::None {
+            return hand(self.menu_entry(x, y).is_some());
+        }
+        if self.slot.is_some() && !self.setup {
+            return hand(true);
+        }
+        let Some(index) = self.window_at(x, y) else {
+            return program(active.filter(|_| self.focus().is_none()));
+        };
+        match self.windows[index].as_ref().and_then(|w| w.part(x, y)) {
+            Some(Part::Edge(edge)) => Shape::Edge(edge),
+            Some(Part::Content) if self.focus() == Some(index) => program(active),
+            Some(Part::Close | Part::Minimize) => hand(true),
+            _ => arrow,
+        }
+    }
+
     fn draw(&mut self) {
+        let shape = self.shape();
+        if let Some((x, y)) = self.pointer
+            && shape != self.shape
+        {
+            self.screen.change_top(self.look.area(x, y));
+        }
+        self.shape = shape;
         // Start keeps its background while it is open, because that can hardly be seen through it.
         let dock = shell::dock_area(self.screen.area, self.other(0).0);
         if !self.screen.take_below().intersect(dock).is_empty() {
@@ -1435,8 +1482,7 @@ impl Desktop {
             if let Grab::File(_, icon) = self.grab {
                 shell::dragged(&mut canvas, icon, x, y);
             }
-            let edge = self.edge.filter(|_| self.menu == Menu::None);
-            self.look.draw(&mut canvas, x, y, edge);
+            self.look.draw(&mut canvas, x, y, self.shape);
         }
     }
 }

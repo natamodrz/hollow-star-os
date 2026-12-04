@@ -13,23 +13,14 @@ use libdelta_ui::{
 use crate::Player;
 use crate::library::{LARGE, SMALL};
 
-const WIDTH: i32 = 660;
-const HEIGHT: i32 = 436;
-const MINI_WIDTH: i32 = 340;
-const MINI_HEIGHT: i32 = 92;
+/// Smallest size of the window.
+pub const SIZE: (i32, i32) = (660, 436);
+pub const MINI_SIZE: (i32, i32) = (340, 92);
 const SIDE: i32 = 176;
 /// Height of the part with the current song.
 const BAR: i32 = 86;
 const ROW: i32 = 50;
-pub const ROWS: usize = ((HEIGHT - BAR) / ROW) as usize;
 const LINE: i32 = 30;
-
-pub fn size(mini: bool) -> (i32, i32) {
-    match mini {
-        true => (MINI_WIDTH, MINI_HEIGHT),
-        false => (WIDTH, HEIGHT),
-    }
-}
 
 /// What is at a point.
 pub enum Hit {
@@ -53,8 +44,9 @@ fn line(index: usize) -> Rect {
     Rect::new(8, 10 + index as i32 * LINE + gap, SIDE - 16, LINE - 2)
 }
 
-fn row(index: usize) -> Rect {
-    let width = WIDTH - SIDE - scroll::WIDTH;
+/// `width` is that of the window.
+fn row(width: i32, index: usize) -> Rect {
+    let width = width - SIDE - scroll::WIDTH;
     Rect::new(SIDE + 6, index as i32 * ROW + 2, width - 8, ROW - 4)
 }
 
@@ -79,28 +71,28 @@ struct Bar {
 }
 
 impl Bar {
-    fn new(mini: bool) -> Self {
+    fn new(mini: bool, (width, height): (i32, i32)) -> Self {
         let size = LARGE as i32;
         if mini {
-            let button = |i: i32| Rect::new(MINI_WIDTH - 176 + i * 42, 50, 36, 30);
+            let button = |i: i32| Rect::new(width - 176 + i * 42, 50, 36, 30);
             return Self {
-                area: Rect::new(0, 0, MINI_WIDTH, MINI_HEIGHT),
+                area: Rect::new(0, 0, width, height),
                 cover: Rect::new(12, 12, size, size),
                 buttons: core::array::from_fn(|i| button(i as i32)),
-                texts: Rect::new(88, 12, MINI_WIDTH - 100, 34),
-                time: Rect::new(12, MINI_HEIGHT - 8, MINI_WIDTH - 24, 4),
+                texts: Rect::new(88, 12, width - 100, 34),
+                time: Rect::new(12, height - 8, width - 24, 4),
                 clock: None,
             };
         }
-        let top = HEIGHT - BAR;
-        let button = |i: i32| Rect::new(WIDTH - 192 + i * 46, top + 12, 40, 34);
+        let top = height - BAR;
+        let button = |i: i32| Rect::new(width - 192 + i * 46, top + 12, 40, 34);
         Self {
-            area: Rect::new(0, top, WIDTH, BAR),
+            area: Rect::new(0, top, width, BAR),
             cover: Rect::new(12, top + 11, size, size),
             buttons: core::array::from_fn(|i| button(i as i32)),
-            texts: Rect::new(88, top + 12, WIDTH - 192 - 88 - 12, 34),
-            time: Rect::new(88, top + 64, WIDTH - 88 - 110, 6),
-            clock: Some(Rect::new(WIDTH - 100, top + 56, 88, 22)),
+            texts: Rect::new(88, top + 12, width - 192 - 88 - 12, 34),
+            time: Rect::new(88, top + 64, width - 88 - 110, 6),
+            clock: Some(Rect::new(width - 100, top + 56, 88, 22)),
         }
     }
 }
@@ -112,17 +104,27 @@ fn duration(seconds: u64) -> Text<16> {
 }
 
 impl Player {
+    /// Songs that fit into the window.
+    pub fn rows(&self) -> usize {
+        ((self.size.1 - BAR) / ROW).max(1) as usize
+    }
+
     pub fn scroll_view(&self) -> View {
         View {
-            area: Rect::new(WIDTH - scroll::WIDTH, 2, scroll::WIDTH, HEIGHT - BAR - 4),
+            area: Rect::new(
+                self.size.0 - scroll::WIDTH,
+                2,
+                scroll::WIDTH,
+                self.size.1 - BAR - 4,
+            ),
             total: self.shown.len() as i32,
-            visible: ROWS as i32,
+            visible: self.rows() as i32,
             first: self.first as i32,
         }
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
-        let bar = Bar::new(self.mini);
+        let bar = Bar::new(self.mini, self.size);
         match bar.buttons.iter().position(|button| button.contains(x, y)) {
             Some(0) => return Some(Hit::Previous),
             Some(1) => return Some(Hit::Toggle),
@@ -144,8 +146,8 @@ impl Player {
             Some(_) => return Some(Hit::NewList),
             None => {}
         }
-        let index = (0..ROWS).find(|i| row(*i).contains(x, y))?;
-        let (area, index) = (row(index), index + self.first);
+        let index = (0..self.rows()).find(|i| row(self.size.0, *i).contains(x, y))?;
+        let (area, index) = (row(self.size.0, index), index + self.first);
         self.shown.get(index)?;
         Some(if cover(area).contains(x, y) {
             Hit::Cover(index)
@@ -167,8 +169,8 @@ impl Player {
     }
 
     fn draw_lists(&self, canvas: &mut Canvas) {
-        canvas.fill(Rect::new(0, 0, SIDE, HEIGHT - BAR), PANEL);
-        canvas.fill(Rect::new(SIDE - 1, 0, 1, HEIGHT - BAR), BORDER);
+        canvas.fill(Rect::new(0, 0, SIDE, self.size.1 - BAR), PANEL);
+        canvas.fill(Rect::new(SIDE - 1, 0, 1, self.size.1 - BAR), BORDER);
         let lists = &self.library.lists[..self.library.list_count];
         let mut entry = |index: usize, icon: &Icon, name: &str, open: bool| {
             let area = line(index);
@@ -208,12 +210,12 @@ impl Player {
             (None, Some(_)) => tr("Choose a playlist", "Wybierz playlistę"),
             _ => return,
         };
-        canvas.text(&font::TEXT, 14, HEIGHT - BAR - 22, hint, ACCENT_AMBER);
+        canvas.text(&font::TEXT, 14, self.size.1 - BAR - 22, hint, ACCENT_AMBER);
     }
 
     fn draw_songs(&self, canvas: &mut Canvas) {
         if self.shown.len() == 0 {
-            let area = Rect::new(SIDE, 0, WIDTH - SIDE, HEIGHT - BAR);
+            let area = Rect::new(SIDE, 0, self.size.0 - SIDE, self.size.1 - BAR);
             let text = match self.list {
                 Some(_) => tr(
                     "Choose \"+\" beside a song to add it here",
@@ -226,11 +228,11 @@ impl Player {
             };
             canvas.text_centered(&font::TEXT, area, text, MUTED);
         }
-        for i in 0..ROWS {
+        for i in 0..self.rows() {
             let Some(number) = self.shown.get(self.first + i) else {
                 break;
             };
-            let (area, song) = (row(i), &self.library.songs[number]);
+            let (area, song) = (row(self.size.0, i), &self.library.songs[number]);
             let selected = self.first + i == self.selected;
             if selected {
                 canvas.rounded(area, 7, PANEL_ALT, 255);
@@ -272,10 +274,10 @@ impl Player {
     }
 
     fn draw_current(&self, canvas: &mut Canvas) {
-        let bar = Bar::new(self.mini);
+        let bar = Bar::new(self.mini, self.size);
         if !self.mini {
             canvas.fill(bar.area, PANEL);
-            canvas.fill(Rect::new(0, bar.area.y, WIDTH, 1), BORDER);
+            canvas.fill(Rect::new(0, bar.area.y, self.size.0, 1), BORDER);
         }
         let current = self.current();
         let has_picture = self.has_picture && self.pictured == current && current.is_some();
@@ -315,7 +317,7 @@ impl Player {
 
     /// Draws only what changes while a song plays. Returns where that is.
     pub fn draw_time(&self, canvas: &mut Canvas) -> Rect {
-        let bar = Bar::new(self.mini);
+        let bar = Bar::new(self.mini, self.size);
         let (time, color) = (bar.time, if self.mini { BG } else { PANEL });
         let right = bar.clock.map_or(time.x + time.w, |clock| clock.x + clock.w);
         let mut area = time.grow(8);

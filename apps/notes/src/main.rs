@@ -9,7 +9,7 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode, LAUNCH_FOLDER, errno};
 use libdelta::{Result, clock, fs, println, uptime_ms};
-use libdelta_ui::client::{self, Event, MenuBar, Window};
+use libdelta_ui::client::{self, Event, MenuBar, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::{
@@ -105,7 +105,11 @@ fn run() -> Result<()> {
         notes.draw(&mut window.canvas());
         window.present();
         loop {
-            let event = window.event(250);
+            let width = window.canvas().width();
+            let event = window.event_over(250, |x, y| match () {
+                () if y >= HEADER && x < width - scroll::WIDTH => Pointer::Text,
+                () => Pointer::Arrow,
+            });
             if event == Some(Event::Close) {
                 notes.save();
                 return Ok(());

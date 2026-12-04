@@ -1,11 +1,11 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_POLL_HOVER, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
-    DesktopPacket, KeyCode, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno,
-    pack_msg, unpack_msg,
+    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
+    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, KeyCode, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -55,6 +55,23 @@ pub enum Event {
     Close,
 }
 
+/// What the pointer looks like over a window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pointer {
+    #[default]
+    Arrow,
+    /// Over text that can be selected.
+    Text,
+    /// Over something that can be clicked.
+    Hand,
+}
+
+impl Pointer {
+    pub fn hand(clickable: bool) -> Self {
+        if clickable { Self::Hand } else { Self::Arrow }
+    }
+}
+
 /// Menus of a program in the top bar.
 #[derive(Clone, Copy)]
 pub struct MenuBar {
@@ -101,6 +118,10 @@ pub struct Window {
     frame: Shm,
     width: usize,
     flags: u32,
+    /// Smallest and largest size that the user can choose.
+    pub least: (usize, usize),
+    pub most: (usize, usize),
+    pub pointer: Pointer,
     pub reports_close: bool,
 }
 
@@ -113,6 +134,13 @@ impl Window {
     /// Like [`Self::open`], for programs that react to [`Event::Resize`].
     pub fn resizable(title: &str, width: usize, height: usize) -> Result<Self> {
         Self::connect(title, width, height, DESKTOP_RESIZABLE)
+    }
+
+    /// Like [`Self::resizable`], but the window never gets smaller than this.
+    pub fn growable(title: &str, width: usize, height: usize) -> Result<Self> {
+        let mut window = Self::resizable(title, width, height)?;
+        window.least = (width, height);
+        Ok(window)
     }
 
     /// Path that the desktop has started this program for, before it opens a window.
@@ -136,6 +164,9 @@ impl Window {
             frame,
             width,
             flags,
+            least: (0, 0),
+            most: (usize::MAX, usize::MAX),
+            pointer: Pointer::Arrow,
             reports_close: false,
             menu_bar: MenuBar {
                 port,
@@ -204,13 +235,28 @@ impl Window {
         let _ = call(self.port, MSG_DESKTOP_PRESENT, 0, &request);
     }
 
+    /// Like [`Self::event`], but movements only change the pointer.
+    pub fn event_over(&mut self, ms: u32, pointer: impl Fn(i32, i32) -> Pointer) -> Option<Event> {
+        loop {
+            match self.event(ms) {
+                Some(Event::Hover { x, y }) => self.pointer = pointer(x, y),
+                event => return event,
+            }
+        }
+    }
+
     /// Next event. Waits for one at most `ms` milliseconds. Ends the program when the window was
     /// closed or the desktop is gone.
     pub fn event(&mut self, ms: u32) -> Option<Event> {
         let mut request = DesktopPacket::empty();
         request.arg = ms.into();
         let wait = if ms > 0 { DESKTOP_POLL_WAIT } else { 0 };
-        let flags = wait | DESKTOP_POLL_HOVER;
+        let pointer = match self.pointer {
+            Pointer::Arrow => 0,
+            Pointer::Text => DESKTOP_POLL_TEXT,
+            Pointer::Hand => DESKTOP_POLL_HAND,
+        };
+        let flags = wait | pointer | DESKTOP_POLL_HOVER;
         let Ok(reply) = call(self.port, MSG_DESKTOP_POLL_KEY, flags, &request) else {
             exit(0)
         };
@@ -237,7 +283,9 @@ impl Window {
                 Some(Event::Settings)
             }
             KeyCode::Resize => {
-                let (width, height) = (x as usize, y as usize);
+                let limit = |size, least, most| usize::max(size, least).min(most);
+                let width = limit(x as usize, self.least.0, self.most.0);
+                let height = limit(y as usize, self.least.1, self.most.1);
                 let frame = Self::new_frame(self.port, "", width, height, self.flags);
                 (self.frame, self.width) = frame.ok()?;
                 let canvas = self.canvas();

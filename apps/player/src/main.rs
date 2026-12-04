@@ -11,12 +11,12 @@ mod view;
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, println};
 use libdelta_ui::Text;
-use libdelta_ui::client::{Event, MenuBar, Window};
+use libdelta_ui::client::{Event, MenuBar, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::ScrollBar;
 use library::{LARGE, Library, MAX_LISTS, Name, Songs};
 use track::Track;
-use view::{Hit, ROWS};
+use view::Hit;
 
 /// What the buttons at the bottom of the sidebar and the menus do.
 const NEW_LIST: char = 'n';
@@ -39,6 +39,8 @@ pub struct Player {
     at: usize,
     failed: bool,
     mini: bool,
+    /// Size of the window.
+    size: (i32, i32),
     /// Song that gets into a playlist as soon as one is chosen.
     adding: Option<usize>,
     /// Name of a new playlist while it is typed.
@@ -62,6 +64,7 @@ impl Player {
             at: 0,
             failed: false,
             mini: false,
+            size: view::SIZE,
             adding: None,
             naming: None,
             picture: [0; LARGE * LARGE],
@@ -99,11 +102,13 @@ impl Player {
     fn select(&mut self, index: usize) {
         self.selected = index.min(self.shown.len().saturating_sub(1));
         self.first = self.first.min(self.selected);
-        self.first = self.first.max((self.selected + 1).saturating_sub(ROWS));
+        self.first = self
+            .first
+            .max((self.selected + 1).saturating_sub(self.rows()));
     }
 
     fn scroll_to(&mut self, first: usize) {
-        self.first = first.min(self.shown.len().saturating_sub(ROWS));
+        self.first = first.min(self.shown.len().saturating_sub(self.rows()));
     }
 
     /// Plays a song of the window and then those below.
@@ -172,7 +177,7 @@ impl Player {
         if self.mini {
             return None;
         }
-        for row in self.first..self.first + ROWS {
+        for row in self.first..self.first + self.rows() {
             if let Some(song) = self.shown.get(row)
                 && (self.library.learn_song(song) || self.library.see(song))
             {
@@ -331,19 +336,36 @@ fn delta_main() -> usize {
 
 fn run() -> Result<()> {
     let path: Text<64> = Window::argument().unwrap_or_default();
-    let (width, height) = view::size(false);
-    let mut window = Window::open("Player", width as usize, height as usize)?;
+    let pair = |(width, height): (i32, i32)| (width as usize, height as usize);
+    let (width, height) = pair(view::SIZE);
+    let mut window = Window::growable("Player", width, height)?;
     window.set_menus(menus);
     let mut player = Player::new(&path)?;
     let mut mini = false;
+    // Size without the mini player.
+    let mut full = view::SIZE;
     let mut changed = true;
     loop {
         changed |= player.tick();
         if player.mini != mini {
             mini = player.mini;
-            let (width, height) = view::size(mini);
-            window.resize(width as usize, height as usize)?;
+            if mini {
+                full = player.size;
+                window.least = pair(view::MINI_SIZE);
+                window.most = (usize::MAX, window.least.1);
+            } else {
+                window.least = pair(view::SIZE);
+                window.most = (usize::MAX, usize::MAX);
+            }
+            let (width, height) = pair(if mini { view::MINI_SIZE } else { full });
+            window.resize(width, height)?;
             changed = true;
+        }
+        let canvas = window.canvas();
+        let size = (canvas.width(), canvas.height());
+        if player.size != size {
+            player.size = size;
+            player.scroll_to(player.first);
         }
         if changed {
             player.draw(&mut window.canvas());
@@ -376,7 +398,11 @@ fn run() -> Result<()> {
                 player.scroll_to(first);
             }
             Some(Event::Drop { path, .. }) => player.open_path(&path),
-            Some(Event::Hover { .. }) => changed = false,
+            Some(Event::Hover { x, y }) => {
+                let hit = player.hit(x, y);
+                window.pointer = Pointer::hand(hit.is_some_and(|hit| !matches!(hit, Hit::Song(_))));
+                changed = false;
+            }
             _ => {}
         }
     }

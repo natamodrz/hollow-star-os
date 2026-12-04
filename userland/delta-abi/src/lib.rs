@@ -165,6 +165,11 @@ pub const DESKTOP_POLL_WAIT: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: also report movements without a button, as
 /// [`KeyCode::PointerDrag`] with `ch` 0 (Standard edition).
 pub const DESKTOP_POLL_HOVER: u32 = 2;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: the pointer is over text (Standard edition).
+pub const DESKTOP_POLL_TEXT: u32 = 4;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: the pointer is over something that can be clicked
+/// (Standard edition).
+pub const DESKTOP_POLL_HAND: u32 = 8;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the picture behind all windows (Standard edition).
 pub const DESKTOP_BACKGROUND: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the program understands [`KeyCode::Resize`]

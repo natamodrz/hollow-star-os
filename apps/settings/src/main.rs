@@ -8,7 +8,7 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, println, service_lookup};
-use libdelta_ui::client::{self, Event, Window};
+use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::{self, tr};
 use libdelta_ui::sidebar::{self, Sidebar};
 use libdelta_ui::sound::{self, Sound};
@@ -21,7 +21,8 @@ use libdelta_ui::{
 const WIDTH: i32 = 660;
 const HEIGHT: i32 = 426;
 const LEFT: i32 = sidebar::WIDTH + 24;
-const ROOM: i32 = WIDTH - LEFT - 24;
+/// Wider rows would be hard to read.
+const WIDEST: i32 = 680;
 const TOP: i32 = 56;
 const GAP: i32 = 10;
 const MAX_ROWS: usize = 6;
@@ -39,6 +40,7 @@ struct Row<'a> {
     count: usize,
     slider: Option<Slider<'a>>,
     y: i32,
+    width: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +72,7 @@ impl<'a> Slider<'a> {
 }
 
 impl<'a> Row<'a> {
-    fn new(key: &'a str, text: &'a str, y: i32) -> Self {
+    fn new(key: &'a str, text: &'a str, y: i32, width: i32) -> Self {
         let (title, choices) = text.split_once(';').unwrap_or((text, ""));
         let mut row = Self {
             key,
@@ -79,6 +81,7 @@ impl<'a> Row<'a> {
             count: 0,
             slider: Slider::new(choices.trim()),
             y,
+            width,
         };
         match key {
             "accent" => {
@@ -132,7 +135,7 @@ impl<'a> Row<'a> {
     }
 
     fn track(&self) -> Rect {
-        Rect::new(LEFT, self.y + 24, ROOM - 60, 30)
+        Rect::new(LEFT, self.y + 24, self.width - 60, 30)
     }
 
     /// Number of the current value. The first one is used if nothing was chosen yet.
@@ -154,7 +157,7 @@ impl<'a> Row<'a> {
             5.. if matches!(self.key, "sounds" | "accent" | "test") => 3,
             _ => self.count.max(1),
         };
-        let step = (ROOM + GAP) / columns as i32;
+        let step = (self.width + GAP) / columns as i32;
         let height = self.choice_height();
         let x = LEFT + (choice % columns) as i32 * step;
         let y = self.y + 24 + (choice / columns) as i32 * (height + GAP);
@@ -169,6 +172,11 @@ impl<'a> Row<'a> {
     fn end(&self) -> i32 {
         let last = self.area(self.count.max(1) - 1);
         last.y + last.h + 20
+    }
+
+    fn contains(&self, x: i32, y: i32) -> bool {
+        (self.slider.is_some() && self.track().contains(x, y))
+            || (0..self.count).any(|choice| self.area(choice).contains(x, y))
     }
 
     fn choose(&self, value: &str) -> Result<()> {
@@ -201,7 +209,7 @@ impl<'a> Row<'a> {
         canvas.rounded(knob, KNOB / 2, TEXT, 255);
         let mut text = Text::<24>::default();
         let _ = write!(text, "{level}{}", slider.unit);
-        let x = LEFT + ROOM - font::TEXT.width(&text);
+        let x = LEFT + self.width - font::TEXT.width(&text);
         canvas.text(&font::TEXT, x, area.y + 10, &text, TEXT);
     }
 
@@ -240,12 +248,13 @@ impl<'a> Row<'a> {
 }
 
 /// Everything that can be changed on a page.
-fn rows<'a>(bar: &Sidebar<'a>) -> [Option<Row<'a>>; MAX_ROWS] {
+fn rows<'a>(bar: &Sidebar<'a>, width: i32) -> [Option<Row<'a>>; MAX_ROWS] {
     let mut rows = [None; MAX_ROWS];
+    let width = (width - LEFT - 24).min(WIDEST);
     let mut y = TOP;
     let entries = pages::visible(bar.pages, bar.page());
     for (row, (key, text)) in rows.iter_mut().zip(entries) {
-        let new = Row::new(key, text, y);
+        let new = Row::new(key, text, y, width);
         y = new.end();
         *row = Some(new);
     }
@@ -255,7 +264,7 @@ fn rows<'a>(bar: &Sidebar<'a>) -> [Option<Row<'a>>; MAX_ROWS] {
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let wanted = Window::argument().unwrap_or_default();
-    let mut window = match Window::open("Settings", WIDTH as usize, HEIGHT as usize) {
+    let mut window = match Window::growable("Settings", WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("No window: error {code}");
@@ -277,16 +286,17 @@ fn delta_main() -> usize {
     bar.selected = found.unwrap_or(0);
     let (mut active, mut saved) = (0, true);
     let mut all = settings::load();
-    let mut rows = rows(&bar);
+    let mut rows = rows(&bar, window.canvas().width());
     // Value of the active slider while it is dragged.
     let mut level = None;
     // Last sound that was tested.
     let mut tested = 0;
     loop {
+        bar.height = window.canvas().height();
         // The disk would be too slow for every movement.
         if level.is_none() {
             all = settings::load();
-            rows = self::rows(&bar);
+            rows = self::rows(&bar, window.canvas().width());
         }
         let row = rows[active];
         let test = row.is_some_and(|row| row.key == "test");
@@ -312,7 +322,10 @@ fn delta_main() -> usize {
         // New value of the active slider.
         let mut new = None;
         let mut page = bar.selected;
-        let choice = match window.event(1000) {
+        let choice = match window.event_over(1000, |x, y| {
+            let mut rows = rows.iter().flatten();
+            Pointer::hand(bar.hit(x, y).is_some() || rows.any(|row| row.contains(x, y)))
+        }) {
             Some(Event::Key(key, _)) => match key {
                 KeyCode::Tab => {
                     page = (page + 1) % bar.count();

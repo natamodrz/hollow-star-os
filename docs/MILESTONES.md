@@ -97,14 +97,14 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
   - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Deck.
   - Blurred glass behind the dock and Start. Windows fade and slide when they open, close or minimize.
-  - Windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Deck.
+  - All windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Deck.
   - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or a sound theme. Volume and sounds are in Settings.
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
   - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave their ports to these.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations can be turned off, and the blur has a slider, for slow computers.
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.
-  - The pointer has the four colors of Deck and three sizes.
+  - The pointer has the four colors of Deck and three sizes. It becomes a text bar over text, a hand over buttons, and arrows while a window moves.
   - Files has a list of places: pinned folders, disks with their names, and the network, which has no driver yet.
   - Programs have their own menus in the top bar (File, Edit, View), with Window and Help added by the desktop.
   - Start screen with the current step. Before it, the boot menu shows how much has been read from the USB stick.

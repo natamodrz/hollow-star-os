@@ -10,7 +10,7 @@ use core::fmt::{self, Write};
 use diagnostics::Report;
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, fs, println, sys_caps};
-use libdelta_ui::client::{self, Event, Window};
+use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::{
@@ -27,7 +27,7 @@ const LINE: i32 = 22;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let mut window = match Window::open("System", WIDTH as usize, HEIGHT as usize) {
+    let mut window = match Window::growable("System", WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("No window: error {code}");
@@ -48,15 +48,16 @@ fn delta_main() -> usize {
     let mut bar = ScrollBar::default();
     let (mut tab, mut first) = (0, 0);
     loop {
+        let (width, height) = (window.canvas().width(), window.canvas().height());
         let view = View {
             area: Rect::new(
-                WIDTH - scroll::WIDTH - 2,
+                width - scroll::WIDTH - 2,
                 TOP,
                 scroll::WIDTH,
-                HEIGHT - TOP - 8,
+                height - TOP - 8,
             ),
             total: report.lines().count() as i32,
-            visible: (HEIGHT - TOP - 8) / LINE,
+            visible: (height - TOP - 8) / LINE,
             first,
         };
         let canvas = &mut window.canvas();
@@ -70,7 +71,9 @@ fn delta_main() -> usize {
         }
         window.present();
 
-        let event = window.event(1000);
+        let event = window.event_over(1000, |x, y| {
+            Pointer::hand((0..2).any(|tab| tab_area(tab).contains(x, y)))
+        });
         if tab == 1
             && let Some(event) = &event
             && let Some(new) = bar.react(event, &view)

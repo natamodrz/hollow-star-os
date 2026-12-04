@@ -8,7 +8,7 @@ mod places;
 mod view;
 
 use libdelta::{println, uptime_ms};
-use libdelta_ui::client::Window;
+use libdelta_ui::client::{Event, Window};
 use view::View;
 
 /// How often other programs' changes are looked for.
@@ -39,6 +39,9 @@ fn delta_main() -> usize {
     loop {
         let event = window.event(250);
         if let Some(event) = event {
+            if let Event::Hover { x, y } = event {
+                window.pointer = view.pointer(x, y);
+            }
             view.react(event);
         }
         let now = uptime_ms();

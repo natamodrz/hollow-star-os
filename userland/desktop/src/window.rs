@@ -2,7 +2,7 @@
 
 use libdelta::delta_abi::{DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg};
 use libdelta::{Shm, port_reply};
-use libdelta_ui::client::pixels;
+use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::{Canvas, Rect, Text, ease_out_cubic, font};
 
 use crate::queue::{Event, Queue};
@@ -81,6 +81,8 @@ pub struct Window {
     pub presenter: Option<IpcMessage>,
     /// Also gets movements without a button.
     pub hovers: bool,
+    /// What the program wants the pointer to look like.
+    pub pointer: Pointer,
     pub resizable: bool,
     /// Size that the user wants.
     wanted: (i32, i32),
@@ -117,6 +119,7 @@ impl Window {
             reader: None,
             presenter: None,
             hovers: false,
+            pointer: Pointer::Arrow,
             resizable: false,
             wanted: (content.w, content.h),
             asked: None,

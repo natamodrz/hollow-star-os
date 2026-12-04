@@ -150,7 +150,8 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - Pages of Settings and Help are text files. Programs add their own as `/user/config/pages/<program>.settings` or `.help` (`libdelta_ui::pages::add`); those of the system are in `/system/pages`. The format is described in `libdelta-ui/src/pages.rs`. A page with a known name adds its entries to that page.
 - Diagnostic info in System comes from the kernel (`GetHardwareText`, format in `kernel/src/hardware.rs`), the sound driver, and the USB driver (`svc.usb`, with `MSG_KBD_DIAG` of Deck).
 - Menus in the top bar: a program sends them with `MSG_DESKTOP_SET_MENU` of Deck (`Window::set_menus`), and gets the key of the chosen entry. The desktop adds Window and Help.
-- Resizing: the desktop sends `KeyCode::Resize` to programs that connected with `DESKTOP_RESIZABLE`. The program connects again with a picture of the new size, and the desktop shows the old one until the new one is presented.
+- Resizing: the desktop sends `KeyCode::Resize` to programs that connected with `DESKTOP_RESIZABLE`. The program connects again with a picture of the new size, and the desktop shows the old one until the new one is presented. The program may choose a larger picture than asked, which is how `Window::growable` keeps its smallest size.
+- Pointer: programs say with `DESKTOP_POLL_TEXT` and `DESKTOP_POLL_HAND` what is under the pointer (`Window::event_over`). Movements alone do not draw their window again.
 - The clipboard uses the messages of Deck and holds up to 16 KiB of text. A copied file is its path.
 - Files on the desktop are in `/user/desktop`. The Trash is `/user/trash`; moving a file there only changes its directory entry (`MSG_VFS_RENAME`, DeltaFS only).
 - The desktop hands a path to the programs it starts in the reply to `MSG_DESKTOP_CONNECT`.

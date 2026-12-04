@@ -14,9 +14,9 @@ use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, service_register_for_children, spawn_elf,
     try_wait_pid, uptime_ms,
 };
-use libdelta_ui::client::{self, Event, Window};
+use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::scroll::ScrollBar;
+use libdelta_ui::scroll::{self, ScrollBar};
 use screen::{CHARACTER_WIDTH, LINE_HEIGHT, Screen};
 
 const MARGIN: usize = 8;
@@ -96,7 +96,12 @@ fn run() -> Result<()> {
             continue;
         }
         last_look = now;
-        while let Some(event) = window.event(0) {
+        let width = window.canvas().width();
+        let pointer = |x, _| match x < width - scroll::WIDTH {
+            true => Pointer::Text,
+            false => Pointer::Arrow,
+        };
+        while let Some(event) = window.event_over(0, pointer) {
             let view = screen.view(window.canvas().width(), window.canvas().height());
             if let Some(first) = bar.react(&event, &view) {
                 screen.scroll(view.first - first);

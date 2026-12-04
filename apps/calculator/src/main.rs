@@ -7,7 +7,7 @@ mod number;
 
 use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode};
 use libdelta::println;
-use libdelta_ui::client::{self, Event, MenuBar, Window};
+use libdelta_ui::client::{self, Event, MenuBar, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font};
 use number::Number;
@@ -16,8 +16,7 @@ const WIDTH: i32 = 272;
 const HEIGHT: i32 = 352;
 const EDGE: i32 = 14;
 const COLUMNS: i32 = 4;
-const CELL: i32 = 61;
-const CELL_HEIGHT: i32 = 50;
+const ROWS: i32 = KEYS.len() as i32 / COLUMNS;
 const KEYS_TOP: i32 = 94;
 /// Longest number that can be typed.
 const DIGITS: usize = 15;
@@ -115,7 +114,7 @@ impl Calculator {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.fill(canvas.clip(), BG);
-        let display = Rect::new(EDGE, EDGE, WIDTH - 2 * EDGE, 66);
+        let display = Rect::new(EDGE, EDGE, canvas.width() - 2 * EDGE, 66);
         canvas.rounded(display, 9, PANEL, 255);
         canvas.outline(display, 9, BORDER);
         let text = self.shown();
@@ -130,7 +129,7 @@ impl Calculator {
             canvas.text_centered(&font::TITLE, area, label(operation), ACCENT);
         }
         for (i, key) in KEYS.into_iter().enumerate() {
-            let area = key_area(i);
+            let area = key_area(canvas, i);
             let color = match key {
                 '=' => ACCENT,
                 '0'..='9' | '.' | 'n' => PANEL_ALT,
@@ -166,10 +165,18 @@ fn label(key: char) -> &'static str {
     }
 }
 
-fn key_area(index: usize) -> Rect {
+fn key_area(canvas: &Canvas, index: usize) -> Rect {
     let (column, row) = (index as i32 % COLUMNS, index as i32 / COLUMNS);
-    let (x, y) = (EDGE + column * CELL, KEYS_TOP + row * CELL_HEIGHT);
-    Rect::new(x, y, CELL, CELL_HEIGHT).grow(-3)
+    let x = |column| EDGE + column * (canvas.width() - 2 * EDGE) / COLUMNS;
+    let y = |row| KEYS_TOP + row * (canvas.height() - KEYS_TOP - EDGE / 2) / ROWS;
+    let (left, top) = (x(column), y(row));
+    Rect::new(left, top, x(column + 1) - left, y(row + 1) - top).grow(-3)
+}
+
+fn key_at(canvas: &Canvas, x: i32, y: i32) -> Option<char> {
+    let mut keys = KEYS.into_iter().enumerate();
+    let hit = keys.find(|(i, _)| key_area(canvas, *i).contains(x, y));
+    hit.map(|(_, key)| key)
 }
 
 fn menus(bar: &mut MenuBar) {
@@ -181,7 +188,7 @@ fn menus(bar: &mut MenuBar) {
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let mut window = match Window::open("Calculator", WIDTH as usize, HEIGHT as usize) {
+    let mut window = match Window::growable("Calculator", WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("No window: error {code}");
@@ -194,7 +201,12 @@ fn delta_main() -> usize {
     loop {
         calculator.draw(&mut window.canvas());
         window.present();
-        match window.event(60_000) {
+        let event = window.event(60_000);
+        if let Some(Event::Hover { x, y }) = event {
+            window.pointer = Pointer::hand(key_at(&window.canvas(), x, y).is_some());
+            continue;
+        }
+        match event {
             Some(Event::Key(KeyCode::Char, key)) => calculator.press(match key {
                 ',' => '.',
                 'C' => 'c',
@@ -218,9 +230,7 @@ fn delta_main() -> usize {
             }
             Some(Event::Key(KeyCode::Esc, _)) => return 0,
             Some(Event::Click { x, y, .. }) => {
-                let keys = KEYS.into_iter().enumerate();
-                let mut hit = keys.filter(|(i, _)| key_area(*i).contains(x, y));
-                if let Some((_, key)) = hit.next() {
+                if let Some(key) = key_at(&window.canvas(), x, y) {
                     calculator.press(key);
                 }
             }

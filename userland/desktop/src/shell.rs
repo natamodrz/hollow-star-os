@@ -5,7 +5,7 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::ClockPacket;
 use libdelta::{Result, Shm};
-use libdelta_ui::client::pixels;
+use libdelta_ui::client::{self, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
@@ -428,7 +428,17 @@ pub fn dragged(canvas: &mut Canvas, icon: &Icon, x: i32, y: i32) {
     canvas.faded_icon(icon, area.x, area.y, area.w, 190);
 }
 
-/// What the pointer looks like.
+/// What the pointer shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Program(client::Pointer),
+    /// A window is being moved.
+    Move,
+    /// This edge can be moved.
+    Edge(Edge),
+}
+
+/// Colors and size of the pointer.
 #[derive(Clone, Copy)]
 pub struct Pointer {
     size: i32,
@@ -463,19 +473,26 @@ impl Pointer {
         Rect::new(x - half, y - half, self.size + half, self.size + half)
     }
 
-    /// `edge` is the one that can be moved here.
-    pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, edge: Option<Edge>) {
+    pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, shape: Shape) {
+        use client::Pointer::{Arrow, Hand, Text};
         let size = self.size;
-        let Some(edge) = edge else {
-            let (x, y) = (x - size / 12, y - size / 24);
-            return canvas.colored_icon(&icons::POINTER, x, y, size, self.colors);
+        // The point of the icon that is at the position, on a grid of 24 x 24.
+        let (icon, at_x, at_y) = match shape {
+            Shape::Program(Arrow) => (&icons::POINTER, 2, 1),
+            Shape::Program(Hand) => (&icons::HAND, 10, 2),
+            Shape::Program(Text) => (&icons::BEAM, 12, 12),
+            Shape::Move => (&icons::MOVING, 12, 12),
+            Shape::Edge(edge) => {
+                let icon = match (edge.x, edge.y) {
+                    (0, _) => &icons::DOWN,
+                    (_, 0) => &icons::ACROSS,
+                    (1, _) => &icons::FALLING,
+                    _ => &icons::RISING,
+                };
+                (icon, 12, 12)
+            }
         };
-        let arrows = match (edge.x, edge.y) {
-            (0, _) => &icons::DOWN,
-            (_, 0) => &icons::ACROSS,
-            (1, _) => &icons::FALLING,
-            _ => &icons::RISING,
-        };
-        canvas.colored_icon(arrows, x - size / 2, y - size / 2, size, self.colors);
+        let (x, y) = (x - size * at_x / 24, y - size * at_y / 24);
+        canvas.colored_icon(icon, x, y, size, self.colors);
     }
 }

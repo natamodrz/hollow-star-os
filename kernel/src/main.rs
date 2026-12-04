@@ -238,6 +238,9 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     if let Some(device) = screen {
         let mut screen = DeviceList::NONE;
         screen.add(device);
+        if let Some(blitter) = active_board.blitter() {
+            screen.add(blitter);
+        }
         start("display driver", DRV_FB, Priority::DISPLAY, screen);
         start("desktop", DESKTOP, Priority::DISPLAY, DeviceList::NONE);
     }

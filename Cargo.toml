@@ -26,6 +26,7 @@ members = [
     "userland/libmedia",
     "userland/libaml",
     "userland/libvector",
+    "userland/libgma",
     "compat-arm64",
     "userland/desktop",
     "apps/calculator",

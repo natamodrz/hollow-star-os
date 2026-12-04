@@ -79,6 +79,7 @@ pub struct PcBoard {
     acpi: Option<acpi::Summary>,
     power_off: Option<acpi::PowerOff>,
     gma: Option<gma::Report>,
+    blitter: Option<Device>,
     firmware: DeviceList,
     boot_info: BootInfo,
 }
@@ -133,6 +134,10 @@ impl PcBoard {
         let screen = boot_info.framebuffer.as_mut().filter(|_| !keep);
         // SAFETY: as in `probe_cpus`.
         let gma = screen.and_then(|screen| unsafe { gma::use_panel(screen) });
+        let slow = keep || boot_info.cmdline_str().contains("blitter=off");
+        let screen = boot_info.framebuffer.as_ref().filter(|_| !slow);
+        // SAFETY: as in `probe_cpus`.
+        let blitter = screen.and_then(|screen| unsafe { gma::blitter(screen) });
 
         Self {
             console,
@@ -143,6 +148,7 @@ impl PcBoard {
             acpi,
             power_off,
             gma,
+            blitter,
             firmware,
             boot_info,
         }
@@ -285,6 +291,10 @@ impl Board for PcBoard {
             memory: Some((screen.addr, screen.bytes())),
             irq: 0,
         })
+    }
+
+    fn blitter(&self) -> Option<Device> {
+        self.blitter
     }
 
     /// Every PC answers at the ports of the PS/2 controller, although nothing may be connected.

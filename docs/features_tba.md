@@ -76,7 +76,7 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 ## TBA-2 — DWM i grafika GPU
 - **2.1 CPU:** kompozycja tylko zmienionych obszarów, animacje taktowane czasem (`libdelta_ui::anim` z Decka). SSE2 tam, gdzie procesor je ma.
 - **2.2 Tryb graficzny:** własna rozdzielczość matrycy jest gotowa (`hal/board-pc/src/gma.rs`, działa na netbooku). Zostaje `drv-gma` dla Intel GMA 950 i 3150, czyli układów z większości netbooków. Zmiana rozdzielczości na żywo, VSync i sprzętowy kursor.
-- **2.3 Akceleracja (na prośbę użytkownika):** kopiowanie i wypełnianie przez blitter, potem mieszanie warstw i blur na potoku 3D.
+- **2.3 Akceleracja (na prośbę użytkownika):** blitter kopiuje gotowy obraz na ekran w takt odświeżania (`userland/libgma`, czeka na test na netbooku). Potem przesuwanie okien blitterem oraz mieszanie warstw i blur na potoku 3D.
 - Każdy inny układ (Radeon, GeForce, VIA) działa przez VBE/GOP i CPU. Protokół `svc.gpu` jest wspólny z Deckiem.
 - **Gotowe, gdy:** przesuwanie okna nie rwie obrazu na Atomie N270, a brak sterownika GPU nie blokuje pulpitu.
 

@@ -5,11 +5,17 @@
 //! Display server (`svc.fb`). Copies finished frames from shared memory to the screen that the
 //! bootloader has set up. Runs in Ring 3 and can reach only the pixels.
 
+mod gma;
+
+use gma::Gma;
 use libdelta::delta_abi::{
-    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, ScreenInfo, errno,
-    pack_msg, unpack_msg,
+    FB_BLITTER, FB_CPU, FB_STOPPED, FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO,
+    MSG_FB_PRESENT, SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
 };
-use libdelta::{Result, Shm, port_create, port_recv, port_reply, screen_info, service_register};
+use libdelta::{
+    Result, Shm, port_create, port_recv, port_reply, println, screen_info, service_register,
+};
+use libgma::Area;
 
 /// Frames always have 32-bit pixels: `0x00RRGGBB`.
 const FRAME_BPP: u32 = 32;
@@ -18,6 +24,9 @@ struct Screen {
     info: ScreenInfo,
     /// The last frame stays mapped, because most requests use the same memory.
     frame: Option<Shm>,
+    gma: Option<Gma>,
+    /// `hw_active` in replies.
+    state: u8,
 }
 
 impl Screen {
@@ -32,26 +41,52 @@ impl Screen {
         if frame.len() < width * height * 4 {
             return Err(errno::EINVAL);
         }
-        let [x, y, w, h] = match request.dirty.map(usize::from) {
+        let [mut x, mut y, w, h] = match request.dirty.map(usize::from) {
             [_, _, 0, _] | [_, _, _, 0] => [0, 0, width, height],
             dirty => dirty,
         };
-        let (right, bottom) = ((x + w).min(width), (y + h).min(height));
+        let (mut right, mut bottom) = ((x + w).min(width), (y + h).min(height));
+        if x >= right || y >= bottom {
+            return Ok(());
+        }
+        let area = Area {
+            x: x as u32,
+            y: y as u32,
+            w: (right - x) as u32,
+            h: (bottom - y) as u32,
+        };
+        let mut target = self.info.virt_base;
+        if let Some(gma) = &mut self.gma {
+            match gma.prepare(area) {
+                Some(memory) => target = memory,
+                None => {
+                    println!("[fb]     The blitter hangs, the CPU draws now");
+                    gma.stop();
+                    (self.gma, self.state) = (None, FB_STOPPED);
+                    // Earlier areas may be missing.
+                    (x, y, right, bottom) = (0, 0, width, height);
+                }
+            }
+        }
         for row in y..bottom {
             let row_start = row * width * 4;
             if let Some(pixels) = frame.get(row_start + x * 4..row_start + right * 4) {
-                self.draw(x, row, pixels);
+                self.draw(target, x, row, pixels);
             }
+        }
+        if let Some(gma) = &mut self.gma {
+            gma.show(area);
         }
         Ok(())
     }
 
-    /// Writes 32-bit pixels, starting at column `x`. They must fit into the row.
-    fn draw(&self, x: usize, y: usize, pixels: &[u8]) {
+    /// Writes 32-bit pixels to a picture at `target`, starting at column `x`. They must fit into the
+    /// row.
+    fn draw(&self, target: usize, x: usize, y: usize, pixels: &[u8]) {
         let bytes = self.info.bpp.div_ceil(8) as usize;
-        let start = self.info.virt_base + y * self.info.pitch as usize + x * bytes;
+        let start = target + y * self.info.pitch as usize + x * bytes;
         if self.info.bpp == 32 && self.info.colors == [[16, 8], [8, 8], [0, 8]] {
-            // SAFETY: the kernel mapped the whole screen, and the pixels lie inside this row.
+            // SAFETY: `target` is the screen or a copy of the same size, and the pixels lie inside this row.
             unsafe {
                 core::ptr::copy_nonoverlapping(pixels.as_ptr(), start as *mut u8, pixels.len());
             }
@@ -82,7 +117,19 @@ fn serve() -> Result<()> {
     if !(15..=32).contains(&info.bpp) {
         return Err(errno::ENODEV);
     }
-    let mut screen = Screen { info, frame: None };
+    let (gma, state) = match info.blitter.registers {
+        0 => (None, FB_CPU),
+        _ => match Gma::open(&info) {
+            Ok(gma) => (Some(gma), FB_BLITTER),
+            Err(state) => (None, state),
+        },
+    };
+    let mut screen = Screen {
+        info,
+        frame: None,
+        gma,
+        state,
+    };
     let port = port_create(16)?;
     service_register(SVC_FB, port)?;
     loop {
@@ -99,7 +146,7 @@ fn serve() -> Result<()> {
                 packet.pitch = info.width * 4;
                 packet.bpp = FRAME_BPP;
                 packet.shm_bytes = info.width * info.height * 4;
-                packet.hw_active = 1;
+                packet.hw_active = screen.state;
                 packet.status = result.err().unwrap_or(0) as i32;
                 pack_msg(MSG_FB_ACK, &packet)
             }

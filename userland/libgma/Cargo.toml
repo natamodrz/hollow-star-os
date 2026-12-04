@@ -1,0 +1,6 @@
+[package]
+name = "libgma"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Copies pictures with the graphics of Intel netbooks (GMA 950 and 3150)"

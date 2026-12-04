@@ -293,6 +293,7 @@ pub fn screen_info() -> Result<ScreenInfo> {
         bpp: 0,
         colors: [[0; 2]; 3],
         _pad: [0; 2],
+        blitter: Default::default(),
     };
     // SAFETY: the kernel writes one `ScreenInfo`.
     unsafe { syscall(SyscallId::GetFbMmioInfo, [&raw mut info as usize, 0, 0, 0]) }?;

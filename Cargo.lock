@@ -55,6 +55,7 @@ name = "drv-fb"
 version = "0.5.0"
 dependencies = [
  "libdelta",
+ "libgma",
 ]
 
 [[package]]
@@ -169,6 +170,10 @@ version = "0.5.0"
 dependencies = [
  "libdelta",
 ]
+
+[[package]]
+name = "libgma"
+version = "0.5.0"
 
 [[package]]
 name = "libmedia"

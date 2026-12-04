@@ -6,8 +6,9 @@ use libdelta::delta_abi::power::{
     MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
-    AudioPacket, IpcMessage, KbdDiagPacket, MSG_AUDIO_STATUS, MSG_KBD_DIAG, SVC_AUDIO, SVC_POWER,
-    SVC_USB, errno, pack_msg, unpack_msg,
+    AudioPacket, FB_BLITTER, FB_CPU, FbPacket, IpcMessage, KbdDiagPacket, MSG_AUDIO_STATUS,
+    MSG_FB_GET_INFO, MSG_KBD_DIAG, SVC_AUDIO, SVC_FB, SVC_POWER, SVC_USB, errno, pack_msg,
+    unpack_msg,
 };
 use libdelta::{Result, fs, hardware_text, port_call, service_lookup};
 use libdelta_ui::Text;
@@ -91,6 +92,7 @@ fn write(out: &mut Report, hardware: &str) -> fmt::Result {
         writeln!(out, "{}: {size}, {bits} {depth}", tr("Screen", "Ekran"))?;
     }
     devices(out, hardware, device, &["03"])?;
+    acceleration(out)?;
     if let Some((result, state)) = find("gma").and_then(|gma| gma.split_once(": ")) {
         writeln!(out, "{}: {result}", tr("Panel size", "Wymiary matrycy"))?;
         for part in [0..4, 4..8, 8..11] {
@@ -152,6 +154,24 @@ fn write(out: &mut Report, hardware: &str) -> fmt::Result {
         "00", "05", "06", "07", "08", "09", "0b", "0c00", "0c05", "10", "11", "ff",
     ];
     devices(out, hardware, device, &known)
+}
+
+/// Whether the graphics adapter copies the picture to the screen.
+fn acceleration(out: &mut Report) -> fmt::Result {
+    let ask = || {
+        port_call(
+            service_lookup(SVC_FB)?,
+            &pack_msg(MSG_FB_GET_INFO, &FbPacket::empty()),
+        )
+    };
+    let reply = ask().ok().and_then(|msg| unpack_msg::<FbPacket>(&msg));
+    let state = reply.map_or(0, |reply| reply.hw_active);
+    write!(out, "{}: ", tr("Acceleration", "Akceleracja"))?;
+    match state {
+        FB_BLITTER => writeln!(out, "{}", tr("on", "włączona")),
+        FB_CPU => writeln!(out, "{}", tr("not possible", "niemożliwa")),
+        _ => writeln!(out, "{} ({state})", tr("does not work", "nie działa")),
+    }
 }
 
 fn battery(out: &mut Report, none: &str) -> fmt::Result {

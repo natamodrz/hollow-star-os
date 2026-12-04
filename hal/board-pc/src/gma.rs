@@ -4,7 +4,7 @@
 use core::fmt;
 use core::ptr::{read_volatile, write_volatile};
 
-use hal_core::FramebufferInfo;
+use hal_core::{BlitterInfo, Device, DeviceKind, FramebufferInfo, PortRange};
 
 use crate::pci;
 use crate::port::io_wait;
@@ -206,6 +206,58 @@ pub unsafe fn use_panel(screen: &mut FramebufferInfo) -> Option<Report> {
     Some(Report { result, state })
 }
 
+const TILED: u32 = 1 << 10;
+/// The page with the registers that take commands, see `userland/libgma`.
+const COMMANDS: u32 = 0x2000;
+/// For commands and tests, after a copy of the screen.
+const EXTRA: usize = 64 * 1024;
+
+/// Finds the part of the adapter that copies pictures, if there is enough memory for it.
+///
+/// # Safety
+///
+/// As for [`use_panel`].
+pub unsafe fn blitter(screen: &FramebufferInfo) -> Option<Device> {
+    let gma = pci::intel_graphics()?;
+    // SAFETY: the register is inside the 512 KiB of the adapter, which the caller made accessible.
+    let read = |register: u32| unsafe { read_volatile((gma.registers + register) as *const u32) };
+    let info = spare_memory(read, screen, gma.memory, gma.reserved)?;
+    Some(Device {
+        kind: DeviceKind::Blitter(info),
+        ports: [PortRange::NONE; 2],
+        memory: Some(((gma.registers + COMMANDS).into(), 4096)),
+        irq: 0,
+    })
+}
+
+fn spare_memory(
+    read: impl Fn(u32) -> u32,
+    screen: &FramebufferInfo,
+    memory: u32,
+    reserved: u32,
+) -> Option<BlitterInfo> {
+    let start = u32::try_from(screen.addr).ok()?.checked_sub(memory)?;
+    let shown = |plane: &u32| {
+        let state = read(PLANE + plane);
+        state & (ENABLED | TILED) == ENABLED
+            && matches!(state >> 26 & 0xF, 6 | 7)
+            && read(PLANE_START + plane) == start
+            && read(PLANE_PITCH + plane) == screen.pitch
+    };
+    let plane = [0, SECOND].into_iter().find(shown)?;
+    let place = (start + screen.bytes() as u32).next_multiple_of(4096);
+    let bytes = screen.bytes().next_multiple_of(4096) + EXTRA;
+    let fits = screen.bpp == 32 && place as usize + bytes <= reserved as usize;
+    fits.then(|| BlitterInfo {
+        addr: u64::from(memory + place),
+        bytes,
+        place,
+        screen: start,
+        pipe: read(PLANE + plane) >> 24 & 3,
+    })
+    .filter(|info| info.pipe < 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +300,24 @@ mod tests {
         };
         assert_eq!(Mode::find(read, &right, 8 << 20), Err("right size"));
         assert_eq!(Mode::find(|_| 0, &SCREEN, 8 << 20), Err("panel off"));
+    }
+
+    #[test]
+    fn finds_memory_for_copies() {
+        let screen = FramebufferInfo {
+            pitch: 4096,
+            width: 1024,
+            ..SCREEN
+        };
+        let read = |register| match register {
+            PLANE_PITCH => 4096,
+            register => read(register),
+        };
+        let info = spare_memory(read, &screen, 0x4000_0000, 8 << 20).unwrap();
+        assert_eq!((info.place, info.screen, info.pipe), (600 * 4096, 0, 1));
+        assert_eq!(info.addr, 0x4000_0000 + 600 * 4096);
+        assert_eq!(info.bytes, 616 * 4096);
+        assert_eq!(spare_memory(read, &screen, 0x4000_0000, 4 << 20), None);
+        assert_eq!(spare_memory(read, &screen, 0x4000_1000, 8 << 20), None);
     }
 }

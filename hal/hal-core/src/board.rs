@@ -52,6 +52,19 @@ impl BoardInfo {
     }
 }
 
+/// Memory of the graphics adapter that is not on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlitterInfo {
+    /// Physical address and size.
+    pub addr: u64,
+    pub bytes: usize,
+    /// Where the adapter itself sees this memory and the screen.
+    pub place: u32,
+    pub screen: u32,
+    /// Output that shows the screen.
+    pub pipe: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKind {
     Serial,
@@ -70,6 +83,8 @@ pub enum DeviceKind {
     /// Disk image in memory.
     RamDisk,
     Screen(FramebufferInfo),
+    /// Copies pictures. Its registers are the memory of the device.
+    Blitter(BlitterInfo),
     /// Keyboard or pointing device.
     Input,
     /// Date and time.
@@ -143,6 +158,8 @@ pub trait Board {
     fn usb_controllers(&self) -> DeviceList;
     /// Switches to a graphics mode if needed and possible.
     fn screen(&self) -> Option<Device>;
+    /// Graphics that can copy pictures to the screen.
+    fn blitter(&self) -> Option<Device>;
     fn input_devices(&self) -> DeviceList;
     fn clock(&self) -> Device;
     /// What is needed to run the code of the BIOS. Empty if there is none.

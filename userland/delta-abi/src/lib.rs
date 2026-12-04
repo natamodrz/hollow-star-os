@@ -100,6 +100,16 @@ pub const MSG_FB_GPU_TARGET: u64 = 0x406;
 /// Largest region `SyscallId::MapGpuMem` maps (4 MiB).
 pub const GPU_MEM_MAP_MAX: usize = 4 * 1024 * 1024;
 pub const MSG_FB_ACK: u64 = 0x4FF;
+/// `hw_active` values of `drv-fb` on the Standard edition: the CPU draws, or the blitter copies. The
+/// others tell why it does not.
+pub const FB_CPU: u8 = 1;
+pub const FB_BLITTER: u8 = 2;
+pub const FB_BAD_MEMORY: u8 = 3;
+pub const FB_BAD_START: u8 = 4;
+pub const FB_BAD_COPY: u8 = 5;
+pub const FB_BAD_WAIT: u8 = 6;
+/// It worked at first.
+pub const FB_STOPPED: u8 = 7;
 
 /// Audio server IPC opcodes (`svc.audio`).
 pub const MSG_AUDIO_PLAY_TONE: u64 = 0x501;
@@ -511,6 +521,24 @@ pub struct ScreenInfo {
     /// Lowest bit and number of bits of red, green and blue.
     pub colors: [[u8; 2]; 3],
     pub _pad: [u8; 2],
+    pub blitter: BlitterInfo,
+}
+
+/// Part of the graphics adapter that copies pictures.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct BlitterInfo {
+    /// 0 = there is none.
+    pub registers: usize,
+    /// Memory of the adapter that is not on the screen, and its size.
+    pub memory: usize,
+    pub bytes: usize,
+    /// Where the adapter itself sees this memory and the screen.
+    pub place: u32,
+    pub screen: u32,
+    /// Output that shows the screen.
+    pub pipe: u32,
+    pub _pad: u32,
 }
 
 /// Non-cacheable DMA buffer descriptor returned by [`SyscallId::AllocDmaPage`].

@@ -181,6 +181,20 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
     };
     let screen = devices.iter().find_map(find).ok_or(errno::EPERM)?;
     let virt_base = proc::map_device(me, screen.addr, screen.bytes(), Access::Screen)?;
+    let mut blitter = delta_abi::BlitterInfo::default();
+    for device in devices.iter() {
+        if let (DeviceKind::Blitter(info), Some((phys, bytes))) = (device.kind, device.memory) {
+            blitter = delta_abi::BlitterInfo {
+                registers: proc::map_device(me, phys, bytes, Access::Device)?,
+                memory: proc::map_device(me, info.addr, info.bytes, Access::Screen)?,
+                bytes: info.bytes,
+                place: info.place,
+                screen: info.screen,
+                pipe: info.pipe,
+                _pad: 0,
+            };
+        }
+    }
     Ok(ScreenInfo {
         virt_base,
         width: screen.width,
@@ -189,6 +203,7 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
         bpp: screen.bpp.into(),
         colors: screen.colors.map(|(shift, bits)| [shift, bits]),
         _pad: [0; 2],
+        blitter,
     })
 }
 

@@ -55,6 +55,7 @@ hollow-star-os/
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── help/                 # Pages about the system and its programs
 │   ├── mines/                # Game: find the fields without mines
+│   ├── paint/                # Draws pictures, and opens and saves PNG files
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player
 │   ├── settings/             # Pages with the settings of the system and its programs

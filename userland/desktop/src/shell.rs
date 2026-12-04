@@ -48,7 +48,7 @@ pub struct App {
 pub const PINNED: usize = 6;
 
 /// Programs in Start.
-pub const APPS: [App; 9] = [
+pub const APPS: [App; 10] = [
     App {
         name: "Terminal",
         polish: "Terminal",
@@ -93,6 +93,11 @@ pub const APPS: [App; 9] = [
         name: "Mines",
         polish: "Saper",
         icon: &icons::MINES,
+    },
+    App {
+        name: "Paint",
+        polish: "Paint",
+        icon: &icons::PAINT,
     },
 ];
 

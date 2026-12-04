@@ -163,6 +163,8 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - Files on the desktop are in `/user/desktop`. The Trash is `/user/trash`; moving a file there only changes its directory entry (`MSG_VFS_RENAME`, DeltaFS only).
 - The desktop hands a path to the programs it starts in the reply to `MSG_DESKTOP_CONNECT`.
 - A program that lets the user drag a file hands its path to the desktop (`MSG_DESKTOP_DRAG`). The window where it is dropped gets the path. Files moves it, or copies it from another partition; Notes opens it; Terminal types its path.
+- `apps/paint` opens and saves PNG files (`libmedia::png`). It keeps the last eight versions of a picture. A shape covers each point once, however often the pointer goes over it, so that its edges stay smooth. Changes are saved at the end, and opened files stay as they were unless the user saves them.
+- The wallpaper can move (`libdelta_ui::wallpaper::Movement`): up to 16 small areas change every 80 ms, never below the dock, because its blurred background would have to be made again. The desktop answers `DESKTOP_HIDDEN` if a window covers an area. If it covers all of them, they move once a second.
 - Icons are vector shapes in `libdelta-ui/src/icons.txt`. The build script draws them in every size that is needed, with smooth edges.
 
 ## 5. Desktop UI Design System (`userland/libdelta-ui`)

@@ -3,17 +3,18 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
-    errno, pointer_btn,
+    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PICTURE, LAUNCH_PROGRAM,
+    LAUNCH_SOUND, LAUNCH_TEXT, errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
 use libdelta_ui::sound::{self, Sound};
+use libdelta_ui::wallpaper::{self, Movement};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
-    menu, settings, wallpaper,
+    menu, settings,
 };
 
 use crate::items::{self, DESKTOP, Item, Kind, Path, TRASH};
@@ -158,6 +159,8 @@ pub struct View {
     notice: Text<80>,
     time: Option<ClockPacket>,
     change: Rect,
+    /// Of the wallpaper.
+    pub movement: Movement,
 }
 
 impl View {
@@ -192,7 +195,9 @@ impl View {
             notice: Text::default(),
             time: None,
             change: Rect::new(0, 0, 0, 0),
+            movement: Movement::NONE,
         };
+        view.start_movement();
         view.refresh();
         view
     }
@@ -386,6 +391,16 @@ impl View {
         })
     }
 
+    /// The wallpaper moves above the dock only, whose blurred background would be too slow.
+    fn start_movement(&mut self) {
+        if self.home {
+            let mut area = self.screen;
+            area.y = HOME_TOP;
+            area.h -= HOME_TOP + HOME_BOTTOM + self.dock_icon;
+            self.movement = Movement::new(&settings::load(), area);
+        }
+    }
+
     pub fn react(&mut self, event: Event) {
         if !self.home && self.menu.is_none() {
             let held = self.bar.held();
@@ -411,12 +426,14 @@ impl View {
             }
             Event::Resize { width, height } => {
                 self.screen = Rect::new(0, 0, width, height);
+                self.start_movement();
                 self.menu = None;
                 self.scroll = 0;
                 self.change_all();
             }
             Event::Settings => {
                 self.dock_icon = settings::dock_icon(&settings::load());
+                self.start_movement();
                 self.change_all();
                 if !self.home {
                     self.places.read_pins();
@@ -584,6 +601,7 @@ impl View {
             Some(Kind::App) => LAUNCH_PROGRAM,
             Some(Kind::Text) => LAUNCH_TEXT,
             Some(Kind::Sound) => LAUNCH_SOUND,
+            Some(Kind::Picture) => LAUNCH_PICTURE,
             Some(Kind::SoundTheme | Kind::File) => 0,
         };
         let result = self.path(index).and_then(|path| drag_path(kind, &path));
@@ -768,6 +786,7 @@ impl View {
             Kind::Computer | Kind::Trash | Kind::Folder => open_path(LAUNCH_FOLDER, &path),
             Kind::App => open_path(LAUNCH_PROGRAM, &path),
             Kind::Sound => open_path(LAUNCH_SOUND, &path),
+            Kind::Picture => open_path(LAUNCH_PICTURE, &path),
             Kind::SoundTheme => items::use_sounds(&path),
             Kind::Text | Kind::File => open_path(LAUNCH_TEXT, &path),
         }
@@ -780,6 +799,7 @@ impl View {
     pub fn draw(&self, canvas: &mut Canvas) {
         if self.home {
             wallpaper::draw(canvas, self.screen);
+            self.movement.draw(canvas);
             self.draw_clock(canvas);
         } else {
             canvas.fill(self.screen, BG);

@@ -155,6 +155,8 @@ impl Keyboard {
                 b's' => KeyCode::CtrlS,
                 b'v' => KeyCode::CtrlV,
                 b'x' => KeyCode::CtrlX,
+                b'y' => KeyCode::CtrlY,
+                b'z' => KeyCode::CtrlZ,
                 _ => return,
             };
             return self.send(key, 0);

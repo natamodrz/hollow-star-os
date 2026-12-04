@@ -14,6 +14,7 @@ fn main() {
         "calculator",
         "player",
         "mines",
+        "paint",
         "system",
     ]);
 }

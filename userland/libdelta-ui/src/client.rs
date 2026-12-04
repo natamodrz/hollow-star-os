@@ -1,11 +1,11 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
-    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, KeyCode, MSG_DESKTOP_CLIP_GET,
-    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_HIDDEN, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
+    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, KeyCode,
+    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -224,15 +224,17 @@ impl Window {
         self.present_part(Rect::new(0, 0, 0, 0));
     }
 
-    /// Shows only `area`. An empty one means everything.
-    pub fn present_part(&self, area: Rect) {
+    /// Shows only `area`. An empty one means everything. Returns whether the user can see it, which
+    /// is only known for the picture behind all windows.
+    pub fn present_part(&self, area: Rect) -> bool {
         let mut request = DesktopPacket::empty();
         request.shm_id = self.frame.id() as u64;
         if !area.is_empty() {
             let Rect { x, y, w, h } = area;
             request.set_damage(x as u32, y as u32, w as u32, h as u32);
         }
-        let _ = call(self.port, MSG_DESKTOP_PRESENT, 0, &request);
+        let reply = call(self.port, MSG_DESKTOP_PRESENT, 0, &request);
+        reply.is_ok_and(|reply| reply.arg != DESKTOP_HIDDEN)
     }
 
     /// Like [`Self::event`], but movements only change the pointer.

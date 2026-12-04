@@ -195,6 +195,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "paint"
+version = "0.5.0"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
+ "libmedia",
+ "libvector",
+]
+
+[[package]]
 name = "player"
 version = "0.5.0"
 dependencies = [

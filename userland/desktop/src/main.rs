@@ -11,15 +11,16 @@ mod window;
 
 use libdelta::delta_abi::power::{MSG_POWER_STATUS, PowerStatusPacket as Battery};
 use libdelta::delta_abi::{
-    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_POLL_HAND,
-    DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket,
-    IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
-    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
-    SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    AudioPacket, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_HIDDEN,
+    DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
+    DesktopPacket, IpcMessage, KbdPacket, KeyCode, LAUNCH_FOLDER, LAUNCH_PICTURE, LAUNCH_PROGRAM,
+    LAUNCH_SOUND, LAUNCH_TEXT, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER,
+    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -63,6 +64,7 @@ static HELP: &[u8] = include_bytes!(env!("PROGRAM_HELP"));
 static CALCULATOR: &[u8] = include_bytes!(env!("PROGRAM_CALCULATOR"));
 static PLAYER: &[u8] = include_bytes!(env!("PROGRAM_PLAYER"));
 static MINES: &[u8] = include_bytes!(env!("PROGRAM_MINES"));
+static PAINT: &[u8] = include_bytes!(env!("PROGRAM_PAINT"));
 static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 
 /// Program started by the desktop.
@@ -288,6 +290,11 @@ impl Desktop {
                 Ok(DesktopPacket::empty())
             }
             MSG_DESKTOP_CONNECT => self.connect(sender, msg.flags, &packet),
+            MSG_DESKTOP_PRESENT if self.hidden(sender, &packet) => {
+                let mut reply = DesktopPacket::empty();
+                reply.arg = DESKTOP_HIDDEN;
+                Ok(reply)
+            }
             MSG_DESKTOP_PRESENT | MSG_DESKTOP_POLL_KEY => {
                 let screen = &mut self.screen;
                 let mut windows = self.windows.iter_mut().chain([&mut self.home]).flatten();
@@ -371,6 +378,7 @@ impl Desktop {
                     LAUNCH_TEXT => self.launch("Notes", text),
                     LAUNCH_PROGRAM => self.launch("Terminal", text),
                     LAUNCH_SOUND => self.launch("Player", text),
+                    LAUNCH_PICTURE => self.launch("Paint", text),
                     _ => Err(errno::EINVAL),
                 };
                 started.map(|()| DesktopPacket::empty())
@@ -533,6 +541,20 @@ impl Desktop {
         Ok(reply)
     }
 
+    /// Whether one window covers a part of the desktop that has changed.
+    fn hidden(&self, sender: u64, packet: &DesktopPacket) -> bool {
+        let home = self.home.as_ref();
+        let Some((x, y, w, h)) = packet.damage() else {
+            return false;
+        };
+        let [x, y, w, h] = [x, y, w, h].map(|v| v.min(1 << 16) as i32);
+        let part = Rect::new(x, y, w, h);
+        let covers =
+            |w: &Window| w.visible() && w.motion.is_none() && w.outer().intersect(part) == part;
+        home.is_some_and(|home| home.pid == sender && home.ready)
+            && self.windows.iter().flatten().any(covers)
+    }
+
     fn child(&self, pid: u64) -> Option<&Child> {
         let mut children = self.children.iter().flatten();
         children.find(|c| c.pid as u64 == pid)
@@ -549,6 +571,7 @@ impl Desktop {
             "Calculator" => CALCULATOR,
             "Player" => PLAYER,
             "Mines" => MINES,
+            "Paint" => PAINT,
             "Sounds" => SOUNDS,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
@@ -1128,6 +1151,7 @@ impl Desktop {
             LAUNCH_TEXT => &icons::TEXT,
             LAUNCH_PROGRAM => &icons::APP,
             LAUNCH_SOUND => &icons::SOUND,
+            LAUNCH_PICTURE => &icons::PICTURE,
             _ => &icons::FILE,
         };
         let path = Text::from(request.text_str());

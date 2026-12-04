@@ -93,7 +93,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 ### M6 — Netbook GUI, Multitasking & Audio (`x86` + `x86_64`) *(Completed)*
 - **Done:**
   - `drv-fb` shows frames on the screen the boot loader has set up, in any size and with 15 to 32 bits per pixel. `drv-ps2` reads the keyboard, mouse and touchpad.
-  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Deck: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings, Help, Calculator, Player (music with covers, playlists and a mini player) and Mines. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
+  - `userland/desktop`: several windows at once with KolibriOS-like title bars, and the look of Deck: top bar, dock, Start, large clock and starry wallpaper. `Alt+Tab`, `Alt+F4`. Programs: Terminal, Notes, Files, System, Settings, Help, Calculator, Player (music with covers, playlists and a mini player), Mines and Paint (PNG pictures). The wallpaper can move. `F1` belongs to programs, and `F2` (★ menu) can be turned off in Settings.
   - Icons and files on the desktop, with renaming, dragging, a right-click menu and a Trash (`apps/files`). Files can be dragged between windows. `drv-rtc` reads date and time.
   - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Deck.
   - Blurred glass behind the dock and Start. Windows fade and slide when they open, close or minimize.

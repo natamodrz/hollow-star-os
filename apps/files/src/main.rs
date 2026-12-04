@@ -13,6 +13,9 @@ use view::View;
 
 /// How often other programs' changes are looked for.
 const REFRESH_MS: u64 = 1500;
+/// Between two pictures of a moving wallpaper.
+const MOVE_MS: u64 = 80;
+const HIDDEN_MS: u64 = 1000;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -36,8 +39,14 @@ fn delta_main() -> usize {
     view.draw(&mut canvas);
     window.present();
     let mut refreshed = uptime_ms();
+    let mut next_move = 0_u64;
     loop {
-        let event = window.event(250);
+        let wait = if view.movement.exists() {
+            next_move.saturating_sub(uptime_ms()).clamp(1, 250)
+        } else {
+            250
+        };
+        let event = window.event(wait as u32);
         if let Some(event) = event {
             if let Event::Hover { x, y } = event {
                 window.pointer = view.pointer(x, y);
@@ -48,6 +57,18 @@ fn delta_main() -> usize {
         if now - refreshed >= REFRESH_MS {
             refreshed = now;
             view.refresh();
+        }
+        if view.movement.exists() && now >= next_move {
+            let changes = view.movement.step(now);
+            let mut visible = false;
+            for area in changes.into_iter().filter(|area| !area.is_empty()) {
+                let mut canvas = window.canvas();
+                canvas.set_clip(area);
+                view.draw(&mut canvas);
+                visible |= window.present_part(area);
+            }
+            // Rests while windows hide it.
+            next_move = now + if visible { MOVE_MS } else { HIDDEN_MS };
         }
         let changed = view.take_change();
         if !changed.is_empty() {

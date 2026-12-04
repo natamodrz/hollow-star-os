@@ -31,6 +31,7 @@ members = [
     "apps/calculator",
     "apps/files",
     "apps/mines",
+    "apps/paint",
     "apps/player",
     "apps/hello",
     "apps/help",

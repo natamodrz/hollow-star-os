@@ -10,6 +10,9 @@ icon = appearance
 accent = Color|Kolor
 blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 % 30
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
+[Wallpaper|Tapeta]
+icon = picture
+wallpaper = Movement|Ruch; still None|Brak; stars Stars|Gwiazdy; snow Snow|Śnieg; fireflies Fireflies|Świetliki
 [Dock|Dock]
 icon = dock
 dock_size = Size|Wielkość; 100..200 % 100

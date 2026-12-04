@@ -187,6 +187,7 @@ pub const LAUNCH_FOLDER: u64 = 1;
 pub const LAUNCH_TEXT: u64 = 2;
 pub const LAUNCH_PROGRAM: u64 = 3;
 pub const LAUNCH_SOUND: u64 = 4;
+pub const LAUNCH_PICTURE: u64 = 5;
 
 /// Plays a sound of the desktop, whose number is in the first byte. No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;
@@ -615,7 +616,15 @@ pub enum KeyCode {
     /// The window shall get the size in [`DesktopPacket::arg`]. The program connects again with a
     /// picture of that size. Standard edition.
     Resize = 66,
+    /// Undo. Standard edition.
+    CtrlZ = 67,
+    /// Redo. Standard edition.
+    CtrlY = 68,
 }
+
+/// [`DesktopPacket::arg`] in the answer to `MSG_DESKTOP_PRESENT` if a window hides the changed part
+/// of the desktop. Standard edition.
+pub const DESKTOP_HIDDEN: u64 = 1;
 
 /// Character of the arrow keys while Shift is held. Standard edition.
 pub const ARROW_SHIFT: u8 = 1;
@@ -653,6 +662,8 @@ impl KeyCode {
             64 => Self::Drop,
             65 => Self::Settings,
             66 => Self::Resize,
+            67 => Self::CtrlZ,
+            68 => Self::CtrlY,
             _ => Self::None,
         }
     }

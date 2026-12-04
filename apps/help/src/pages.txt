@@ -44,3 +44,9 @@ N = New playlist|Nowa playlista
 icon = mines
 Click, Space|Kliknięcie, Spacja = Open a field|Odkryj pole
 Right click, F|Prawy przycisk, F = Flag|Flaga
+[Paint|Paint]
+icon = paint
+Right click|Prawy przycisk = Take a color from the picture|Weź kolor z obrazka
+Ctrl+Z, Ctrl+Y = Undo, redo|Cofnij, ponów
+Ctrl+S = Save|Zapisz
+Ctrl+N = New picture|Nowy obrazek

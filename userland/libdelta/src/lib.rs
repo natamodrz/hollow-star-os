@@ -329,6 +329,21 @@ fn controller(kind: SyscallId, index: usize) -> Result<ControllerInfo> {
     Ok(info)
 }
 
+/// Copies the kernel's text about the hardware to `buffer`. See `kernel/src/hardware.rs`.
+pub fn hardware_text(buffer: &mut [u8]) -> Result<&str> {
+    let mut len = 0;
+    while len < buffer.len() {
+        let rest = &mut buffer[len..];
+        let args = [rest.as_mut_ptr() as usize, rest.len(), len, 0];
+        // SAFETY: the kernel writes at most `rest.len()` bytes.
+        match unsafe { syscall(SyscallId::GetHardwareText, args) }? {
+            0 => break,
+            count => len += count,
+        }
+    }
+    core::str::from_utf8(&buffer[..len]).map_err(|_| delta_abi::errno::EIO)
+}
+
 /// Allocates a zeroed page that a device can access. It is never freed.
 pub fn dma_page() -> Result<DmaPageInfo> {
     let mut page = DmaPageInfo {

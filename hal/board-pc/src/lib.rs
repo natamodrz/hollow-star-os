@@ -75,6 +75,7 @@ pub struct PcBoard {
     pit: Pit8254,
     info: BoardInfo,
     cpus: CpuTopology,
+    acpi: Option<acpi::Summary>,
     boot_info: BootInfo,
 }
 
@@ -116,6 +117,8 @@ impl PcBoard {
         };
 
         let cpus = probe_cpus(rsdp_phys);
+        // SAFETY: as in `probe_cpus`.
+        let acpi = rsdp_phys.map(|rsdp| unsafe { acpi::Summary::new(rsdp) });
 
         Self {
             console,
@@ -123,6 +126,7 @@ impl PcBoard {
             pit,
             info,
             cpus,
+            acpi,
             boot_info,
         }
     }
@@ -231,6 +235,13 @@ impl Board for PcBoard {
         }
         pci::disk_controllers(&mut disks);
         disks
+    }
+
+    fn describe(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        if let Some(acpi) = &self.acpi {
+            acpi.describe(out)?;
+        }
+        pci::describe(out)
     }
 
     fn sound_controllers(&self) -> DeviceList {

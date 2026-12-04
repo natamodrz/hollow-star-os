@@ -16,6 +16,7 @@ use libdelta::{
 };
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
+use libdelta_ui::scroll::ScrollBar;
 use screen::{CHARACTER_WIDTH, LINE_HEIGHT, Screen};
 
 const MARGIN: usize = 8;
@@ -83,6 +84,7 @@ fn run() -> Result<()> {
             input.push(byte);
         }
     }
+    let mut bar = ScrollBar::default();
     let mut changed = true;
     let mut last_look = 0;
     loop {
@@ -95,11 +97,21 @@ fn run() -> Result<()> {
         }
         last_look = now;
         while let Some(event) = window.event(0) {
-            changed |= react(event, screen, &mut input);
+            let view = screen.view(window.canvas().width(), window.canvas().height());
+            if let Some(first) = bar.react(&event, &view) {
+                screen.scroll(view.first - first);
+                changed = true;
+            } else {
+                changed |= react(event, screen, &mut input);
+            }
         }
         if changed {
             changed = false;
-            screen.draw(&mut window.canvas(), MARGIN as i32);
+            let canvas = &mut window.canvas();
+            screen.draw(canvas, MARGIN as i32);
+            screen
+                .view(canvas.width(), canvas.height())
+                .draw(canvas, bar.held());
             window.present();
         }
         if try_wait_pid(shell).is_ok() {

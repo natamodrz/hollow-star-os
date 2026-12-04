@@ -1,5 +1,7 @@
 //! Finds the devices of one controller, and reads their reports.
 
+use core::fmt;
+
 use libdelta::delta_abi::errno;
 use libdelta::{Result, println, sleep, uptime_ms};
 use libdelta_ui::sound::{self, Sound};
@@ -62,9 +64,20 @@ struct Source {
     errors: u8,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Details {
+    vendor: u16,
+    product: u16,
+    /// Of the first interface.
+    class: u8,
+    low_speed: bool,
+}
+
 pub struct Bus<H: Host> {
     host: H,
     devices: [Option<Place>; ADDRESSES],
+    /// What they are, for the user.
+    details: [Details; ADDRESSES],
     /// Uses the slot after its own number.
     sources: [Option<Source>; SLOTS - 1],
     next_check: u64,
@@ -75,8 +88,28 @@ impl<H: Host> Bus<H> {
         Self {
             host,
             devices: [None; ADDRESSES],
+            details: [Details::default(); ADDRESSES],
             sources: [const { None }; SLOTS - 1],
             next_check: 0,
+        }
+    }
+
+    /// Writes lines for the user, see `SVC_USB`.
+    pub fn describe(&self, kind: &str, line: &mut impl FnMut(fmt::Arguments)) {
+        line(format_args!("controller {kind} {}", self.host.ports()));
+        for (device, details) in self.devices.iter().zip(&self.details) {
+            let Details {
+                vendor,
+                product,
+                class,
+                low_speed,
+            } = details;
+            let speed = if *low_speed { "low" } else { "full" };
+            if device.is_some() {
+                line(format_args!(
+                    "device {vendor:04x}:{product:04x} {class} {speed}"
+                ));
+            }
         }
     }
 
@@ -114,6 +147,8 @@ impl<H: Host> Bus<H> {
                 && let Some(free) = self.devices[1..].iter_mut().find(|d| d.is_none())
             {
                 *free = Some((0, port));
+                let address = self.devices.iter().position(|d| *d == Some((0, port)));
+                self.details[address.unwrap_or(0)] = Details::default();
             }
         }
     }
@@ -261,6 +296,14 @@ impl<H: Host> Bus<H> {
         self.request(&control, [0, SET_ADDRESS, address, 0, 0, 0, 0, 0], &mut [])?;
         sleep(10);
         control.address = address;
+        let mut details = Details {
+            low_speed,
+            ..Details::default()
+        };
+        if self.descriptor(&control, DEVICE, &mut data[..18]).is_ok() {
+            details.vendor = u16::from_le_bytes([data[8], data[9]]);
+            details.product = u16::from_le_bytes([data[10], data[11]]);
+        }
         self.descriptor(&control, CONFIGURATION, &mut data[..9])?;
         let length = usize::from(u16::from_le_bytes([data[2], data[3]])).clamp(9, data.len());
         self.descriptor(&control, CONFIGURATION, &mut data[..length])?;
@@ -268,6 +311,11 @@ impl<H: Host> Bus<H> {
         let request = [0, SET_CONFIGURATION, number, 0, 0, 0, 0, 0];
         self.request(&control, request, &mut [])?;
         self.devices[usize::from(address)] = Some(place);
+        // The first interface follows the configuration.
+        if data[10] == INTERFACE {
+            details.class = data[14];
+        }
+        self.details[usize::from(address)] = details;
 
         let mut rest = &data[..length];
         // Number of the interface, and its kind if we can use it.

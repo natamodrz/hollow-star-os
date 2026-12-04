@@ -9,6 +9,7 @@ use libdelta::delta_abi::{
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, drag_path, open_path};
 use libdelta_ui::i18n::tr;
+use libdelta_ui::scroll::{self, ScrollBar};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
@@ -125,6 +126,7 @@ pub struct View {
     selected: Option<usize>,
     /// Rows above the visible ones.
     scroll: i32,
+    bar: ScrollBar,
     menu: Option<Menu>,
     /// New name of the selected item.
     name: Option<NewName>,
@@ -152,6 +154,7 @@ impl View {
             trash_full: false,
             selected: None,
             scroll: 0,
+            bar: ScrollBar::default(),
             menu: None,
             name: None,
             press: None,
@@ -308,7 +311,27 @@ impl View {
         self.change_all();
     }
 
+    /// Rows of icons in a window.
+    fn rows(&self) -> scroll::View {
+        let h = self.screen.h - HEADER - FOOTER;
+        let x = self.screen.w - scroll::WIDTH;
+        scroll::View {
+            area: Rect::new(x, HEADER + 2, scroll::WIDTH, h - 4),
+            total: (self.count as i32 + self.columns() - 1) / self.columns(),
+            visible: h / CELL_HEIGHT,
+            first: self.scroll,
+        }
+    }
+
     pub fn react(&mut self, event: Event) {
+        if !self.home && self.menu.is_none() {
+            let held = self.bar.held();
+            let new = self.bar.react(&event, &self.rows());
+            if new.is_some() || held {
+                self.scroll = new.unwrap_or(self.scroll);
+                return self.change_all();
+            }
+        }
         match event {
             Event::Key(key, ch) => self.key(key, ch),
             Event::Click { x, y, buttons } => self.click(x, y, buttons),
@@ -336,8 +359,8 @@ impl View {
             Event::Release { .. } => self.press = None,
             Event::Drop { x, y, path } => self.receive(x, y, &path),
             Event::Scroll(steps) if !self.home => {
-                let rows = (self.count as i32 - 1) / self.columns();
-                self.scroll = (self.scroll - i32::from(steps)).clamp(0, rows);
+                let last = self.rows().last();
+                self.scroll = (self.scroll - i32::from(steps)).clamp(0, last);
                 self.change_all();
             }
             _ => {}
@@ -661,6 +684,7 @@ impl View {
             self.draw_item(canvas, index);
         }
         if !self.home {
+            self.rows().draw(canvas, self.bar.held());
             self.draw_frame(canvas);
         } else if !self.notice.is_empty() {
             let w = font::TEXT.width(&self.notice) + 32;

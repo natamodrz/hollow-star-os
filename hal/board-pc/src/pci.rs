@@ -1,5 +1,7 @@
 //! Finds devices on the PCI bus. Only used while the kernel boots.
 
+use core::fmt;
+
 use hal_core::{Device, DeviceKind, DeviceList, PortRange};
 
 use crate::port::{inl, outl};
@@ -96,6 +98,18 @@ fn find(mut visit: impl FnMut(&Function) -> bool) {
             }
         }
     }
+}
+
+/// Writes class, vendor and number of every device.
+pub fn describe(out: &mut dyn fmt::Write) -> fmt::Result {
+    let mut result = Ok(());
+    find(|device| {
+        let (class, id) = (device.read(CLASS) >> 8, device.read(0));
+        let (vendor, number) = (id & 0xFFFF, id >> 16);
+        result = writeln!(out, "pci {class:06x} {vendor:04x}:{number:04x}");
+        result.is_err()
+    });
+    result
 }
 
 /// Adds all disk controllers to `found`, and silences all other devices.

@@ -12,8 +12,17 @@ mod ohci;
 mod uhci;
 
 use bus::Bus;
-use libdelta::delta_abi::{USB_EHCI, USB_OHCI, USB_UHCI};
-use libdelta::{Result, println, sleep, usb_controller};
+use core::fmt::{self, Write};
+
+use libdelta::delta_abi::{
+    IpcMessage, KbdDiagPacket, MSG_KBD_ACK, SVC_USB, USB_EHCI, USB_OHCI, USB_UHCI, pack_msg,
+    unpack_msg,
+};
+use libdelta::{
+    Result, port_create, port_recv_timeout, port_reply, println, service_register, sleep,
+    usb_controller,
+};
+use libdelta_ui::Text;
 use ohci::Ohci;
 use uhci::Uhci;
 
@@ -28,6 +37,8 @@ enum AnyBus {
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let mut buses = [const { None }; MAX_BUSES];
+    // Programs can ask here what is connected.
+    let port = port_create(8).and_then(|port| service_register(SVC_USB, port).map(|()| port));
     let controllers = || (0..).map_while(|index| usb_controller(index).ok());
     // All memory is allocated first, because `init` compares free memory.
     let slow = controllers().filter(|controller| controller.kind != USB_EHCI);
@@ -50,8 +61,39 @@ fn delta_main() -> usize {
                 AnyBus::Ohci(bus) => bus.tick(),
             }
         }
-        sleep(TICK_MS);
+        match port {
+            Ok(port) => {
+                if let Ok(msg) = port_recv_timeout(port, TICK_MS) {
+                    answer(&msg, &buses);
+                }
+            }
+            Err(_) => sleep(TICK_MS),
+        }
     }
+}
+
+/// Sends one line about the controllers and their devices.
+fn answer(msg: &IpcMessage, buses: &[Option<AnyBus>]) {
+    let mut reply = KbdDiagPacket::empty();
+    if let Some(request) = unpack_msg::<KbdDiagPacket>(msg) {
+        let mut text = Text::<80>::default();
+        let mut line = |args: fmt::Arguments| {
+            if reply.count == request.line {
+                let _ = text.write_fmt(args);
+            }
+            reply.count = reply.count.saturating_add(1);
+        };
+        for bus in buses.iter().flatten() {
+            match bus {
+                AnyBus::Uhci(bus) => bus.describe("UHCI", &mut line),
+                AnyBus::Ohci(bus) => bus.describe("OHCI", &mut line),
+            }
+        }
+        reply.line = request.line;
+        reply.len = text.len() as u8;
+        reply.text[..text.len()].copy_from_slice(text.as_bytes());
+    }
+    let _ = port_reply(msg, &pack_msg(MSG_KBD_ACK, &reply));
 }
 
 fn open(kind: u32, registers: usize) -> Result<Option<AnyBus>> {

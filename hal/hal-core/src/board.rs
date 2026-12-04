@@ -1,5 +1,7 @@
 //! Hardware-agnostic board abstraction separating `kernel/` from PC chipset specifics.
 
+use core::fmt::{self, Write};
+
 use crate::boot::FramebufferInfo;
 use crate::console::SerialConsole;
 use crate::irq::InterruptController;
@@ -140,5 +142,7 @@ pub trait Board {
     fn screen(&self) -> Option<Device>;
     fn input_devices(&self) -> DeviceList;
     fn clock(&self) -> Device;
+    /// Writes lines about the hardware for the user, see `kernel/src/hardware.rs`.
+    fn describe(&self, out: &mut dyn Write) -> fmt::Result;
     fn halt_forever(&self) -> !;
 }

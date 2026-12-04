@@ -7,6 +7,7 @@
 mod arch;
 mod board;
 mod fault;
+mod hardware;
 mod ipc;
 mod irq;
 mod mem;
@@ -256,6 +257,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
             start("USB driver", DRV_USB, Priority::URGENT, usb);
         }
     }
+    // What does not fit is missing, which does no harm.
+    let _ = hardware::describe(&active_board, screen.map(|device| device.kind));
     start("init", INIT, Priority::NORMAL, DeviceList::NONE);
     sched::exit()
 }

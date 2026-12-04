@@ -1,59 +1,164 @@
 #![no_std]
 #![no_main]
 
-//! Shows the computer, its memory and its disks.
+//! Shows the computer, its memory and its disks, and what hardware was found.
+
+mod diagnostics;
 
 use core::fmt::{self, Write};
 
-use libdelta::delta_abi::{
-    AudioPacket, IpcMessage, KeyCode, MSG_AUDIO_STATUS, SVC_AUDIO, errno, unpack_msg,
-};
-use libdelta::{Result, fs, port_call, println, service_lookup, sys_caps};
-use libdelta_ui::client::{Event, Window};
+use diagnostics::Report;
+use libdelta::delta_abi::KeyCode;
+use libdelta::{Result, fs, println, sys_caps};
+use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::{ACCENT, BG, Canvas, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
+use libdelta_ui::scroll::{self, ScrollBar, View};
+use libdelta_ui::{
+    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+};
 
-const WIDTH: usize = 440;
-const HEIGHT: usize = 354;
+const WIDTH: i32 = 520;
+const HEIGHT: i32 = 400;
 const MARGIN: i32 = 22;
-const VALUES: i32 = 130;
+const VALUES: i32 = 150;
+/// Below the tabs.
+const TOP: i32 = 58;
+const LINE: i32 = 22;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let mut window = match Window::open("System", WIDTH, HEIGHT) {
+    let mut window = match Window::open("System", WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("No window: error {code}");
             return 1;
         }
     };
+    window.set_menus(|bar| {
+        bar.menu(tr("Edit", "Edycja")).item(
+            tr(
+                "Copy diagnostic info\tCtrl+C",
+                "Kopiuj informacje diagnostyczne\tCtrl+C",
+            ),
+            KeyCode::CtrlC,
+            '\0',
+        );
+    });
+    let mut report = diagnostics::report();
+    let mut bar = ScrollBar::default();
+    let (mut tab, mut first) = (0, 0);
     loop {
-        if draw(&mut window.canvas()).is_err() {
+        let view = View {
+            area: Rect::new(
+                WIDTH - scroll::WIDTH - 2,
+                TOP,
+                scroll::WIDTH,
+                HEIGHT - TOP - 8,
+            ),
+            total: report.lines().count() as i32,
+            visible: (HEIGHT - TOP - 8) / LINE,
+            first,
+        };
+        let canvas = &mut window.canvas();
+        canvas.fill(canvas.clip(), BG);
+        draw_tabs(canvas, tab);
+        if tab == 1 {
+            draw_report(canvas, &report, &view);
+            view.draw(canvas, bar.held());
+        } else if draw(canvas).is_err() {
             return 1;
         }
         window.present();
-        if window.event(1000) == Some(Event::Key(KeyCode::Esc, '\0')) {
-            return 0;
+
+        let event = window.event(1000);
+        if tab == 1
+            && let Some(event) = &event
+            && let Some(new) = bar.react(event, &view)
+        {
+            first = new;
+            continue;
         }
+        let lines = match event {
+            Some(Event::Key(KeyCode::Esc, _)) => return 0,
+            Some(Event::Key(KeyCode::Tab | KeyCode::Left | KeyCode::Right, _)) => {
+                tab = 1 - tab;
+                0
+            }
+            Some(Event::Key(KeyCode::CtrlC, _)) => {
+                let _ = client::copy(&report);
+                0
+            }
+            Some(Event::Click { x, y, .. }) => {
+                tab = (0..2).find(|i| tab_area(*i).contains(x, y)).unwrap_or(tab);
+                0
+            }
+            Some(Event::Key(KeyCode::Up, _)) => -1,
+            Some(Event::Key(KeyCode::Down, _)) => 1,
+            Some(Event::Scroll(steps)) => -3 * i32::from(steps),
+            None | Some(Event::Settings) => {
+                // Devices come and go.
+                if tab == 1 && !bar.held() {
+                    report = diagnostics::report();
+                }
+                0
+            }
+            _ => 0,
+        };
+        first = (first + lines).clamp(0, view.last());
     }
 }
 
-fn sound_status() -> Result<AudioPacket> {
-    let reply = port_call(
-        service_lookup(SVC_AUDIO)?,
-        &IpcMessage::new(MSG_AUDIO_STATUS),
-    )?;
-    unpack_msg(&reply).ok_or(errno::EIO)
+fn tab_area(tab: usize) -> Rect {
+    match tab {
+        0 => Rect::new(MARGIN, 14, 110, 30),
+        _ => Rect::new(MARGIN + 118, 14, 210, 30),
+    }
+}
+
+fn draw_tabs(canvas: &mut Canvas, selected: usize) {
+    let names = [
+        tr("General", "Ogólne"),
+        tr("Diagnostic info", "Informacje diagnostyczne"),
+    ];
+    for (i, name) in names.into_iter().enumerate() {
+        let area = tab_area(i);
+        let chosen = i == selected;
+        canvas.rounded(area, 8, if chosen { PANEL_ALT } else { PANEL }, 255);
+        canvas.outline(area, 8, if chosen { ACCENT } else { BORDER });
+        canvas.text_centered(&font::TEXT, area, name, TEXT);
+    }
+}
+
+fn draw_report(canvas: &mut Canvas, report: &Report, view: &View) {
+    let mut previous = "";
+    let lines = report.lines().skip(view.first as usize);
+    for (i, line) in (0..view.visible).zip(lines) {
+        let y = TOP + i * LINE + 4;
+        match line.split_once(": ") {
+            Some((name, value)) => {
+                // Several things of the same kind share one name.
+                if name != previous {
+                    canvas.text(&font::TEXT, MARGIN, y, name, MUTED);
+                }
+                let value = font::TEXT.shorten(value, view.area.x - VALUES - 6);
+                canvas.text(&font::TEXT, VALUES, y, &value, TEXT);
+                previous = name;
+            }
+            None => {
+                canvas.text(&font::BOLD, MARGIN, y, line, ACCENT_AMBER);
+                previous = "";
+            }
+        }
+    }
 }
 
 fn draw(canvas: &mut Canvas) -> Result<()> {
     let caps = sys_caps()?;
     let mib = |bytes: u64| bytes / (1024 * 1024);
-    canvas.fill(canvas.clip(), BG);
-    canvas.text(&font::TITLE, MARGIN, 20, "★", ACCENT);
-    canvas.text(&font::TITLE, MARGIN + 30, 20, "Hollow Star OS", TEXT);
+    canvas.text(&font::TITLE, MARGIN, TOP + 8, "★", ACCENT);
+    canvas.text(&font::TITLE, MARGIN + 30, TOP + 8, "Hollow Star OS", TEXT);
 
-    let mut y = 62;
+    let mut y = TOP + 48;
     let mut line = |canvas: &mut Canvas, name: &str, value: fmt::Arguments, used: Option<u64>| {
         let mut text = Text::<80>::default();
         let _ = text.write_fmt(value);
@@ -102,29 +207,6 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
     let usage = |free: u64, total: u64| Some(100 - free.min(total) * 100 / total.max(1));
     let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));
     line(canvas, tr("Memory", "Pamięć"), text, usage(free, total));
-    let mut sound = Text::<48>::default();
-    let _ = match sound_status() {
-        Ok(AudioPacket {
-            sample_count: 0, ..
-        }) => sound.write_str("AC'97"),
-        Ok(status) => {
-            let outputs = tr("outputs", "wyjścia");
-            let (codec, count) = (status.sample_count, status.duration_ms);
-            write!(
-                sound,
-                "HD Audio {:04X}:{:04X}, {outputs}: {count}",
-                codec >> 16,
-                codec & 0xFFFF
-            )
-        }
-        Err(_) => sound.write_str(tr("none", "brak")),
-    };
-    line(
-        canvas,
-        tr("Sound", "Dźwięk"),
-        format_args!("{}", &*sound),
-        None,
-    );
     let _ = fs::partitions(|disk| {
         let (free, total) = (disk.free_bytes, disk.total_bytes);
         let text = format_args!("{} MiB {free_of} {} MiB", mib(free), mib(total));

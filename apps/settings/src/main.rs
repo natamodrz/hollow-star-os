@@ -4,6 +4,8 @@
 //! Changes the settings of the user. Every change is visible and saved at once. Programs can add
 //! pages (see `libdelta_ui::pages`).
 
+use core::fmt::Write;
+
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, println, service_lookup};
 use libdelta_ui::client::{self, Event, Window};
@@ -23,7 +25,8 @@ const ROOM: i32 = WIDTH - LEFT - 24;
 const TOP: i32 = 56;
 const GAP: i32 = 10;
 const MAX_ROWS: usize = 6;
-const MAX_CHOICES: usize = 6;
+const MAX_CHOICES: usize = Sound::ALL.len();
+const KNOB: i32 = 18;
 const DIGITS: [&str; 6] = ["0", "1", "2", "3", "4", "5"];
 
 /// One thing that can be changed.
@@ -34,7 +37,25 @@ struct Row<'a> {
     /// Values and their names.
     choices: [(Text<32>, Text<48>); MAX_CHOICES],
     count: usize,
+    slider: Option<Slider<'a>>,
     y: i32,
+}
+
+#[derive(Clone, Copy)]
+struct Slider<'a> {
+    min: i32,
+    max: i32,
+    unit: &'a str,
+}
+
+impl<'a> Slider<'a> {
+    /// Reads text like `0..100 %`.
+    fn new(text: &'a str) -> Option<Self> {
+        let (range, unit) = text.split_once(' ').unwrap_or((text, ""));
+        let (min, max) = range.split_once("..")?;
+        let (min, max) = (min.parse().ok()?, max.parse().ok()?);
+        (min < max).then_some(Self { min, max, unit })
+    }
 }
 
 impl<'a> Row<'a> {
@@ -45,6 +66,7 @@ impl<'a> Row<'a> {
             title,
             choices: Default::default(),
             count: 0,
+            slider: Slider::new(choices.trim()),
             y,
         };
         match key {
@@ -78,20 +100,36 @@ impl<'a> Row<'a> {
         }
     }
 
-    fn opens(&self) -> bool {
-        self.key == "open"
+    /// Does something instead of changing a setting.
+    fn acts(&self) -> bool {
+        matches!(self.key, "open" | "test")
+    }
+
+    /// Value of a slider.
+    fn level(&self, all: &str, slider: &Slider) -> i32 {
+        let value = settings::get(all, self.key).and_then(|value| value.parse().ok());
+        let standard = if self.key == "vol" { 80 } else { slider.min };
+        value.unwrap_or(standard).clamp(slider.min, slider.max)
+    }
+
+    /// Value of a slider at a point.
+    fn level_at(&self, slider: &Slider, x: i32) -> i32 {
+        let way = self.track().w - KNOB;
+        let x = (x - LEFT - KNOB / 2).clamp(0, way);
+        slider.min + (x * (slider.max - slider.min) + way / 2) / way
+    }
+
+    fn track(&self) -> Rect {
+        Rect::new(LEFT, self.y + 24, ROOM - 60, 30)
     }
 
     /// Number of the current value. The first one is used if nothing was chosen yet.
-    fn chosen(&self) -> usize {
-        let all = settings::load();
-        let mut value = Text::<32>::from(settings::get(&all, self.key).unwrap_or(""));
+    fn chosen(&self, all: &str) -> usize {
+        let mut value = Text::<32>::from(settings::get(all, self.key).unwrap_or(""));
         match self.key {
-            "sounds" => value = settings::sounds(&all),
+            "sounds" => value = settings::sounds(all),
             "accent" => return theme::scheme(),
             "lang" => return usize::from(i18n::polish()),
-            // Other editions have more steps.
-            "vol" => return usize::from(value.parse().unwrap_or(80u8).min(100) / 20),
             _ => {}
         }
         let choices = self.choices[..self.count].iter();
@@ -101,7 +139,7 @@ impl<'a> Row<'a> {
     /// Place of a choice.
     fn area(&self, choice: usize) -> Rect {
         let columns = match self.count {
-            5.. if matches!(self.key, "sounds" | "accent") => 3,
+            5.. if matches!(self.key, "sounds" | "accent" | "test") => 3,
             _ => self.count.max(1),
         };
         let step = (ROOM + GAP) / columns as i32;
@@ -121,10 +159,15 @@ impl<'a> Row<'a> {
         last.y + last.h + 20
     }
 
-    fn choose(&self, choice: usize) -> Result<()> {
-        let value = &*self.choices[choice].0;
-        if self.opens() {
-            return client::open_path(0, value);
+    fn choose(&self, value: &str) -> Result<()> {
+        match self.key {
+            "open" => return client::open_path(0, value),
+            "test" => {
+                let found = Sound::ALL.iter().find(|sound| sound.1 == value);
+                found.inspect(|sound| sound::play(sound.0));
+                return Ok(());
+            }
+            _ => {}
         }
         settings::save(&settings::set(&settings::load(), self.key, value))?;
         settings::load();
@@ -135,13 +178,40 @@ impl<'a> Row<'a> {
         Ok(())
     }
 
-    fn draw(&self, canvas: &mut Canvas, active: bool) {
+    fn draw_slider(&self, canvas: &mut Canvas, slider: &Slider, level: i32) {
+        let area = self.track();
+        let way = (area.w - KNOB) * (level - slider.min) / (slider.max - slider.min);
+        let line = Rect::new(area.x, area.y + area.h / 2 - 3, area.w, 6);
+        canvas.rounded(line, 3, PANEL_ALT, 255);
+        let filled = Rect::new(line.x, line.y, way + KNOB / 2, line.h);
+        canvas.rounded(filled, 3, ACCENT, 255);
+        let knob = Rect::new(area.x + way, area.y + (area.h - KNOB) / 2, KNOB, KNOB);
+        canvas.rounded(knob, KNOB / 2, TEXT, 255);
+        let mut text = Text::<24>::default();
+        let _ = write!(text, "{level}{}", slider.unit);
+        let x = LEFT + ROOM - font::TEXT.width(&text);
+        canvas.text(&font::TEXT, x, area.y + 10, &text, TEXT);
+    }
+
+    /// `level` is the value of a slider that is being dragged, or the last sound that was tested.
+    fn draw(&self, canvas: &mut Canvas, all: &str, active: bool, level: Option<i32>) {
         let color = if active { ACCENT_AMBER } else { MUTED };
         canvas.text(&font::BOLD, LEFT, self.y, pages::local(self.title), color);
-        let chosen = self.chosen();
+        if let Some(slider) = &self.slider {
+            let level = level.unwrap_or(self.level(all, slider));
+            return self.draw_slider(canvas, slider, level);
+        }
+        let chosen = match level {
+            Some(tested) => tested as usize,
+            None => self.chosen(all),
+        };
         for (i, (_, name)) in self.choices[..self.count].iter().enumerate() {
             let area = self.area(i);
-            let filled = if self.opens() { active } else { i == chosen };
+            let filled = if self.key == "open" {
+                active
+            } else {
+                i == chosen
+            };
             canvas.rounded(area, 8, if filled { PANEL_ALT } else { PANEL }, 255);
             canvas.outline(area, 8, if filled { ACCENT } else { BORDER });
             let mut place = area;
@@ -194,13 +264,41 @@ fn delta_main() -> usize {
     let found = bar.titles().position(|page| pages::same(page, &wanted));
     bar.selected = found.unwrap_or(0);
     let (mut active, mut saved) = (0, true);
+    let mut all = settings::load();
+    let mut rows = rows(&bar);
+    // Value of the active slider while it is dragged.
+    let mut level = None;
+    // Last sound that was tested.
+    let mut tested = 0;
     loop {
-        let rows = rows(&bar);
-        draw(&mut window.canvas(), &bar, &rows, active, saved);
+        // The disk would be too slow for every movement.
+        if level.is_none() {
+            all = settings::load();
+            rows = self::rows(&bar);
+        }
+        let row = rows[active];
+        let test = row.is_some_and(|row| row.key == "test");
+        let shown = if test { Some(tested as i32) } else { level };
+        draw(
+            &mut window.canvas(),
+            &bar,
+            &rows,
+            &all,
+            (active, shown),
+            saved,
+        );
         window.present();
         let count = rows.iter().flatten().count();
-        let (choices, chosen) = rows[active].map_or((0, 0), |row| (row.count, row.chosen()));
-        let opens = rows[active].is_some_and(|row| row.opens());
+        let choices = row.map_or(0, |row| row.count);
+        let chosen = match row {
+            _ if test => tested,
+            Some(row) => row.chosen(&all),
+            None => 0,
+        };
+        let acts = row.is_some_and(|row| row.acts());
+        let slider = row.and_then(|row| Some((row, row.slider?)));
+        // New value of the active slider.
+        let mut new = None;
         let mut page = bar.selected;
         let choice = match window.event(1000) {
             Some(Event::Key(key, _)) => match key {
@@ -216,26 +314,62 @@ fn delta_main() -> usize {
                     active = (active + 1).min(count.max(1) - 1);
                     None
                 }
+                KeyCode::Left | KeyCode::Right if slider.is_some() => {
+                    new = slider.map(|(row, slider)| {
+                        let step = ((slider.max - slider.min) / 20).max(1);
+                        let step = if key == KeyCode::Left { -step } else { step };
+                        (row.level(&all, &slider) + step).clamp(slider.min, slider.max)
+                    });
+                    None
+                }
                 KeyCode::Left if choices > 1 => Some((chosen + choices - 1) % choices),
                 KeyCode::Right if choices > 1 => Some((chosen + 1) % choices),
-                KeyCode::Enter if opens && choices > 0 => Some(0),
+                KeyCode::Enter if acts && choices > 0 => Some(chosen),
                 KeyCode::Esc => return 0,
                 _ => None,
             },
             Some(Event::Click { x, y, .. }) => {
                 page = bar.hit(x, y).unwrap_or(page);
+                for (i, row) in rows.iter().flatten().enumerate() {
+                    if let Some(slider) = &row.slider
+                        && row.track().contains(x, y)
+                    {
+                        (active, level) = (i, Some(row.level_at(slider, x)));
+                    }
+                }
                 rows.iter().flatten().enumerate().find_map(|(i, row)| {
                     let hit = (0..row.count).find(|c| row.area(*c).contains(x, y))?;
                     active = i;
                     Some(hit)
                 })
             }
+            Some(Event::Drag { x, .. }) if level.is_some() => {
+                level = slider.map(|(row, slider)| row.level_at(&slider, x));
+                None
+            }
+            Some(Event::Release { .. }) => {
+                new = level.take();
+                None
+            }
             _ => None,
         };
         if page != bar.selected {
             (bar.selected, active, saved) = (page, 0, true);
-        } else if let (Some(choice), Some(row)) = (choice, rows[active]) {
-            saved = row.choose(choice).is_ok();
+            level = None;
+            continue;
+        }
+        let Some(row) = rows[active] else { continue };
+        let mut value = choice.map(|choice| row.choices[choice].0);
+        if let Some(new) = new {
+            let mut text = Text::default();
+            let _ = write!(text, "{new}");
+            value = Some(text);
+        }
+        if let Some(value) = value {
+            if row.key == "test" {
+                tested = choice.unwrap_or(0);
+            }
+            saved = row.choose(&value).is_ok();
             if !saved {
                 sound::play(Sound::Exclamation);
             }
@@ -247,16 +381,23 @@ fn draw(
     canvas: &mut Canvas,
     bar: &Sidebar,
     rows: &[Option<Row>; MAX_ROWS],
-    active: usize,
+    all: &str,
+    (active, level): (usize, Option<i32>),
     saved: bool,
 ) {
     canvas.fill(canvas.clip(), BG);
     bar.draw(canvas);
     canvas.text(&font::TITLE, LEFT, 18, pages::local(bar.page()), TEXT);
     for (i, row) in rows.iter().flatten().enumerate() {
-        row.draw(canvas, i == active);
+        let active = i == active;
+        row.draw(canvas, all, active, level.filter(|_| active));
     }
+    let test = rows[0].is_some_and(|row| row.key == "test");
     let hint = match saved {
+        _ if test => tr(
+            "Tones and some themes do not have all of these sounds.",
+            "Tony i niektóre zestawy nie mają wszystkich tych dźwięków.",
+        ),
         true => tr(
             "[Tab] Page   [Up, Down] Setting   [Left, Right] Change",
             "[Tab] Strona   [Góra, Dół] Ustawienie   [Lewo, Prawo] Zmiana",

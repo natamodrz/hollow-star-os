@@ -1,5 +1,7 @@
 //! ACPI Root System Description Pointer (RSDP) discovery for PC / netbooks.
 
+use core::fmt;
+
 use hal_core::CpuTopology;
 
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
@@ -95,6 +97,23 @@ unsafe fn read_sdt(phys: u64) -> Option<&'static [u8]> {
 /// `rsdp_phys` must come from [`find_rsdp`], with physical memory below 4 GiB readable at its
 /// physical address (before `x86` paging, or under an identity map).
 pub unsafe fn find_table(rsdp_phys: u64, signature: &[u8; 4]) -> Option<&'static [u8]> {
+    let mut found = None;
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        visit_tables(rsdp_phys, |table| {
+            found = table.starts_with(signature).then_some(table);
+            found.is_some()
+        });
+    }
+    found
+}
+
+/// Calls `visit` for every table until it returns `true`. Some are in both lists.
+///
+/// # Safety
+///
+/// As for [`find_table`].
+unsafe fn visit_tables(rsdp_phys: u64, mut visit: impl FnMut(&'static [u8]) -> bool) {
     let rsdp = rsdp_phys as usize as *const u8;
     // SAFETY: `find_rsdp` validated the RSDP; the XSDT field exists from revision 2 on.
     let (rsdt, xsdt) = unsafe {
@@ -116,13 +135,77 @@ pub unsafe fn find_table(rsdp_phys: u64, signature: &[u8; 4]) -> Option<&'static
             phys[..entry_len].copy_from_slice(entry);
             // SAFETY: guaranteed by the caller.
             if let Some(table) = unsafe { read_sdt(u64::from_le_bytes(phys)) }
-                && &table[..4] == signature
+                && visit(table)
             {
-                return Some(table);
+                return;
             }
         }
     }
-    None
+}
+
+/// What the user can see about ACPI.
+#[derive(Clone, Copy)]
+pub struct Summary {
+    revision: u8,
+    maker: [u8; 6],
+    /// Names of the tables, each one once.
+    tables: [[u8; 4]; 24],
+    count: usize,
+}
+
+impl Summary {
+    /// # Safety
+    ///
+    /// As for [`find_table`].
+    pub unsafe fn new(rsdp_phys: u64) -> Self {
+        // SAFETY: `find_rsdp` validated these 20 bytes.
+        let rsdp = unsafe { &*(rsdp_phys as usize as *const [u8; 20]) };
+        let mut summary = Self {
+            revision: rsdp[15],
+            maker: [0; 6],
+            tables: [[0; 4]; 24],
+            count: 0,
+        };
+        summary.maker.copy_from_slice(&rsdp[9..15]);
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            visit_tables(rsdp_phys, |table| {
+                summary.add([table[0], table[1], table[2], table[3]]);
+                false
+            });
+        }
+        summary
+    }
+
+    fn add(&mut self, name: [u8; 4]) {
+        if !self.tables[..self.count].contains(&name)
+            && let Some(free) = self.tables.get_mut(self.count)
+        {
+            *free = name;
+            self.count += 1;
+        }
+    }
+
+    pub fn describe(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        write!(out, "acpi {} ", self.revision.max(1))?;
+        // The maker is one word, and may be missing.
+        let maker = self.maker.iter().filter(|byte| byte.is_ascii_graphic());
+        let mut empty = true;
+        for byte in maker {
+            empty = false;
+            out.write_char(char::from(*byte))?;
+        }
+        if empty {
+            out.write_char('?')?;
+        }
+        for name in &self.tables[..self.count] {
+            out.write_char(' ')?;
+            for byte in name.iter().filter(|byte| byte.is_ascii_graphic()) {
+                out.write_char(char::from(*byte))?;
+            }
+        }
+        out.write_char('\n')
+    }
 }
 
 /// Builds the CPU list from a MADT (`APIC` table). The boot CPU becomes CPU `0`.

@@ -10,7 +10,7 @@ use hal_core::{Device, DeviceKind, PAGE_SIZE};
 use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
-use crate::{board, ipc, irq, sched, shm, smp};
+use crate::{board, hardware, ipc, irq, sched, shm, smp};
 
 /// Runs system call `id` and returns its result or a negative error code.
 pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
@@ -111,6 +111,8 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::ShmUnmap => shm::unmap(me, a).map(done),
         SyscallId::VmAllocate => proc::vm_allocate(me, a),
         SyscallId::VmProtect => proc::vm_protect(me, a, b, c).map(done),
+
+        SyscallId::GetHardwareText => hardware::read(me, a, b, c),
 
         SyscallId::GetFbMmioInfo => {
             let info = screen(me)?;

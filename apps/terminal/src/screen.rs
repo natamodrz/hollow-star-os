@@ -2,6 +2,7 @@
 
 use core::ops::Range;
 use libdelta::{Result, vm_allocate};
+use libdelta_ui::scroll::{self, View};
 use libdelta_ui::{ACCENT, Canvas, Rect, TEXT, font};
 
 /// Longest possible line.
@@ -157,6 +158,18 @@ impl Screen {
             }
         }
         core::str::from_utf8(&buffer[..len]).unwrap_or_default()
+    }
+
+    /// What is visible in a window of this size.
+    pub fn view(&self, width: i32, height: i32) -> View {
+        let visible = self.size[1] as i32;
+        let total = self.finished as i32 + 1;
+        View {
+            area: Rect::new(width - scroll::WIDTH, 2, scroll::WIDTH, height - 4),
+            total,
+            visible,
+            first: (total - visible).max(0) - self.scrolled as i32,
+        }
     }
 
     /// Draws the last lines, with `margin` pixels around them.

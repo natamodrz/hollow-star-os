@@ -120,6 +120,9 @@ pub const MSG_KBD_READ: u64 = 0x601;
 pub const MSG_KBD_POINTER: u64 = 0x602;
 /// Reads one line of the `drv-kbd` USB enumeration log (request/reply: [`KbdDiagPacket`]).
 pub const MSG_KBD_DIAG: u64 = 0x603;
+/// The USB driver of the Standard edition answers [`MSG_KBD_DIAG`] here, one line per controller
+/// (`controller UHCI 2`, with its ports) and device (`device 046d:c077 3 low`, with its class).
+pub const SVC_USB: &str = "svc.usb";
 /// A key of a USB keyboard (Standard edition): PS/2 code with bit 7 for extended keys, then whether
 /// it is pressed. Only accepted from the USB driver.
 pub const MSG_KBD_USB_KEY: u64 = 0x680;
@@ -249,6 +252,9 @@ pub enum SyscallId {
     VmAllocate = 50,
     /// Mach-like W^X page protection updater (`mach_vm_protect`): `arg0 = va, arg1 = pages, arg2 = vm_prot`.
     VmProtect = 51,
+    /// Copies text about the hardware (Standard edition): `arg0 = buffer, arg1 = length,
+    /// arg2 = offset in the text`. Returns the number of bytes, 0 at the end.
+    GetHardwareText = 96,
 }
 
 impl SyscallId {
@@ -288,6 +294,7 @@ impl SyscallId {
             43 => Some(Self::ShmUnmap),
             50 => Some(Self::VmAllocate),
             51 => Some(Self::VmProtect),
+            96 => Some(Self::GetHardwareText),
             _ => None,
         }
     }

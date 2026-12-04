@@ -18,6 +18,7 @@ pub mod i18n;
 pub mod icons;
 pub mod menu;
 pub mod pages;
+pub mod scroll;
 pub mod settings;
 pub mod sidebar;
 pub mod sound;

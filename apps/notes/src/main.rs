@@ -11,6 +11,7 @@ use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode, LAUNCH_FOLDER, errno};
 use libdelta::{Result, clock, fs, println, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Window};
 use libdelta_ui::i18n::tr;
+use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::{
     ACCENT, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font, settings,
 };
@@ -80,6 +81,7 @@ struct Notes {
     status: Text<40>,
     /// First visible line.
     top: usize,
+    bar: ScrollBar,
 }
 
 fn run() -> Result<()> {
@@ -93,6 +95,7 @@ fn run() -> Result<()> {
         changed: None,
         status: Text::default(),
         top: 0,
+        bar: ScrollBar::default(),
     };
     notes.read_settings();
     if !path.is_empty() {
@@ -213,6 +216,11 @@ impl Notes {
         if let Event::Drop { path, .. } = event {
             return self.open(&path);
         }
+        let view = self.view(canvas);
+        if let Some(top) = self.bar.react(&event, &view) {
+            self.top = top as usize;
+            return;
+        }
         match event {
             Event::Key(KeyCode::MenuAction, item) => return self.choose(item),
             Event::Key(KeyCode::CtrlN, _) => return self.start_new(),
@@ -280,6 +288,19 @@ impl Notes {
         self.top = self.top.clamp((row + 1).saturating_sub(rows), row);
     }
 
+    fn view(&self, canvas: &Canvas) -> View {
+        let (w, h) = (canvas.width(), canvas.height() - HEADER);
+        let lines = self.document.lines(w - 2 * MARGIN).count() as i32;
+        let area = Rect::new(w - scroll::WIDTH, HEADER + 2, scroll::WIDTH, h - 4);
+        let visible = (h - MARGIN) / LINE_HEIGHT;
+        View {
+            area,
+            total: lines,
+            visible,
+            first: self.top as i32,
+        }
+    }
+
     fn draw(&self, canvas: &mut Canvas) {
         let (w, h) = (canvas.width(), canvas.height());
         canvas.fill(Rect::new(0, 0, w, h), BG);
@@ -320,6 +341,7 @@ impl Notes {
                 TEXT,
             );
         }
+        self.view(canvas).draw(canvas, self.bar.held());
         let (row, x) = self.document.position(width);
         if row >= self.top {
             canvas.fill(Rect::new(MARGIN + x, y(row) + 1, 2, 16), ACCENT);

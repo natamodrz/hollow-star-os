@@ -3,7 +3,7 @@ name = "tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Tests sound, graphics, load and input, only built on request"
+description = "Tests sound, graphics, load, input and 3D, only built on request"
 
 [[bin]]
 name = "tests"
@@ -13,4 +13,5 @@ bench = false
 [dependencies]
 libdelta = { path = "../../userland/libdelta" }
 libdelta-ui = { path = "../../userland/libdelta-ui" }
+libgl = { path = "../../userland/libgl" }
 libvector = { path = "../../userland/libvector" }

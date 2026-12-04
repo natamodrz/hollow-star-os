@@ -15,7 +15,7 @@ SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libaml libmedia libvector libgma vfs-core compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libaml libmedia libvector libgma libgl vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"

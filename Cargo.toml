@@ -27,6 +27,7 @@ members = [
     "userland/libaml",
     "userland/libvector",
     "userland/libgma",
+    "userland/libgl",
     "compat-arm64",
     "userland/desktop",
     "apps/calculator",
@@ -46,7 +47,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.7"
+version = "0.5.8"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

@@ -1,12 +1,13 @@
 #![no_std]
 #![no_main]
 
-//! Tests sound, graphics, load and input. Only built with `TESTS=1`.
+//! Tests sound, graphics, load, input and 3D. Only built with `TESTS=1`.
 
 mod graphics;
 mod input;
 mod load;
 mod sound;
+mod space;
 
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, println};
@@ -16,6 +17,7 @@ use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL_ALT, Rect, TEXT, font
 
 const WIDTH: usize = 700;
 const HEIGHT: usize = 440;
+const TABS: usize = 5;
 const EDGE: i32 = 14;
 const TAB_HEIGHT: i32 = 36;
 const BUTTON_HEIGHT: i32 = 32;
@@ -41,15 +43,15 @@ enum Hit {
     Button(usize),
 }
 
-fn tabs() -> Labels {
+fn tabs() -> [&'static str; TABS] {
     tr(
-        ["Sound", "Graphics", "Load", "Input"],
-        ["Dźwięk", "Grafika", "Obciążenie", "Wejście"],
+        ["Sound", "Graphics", "Load", "Input", "3D"],
+        ["Dźwięk", "Grafika", "Obciążenie", "Wejście", "3D"],
     )
 }
 
 fn tab_area(index: usize, width: i32) -> Rect {
-    let step = width / 4;
+    let step = width / TABS as i32;
     Rect::new(index as i32 * step, 0, step, TAB_HEIGHT)
 }
 
@@ -60,7 +62,7 @@ fn button_area(index: usize, width: i32) -> Rect {
 }
 
 fn hit(buttons: &Labels, width: i32, x: i32, y: i32) -> Option<Hit> {
-    let tab = (0..4).find(|i| tab_area(*i, width).contains(x, y));
+    let tab = (0..TABS).find(|i| tab_area(*i, width).contains(x, y));
     let mut all = (0..4).filter(|i| !buttons[*i].is_empty());
     let button = all.find(|i| button_area(*i, width).contains(x, y));
     tab.map(Hit::Tab).or(button.map(Hit::Button))
@@ -97,7 +99,9 @@ fn run() -> Result<()> {
     let mut graphics = graphics::Graphics::new()?;
     let mut load = load::Load::new()?;
     let mut input = input::Input::default();
-    let pages: [&mut dyn Page; 4] = [&mut sound, &mut graphics, &mut load, &mut input];
+    let mut space = space::Space::new()?;
+    let pages: [&mut dyn Page; TABS] =
+        [&mut sound, &mut graphics, &mut load, &mut input, &mut space];
     let mut open = 0;
     loop {
         let page = &mut *pages[open];
@@ -126,7 +130,7 @@ fn run() -> Result<()> {
         let Some(event) = event else { continue };
         let target = match event {
             Event::Key(KeyCode::Esc, _) => return Ok(()),
-            Event::Key(KeyCode::Tab, _) => Some(Hit::Tab((open + 1) % 4)),
+            Event::Key(KeyCode::Tab, _) => Some(Hit::Tab((open + 1) % TABS)),
             Event::Key(_, key @ '1'..='4') => {
                 let button = key as usize - '1' as usize;
                 (!buttons[button].is_empty()).then_some(Hit::Button(button))

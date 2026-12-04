@@ -47,6 +47,7 @@ hollow-star-os/
 │   ├── libmedia/             # AAC music, MP4 files and JPEG covers without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Commands for the graphics of Intel netbooks
+│   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   └── libdelta-ui/          # Desktop theme, fonts, icons, drawing and the window client for programs
 ├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge

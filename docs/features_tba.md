@@ -220,6 +220,7 @@ Standard ma działać też na zwykłych komputerach stacjonarnych i laptopach, n
 
 - **Gotowe:** USB 3 (xHCI) i EHCI (`drv-usb`, sprawdzone w QEMU), start z UEFI i BIOS, dyski SATA, wiele procesorów.
 - **EHCI do sprawdzenia:** komputer z Intel Core z lat 2010–2012. QEMU nie ma wolniejszych urządzeń za hubem EHCI.
+- **Pendrive'y (gotowe, sprawdzone w QEMU):** FAT32, DeltaFS i ext2 z tabelą MBR albo bez niej. Brakuje GPT, exFAT i NTFS.
 - **Dyski NVMe** i partycje GPT.
 - **Pamięć powyżej 4 GiB:** jądro używa teraz tylko pierwszych 4 GiB.
 - **Duże ekrany:** większe czcionki i ikony na ekranach 4K.

@@ -2,13 +2,14 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! USB keyboards, mice and hubs. Sends their input to `svc.kbd`.
+//! USB keyboards, mice, disks and hubs. Sends input to `svc.kbd`. The file server asks for disks.
 
 mod bus;
 mod ehci;
 mod host;
 mod input;
 mod ohci;
+mod storage;
 mod uhci;
 mod xhci;
 
@@ -17,8 +18,9 @@ use core::fmt::{self, Write};
 
 use ehci::Ehci;
 use libdelta::delta_abi::{
-    IpcMessage, KbdDiagPacket, MSG_KBD_ACK, SVC_USB, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI,
-    pack_msg, unpack_msg,
+    IpcMessage, KbdDiagPacket, MSG_KBD_ACK, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ,
+    MSG_SD_WRITE, SVC_USB, SdIoPacket, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, errno, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, println, service_register, sleep,
@@ -41,6 +43,18 @@ enum AnyBus {
     Ohci(Bus<Ohci>),
     Ehci(Bus<Ehci>),
     Xhci(Bus<Xhci>),
+}
+
+/// Does the same with a bus of any kind.
+macro_rules! with {
+    ($bus:expr, $name:ident => $action:expr) => {
+        match $bus {
+            AnyBus::Uhci($name) => $action,
+            AnyBus::Ohci($name) => $action,
+            AnyBus::Ehci($name) => $action,
+            AnyBus::Xhci($name) => $action,
+        }
+    };
 }
 
 #[unsafe(no_mangle)]
@@ -67,22 +81,50 @@ fn delta_main() -> usize {
     sleep(100);
     loop {
         for bus in buses.iter_mut().flatten() {
-            match bus {
-                AnyBus::Uhci(bus) => bus.tick(),
-                AnyBus::Ohci(bus) => bus.tick(),
-                AnyBus::Ehci(bus) => bus.tick(),
-                AnyBus::Xhci(bus) => bus.tick(),
-            }
+            with!(bus, bus => bus.tick());
         }
         match port {
             Ok(port) => {
                 if let Ok(msg) = port_recv_timeout(port, TICK_MS) {
-                    answer(&msg, &buses);
+                    match msg.tag {
+                        MSG_SD_INFO | MSG_SD_READ | MSG_SD_WRITE | MSG_SD_FLUSH => {
+                            use_disk(&msg, &mut buses);
+                        }
+                        _ => answer(&msg, &buses),
+                    }
                 }
             }
             Err(_) => sleep(TICK_MS),
         }
     }
+}
+
+fn use_disk(msg: &IpcMessage, buses: &mut [Option<AnyBus>]) {
+    let mut reply = IpcMessage::new(MSG_SD_ACK);
+    if let Some(mut request) = unpack_msg::<SdIoPacket>(msg) {
+        let mut buses = buses.iter_mut().flatten();
+        let result = if request.status < 0 {
+            // The number of a disk in the list of all disks.
+            let mut left = -1 - request.status;
+            let mut found = Err(errno::ENODEV);
+            for bus in buses {
+                with!(bus, bus => for number in bus.disks() {
+                    if left == 0 {
+                        request.count = number;
+                        found = Ok(());
+                    }
+                    left -= 1;
+                });
+            }
+            found
+        } else {
+            let answer = |bus: &mut AnyBus| with!(bus, bus => bus.use_disk(msg.tag, &mut request));
+            buses.find_map(answer).unwrap_or(Err(errno::ENODEV))
+        };
+        request.status = result.err().unwrap_or(0) as i32;
+        reply = pack_msg(MSG_SD_ACK, &request);
+    }
+    let _ = port_reply(msg, &reply);
 }
 
 /// Sends one line about the controllers and their devices.
@@ -112,11 +154,11 @@ fn answer(msg: &IpcMessage, buses: &[Option<AnyBus>]) {
 }
 
 fn open(kind: u32, registers: usize) -> Result<Option<AnyBus>> {
-    Ok(match kind {
-        USB_UHCI => Some(AnyBus::Uhci(Bus::new(Uhci::open(registers)?))),
-        USB_OHCI => Some(AnyBus::Ohci(Bus::new(Ohci::open(registers)?))),
-        USB_EHCI => Ehci::open(registers)?.map(|host| AnyBus::Ehci(Bus::new(host))),
-        USB_XHCI => Some(AnyBus::Xhci(Bus::new(Xhci::open(registers)?))),
-        _ => None,
-    })
+    Ok(Some(match kind {
+        USB_UHCI => AnyBus::Uhci(Bus::new(Uhci::open(registers)?)),
+        USB_OHCI => AnyBus::Ohci(Bus::new(Ohci::open(registers)?)),
+        USB_EHCI => AnyBus::Ehci(Bus::new(Ehci::open(registers)?)),
+        USB_XHCI => AnyBus::Xhci(Bus::new(Xhci::open(registers)?)),
+        _ => return Ok(None),
+    }))
 }

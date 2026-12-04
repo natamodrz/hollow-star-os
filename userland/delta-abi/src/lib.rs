@@ -76,6 +76,9 @@ pub const MSG_VFS_SD_LAYOUT: u64 = 0x30A;
 /// Renames or moves `path` inside its partition. The new path is in the `Shm` (`size` bytes).
 /// Standard edition.
 pub const MSG_VFS_RENAME: u64 = 0x380;
+/// Saves everything and lets go of the removable disk with `path`, so that it can be unplugged.
+/// Standard edition.
+pub const MSG_VFS_EJECT: u64 = 0x381;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -971,6 +974,8 @@ const _: () = assert!(core::mem::size_of::<VfsPartitionStat>() <= 64);
 /// Block I/O request payload packed into [`IpcMessage::data`] for `svc.sd` / `svc.blk`.
 ///
 /// Requests on the Standard edition carry the disk number in `status`; `0` is the first disk.
+/// `svc.usb` gives each plugged in disk a new number. `MSG_SD_INFO` with the status `-1` asks for
+/// the number of its first disk, `-2` for the second one; the answer has it in `count`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SdIoPacket {

@@ -101,7 +101,8 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - All windows can be resized and can fill the screen. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Deck.
   - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or a sound theme. Volume and sounds are in Settings.
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
-  - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI, EHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave their ports to slower controllers beside them, if there are any.
+  - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI, EHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave slower devices to the controllers beside them, if there are any.
+  - USB sticks and other USB disks (FAT32, DeltaFS, ext2) appear on the desktop and in Files while the system runs, and can be ejected. Two fit at the same time.
   - `libdelta-ui`: original smooth fonts (proportional and monospace) with Polish letters, smooth icons and drawing functions.
   - Settings and Help have pages in a sidebar. Programs can add pages and entries with text files. Animations can be turned off, and the blur has a slider, for slow computers.
   - System has a page with diagnostic info: processor, ACPI, graphics, sound, USB, disks and network. Scroll bars in System, Notes, Files and Terminal, sliders in Settings, and a page that plays every sound.
@@ -116,6 +117,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Limits:**
   - EHCI without slower controllers (Intel Core of about 2010 to 2012) and xHCI have only run in QEMU, which cannot test slower devices behind the hubs of EHCI. The flash of the battery has not been seen on a netbook yet.
   - The Player opens WAV files with 16 bits and AAC-LC (`.m4a`, 32 to 48 kHz). MP3 and protected files do not play.
+  - USB disks have only been tested in QEMU. Those with GPT, exFAT or NTFS, and those behind USB 3 hubs at full speed, do not open. Controllers with USB 1.1 only are slow.
   - Only files on `/user` can go to the Trash.
   - The text shell speaks only English.
   - A USB stick forgets the settings at restart, so `1st Setup` comes back each time.

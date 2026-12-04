@@ -1,12 +1,14 @@
-//! Controllers of newer computers. They serve all ports, but only devices up to high speed are used
-//! here, because keyboards and mice are never faster.
+//! Controllers of newer computers. They serve devices of all speeds.
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{Ordering, compiler_fence};
 
 use libdelta::delta_abi::{DmaPageInfo, errno};
 use libdelta::{Result, dma_page, sleep};
 
-use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token, wait};
+use crate::host::{
+    ADDRESSES, DISK_MS, Endpoint, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token, wait,
+};
 
 // Registers that describe the controller.
 const STRUCTURE_1: usize = 0x04;
@@ -29,7 +31,6 @@ const HALTED: u32 = 1 << 0;
 const NOT_READY: u32 = 1 << 11;
 
 const CONNECTED: u32 = 1 << 0;
-const ENABLED: u32 = 1 << 1;
 const PORT_RESET: u32 = 1 << 4;
 const PORT_POWER: u32 = 1 << 9;
 const CONNECTION_CHANGED: u32 = 1 << 17;
@@ -77,6 +78,9 @@ const CONTROL_ENTRIES: usize = 32;
 const REPORT_RINGS: usize = CONTROL_RING + CONTROL_ENTRIES * ENTRY;
 const REPORT_ENTRIES: usize = 16;
 const MAX_REPORT_RINGS: usize = 4;
+/// Slot for data of disks.
+const DISK: usize = SLOTS;
+const PAGE: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct Page(DmaPageInfo);
@@ -210,7 +214,9 @@ pub struct Xhci {
     devices: [Option<Device>; ADDRESSES],
     /// Device that answers to address 0.
     new: u8,
-    waiting: [Option<Waiting>; SLOTS],
+    waiting: [Option<Waiting>; SLOTS + 1],
+    /// For disks.
+    data: Page,
 }
 
 impl Xhci {
@@ -222,6 +228,7 @@ impl Xhci {
         let main = Page::new()?;
         let rings = Page::new()?;
         let memory = Page::new()?;
+        let data = Page::new()?;
         let mut pages = [main; ADDRESSES];
         for page in &mut pages[1..] {
             *page = Page::new()?;
@@ -246,7 +253,8 @@ impl Xhci {
             pages,
             devices: [None; ADDRESSES],
             new: 0,
-            waiting: [None; SLOTS],
+            waiting: [None; SLOTS + 1],
+            data,
         };
         host.take_from_bios(read(ABILITIES) >> 16);
         host.write(COMMAND, host.read(COMMAND) & !RUN);
@@ -423,8 +431,9 @@ impl Xhci {
         }
     }
 
-    /// Describes an endpoint. `kind` is 4 for commands and 7 for reports.
-    fn set_endpoint(&self, number: u32, kind: u32, packet: u8, ring: &Ring) {
+    /// Describes an endpoint. `kind` is 4 for commands, 7 for reports, 2 for data to disks and 6
+    /// for data from them.
+    fn set_endpoint(&self, number: u32, kind: u32, packet: u16, ring: &Ring) {
         // Reports are read every 8 ms.
         let interval = if kind == 7 { 6 << 16 } else { 0 };
         let packet = u32::from(packet);
@@ -448,6 +457,34 @@ impl Xhci {
         Ok((address, device.ok_or(errno::ENODEV)?))
     }
 
+    fn open_endpoint(
+        &mut self,
+        endpoint: &Endpoint,
+        number: u32,
+        kind: u32,
+        hub_ports: u8,
+    ) -> Result<()> {
+        let (address, mut device) = self.device(endpoint.address)?;
+        let free = device.reports.iter().position(Option::is_none);
+        let free = free.ok_or(errno::ENOMEM)?;
+        let page = self.pages[usize::from(address)];
+        let start = REPORT_RINGS + free * REPORT_ENTRIES * ENTRY;
+        let ring = Ring::new(page, start, REPORT_ENTRIES);
+        device.reports[free] = Some((number, ring));
+        self.devices[usize::from(address)] = Some(device);
+
+        self.memory.clear(0..BUFFERS);
+        self.set_input(0, &[0, 1 | 1 << number]);
+        let last = device.reports.iter().flatten().map(|report| report.0);
+        let last = last.max().unwrap_or(1);
+        let is_hub = u32::from(hub_ports > 0) << 26;
+        let first = page.get(0) & 0x07FF_FFFF | is_hub | last << 27;
+        let second = page.get(4) | u32::from(hub_ports) << 24;
+        self.set_input(1, &[first, second, page.get(8)]);
+        self.set_endpoint(number, kind, endpoint.packet, &ring);
+        self.configure(device.number, CONFIGURE_ENDPOINT)
+    }
+
     /// Makes an endpoint work again after an error.
     fn repair(&mut self, device: u32, endpoint: u32, ring: &Ring) {
         let target = device << 24 | endpoint << 16;
@@ -459,7 +496,7 @@ impl Xhci {
     }
 }
 
-/// Number of an endpoint for the controller.
+/// Number of an endpoint that sends something, for the controller.
 fn endpoint_number(endpoint: &Endpoint) -> u32 {
     u32::from(endpoint.number) * 2 + 1
 }
@@ -477,12 +514,11 @@ impl Host for Xhci {
         let speed = match state >> 10 & 15 {
             2 => Speed::Low,
             3 => Speed::High,
+            4.. => Speed::Super,
             _ => Speed::Full,
         };
-        // Such devices are ready without a reset.
-        let too_fast = state & ENABLED != 0 && state >> 10 & 15 > 3;
         Port {
-            connected: state & CONNECTED != 0 && !too_fast,
+            connected: state & CONNECTED != 0,
             changed: state & CONNECTION_CHANGED != 0,
             speed,
         }
@@ -531,6 +567,7 @@ impl Host for Xhci {
             Speed::Full => (1, 8),
             Speed::Low => (2, 8),
             Speed::High => (3, 64),
+            Speed::Super => (4, 512),
         };
         let first = device.route | speed << 20 | 1 << 27;
         self.set_input(1, &[first, device.port << 16, device.translator]);
@@ -548,26 +585,70 @@ impl Host for Xhci {
     }
 
     fn open(&mut self, endpoint: &Endpoint, hub_ports: u8) -> Result<()> {
-        let (address, mut device) = self.device(endpoint.address)?;
-        let number = endpoint_number(endpoint);
-        let free = device.reports.iter().position(Option::is_none);
-        let free = free.ok_or(errno::ENOMEM)?;
-        let page = self.pages[usize::from(address)];
-        let start = REPORT_RINGS + free * REPORT_ENTRIES * ENTRY;
-        let ring = Ring::new(page, start, REPORT_ENTRIES);
-        device.reports[free] = Some((number, ring));
-        self.devices[usize::from(address)] = Some(device);
+        self.open_endpoint(endpoint, endpoint_number(endpoint), 7, hub_ports)
+    }
 
-        self.memory.clear(0..BUFFERS);
-        self.set_input(0, &[0, 1 | 1 << number]);
-        let last = device.reports.iter().flatten().map(|report| report.0);
-        let last = last.max().unwrap_or(1);
-        let is_hub = u32::from(hub_ports > 0) << 26;
-        let first = page.get(0) & 0x07FF_FFFF | is_hub | last << 27;
-        let second = page.get(4) | u32::from(hub_ports) << 24;
-        self.set_input(1, &[first, second, page.get(8)]);
-        self.set_endpoint(number, 7, endpoint.packet, &ring);
-        self.configure(device.number, CONFIGURE_ENDPOINT)
+    fn open_disk(&mut self, from: &Endpoint, to: &Endpoint) -> Result<()> {
+        self.open_endpoint(from, endpoint_number(from), 6, 0)?;
+        self.open_endpoint(to, endpoint_number(to) - 1, 2, 0)
+    }
+
+    /// The controller keeps count of packets itself.
+    fn transfer(
+        &mut self,
+        to: &Endpoint,
+        token: Token,
+        _: &mut bool,
+        data: &mut [u8],
+    ) -> Result<usize> {
+        let number = endpoint_number(to) - u32::from(token == Token::Out);
+        let buffer = self.data.0.user_va as *mut u8;
+        let place = self.data.phys(0);
+        let mut done = 0;
+        for part in data.chunks_mut(PAGE) {
+            if token == Token::Out {
+                // SAFETY: parts are not longer than the page, which the controller does not use now.
+                unsafe { buffer.copy_from_nonoverlapping(part.as_ptr(), part.len()) };
+            }
+            compiler_fence(Ordering::SeqCst);
+            let (address, mut device) = self.device(to.address)?;
+            let mut rings = device.reports.iter_mut().flatten();
+            let ring = rings.find(|ring| ring.0 == number).ok_or(errno::ENODEV)?;
+            let flags = NORMAL | REPORT | REPORT_SHORT;
+            let (low, high) = (place as u32, (place >> 32) as u32);
+            let entry = ring.1.push([low, high, part.len() as u32, flags]);
+            let ring = ring.1;
+            self.devices[usize::from(address)] = Some(device);
+            let target = (device.number, number);
+            self.waiting[DISK] = Some(Waiting {
+                device: address,
+                target,
+                entry,
+                bytes: part.len(),
+                result: None,
+            });
+            self.ring(target);
+            let mut result = None;
+            wait(DISK_MS, || {
+                result = self.done(DISK);
+                result.is_some()
+            });
+            self.waiting[DISK] = None;
+            compiler_fence(Ordering::SeqCst);
+            let Some(Ok(bytes)) = result else {
+                self.repair(device.number, number, &ring);
+                return Err(errno::EIO);
+            };
+            if token == Token::In {
+                // SAFETY: as above.
+                unsafe { buffer.copy_to_nonoverlapping(part.as_mut_ptr(), bytes) };
+            }
+            done += bytes;
+            if bytes < part.len() {
+                break;
+            }
+        }
+        Ok(done)
     }
 
     fn forget(&mut self, address: u8) {

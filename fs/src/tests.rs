@@ -458,3 +458,58 @@ fn ext2_files() {
     assert!(content(&mut fs, &mut disk, "/file").unwrap() == data);
     assert_eq!(fs.write(&mut disk, "file", b""), Err(Error::ReadOnly));
 }
+
+#[test]
+fn disks_come_and_go() {
+    let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
+    vfs.attach(1, partitioned());
+    let mut whole = partitioned();
+    Fat32::format(&mut whole, "STICK").unwrap();
+    vfs.attach(0, whole);
+    let mut out = [0; 400];
+    let len = vfs.list("/", &mut out).unwrap();
+    let expected = [
+        "boot", "system", "user", "usb1", "usb2", "usb3", "usb4", "dev", "proc",
+    ];
+    let expected: String = expected.iter().map(|n| format!("[DIR]  {n}/\n")).collect();
+    assert_eq!(str::from_utf8(&out[..len]), Ok(&*expected));
+    vfs.write("/usb4/a", b"stick").unwrap();
+
+    assert_eq!(vfs.place_of("/usb1"), Ok(1));
+    assert_eq!(vfs.place_of("/usb4/"), Ok(0));
+    assert_eq!(vfs.place_of("/user"), Err(Error::ReadOnly));
+    let disk = vfs.detach(0).unwrap();
+    assert!(vfs.removable(0).is_none() && vfs.removable(1).is_some());
+    assert_eq!(vfs.read("/usb4/a", 0, &mut out), Err(Error::NotFound));
+    vfs.detach(1);
+    vfs.attach(0, disk);
+    assert_eq!(vfs.read("/usb1/a", 0, &mut out), Ok(5));
+}
+
+#[test]
+fn fat32_renames_and_moves() {
+    let mut disk = partitioned();
+    Fat32::format(&mut disk, "boot").unwrap();
+    let mut fs = Fat32::mount(&mut disk).unwrap();
+    let disk = &mut disk;
+    fs.write(disk, "a.txt", b"first").unwrap();
+    fs.write(disk, "b.txt", b"second").unwrap();
+    fs.make_dir(disk, "One").unwrap();
+    fs.make_dir(disk, "One/Two").unwrap();
+    assert_eq!(fs.rename(disk, "a.txt", "B.TXT"), Err(Error::Exists));
+    fs.rename(disk, "a.txt", "A.txt").unwrap();
+    fs.rename(disk, "A.txt", "One/Two/A longer name.txt")
+        .unwrap();
+    assert_eq!(fs.rename(disk, "One", "One/Two/One"), Err(Error::BadName));
+    fs.rename(disk, "One/Two", "Three").unwrap();
+    let mut out = [0; 9];
+    let path = "Three/A longer name.txt";
+    assert_eq!(fs.read(disk, path, 0, &mut out), Ok(5));
+    assert_eq!(fs.stat(disk, "a.txt"), Err(Error::NotFound));
+    fs.remove(disk, "One").unwrap();
+    // The folder knows its new parent.
+    fs.rename(disk, "Three", "Four").unwrap();
+    fs.make_dir(disk, "Five").unwrap();
+    fs.rename(disk, "Four", "Five/Four").unwrap();
+    assert_eq!(fs.rename(disk, "Five", "Five/Four/x"), Err(Error::BadName));
+}

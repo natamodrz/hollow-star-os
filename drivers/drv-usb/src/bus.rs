@@ -1,17 +1,22 @@
 //! Finds the devices of one controller, and reads their reports.
 
 use core::fmt;
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use libdelta::delta_abi::errno;
-use libdelta::{Result, println, sleep, uptime_ms};
+use libdelta::delta_abi::{
+    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SdIoPacket, errno,
+};
+use libdelta::{Result, Shm, println, sleep, uptime_ms};
 use libdelta_ui::sound::{self, Sound};
 
 use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, SLOTS, Speed, Token};
 use crate::input::{self, Keyboard};
+use crate::storage::Storage;
 
 const PORTS_MS: u64 = 100;
 const TRIES: usize = 3;
 const MAX_ERRORS: u8 = 20;
+const MAX_DISKS: usize = 2;
 
 // Requests.
 const GET: u8 = 1 << 7;
@@ -75,6 +80,7 @@ pub struct Bus<H: Host> {
     details: [Details; ADDRESSES],
     /// Uses the slot after its own number.
     sources: [Option<Source>; SLOTS - 1],
+    disks: [Option<Storage>; MAX_DISKS],
     next_check: u64,
 }
 
@@ -85,6 +91,7 @@ impl<H: Host> Bus<H> {
             devices: [None; ADDRESSES],
             details: [Details::default(); ADDRESSES],
             sources: [const { None }; SLOTS - 1],
+            disks: [const { None }; MAX_DISKS],
             next_check: 0,
         }
     }
@@ -103,6 +110,7 @@ impl<H: Host> Bus<H> {
                 Speed::Low => "low",
                 Speed::Full => "full",
                 Speed::High => "high",
+                Speed::Super => "super",
             };
             if device.is_some() {
                 line(format_args!(
@@ -117,9 +125,36 @@ impl<H: Host> Bus<H> {
             self.check_ports();
             self.next_check = uptime_ms() + PORTS_MS;
         }
+        for disk in self.disks.iter_mut().flatten() {
+            let had_card = disk.sectors > 0;
+            if disk.check(&mut self.host) {
+                static LAST: AtomicU32 = AtomicU32::new(0);
+                disk.number = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+                println!("[usb]    Disk {}: {} MiB", disk.number, disk.sectors / 2048);
+                sound::play(Sound::Connect);
+            } else if had_card && disk.sectors == 0 {
+                sound::play(Sound::Disconnect);
+            }
+        }
         for i in 0..self.sources.len() {
             self.check_source(i);
         }
+    }
+
+    /// Numbers of the disks that can be used.
+    pub fn disks(&self) -> impl Iterator<Item = u32> {
+        let disks = self.disks.iter().flatten();
+        disks
+            .filter(|disk| disk.sectors > 0)
+            .map(|disk| disk.number)
+    }
+
+    /// Answers a request for one of our disks.
+    pub fn use_disk(&mut self, tag: u64, request: &mut SdIoPacket) -> Option<Result<()>> {
+        let mut disks = self.disks.iter_mut().flatten();
+        let number = u32::try_from(request.status).ok()?;
+        let disk = disks.find(|disk| disk.sectors > 0 && disk.number == number)?;
+        Some(answer(disk, &mut self.host, tag, request))
     }
 
     fn check_ports(&mut self) {
@@ -134,12 +169,17 @@ impl<H: Host> Bus<H> {
             }
             // The plug may still be moving.
             sleep(100);
+            let mut connected = true;
             for _ in 0..TRIES {
                 self.host.reset(port);
-                let speed = self.host.port(port).speed;
-                if self.attach((0, port), speed).is_ok() {
+                let state = self.host.port(port);
+                connected = state.connected;
+                if !connected || self.attach((0, port), state.speed).is_ok() {
                     break;
                 }
+            }
+            if !connected {
+                continue; // Another controller has taken it.
             }
             // Broken devices are not tried again until they are plugged in again.
             if !self.devices.contains(&Some((0, port)))
@@ -268,6 +308,12 @@ impl<H: Host> Bus<H> {
             return;
         };
         self.devices[address] = None;
+        for disk in &mut self.disks {
+            let gone = disk.take_if(|disk| usize::from(disk.address()) == address);
+            if gone.is_some_and(|disk| disk.sectors > 0) {
+                sound::play(Sound::Disconnect);
+            }
+        }
         for index in 0..self.sources.len() {
             let source = &mut self.sources[index];
             if let Some(gone) = source.take_if(|s| usize::from(s.endpoint.address) == address) {
@@ -293,12 +339,14 @@ impl<H: Host> Bus<H> {
             address: 0,
             number: 0,
             speed,
-            packet: 8,
+            packet: if speed == Speed::Super { 512 } else { 8 },
         };
         self.host.prepare(address, place, speed)?;
         let mut data = [0; 256];
         self.descriptor(&control, DEVICE, &mut data[..8])?;
-        control.packet = data[7].clamp(8, MAX_PACKET as u8);
+        if speed != Speed::Super {
+            control.packet = u16::from(data[7]).clamp(8, MAX_PACKET as u16);
+        }
         self.host.set_address(&control, address)?;
         sleep(10);
         control.address = address;
@@ -326,6 +374,9 @@ impl<H: Host> Bus<H> {
         let mut rest = &data[..length];
         // Number of the interface, and its kind if we can use it.
         let mut interface = (0, None);
+        // The same for a disk, with its endpoints.
+        let mut disk = None;
+        let mut ends = [None; 2];
         while let [size, kind, ..] = *rest
             && size >= 2
             && let Some((part, next)) = rest.split_at_checked(size.into())
@@ -333,6 +384,9 @@ impl<H: Host> Bus<H> {
             rest = next;
             match (kind, part) {
                 (INTERFACE, [_, _, number, _, _, class, subclass, protocol, ..]) => {
+                    // Commands that are sent as they are, in the first kind of the interface.
+                    let is_disk = (class, subclass, protocol, part[3]) == (&8, &6, &0x50, 0);
+                    disk = is_disk.then_some(*number);
                     interface = match (class, subclass, protocol) {
                         (3, 1, 1) => (*number, Some(Kind::Keyboard(Keyboard::default()))),
                         (3, 1, 2) => (*number, Some(Kind::Mouse)),
@@ -344,15 +398,35 @@ impl<H: Host> Bus<H> {
                     if let Some(kind) = interface.1.take() {
                         let endpoint = Endpoint {
                             number: endpoint & 0xF,
-                            packet: (*packet).clamp(1, MAX_PACKET as u8),
+                            packet: u16::from(*packet).clamp(1, MAX_PACKET as u16),
                             ..control
                         };
                         self.add(&control, interface.0, kind, endpoint)?;
                     }
                 }
+                (ENDPOINT, [_, _, endpoint, 2, low, high, ..]) if disk.is_some() => {
+                    ends[usize::from(endpoint & GET != 0)] = Some(Endpoint {
+                        number: endpoint & 0xF,
+                        packet: (u16::from_le_bytes([*low, *high]) & 0x7FF).max(8),
+                        ..control
+                    });
+                    if let (Some(interface), [Some(to), Some(from)]) = (disk, ends) {
+                        disk = None;
+                        self.add_disk(Storage::new(control, interface, from, to), &from, &to)?;
+                    }
+                }
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    fn add_disk(&mut self, mut disk: Storage, from: &Endpoint, to: &Endpoint) -> Result<()> {
+        let free = self.disks.iter_mut().find(|disk| disk.is_none());
+        let free = free.ok_or(errno::ENOMEM)?;
+        self.host.open_disk(from, to)?;
+        disk.identify(&mut self.host)?;
+        *free = Some(disk);
         Ok(())
     }
 
@@ -403,4 +477,42 @@ impl<H: Host> Bus<H> {
         let request = [GET, GET_DESCRIPTOR, 0, kind, 0, 0, low, high];
         self.host.request(control, request, data)
     }
+}
+
+fn answer(
+    disk: &mut Storage,
+    host: &mut impl Host,
+    tag: u64,
+    request: &mut SdIoPacket,
+) -> Result<()> {
+    const SECTOR: usize = 512;
+    match tag {
+        MSG_SD_INFO => {
+            request.lba = disk.sectors;
+            // The name is for those who bring memory for it.
+            if request.shm_id != 0
+                && let Ok(mut memory) = Shm::open(request.shm_id as usize)
+                && let Some(place) = memory.first_chunk_mut()
+            {
+                *place = disk.name;
+            }
+        }
+        MSG_SD_FLUSH => disk.flush(host),
+        MSG_SD_READ | MSG_SD_WRITE => {
+            let end = request.lba.checked_add(request.count.into());
+            if end.is_none_or(|end| end > disk.sectors) {
+                return Err(errno::EINVAL);
+            }
+            let mut memory = Shm::open(request.shm_id as usize)?;
+            let bytes = request.count as usize * SECTOR;
+            let data = memory.get_mut(..bytes).ok_or(errno::EINVAL)?;
+            if tag == MSG_SD_READ {
+                disk.read(host, request.lba, data)?;
+            } else {
+                disk.write(host, request.lba, data)?;
+            }
+        }
+        _ => return Err(errno::ENOSYS),
+    }
+    Ok(())
 }

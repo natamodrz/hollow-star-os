@@ -8,6 +8,9 @@ use libdelta::{Result, sleep, uptime_ms};
 /// Transfers that can wait at the same time. Number 0 is for commands.
 pub const SLOTS: usize = 9;
 pub const MAX_PACKET: usize = 64;
+const COMMAND_MS: u64 = 500;
+/// Disks may be busy for a while.
+pub const DISK_MS: u64 = 5000;
 /// Addresses of devices, of which 0 is for new ones.
 pub const ADDRESSES: usize = 16;
 
@@ -20,6 +23,8 @@ pub enum Speed {
     #[default]
     Full,
     High,
+    /// Only newer controllers.
+    Super,
 }
 
 #[derive(Clone, Copy)]
@@ -28,7 +33,7 @@ pub struct Endpoint {
     pub number: u8,
     pub speed: Speed,
     /// Largest number of bytes at once.
-    pub packet: u8,
+    pub packet: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,16 +80,60 @@ pub trait Host {
         Ok(())
     }
 
+    /// Gets ready for a disk, which has an endpoint for each direction.
+    fn open_disk(&mut self, _from: &Endpoint, _to: &Endpoint) -> Result<()> {
+        Ok(())
+    }
+
+    /// Makes the controller ask for commands as often as it can.
+    fn hurry(&mut self, _on: bool) {}
+
+    /// Sends or receives data of a disk. Returns the number of bytes.
+    fn transfer(
+        &mut self,
+        to: &Endpoint,
+        token: Token,
+        toggle: &mut bool,
+        data: &mut [u8],
+    ) -> Result<usize> {
+        self.hurry(true);
+        let mut done = 0;
+        let mut result = Ok(());
+        for part in data.chunks_mut(to.packet.into()) {
+            if token == Token::Out {
+                self.write(0, part);
+            }
+            match self.packet(to, token, *toggle, part.len(), DISK_MS) {
+                Ok(bytes) => {
+                    if token == Token::In {
+                        self.read(0, &mut part[..bytes]);
+                    }
+                    *toggle = !*toggle;
+                    done += bytes;
+                    if bytes < part.len() {
+                        break;
+                    }
+                }
+                Err(code) => {
+                    result = Err(code);
+                    break;
+                }
+            }
+        }
+        self.hurry(false);
+        result.map(|()| done)
+    }
+
     /// The device is gone.
     fn forget(&mut self, _address: u8) {}
 
     /// Sends a command, and receives `data` if it asks for some.
     fn request(&mut self, control: &Endpoint, request: [u8; 8], data: &mut [u8]) -> Result<()> {
         self.write(0, &request);
-        self.packet(control, Token::Setup, false, 8)?;
+        self.packet(control, Token::Setup, false, 8, COMMAND_MS)?;
         let mut toggle = true;
         for part in data.chunks_mut(control.packet.into()) {
-            let bytes = self.packet(control, Token::In, toggle, part.len())?;
+            let bytes = self.packet(control, Token::In, toggle, part.len(), COMMAND_MS)?;
             self.read(0, &mut part[..bytes]);
             toggle = !toggle;
             if bytes < part.len() {
@@ -96,14 +145,20 @@ pub trait Host {
         } else {
             Token::Out
         };
-        self.packet(control, end, true, 0).map(drop)
+        self.packet(control, end, true, 0, COMMAND_MS).map(drop)
     }
 
-    fn packet(&mut self, to: &Endpoint, token: Token, toggle: bool, bytes: usize) -> Result<usize> {
-        const LIMIT_MS: u64 = 500;
+    fn packet(
+        &mut self,
+        to: &Endpoint,
+        token: Token,
+        toggle: bool,
+        bytes: usize,
+        limit_ms: u64,
+    ) -> Result<usize> {
         self.start(0, to, token, toggle, bytes);
         let mut result = None;
-        wait(LIMIT_MS, || {
+        wait(limit_ms, || {
             result = self.done(0);
             result.is_some()
         });

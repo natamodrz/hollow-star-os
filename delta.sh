@@ -256,17 +256,20 @@ smoke_one() {
   fi
 
   local disk=(-drive "file=target/smoke-$arch.img,format=raw,if=none,id=disk" -audiodev none,id=sound)
+  disk+=(-drive "file=target/smoke-stick.img,format=raw,if=none,id=stick")
   if [ "$controller" = "ahci" ]; then
     disk+=(-device ich9-ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0)
     disk+=(-device intel-hda -device hda-output,audiodev=sound)
     disk+=(-device pci-ohci,id=usb -device usb-mouse,bus=usb.0)
     disk+=(-device qemu-xhci,id=fast -device usb-kbd,bus=fast.0)
+    disk+=(-device usb-storage,drive=stick,bus=fast.0)
     usb="Keyboard"
     sound="HD Audio"
   else
     disk+=(-device ide-hd,drive=disk,bus=ide.0 -device AC97,audiodev=sound)
     disk+=(-device piix3-usb-uhci,id=usb -device usb-mouse,bus=usb.0)
     disk+=(-device usb-ehci,id=fast -device usb-kbd,bus=fast.0)
+    disk+=(-device usb-storage,drive=stick,bus=fast.0)
     sound="AC'97"
     usb="Keyboard"
   fi
@@ -311,7 +314,8 @@ smoke_one() {
       else
         if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file" &&
           grep -qF "[screen] Desktop" "$log_file" && grep -qF "$sound is ready" "$log_file" &&
-          grep -qF "[usb]    Mouse" "$log_file" && grep -qF "[usb]    $usb" "$log_file"; then
+          grep -qF "[usb]    Mouse" "$log_file" && grep -qF "[usb]    $usb" "$log_file" &&
+          grep -qF "[usb]    Disk" "$log_file"; then
           found_marker=1
           break
         fi
@@ -351,11 +355,12 @@ cmd_smoke() {
   cmd_build
   for a in $(selected_arches); do
     make_disk "$a" "target/smoke-$a.img"
+    make_disk "$a" target/smoke-stick.img --live
     smoke_one "$a" ide "Exit code 0" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp"
     # The same disk on the other controller still has the file.
     smoke_one "$a" ahci "saved on IDE" "hello" "cat /user/smoke.txt"
-    rm -f "target/smoke-$a.img"
+    rm -f "target/smoke-$a.img" target/smoke-stick.img
   done
 }
 

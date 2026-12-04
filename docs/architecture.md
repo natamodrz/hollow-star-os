@@ -118,13 +118,14 @@ Programs use `INT 0x80`. A negative result is an error code.
 - `userland/libmedia` reads MP4 files, decodes AAC-LC and makes small versions of JPEG covers, all with whole numbers and without a heap. `MEDIA=song.m4a cargo test -p libmedia -- --ignored` decodes a file on the host, so it can be compared with another decoder. Playlists are `/user/music/*.m3u`, one path in each line.
 - A sound theme (`.stheme`, at most 8 MiB) is `HSTHEME1`, the number of sounds (`u32`), one entry of 24 bytes per sound (name in 16 bytes, start and length as `u32`), then the WAV files (16 bits). `libdelta_ui::sound::Sound` lists the names; a theme may leave sounds out. Themes are in `/system/sounds` and `/user/sounds`, and `sounds=` in the settings selects one.
 - Sound files are never part of the repository or of releases. `./delta.sh run` copies private ones from `~/system-sounds` to the local disk image (`SOUNDS=<folder>` changes the folder).
-- `drv-usb` gets its controllers from `GetUsbMmioInfo` (also `ControllerInfo`), looks for reports every 10 ms and sends them to `svc.kbd` (`MSG_KBD_USB_KEY`, `MSG_KBD_USB_POINTER`), which accepts them from one process only. An EHCI controller without slower controllers beside it serves its ports itself, and the hubs behind it translate for slower devices.
+- `drv-usb` gets its controllers from `GetUsbMmioInfo` (also `ControllerInfo`), looks for reports every 10 ms and sends them to `svc.kbd` (`MSG_KBD_USB_KEY`, `MSG_KBD_USB_POINTER`), which accepts them from one process only. An EHCI controller gives slower devices to the controllers beside it. Without them, it serves all ports itself, and the hubs behind it translate.
 
 ### Disks & Files (Active from M5)
 
 `program -> svc.vfs (vfsd) -> svc.blk (drv-ata) -> disk`. Data travels in `Shm`, requests in `VfsPacket` and `SdIoPacket`.
 
 - `vfsd` mounts each primary MBR partition it knows: `0x0B`/`0x0C` FAT32 as `/boot`, `0xDF` DeltaFS as `/system` or `/user` depending on its role, `0x83` ext2 as `/ext2`. Further ones become `/disk1`, `/disk2` and so on. `/dev` and `/proc` are virtual.
+- USB disks belong to `drv-usb`, which answers the same requests as `svc.blk` on `svc.usb`. `vfsd` asks it for new and missing disks at most every 500 ms, when a program needs a file, and mounts their partitions as `/usb1` and so on. The driver never waits for the file server. `MSG_VFS_EJECT` (Standard only) lets go of a disk until it is plugged in again.
 - Both servers register their names before they look at the disks, so early requests wait instead of failing.
 - DeltaFS writes new data to free blocks first and then changes all metadata through its journal, so a power failure leaves either the old or the new file.
 - `tools/deltafs` opens DeltaFS disks on macOS and Linux with the code of `vfs-core`. It is a normal program: macOS reaches it with its own NFS client through a socket only its user can open, Linux through FUSE. Changed files stay in memory until they are closed, because DeltaFS replaces whole files.

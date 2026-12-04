@@ -113,6 +113,15 @@ impl<'a, D: Disk> Cached<'a, D> {
         }
     }
 
+    /// Memory for another disk.
+    pub fn into_memory(self) -> &'a mut [u8] {
+        self.memory
+    }
+
+    pub fn disk(&self) -> &D {
+        &self.disk
+    }
+
     /// Slot that holds `part`, after reading it if needed.
     fn load(&mut self, part: u64) -> Result<usize> {
         self.clock += 1;

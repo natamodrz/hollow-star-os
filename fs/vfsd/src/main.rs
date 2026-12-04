@@ -5,25 +5,27 @@
 //! File server (`svc.vfs`). Runs in Ring 3 and reaches disks only through `svc.blk`.
 
 mod disk;
+mod usb;
 
 use core::cell::RefCell;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    IpcMessage, MSG_VFS_ACK, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
-    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket,
-    VfsPartitionStat, errno, pack_msg, unpack_msg,
+    IpcMessage, MSG_VFS_ACK, MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
+    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_BLK,
+    SVC_VFS, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_register, vm_allocate,
     wait_for_service,
 };
+use usb::Usb;
 use vfs_core::disk::{CACHE_BYTES, Cached, Error};
 use vfs_core::{MAX_DISKS, Vfs};
 
 const PAGE: usize = 4096;
 
-type Files<'a> = Vfs<Cached<'a, RemoteDisk<'a>>>;
+type Files<'a> = Vfs<Cached<'static, RemoteDisk<'a>>>;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -48,13 +50,18 @@ fn serve() -> Result<()> {
         }
     }
     let mut files = Vfs::mount(disks);
+    let mut usb = Usb::new(&buffer)?;
 
     loop {
         let msg = port_recv(port)?;
         let reply = match unpack_msg::<VfsPacket>(&msg) {
             // Programs must not make us unmap our own memory.
             Some(mut packet) if packet.shm_id != buffer_id => {
-                let result = handle(&mut files, msg.tag, &mut packet);
+                usb.check(&mut files);
+                let result = match msg.tag {
+                    MSG_VFS_EJECT => path(&packet).and_then(|path| usb.eject(&mut files, path)),
+                    tag => handle(&mut files, tag, &mut packet),
+                };
                 packet.status = result.err().unwrap_or(0) as i32;
                 pack_msg(MSG_VFS_ACK, &packet)
             }
@@ -70,11 +77,15 @@ fn cache_memory() -> Result<&'static mut [u8]> {
     Ok(unsafe { core::slice::from_raw_parts_mut(start, CACHE_BYTES) })
 }
 
-fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
-    let path = *packet;
-    let path = path.path.get(..path.path_len.into());
+fn path(packet: &VfsPacket) -> Result<&str> {
+    let path = packet.path.get(..packet.path_len.into());
     let path = path.and_then(|p| core::str::from_utf8(p).ok());
-    let path = path.ok_or(errno::EINVAL)?;
+    path.ok_or(errno::EINVAL)
+}
+
+fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
+    let copy = *packet;
+    let path = path(&copy)?;
     let memory = || Shm::open(packet.shm_id as usize);
     let size = packet.size as usize;
 

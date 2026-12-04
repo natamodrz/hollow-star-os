@@ -1,12 +1,15 @@
-//! Controllers for high speed. Most leave their ports to slower controllers beside them. Newer ones
-//! serve all ports themselves, with a hub that translates for slower devices.
+//! Controllers for high speed. Most leave slower devices to other controllers beside them. Newer
+//! ones serve all devices themselves, with a hub that translates for slower ones.
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{Ordering, compiler_fence};
 
 use libdelta::delta_abi::{DmaPageInfo, errno};
 use libdelta::{Result, dma_page, sleep};
 
-use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token, wait};
+use crate::host::{
+    ADDRESSES, DISK_MS, Endpoint, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token, wait,
+};
 
 /// Register that describes the controller.
 const STRUCTURE: usize = 0x04;
@@ -33,14 +36,21 @@ const CONNECTION_CHANGED: u32 = 1 << 1;
 const ENABLED: u32 = 1 << 2;
 const PORT_RESET: u32 = 1 << 8;
 const PORT_POWER: u32 = 1 << 12;
+/// The port belongs to a slower controller.
+const SLOWER: u32 = 1 << 13;
 /// Bits that are cleared when they are written back.
 const PORT_CHANGES: u32 = 1 << 1 | 1 << 3 | 1 << 5;
 
-// The page has a queue, a transfer and a buffer for each slot.
+// The page has a queue and a transfer for each slot, and buffers for all that are not for disks.
 const QUEUE_BYTES: usize = 128;
-const TRANSFERS: usize = 0x500;
+const TRANSFERS: usize = 0x580;
 const TRANSFER_BYTES: usize = 64;
-const BUFFERS: usize = 0x800;
+const BUFFERS: usize = 0x880;
+/// Slots for data from and to disks.
+const FROM_DISK: usize = SLOTS;
+const TO_DISK: usize = SLOTS + 1;
+const ALL_SLOTS: usize = SLOTS + 2;
+const PAGE: usize = 4096;
 
 // Parts of a queue.
 const TARGET: usize = 4;
@@ -59,57 +69,59 @@ const INTERVAL: usize = 8;
 pub struct Ehci {
     registers: usize,
     page: DmaPageInfo,
+    /// For disks.
+    data: DmaPageInfo,
     ports: u8,
+    /// There are controllers for slower devices.
+    has_slower: bool,
     speeds: [Speed; ADDRESSES],
     /// Hub and port that translate for slower devices, as queues need them.
     translators: [u32; ADDRESSES],
     /// How much each slot transfers.
-    bytes: [usize; SLOTS],
+    bytes: [usize; ALL_SLOTS],
 }
 
 impl Ehci {
-    /// `None` if the ports now belong to slower controllers.
-    pub fn open(start: usize) -> Result<Option<Self>> {
+    pub fn open(start: usize) -> Result<Self> {
         // SAFETY: the kernel mapped all registers of the controller.
         let (length, structure) = unsafe {
             let structure = read_volatile((start + STRUCTURE) as *const u32);
             (read_volatile(start as *const u32) & 0xFF, structure)
         };
-        let mut host = Self {
+        let host = Self {
             registers: start + length as usize,
-            page: DmaPageInfo {
-                phys_addr: 0,
-                user_va: 0,
-            },
+            page: dma_page()?,
+            data: dma_page()?,
             ports: (structure & 0xF) as u8,
+            has_slower: structure >> 12 & 0xF != 0,
             speeds: [Speed::High; ADDRESSES],
             translators: [0; ADDRESSES],
-            bytes: [0; SLOTS],
+            bytes: [0; ALL_SLOTS],
         };
         host.write(COMMAND, host.read(COMMAND) & !RUN);
         wait(50, || host.read(STATUS) & HALTED != 0);
         host.write(COMMAND, RESET);
-        let ready = wait(250, || host.read(COMMAND) & RESET == 0);
-        let slower_controllers = structure >> 12 & 0xF;
-        if slower_controllers != 0 {
-            // They have got all ports with the reset.
-            return Ok(None);
-        }
-        if !ready {
+        if !wait(250, || host.read(COMMAND) & RESET == 0) {
             return Err(errno::EIO);
         }
 
         let frames = dma_page()?;
-        host.page = dma_page()?;
-        for slot in 0..SLOTS {
-            // Commands have a list of their own, which is a circle with one queue.
-            let next = if slot == 0 { host.phys(0) | QUEUE } else { END };
+        for slot in 0..ALL_SLOTS {
+            // Commands and disks have a list of their own, which is a circle.
+            let next = match slot {
+                0 => host.phys(queue(FROM_DISK)) | QUEUE,
+                FROM_DISK => host.phys(queue(TO_DISK)) | QUEUE,
+                TO_DISK => host.phys(queue(0)) | QUEUE,
+                _ => END,
+            };
             host.set(queue(slot), next);
             host.set(queue(slot) + NEXT_TRANSFER, host.phys(transfer(slot)));
             host.set(queue(slot) + NO_OTHER, END);
             // The controller comes back to the same transfer, and waits until it is active again.
             host.set(transfer(slot), host.phys(transfer(slot)));
             host.set(transfer(slot) + 4, END);
+            // Nothing happens before the first transfer.
+            host.set(queue(slot) + QUEUE_STATE, STOPPED);
         }
         for i in 0..1024 {
             let slot = i % INTERVAL + 1;
@@ -127,7 +139,7 @@ impl Ehci {
         for port in 0..host.ports {
             host.set_port(port, PORT_POWER, 0);
         }
-        Ok(Some(host))
+        Ok(host)
     }
 
     fn read(&self, offset: usize) -> u32 {
@@ -179,8 +191,8 @@ impl Ehci {
             Speed::Full => (0, to.packet),
             Speed::Low => (1, to.packet),
             // Commands always use this size.
-            Speed::High if to.number == 0 => (2, MAX_PACKET as u8),
-            Speed::High => (2, to.packet),
+            _ if to.number == 0 => (2, MAX_PACKET as u16),
+            _ => (2, to.packet),
         };
         let mut target = u32::from(to.address) | u32::from(to.number) << 8 | speed << 12;
         target |= TOGGLE_IN_TRANSFER | u32::from(packet) << 16;
@@ -190,7 +202,7 @@ impl Ehci {
             if to.speed != Speed::High {
                 target |= SLOW_COMMANDS;
             }
-        } else {
+        } else if slot < SLOTS {
             // Parts of a frame for the question, and for the answer of a translator.
             times |= 0x01;
             if to.speed != Speed::High {
@@ -230,7 +242,7 @@ impl Host for Ehci {
             self.set_port(port, CONNECTION_CHANGED, 0);
         }
         Port {
-            connected: state & CONNECTED != 0,
+            connected: state & (CONNECTED | SLOWER) == CONNECTED,
             changed: state & CONNECTION_CHANGED != 0,
             // Only fast devices can be enabled.
             speed: if state & ENABLED != 0 {
@@ -246,6 +258,10 @@ impl Host for Ehci {
         sleep(60);
         self.set_port(port, 0, PORT_RESET);
         wait(10, || self.read(port_register(port)) & PORT_RESET == 0);
+        // The port stays off if the device is too slow.
+        if self.has_slower && self.read(port_register(port)) & ENABLED == 0 {
+            self.set_port(port, SLOWER, 0);
+        }
         sleep(20);
     }
 
@@ -282,11 +298,62 @@ impl Host for Ehci {
         }
         self.bytes[slot] = bytes;
         let place = transfer(slot);
-        self.set(place + 12, self.phys(BUFFERS + slot * MAX_PACKET));
+        let buffer = if slot < SLOTS {
+            self.phys(BUFFERS + slot * MAX_PACKET)
+        } else {
+            self.data.phys_addr as u32
+        };
+        self.set(place + 12, buffer);
         const THREE_TRIES: u32 = 3 << 10;
         let toggle = u32::from(toggle) << 31;
         let flags = token << 8 | THREE_TRIES | (bytes as u32) << 16 | toggle;
         self.set(place + 8, flags | ACTIVE);
+    }
+
+    fn transfer(
+        &mut self,
+        to: &Endpoint,
+        token: Token,
+        toggle: &mut bool,
+        data: &mut [u8],
+    ) -> Result<usize> {
+        let slot = if token == Token::In {
+            FROM_DISK
+        } else {
+            TO_DISK
+        };
+        let buffer = self.data.user_va as *mut u8;
+        let mut done = 0;
+        for part in data.chunks_mut(PAGE) {
+            if token == Token::Out {
+                // SAFETY: parts are not longer than the page, which the controller does not use now.
+                unsafe { buffer.copy_from_nonoverlapping(part.as_ptr(), part.len()) };
+            }
+            compiler_fence(Ordering::SeqCst);
+            self.start(slot, to, token, *toggle, part.len());
+            let mut result = None;
+            wait(DISK_MS, || {
+                result = self.done(slot);
+                result.is_some()
+            });
+            let Some(result) = result else {
+                self.stop(slot);
+                return Err(errno::EIO);
+            };
+            compiler_fence(Ordering::SeqCst);
+            let bytes = result?.min(part.len());
+            if token == Token::In {
+                // SAFETY: as above.
+                unsafe { buffer.copy_to_nonoverlapping(part.as_mut_ptr(), bytes) };
+            }
+            let packets = bytes.div_ceil(to.packet.into()).max(1);
+            *toggle ^= packets % 2 == 1;
+            done += bytes;
+            if bytes < part.len() {
+                break;
+            }
+        }
+        Ok(done)
     }
 
     fn done(&mut self, slot: usize) -> Option<Result<usize>> {

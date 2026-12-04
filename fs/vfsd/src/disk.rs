@@ -33,6 +33,11 @@ impl<'a> RemoteDisk<'a> {
         Ok(disk)
     }
 
+    /// Its number on the server.
+    pub fn number(&self) -> usize {
+        self.number
+    }
+
     fn request(&self, tag: u64, lba: u64, sectors: usize) -> Result<SdIoPacket> {
         let packet = SdIoPacket {
             lba,

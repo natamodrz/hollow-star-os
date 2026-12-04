@@ -1,9 +1,9 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
-    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket,
-    VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
+    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH,
+    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -37,6 +37,17 @@ pub struct DiskInfo<'a> {
     pub name: &'a str,
     pub total_bytes: u64,
     pub free_bytes: u64,
+}
+
+impl DiskInfo<'_> {
+    pub fn removable(&self) -> bool {
+        is_removable(self.path)
+    }
+}
+
+/// Whether a folder belongs to a disk that can be unplugged.
+pub fn is_removable(path: &str) -> bool {
+    path.starts_with("/usb")
 }
 
 pub fn stat(path: &str) -> Result<Stat> {
@@ -97,6 +108,11 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
     name.truncate(to.len());
     name.copy_from_slice(to.as_bytes());
     request(MSG_VFS_RENAME, from, Some(&name)).map(drop)
+}
+
+/// Saves everything on a removable disk, so that it can be unplugged.
+pub fn eject(path: &str) -> Result<()> {
+    request(MSG_VFS_EJECT, path, None).map(drop)
 }
 
 /// Calls `visit` for each mounted partition. Waits until the disks have been checked.

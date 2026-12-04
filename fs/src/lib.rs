@@ -19,7 +19,10 @@ use ext2::Ext2;
 use fat32::Fat32;
 
 pub const MAX_DISKS: usize = 4;
-pub const MAX_MOUNTS: usize = 8;
+/// Disks that can be plugged in later. Their numbers follow those of the others.
+pub const MAX_REMOVABLE: usize = 2;
+const ALL_DISKS: usize = MAX_DISKS + MAX_REMOVABLE;
+pub const MAX_MOUNTS: usize = 12;
 
 pub const PARTITION_FAT32: u8 = 0x0C;
 pub const PARTITION_DELTAFS: u8 = 0xDF;
@@ -138,18 +141,22 @@ struct Mount {
 }
 
 pub struct Vfs<D> {
-    disks: [Option<D>; MAX_DISKS],
+    disks: [Option<D>; ALL_DISKS],
     mounts: [Option<Mount>; MAX_MOUNTS],
 }
 
 impl<D: Disk> Vfs<D> {
     /// Mounts all partitions with a known file system.
     pub fn mount(disks: [Option<D>; MAX_DISKS]) -> Self {
-        const OTHER_NAMES: [&str; MAX_MOUNTS] = [
+        const OTHER_NAMES: [&str; 8] = [
             "disk1", "disk2", "disk3", "disk4", "disk5", "disk6", "disk7", "disk8",
         ];
+        let mut all_disks = [const { None }; ALL_DISKS];
+        for (place, disk) in all_disks.iter_mut().zip(disks) {
+            *place = disk;
+        }
         let mut vfs = Self {
-            disks,
+            disks: all_disks,
             mounts: [const { None }; MAX_MOUNTS],
         };
         let mut other_names = OTHER_NAMES.iter();
@@ -167,16 +174,16 @@ impl<D: Disk> Vfs<D> {
                 };
                 let taken = |name| vfs.mounts.iter().flatten().any(|m| m.name == name);
                 let usual = fs.usual_name(taken("system"));
-                let taken = taken(usual);
-                let Some(free) = vfs.mounts.get_mut(count) else {
+                let name = if taken(usual) {
+                    other_names.next().copied()
+                } else {
+                    Some(usual)
+                };
+                let (Some(name), Some(free)) = (name, vfs.mounts.get_mut(count)) else {
                     break;
                 };
                 *free = Some(Mount {
-                    name: if taken {
-                        other_names.next().expect("enough names")
-                    } else {
-                        usual
-                    },
+                    name,
                     disk: index,
                     start,
                     sectors,
@@ -186,6 +193,70 @@ impl<D: Disk> Vfs<D> {
             }
         }
         vfs
+    }
+
+    /// Whether a removable disk is in this place.
+    pub fn removable(&self, place: usize) -> Option<&D> {
+        self.disks[MAX_DISKS + place].as_ref()
+    }
+
+    /// Mounts a disk that was plugged in. Its partitions are `usb1` and so on, so that they never
+    /// take the place of those that the system needs.
+    pub fn attach(&mut self, place: usize, mut disk: D) {
+        const NAMES: [&str; 4] = ["usb1", "usb2", "usb3", "usb4"];
+        let index = MAX_DISKS + place;
+        let table = partitions(&mut disk);
+        // Some disks have no partitions.
+        let whole = [PARTITION_FAT32, PARTITION_DELTAFS, PARTITION_LINUX];
+        let whole = whole.map(|kind| Some((kind, 0, disk.sectors())));
+        for (kind, start, sectors) in table.into_iter().chain(whole).flatten() {
+            let mounted = |m: &Mount| m.disk == index;
+            if start == 0 && self.mounts.iter().flatten().any(mounted) {
+                break;
+            }
+            let mut partition = Partition {
+                disk: &mut disk,
+                start,
+                sectors,
+            };
+            let Ok(fs) = AnyFs::mount(kind, &mut partition) else {
+                continue;
+            };
+            let taken = |name: &&str| self.mounts.iter().flatten().any(|m| m.name == *name);
+            let name = NAMES.into_iter().find(|name| !taken(name));
+            let free = self.mounts.iter_mut().find(|m| m.is_none());
+            if let (Some(name), Some(free)) = (name, free) {
+                *free = Some(Mount {
+                    name,
+                    disk: index,
+                    start,
+                    sectors,
+                    fs,
+                });
+            }
+        }
+        self.disks[index] = Some(disk);
+    }
+
+    /// Forgets a removable disk. Everything is on it already, unless it was unplugged meanwhile.
+    pub fn detach(&mut self, place: usize) -> Option<D> {
+        let index = MAX_DISKS + place;
+        for mount in &mut self.mounts {
+            mount.take_if(|m| m.disk == index);
+        }
+        let mut disk = self.disks[index].take();
+        if let Some(disk) = &mut disk {
+            let _ = disk.flush();
+        }
+        disk
+    }
+
+    /// Place of the removable disk that has a partition.
+    pub fn place_of(&self, path: &str) -> Result<usize> {
+        let name = path.trim_matches('/');
+        let mut mounts = self.mounts.iter().flatten();
+        let mount = mounts.find(|m| m.name == name).ok_or(Error::NotFound)?;
+        mount.disk.checked_sub(MAX_DISKS).ok_or(Error::ReadOnly)
     }
 
     /// Runs `action` with the file system responsible for `path` and the path inside it.
@@ -233,7 +304,7 @@ impl<D: Disk> Vfs<D> {
                 text.line("proc", Entry::DIR);
             }
             Some("dev") => {
-                for number in (0..MAX_DISKS).filter(|i| self.disks[*i].is_some()) {
+                for number in (0..ALL_DISKS).filter(|i| self.disks[*i].is_some()) {
                     let _ = writeln!(text, "[DEV]  disk{number}");
                 }
             }
@@ -340,7 +411,7 @@ impl<D: Disk> Vfs<D> {
             }
             // The folder to open for each disk, its size and free space, and its name.
             "proc/disks" => {
-                for number in 0..MAX_DISKS {
+                for number in 0..ALL_DISKS {
                     let (mut total, mut free, mut folder) = (0, 0, "");
                     self.each_mount(|name, disk, fs, partition| {
                         if disk == number {

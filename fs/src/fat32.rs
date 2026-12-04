@@ -85,6 +85,12 @@ impl Fat32 {
         }
         let clusters = (sectors - data_start) / cluster_sectors;
         let covered = fat_sectors * (SECTOR / 4) as u64;
+        // Counting the free clusters of a large disk would take long.
+        let info_sector = u16_at(&boot, 48).into();
+        let mut info = [0; SECTOR];
+        disk.read(info_sector, &mut info)?;
+        let known = info.starts_with(b"RRaA") && u32_at(&info, 488) <= clusters as u32;
+        let free = known.then(|| u32_at(&info, 488));
         Ok(Self {
             cluster_sectors,
             fat_start,
@@ -93,9 +99,9 @@ impl Fat32 {
             data_start,
             root: u32_at(&boot, 44),
             end: (clusters + 2).min(covered).min(0x0FFF_FFF0) as u32,
-            info_sector: u16_at(&boot, 48).into(),
+            info_sector,
             first_free: 2,
-            free: None,
+            free,
         })
     }
 
@@ -256,7 +262,7 @@ impl Fat32 {
         })?;
         self.forget_free_count(disk)?;
         self.first_free = last + 1;
-        self.free = self.free.map(|free| free - count);
+        self.free = self.free.map(|free| free.saturating_sub(count));
         Ok(first)
     }
 
@@ -634,10 +640,21 @@ impl FileSystem for Fat32 {
             0 => 0,
             _ => self.allocate(disk, clusters)?,
         };
-        let mut next = (start != 0).then_some(start);
-        for part in data.chunks(self.cluster_bytes()) {
-            let cluster = next.ok_or(Error::Damaged)?;
-            let lba = self.lba(cluster)?;
+        let (mut next, mut rest) = ((start != 0).then_some(start), data);
+        while !rest.is_empty() {
+            let first = next.ok_or(Error::Damaged)?;
+            let lba = self.lba(first)?;
+            // Consecutive clusters are written together.
+            let mut bytes = self.cluster_bytes();
+            let mut last = first;
+            next = self.next(disk, last)?;
+            while next == Some(last + 1) && bytes < rest.len() {
+                last += 1;
+                bytes += self.cluster_bytes();
+                next = self.next(disk, last)?;
+            }
+            let part;
+            (part, rest) = rest.split_at(bytes.min(rest.len()));
             let whole = part.len() - part.len() % SECTOR;
             if whole > 0 {
                 disk.write(lba, &part[..whole])?;
@@ -647,7 +664,6 @@ impl FileSystem for Fat32 {
                 last[..part.len() - whole].copy_from_slice(&part[whole..]);
                 disk.write(lba + (whole / SECTOR) as u64, &last)?;
             }
-            next = self.next(disk, cluster)?;
         }
         // The old contents stay in place until the new ones are complete.
         disk.flush()?;
@@ -703,6 +719,40 @@ impl FileSystem for Fat32 {
         self.delete(disk, found)?;
         disk.flush()?;
         self.release(disk, found.cluster)?;
+        disk.flush()
+    }
+
+    fn rename(&mut self, disk: &mut dyn Disk, from: &str, to: &str) -> Result<()> {
+        let (dir, name) = self.parent(disk, from)?;
+        let found = self.find(disk, dir, name)?.ok_or(Error::NotFound)?;
+        let (target, new_name) = self.parent(disk, to)?;
+        if let Some(other) = self.find(disk, target, new_name)?
+            && (other.dir, other.first_slot) != (found.dir, found.first_slot)
+        {
+            return Err(Error::Exists);
+        }
+        // A directory cannot be moved into itself.
+        let (mut part, parents) = (self.root, to.trim_end_matches('/'));
+        let parents = parents.rsplit_once('/').map_or("", |path| path.0);
+        for name in parents.split('/').filter(|name| !name.is_empty()) {
+            part = self.find(disk, part, name)?.ok_or(Error::NotFound)?.cluster;
+            if found.is_dir && part == found.cluster {
+                return Err(Error::BadName);
+            }
+        }
+        let attributes = if found.is_dir { DIRECTORY } else { ARCHIVE };
+        let (cluster, size) = (found.cluster, found.size);
+        // For a moment, there are both names, so that the file cannot get lost.
+        self.create(disk, target, new_name, attributes, cluster, size)?;
+        disk.flush()?;
+        self.delete(disk, found)?;
+        if found.is_dir && dir != target {
+            let parent = if target == self.root { 0 } else { target };
+            self.change_slot(disk, cluster, 1, |slot| {
+                put(slot, 20, ((parent >> 16) as u16).to_le_bytes());
+                put(slot, 26, (parent as u16).to_le_bytes());
+            })?;
+        }
         disk.flush()
     }
 }

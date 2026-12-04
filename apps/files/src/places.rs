@@ -15,7 +15,7 @@ const NARROWEST: i32 = 400;
 const TITLE: i32 = 24;
 const ROW: i32 = 28;
 const MAX_PINS: usize = 6;
-const MAX_DISKS: usize = 8;
+pub const MAX_DISKS: usize = 8;
 const DOCUMENTS: &str = "/user/documents";
 const MUSIC: &str = "/user/music";
 /// Folders that are pinned at first.
@@ -29,18 +29,42 @@ pub struct Places {
     disk_names: [Text<40>; MAX_DISKS],
 }
 
+/// Where a click next to the name of a disk ejects it.
+const EJECT: i32 = 26;
+
 impl Places {
     pub fn new() -> Self {
         let mut places = Self::default();
-        let mut free = places.disks.iter_mut().zip(&mut places.disk_names);
-        let _ = fs::disks(|disk| {
-            if let Some((path, name)) = free.next() {
-                *path = Some(Path::from(disk.path));
-                *name = Text::from(disk.name);
-            }
-        });
+        places.read_disks();
         places.read_pins();
         places
+    }
+
+    /// Returns whether disks were plugged in or out.
+    pub fn read_disks(&mut self) -> bool {
+        let mut disks = [None; MAX_DISKS];
+        let mut names = [Text::default(); MAX_DISKS];
+        let mut count = 0;
+        let _ = fs::disks(|disk| {
+            if count < MAX_DISKS {
+                let mut name = Text::from(disk.name);
+                if names[..count].contains(&name) {
+                    name.push_str(" 2");
+                }
+                (disks[count], names[count]) = (Some(Path::from(disk.path)), name);
+                count += 1;
+            }
+        });
+        let changed = disks != self.disks || names != self.disk_names;
+        (self.disks, self.disk_names) = (disks, names);
+        changed
+    }
+
+    /// Folders and names of the disks that can be unplugged.
+    pub fn removable(&self) -> impl Iterator<Item = (&Path, &str)> {
+        let disks = self.disks.iter().zip(&self.disk_names);
+        let disks = disks.filter_map(|(path, name)| Some((path.as_ref()?, &**name)));
+        disks.filter(|(path, _)| fs::is_removable(path))
     }
 
     /// Other windows may have changed them.
@@ -121,6 +145,11 @@ impl Places {
         found
     }
 
+    /// Whether a click at this place is for ejecting the disk.
+    pub fn ejects(&self, path: &str, x: i32) -> bool {
+        x >= WIDTH - 6 - EJECT && self.removable().any(|disk| **disk.0 == *path)
+    }
+
     /// `open` is the folder that the window shows.
     pub fn draw(&self, canvas: &mut Canvas, area: Rect, open: &str) {
         canvas.fill(area, PANEL);
@@ -146,13 +175,23 @@ impl Places {
                 .iter()
                 .position(|disk| disk.as_ref() == Some(path));
             let (icon, name) = match disk {
-                Some(disk) if titles == 2 => ("disk", &*self.disk_names[disk]),
+                Some(disk) if titles == 2 => {
+                    let removable = fs::is_removable(path);
+                    let icon = if removable { "stick" } else { "disk" };
+                    (icon, &*self.disk_names[disk])
+                }
                 _ => describe(path),
             };
+            let mut room = row.w - 42;
+            if titles == 2 && fs::is_removable(path) {
+                room -= EJECT;
+                let x = row.x + row.w - EJECT + 1;
+                canvas.icon(&icons::EJECT, x, row.y + 1, 24);
+            }
             if let Some(icon) = icons::small(icon) {
                 canvas.icon(icon, row.x + 6, row.y + 1, 24);
             }
-            let name = font::TEXT.shorten(name, row.w - 42);
+            let name = font::TEXT.shorten(name, room);
             canvas.text(&font::TEXT, row.x + 36, row.y + 8, &name, TEXT);
         });
         canvas.set_clip(clip);

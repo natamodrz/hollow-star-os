@@ -171,6 +171,12 @@ impl Host for Uhci {
         }
     }
 
+    fn hurry(&mut self, on: bool) {
+        // The controller then comes back to commands until the end of each frame.
+        let next = if on { self.phys(queue(0)) | QUEUE } else { END };
+        self.set(queue(0), next);
+    }
+
     fn stop(&mut self, slot: usize) {
         self.set(queue(slot) + 4, END);
         sleep(2);

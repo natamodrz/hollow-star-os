@@ -29,6 +29,8 @@ const WELCOME_POLISH: &str = "Witaj w Hollow Star OS!\n\n\
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Computer,
+    /// Only those that can be unplugged.
+    Disk,
     Folder,
     App,
     Text,
@@ -49,6 +51,7 @@ impl Item {
     pub fn icon(&self, trash_full: bool) -> &'static Icon {
         match self.kind {
             Kind::Computer => &icons::COMPUTER,
+            Kind::Disk => &icons::STICK,
             Kind::Folder => &icons::FOLDER,
             Kind::App => &icons::APP,
             Kind::Text => &icons::TEXT,

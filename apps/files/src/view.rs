@@ -18,7 +18,7 @@ use libdelta_ui::{
 };
 
 use crate::items::{self, DESKTOP, Item, Kind, Path, TRASH};
-use crate::places::Places;
+use crate::places::{MAX_DISKS, Places};
 
 const MAX_ITEMS: usize = 150;
 const CELL_WIDTH: i32 = 94;
@@ -50,6 +50,7 @@ enum Action {
     NewText,
     Pin,
     Unpin,
+    Eject,
     // Only for the question before something is lost.
     Cancel,
     DeleteNow,
@@ -71,6 +72,7 @@ impl Action {
             Self::NewText => tr("New text file", "Nowy plik tekstowy"),
             Self::Pin => tr("Pin to the side", "Przypnij z boku"),
             Self::Unpin => tr("Unpin", "Odepnij"),
+            Self::Eject => tr("Eject", "Wysuń"),
             Self::Cancel => tr("Cancel", "Anuluj"),
             Self::DeleteNow => tr("Yes, delete forever", "Tak, usuń na zawsze"),
             Self::EmptyNow => tr("Yes, empty the Trash", "Tak, opróżnij Kosz"),
@@ -82,7 +84,7 @@ impl Action {
 const MOST_ACTIONS: usize = 5;
 
 /// In the order of their numbers.
-const ACTIONS: [Action; 12] = [
+const ACTIONS: [Action; 13] = [
     Action::Open,
     Action::Copy,
     Action::Paste,
@@ -95,6 +97,7 @@ const ACTIONS: [Action; 12] = [
     Action::NewText,
     Action::Pin,
     Action::Unpin,
+    Action::Eject,
 ];
 
 /// Menus in the top bar.
@@ -149,7 +152,7 @@ pub struct View {
     scroll: i32,
     bar: ScrollBar,
     places: Places,
-    /// Pinned folder whose menu is open.
+    /// Place in the list whose menu is open.
     pinned: Option<Path>,
     menu: Option<Menu>,
     /// New name of the selected item.
@@ -230,7 +233,18 @@ impl View {
                 self.change_all();
             }
         }
+        let disks_changed = self.places.read_disks();
+        if disks_changed {
+            self.checksum = 0;
+            self.change_all();
+        }
         let list = fs::list(&self.dir);
+        if list.is_err() && fs::is_removable(&self.dir) {
+            // The disk is gone.
+            self.dir = Path::from("/");
+            (self.selected, self.scroll) = (None, 0);
+            return self.reload();
+        }
         let text = list.as_deref().unwrap_or(&[]);
         let checksum = text.iter().fold(1, |sum: u32, byte| {
             (sum ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
@@ -244,10 +258,23 @@ impl View {
         self.count = 0;
         if self.home {
             self.add(Kind::Computer, tr("Computer", "Komputer"));
+            for place in 0..MAX_DISKS {
+                let name = self
+                    .places
+                    .removable()
+                    .nth(place)
+                    .map(|d| Text::<60>::from(d.1));
+                if let Some(name) = name {
+                    self.add(Kind::Disk, &name);
+                }
+            }
         }
         let lines = core::str::from_utf8(text).unwrap_or("").lines();
         let last = MAX_ITEMS - 1;
-        for item in lines.filter_map(Item::parse).take(last - self.count) {
+        // Other systems put files with such names on disks for themselves.
+        let items = lines.filter_map(Item::parse);
+        let items = items.filter(|item| !item.name.starts_with('.'));
+        for item in items.take(last - self.count) {
             self.items[self.count] = Some(item);
             self.count += 1;
         }
@@ -334,9 +361,12 @@ impl View {
         match self.item(index).map(|item| item.kind) {
             Some(Kind::Trash) => &[Open, EmptyTrash],
             Some(Kind::Computer) => &[Open],
+            Some(Kind::Disk) => &[Open, Eject],
             Some(_) if in_trash => &[Restore, Delete],
             // Partitions stay where they are.
             Some(_) if &*self.dir == "/" => &[Open],
+            // The Trash only has room for files of `/user`.
+            Some(_) if fs::is_removable(&self.dir) => &[Open, Copy, Rename, Delete],
             Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash],
             Some(_) => &[Open, Copy, Rename, ToTrash],
             None if in_trash => &[EmptyTrash],
@@ -347,6 +377,7 @@ impl View {
 
     fn open_menu(&mut self, x: i32, y: i32) {
         let actions = match self.pinned {
+            Some(path) if fs::is_removable(&path) => &[Action::Eject],
             Some(_) => &[Action::Unpin],
             None => self.actions(self.selected),
         };
@@ -559,13 +590,17 @@ impl View {
         self.selected = self.hit(x, y);
         self.pinned = None;
         if let Some(path) = self.place(x, y) {
+            if self.places.ejects(&path, x) {
+                self.pinned = Some(path);
+                return self.perform(Action::Eject);
+            }
             if buttons & pointer_btn::LEFT != 0 {
                 return match fs::stat(&path) {
                     Ok(_) => self.go_to(path),
                     Err(code) => self.report(Err(code)),
                 };
             }
-            if self.places.is_pinned(&path) {
+            if self.places.is_pinned(&path) || fs::is_removable(&path) {
                 self.pinned = Some(path);
                 self.open_menu(x, y);
             }
@@ -596,7 +631,7 @@ impl View {
         let index = press.item;
         self.press = None;
         let kind = match self.item(Some(index)).map(|item| item.kind) {
-            None | Some(Kind::Computer | Kind::Trash) => return,
+            None | Some(Kind::Computer | Kind::Disk | Kind::Trash) => return,
             Some(Kind::Folder) => LAUNCH_FOLDER,
             Some(Kind::App) => LAUNCH_PROGRAM,
             Some(Kind::Text) => LAUNCH_TEXT,
@@ -616,6 +651,7 @@ impl View {
         let dir = match self.item(target) {
             _ if place.is_some() => place.ok_or(errno::ENOENT),
             Some(item) if item.kind == Kind::Trash => Ok(Path::from(TRASH)),
+            Some(item) if item.kind == Kind::Disk => self.path(target.unwrap_or(0)),
             Some(item) if item.kind == Kind::Folder => items::join(&self.dir, &item.name),
             _ => Ok(self.dir),
         };
@@ -633,6 +669,11 @@ impl View {
 
     fn path(&self, index: usize) -> Result<Path> {
         let item = self.item(Some(index));
+        if let Some(item) = item.filter(|item| item.kind == Kind::Disk) {
+            let mut disks = self.places.removable();
+            let disk = disks.find(|disk| *disk.1 == *item.name);
+            return disk.map(|disk| *disk.0).ok_or(errno::ENOENT);
+        }
         items::join(&self.dir, &item.map(|item| item.name).unwrap_or_default())
     }
 
@@ -704,11 +745,26 @@ impl View {
                 Some(path) => self.places.unpin(&path),
                 None => Ok(()),
             },
+            Action::Eject => {
+                let path = self.pinned.take().map_or(path, Ok);
+                return self.eject(path);
+            }
         };
         self.report(result);
         if action != Action::Open {
             self.reload();
         }
+    }
+
+    fn eject(&mut self, path: Result<Path>) {
+        let result = path.and_then(|path| fs::eject(&path));
+        self.report(result);
+        if result.is_ok() {
+            sound::play(Sound::Asterisk);
+            let text = tr("You can unplug the disk now", "Możesz już odłączyć dysk");
+            self.notice = Text::from(text);
+        }
+        self.refresh();
     }
 
     /// Copies the file whose path is on the clipboard.
@@ -776,6 +832,7 @@ impl View {
         let path = match item.kind {
             Kind::Computer => Path::from("/"),
             Kind::Trash => Path::from(TRASH),
+            Kind::Disk => self.path(self.selected.unwrap_or(0))?,
             _ => items::join(&self.dir, &item.name)?,
         };
         match item.kind {
@@ -783,7 +840,9 @@ impl View {
                 self.go_to(path);
                 Ok(())
             }
-            Kind::Computer | Kind::Trash | Kind::Folder => open_path(LAUNCH_FOLDER, &path),
+            Kind::Computer | Kind::Disk | Kind::Trash | Kind::Folder => {
+                open_path(LAUNCH_FOLDER, &path)
+            }
             Kind::App => open_path(LAUNCH_PROGRAM, &path),
             Kind::Sound => open_path(LAUNCH_SOUND, &path),
             Kind::Picture => open_path(LAUNCH_PICTURE, &path),

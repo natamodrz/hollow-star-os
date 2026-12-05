@@ -234,3 +234,8 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - Files up to 1 MiB are read and written whole. Larger ones are created at their full size (`MSG_VFS_CREATE`, `FileSystem::create`) and filled in 1 MiB parts (`MSG_VFS_WRITE_AT`, `FileSystem::write_at`, offsets a multiple of 64 KiB), so the 8 MiB limit of `fs::read` no longer applies. A cancelled or failed file is removed.
 - DeltaFS: a new directory part holds twice the parts before it (six parts: 7776 names instead of 1024), and new file systems get one inode per 16 KiB up to 262144 (was 32768). Older volumes keep their inode count until they are formatted again.
 - AHCI (0.7.18): a SATA disk that the BIOS left with BSY or DRQ set gets a COMRESET, then CLO, and one more IDENTIFY after a reset (eM250, ICH7-M).
+
+## Performance page of Tasks (0.7.20)
+- `apps/utilities/tasks` has two pages, Processes and Performance (`Left`/`Right` or the tabs). Performance shows the last 60 seconds of the processors (all process ticks), memory (`SysCaps`) and GPU, which here is the share of the programs that draw the screen (`display driver`, `desktop`), because no graphics chip draws by itself yet.
+- "Detach graph" (`Enter`) starts another Tasks through `MSG_DESKTOP_LAUNCH` with the text `Tasks:graph:cpu` (`memory`, `gpu`): the desktop now splits `Name:argument` for programs started without a `LAUNCH_*` kind. That Tasks opens one small window above the others with its own graph.
+

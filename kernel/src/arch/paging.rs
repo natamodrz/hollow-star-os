@@ -255,8 +255,18 @@ unsafe fn free_table(phys: usize, level: usize, count: usize) {
         if level > 0 {
             // SAFETY: user tables are never shared between spaces.
             unsafe { free_table(frame_of(entry).as_usize(), level - 1, ENTRIES) };
-        } else if entry & SHARED == 0 {
-            pmm::free_frame(frame_of(entry)).expect("mapped frame was allocated");
+        } else if entry & SHARED == 0
+            && let Err(error) = pmm::free_frame(frame_of(entry))
+        {
+            // A damaged entry must not stop the whole system when a program ends: the frame is
+            // left alone, and the log says so.
+            use core::fmt::Write;
+            use hal_core::SerialConsole;
+            let mut console = crate::board::log_console();
+            let _ = writeln!(
+                crate::log::Tee(&mut console).writer(),
+                "[mem]    Entry {entry:#x} of an ended program kept: {error:?}"
+            );
         }
     }
     pmm::free_frame(PhysAddr(phys as u64)).expect("page table was allocated");

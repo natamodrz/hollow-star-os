@@ -1,10 +1,15 @@
 #![no_std]
 #![no_main]
 
-//! Task manager: the running programs, how busy they keep the processors, and ending them.
+//! Task manager: the running programs, how busy they keep the processors, and ending them. The
+//! Performance page draws the last minute of the processors, memory and graphics; each graph can
+//! also go to a small window of its own that stays above the others.
+
+mod graphs;
 
 use core::fmt::Write;
 
+use graphs::{History, Kind};
 use libdelta::delta_abi::{KeyCode, ProcessInfo, errno};
 use libdelta::{end_process, println, processes, sys_caps, uptime_ms};
 use libdelta_ui::client::{Event, Window};
@@ -18,13 +23,25 @@ use libdelta_ui::{
 const WIDTH: i32 = 520;
 const HEIGHT: i32 = 420;
 const MARGIN: i32 = 16;
-const TOP: i32 = 70;
+const TOP: i32 = 98;
+/// Height of the page tabs.
+const TABS: i32 = 40;
 const ROW: i32 = 22;
 const MOST: usize = 32;
 /// Timer ticks per second.
 const TICKS: u64 = 100;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Processes,
+    Performance,
+}
+
 struct Tasks {
+    page: Page,
+    /// The graph shown large on the Performance page.
+    shown: Kind,
+    history: History,
     list: [ProcessInfo; MOST],
     count: usize,
     /// Share of one second of all processors, in tenths of a percent, by place in `list`.
@@ -56,6 +73,7 @@ impl Tasks {
         }
         self.before_ms = now;
         (self.list, self.count) = (list, count);
+        self.history.add(&self.list[..count], &self.busy[..count]);
         if self
             .selected
             .is_some_and(|pid| !self.list[..count].iter().any(|p| p.pid == pid))
@@ -103,6 +121,12 @@ impl Tasks {
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
+    // Started for one graph, from the Detach button.
+    if let Ok(argument) = Window::argument()
+        && let Some(kind) = Kind::from_name(&argument)
+    {
+        return usize::from(graphs::detached(kind).is_err());
+    }
     let title = tr("Tasks", "Zadania");
     let mut window = match Window::growable(title, WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
@@ -112,6 +136,9 @@ fn delta_main() -> usize {
         }
     };
     let mut tasks = Tasks {
+        page: Page::Processes,
+        shown: Kind::Processor,
+        history: History::default(),
         list: [ProcessInfo::default(); MOST],
         count: 0,
         busy: [0; MOST],
@@ -134,7 +161,44 @@ fn delta_main() -> usize {
         let place = tasks.list[..tasks.count]
             .iter()
             .position(|p| Some(p.pid) == tasks.selected);
-        match window.event(1000) {
+        let event = window.event(1000);
+        // Switching pages.
+        match event {
+            Some(Event::Key(KeyCode::Left | KeyCode::Right, _)) => {
+                tasks.page = match tasks.page {
+                    Page::Processes => Page::Performance,
+                    Page::Performance => Page::Processes,
+                };
+                continue;
+            }
+            Some(Event::Click { x, y, .. }) if y < TABS => {
+                if let Some(page) = tab_at(x) {
+                    tasks.page = page;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if tasks.page == Page::Performance {
+            match event {
+                Some(Event::Key(KeyCode::Esc, _)) => return 0,
+                Some(Event::Key(KeyCode::Up, _)) => tasks.shown = tasks.shown.step(-1),
+                Some(Event::Key(KeyCode::Down, _)) => tasks.shown = tasks.shown.step(1),
+                Some(Event::Key(KeyCode::Enter, _)) => graphs::detach(tasks.shown),
+                Some(Event::Click { x, y, .. }) => {
+                    let layout = graphs::Layout::new(tasks.size);
+                    if layout.detach.contains(x, y) {
+                        graphs::detach(tasks.shown);
+                    } else if let Some(kind) = layout.picked(x, y) {
+                        tasks.shown = kind;
+                    }
+                }
+                Some(Event::Resize { width, height }) => tasks.size = (width, height),
+                _ => {}
+            }
+            continue;
+        }
+        match event {
             Some(Event::Key(KeyCode::Esc, _)) => return 0,
             Some(Event::Key(KeyCode::Down, _)) => tasks.select(place.map_or(0, |p| p + 1)),
             Some(Event::Key(KeyCode::Up, _)) => {
@@ -156,8 +220,44 @@ fn delta_main() -> usize {
     }
 }
 
+fn tab_area(i: i32) -> Rect {
+    Rect::new(MARGIN + i * 130, 8, 122, 28)
+}
+
+fn tab_at(x: i32) -> Option<Page> {
+    [Page::Processes, Page::Performance]
+        .into_iter()
+        .enumerate()
+        .find(|(i, _)| tab_area(*i as i32).contains(x, 20))
+        .map(|(_, page)| page)
+}
+
 fn draw(canvas: &mut Canvas, tasks: &Tasks) {
     canvas.fill(canvas.clip(), BG);
+    for (i, (page, label)) in [
+        (Page::Processes, tr("Processes", "Procesy")),
+        (Page::Performance, tr("Performance", "Wydajność")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let area = tab_area(i as i32);
+        let chosen = tasks.page == page;
+        canvas.rounded(area, 8, if chosen { PANEL_ALT } else { BG }, 255);
+        if chosen {
+            canvas.outline(area, 8, ACCENT);
+        }
+        let color = if chosen { ACCENT_AMBER } else { MUTED };
+        canvas.text_centered(&font::BOLD, area, label, color);
+    }
+    canvas.fill(
+        Rect::new(MARGIN, TABS + 2, tasks.size.0 - 2 * MARGIN, 1),
+        BORDER,
+    );
+    if tasks.page == Page::Performance {
+        graphs::draw_page(canvas, &tasks.history, tasks.shown, tasks.size);
+        return;
+    }
     let (w, _) = tasks.size;
     let total: u32 = tasks.busy[..tasks.count].iter().sum();
     let mut text: Text<64> = Text::default();
@@ -170,7 +270,7 @@ fn draw(canvas: &mut Canvas, tasks: &Tasks) {
         total.min(1000) / 10,
         total.min(1000) % 10
     );
-    canvas.text(&font::BOLD, MARGIN, 16, &text, ACCENT_AMBER);
+    canvas.text(&font::BOLD, MARGIN, TABS + 12, &text, ACCENT_AMBER);
     let columns = [MARGIN + 8, w - 230, w - 150, w - 80];
     for (x, label) in columns.iter().zip([
         tr("Name", "Nazwa"),
@@ -228,8 +328,8 @@ fn draw(canvas: &mut Canvas, tasks: &Tasks) {
         )
     } else {
         tr(
-            "[Up, Down] Choose   [Enter] End",
-            "[Góra, Dół] Wybór   [Enter] Zakończ",
+            "[Up, Down] Choose   [Enter] End   [Right] Performance",
+            "[Góra, Dół] Wybór   [Enter] Zakończ   [Prawo] Wydajność",
         )
     };
     canvas.text(&font::TEXT, MARGIN, button.y + 10, hint, MUTED);

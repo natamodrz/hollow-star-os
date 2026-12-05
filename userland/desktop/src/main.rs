@@ -415,7 +415,11 @@ impl Desktop {
             MSG_DESKTOP_LAUNCH => {
                 let text = packet.text_str();
                 let started = match packet.arg & 0xFFFF_FFFF {
-                    0 => self.launch(text, ""),
+                    // `Name:argument` starts a program for something, like a graph of Tasks.
+                    0 => {
+                        let (name, argument) = text.split_once(':').unwrap_or((text, ""));
+                        self.launch(name, argument)
+                    }
                     LAUNCH_FOLDER => self.launch("Files", text),
                     LAUNCH_INFO..=LAUNCH_NOTICE | LAUNCH_COPY => self.message(packet.arg, text),
                     LAUNCH_TEXT => self.launch("Notes", text),

@@ -9,6 +9,7 @@ pub mod disk;
 pub mod ext2;
 pub mod fat32;
 pub mod install;
+pub mod sha256;
 
 use core::fmt::{self, Write};
 

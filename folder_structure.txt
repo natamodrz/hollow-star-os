@@ -34,6 +34,7 @@ hollow-star-os/
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
 ├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
 │   ├── src/install.rs        # Installs the system on a disk next to other systems
+│   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)
 ├── userland/
@@ -77,7 +78,8 @@ hollow-star-os/
 │   └── utilities/            # Start → Utilities
 │       ├── disks/            # Disks with their partitions, and how full they are
 │       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file
-│       └── tasks/            # Task manager: running programs, processor use, ending them
+│       ├── tasks/            # Task manager: running programs, processor use, ending them
+│       └── update/           # Updates an installed system from a USB stick (SHA-256 checked)
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)

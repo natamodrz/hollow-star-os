@@ -49,7 +49,7 @@ pub struct App {
 const PINNED: usize = 6;
 
 /// Programs in Start. Those after [`FOLDER`] are inside it.
-pub const APPS: [App; 14] = [
+pub const APPS: [App; 15] = [
     App {
         name: "Terminal",
         polish: "Terminal",
@@ -119,6 +119,11 @@ pub const APPS: [App; 14] = [
         name: "Fonts",
         polish: "Czcionki",
         icon: &icons::FONTS,
+    },
+    App {
+        name: "Update",
+        polish: "Aktualizacja",
+        icon: &icons::UPDATE,
     },
 ];
 

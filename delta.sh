@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup install disks tasks fonts sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup install disks tasks fonts update sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -248,6 +248,12 @@ boot_files() {
     echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
     echo "target/boot/live-$arch.img.gz=$folder/live-$arch.img.gz"
   done
+  # For updates of installed systems: the version and SHA-256 digests of the files.
+  grep -m1 '^version' Cargo.toml | cut -d'"' -f2 >target/boot/version
+  cp tools/grub.cfg target/boot/grub.cfg
+  (cd target/boot && shasum -a 256 kernel-x86.elf kernel-x86_64.elf grub.cfg >sums)
+  echo "target/boot/version=$folder/version"
+  echo "target/boot/sums=$folder/sums"
   # Shows the entry for the automatic tests in the boot menu.
   if [ -n "$TESTS" ]; then
     echo "The automatic tests save their results in hollow-tests/ on this stick." >target/boot/tests

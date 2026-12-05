@@ -216,3 +216,9 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - The kernel puts the boot options in the first line of its hardware text (`boot autotest`), written before the desktop starts. The desktop then skips the first-start wizard and starts `/user/desktop/Tests.hsapp` instead.
 - `apps/tests/src/auto.rs` checks the computer, the programs, memory (8 MiB written and compared), the processor, the clock against the timer, the disks and `/user`, graphics speed, sound (codec, one second of 440 Hz) and writing to the stick, with nobody at the computer.
 - The results go to `hollow-tests/<date>_<time>/` on the first writable stick (or `/user` without one): `report.txt`, `kernel.txt` (the last 16 KiB the kernel printed, `KernelLog = 100`) and `messages.txt` (the last 48 KiB of drivers and programs, kept by `drv-serial`, `MSG_UART_LOG = 4`). Netbooks without a serial port need these.
+
+## Updates from a USB stick (0.7.14)
+- `./delta.sh usb` puts `version` and `sums` (SHA-256 of both kernels and `grub.cfg`) next to the kernels in `/hollow-star/` of the stick.
+- The kernel holds the drivers and programs, so an update of an installed system replaces `/boot/hollow-star/kernel-<arch>.elf` and `grub.cfg`. `Update` (Start → Utilities) checks every digest (`vfs_core::sha256`), writes the new kernel as `kernel-<arch>.new.elf`, reads it back, keeps the old one as `kernel-<arch>.old.elf` and only then renames. Any failure before the last rename leaves the old system as it was.
+- The boot menu shows "Previous version of Hollow Star OS" while `kernel-<arch>.old.elf` exists. `/user` and `/system` stay untouched.
+- Updates over the network will use the same checks once there is a network driver (TBA).

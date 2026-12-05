@@ -81,6 +81,7 @@ static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 static DISKS: &[u8] = include_bytes!(env!("PROGRAM_DISKS"));
 static TASKS: &[u8] = include_bytes!(env!("PROGRAM_TASKS"));
 static FONTS: &[u8] = include_bytes!(env!("PROGRAM_FONTS"));
+static UPDATE: &[u8] = include_bytes!(env!("PROGRAM_UPDATE"));
 
 /// Program started by the desktop.
 #[derive(Clone, Copy)]
@@ -667,6 +668,7 @@ impl Desktop {
             "Disks" => DISKS,
             "Tasks" => TASKS,
             "Fonts" => FONTS,
+            "Update" => UPDATE,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
         };

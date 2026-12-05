@@ -19,5 +19,6 @@ fn main() {
         "disks",
         "tasks",
         "fonts",
+        "update",
     ]);
 }

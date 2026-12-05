@@ -46,6 +46,8 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | 🟡 W toku |
 | **TBA-22** | Szybsze programy ARM64 | M7 | Programy z Decka działają płynnie, także z rozmyciem | ⬜ Nierozpoczęty |
 | **TBA-23** | Vulkan | TBA-2 | Programy i gry z Vulkanem działają na kartach, które go znają | 🟡 Częściowo |
+| **TBA-24** | Sterowniki z paczek | TBA-18 | Sterowniki spoza projektu instaluje się jak programy, bez zmian w jądrze | 🟡 Częściowo |
+| **TBA-25** | NVIDIA GeForce 9600 GT | TBA-24 | Obraz i przyspieszenie 2D na karcie 9600 GT 512 MB | ⬜ Później |
 
 Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
 
@@ -337,3 +339,19 @@ Netbooki (GMA 950 i 3150) nie znają Vulkana, więc dotyczy to zwykłych kompute
 - **Okna:** obraz z Vulkana (swapchain) trafia do kompozytora pulpitu bez kopiowania.
 - **Wydajność:** karta Wydajność w Zadaniach pokazuje obciążenie karty graficznej.
 - **Gotowe, gdy:** przykładowy program z obracającym się sześcianem działa w oknie na komputerze z Intel HD i programowo w QEMU.
+
+## TBA-24 — Sterowniki z paczek
+
+**Stan:** 🟡 Częściowo (od 0.7.35, prośba użytkownika z 5 grudnia 2026). Sterowniki urządzeń PCI bez wbudowanego sterownika są zwykłymi programami w `/system/Library/Extensions/<Nazwa>.dkex/` (`Info` z liniami `match=` i `exec`). Uruchamia je `init`, a jądro tylko sprawdza, czy urządzenie jest wolne. Instaluje się je paczką `.hspkg` (okno Pakiety ostrzega i pyta dwa razy). Sterowniki spoza projektu są w osobnym repozytorium `~/project/hollow-star-drivers` (przykład `drv-edu`, sprawdzony w QEMU na x86 i x86_64). W projekcie zostają tylko ważne sterowniki i te od użytkownika.
+
+- **Brakuje:** uruchamiania sterownika od razu po instalacji (bez restartu), ponownego startu po awarii, urządzeń spoza PCI (USB), repozytorium na GitHubie (tylko za zgodą użytkownika) i podpisów paczek.
+- **Aplikacje:** tak samo bez zmian w jądrze; przykład programu budowanego poza projektem jeszcze nie istnieje.
+- **Gotowe, gdy:** sterownik prawdziwej karty z osobnego repozytorium działa na komputerze po instalacji paczki.
+
+## TBA-25 — NVIDIA GeForce 9600 GT (później)
+
+**Stan:** ⬜ Później (prośba użytkownika z 5 grudnia 2026). Karta 9600 GT 512 MB (układ G94, rodzina Tesla, PCI `10de:0622`).
+
+- **Vulkan:** ta karta nie zna Vulkana (tylko OpenGL 3.3), więc programy z Vulkanem działają na niej programowo (`userland/libvulkan`).
+- **Sterownik:** z paczki (TBA-24), w `hollow-star-drivers`: najpierw ustawienie trybu obrazu i duża rozdzielczość, potem kopiowanie i wypełnianie prostokątów (2D). Wiedza o rejestrach z dokumentacji projektu nouveau i envytools (licencja MIT); nie kopiować kodu GPL-2.0.
+- **Gotowe, gdy:** pulpit działa na tej karcie w natywnej rozdzielczości monitora.

@@ -339,25 +339,53 @@ pub fn spawn_with_args(me: Current, request: SpawnRequest) -> Result<u64, isize>
     spawn_with(me, (name, name_len), (elf, elf_len), (info, info_len))
 }
 
+/// Starts a driver from disk with `device`, like [`spawn_with_args`]. The caller checks that it
+/// may.
+pub fn spawn_driver(me: Current, request: SpawnRequest, device: Device) -> Result<u64, isize> {
+    let mut devices = DeviceList::NONE;
+    devices.add(device);
+    let SpawnRequest {
+        name,
+        name_len,
+        elf,
+        elf_len,
+        info,
+        info_len,
+    } = request;
+    let (name, elf, info) = ((name, name_len), (elf, elf_len), (info, info_len));
+    spawn_with_devices(me, name, elf, info, devices, Priority::URGENT)
+}
+
+/// Whether process `pid` exists and has not ended.
+pub fn running(pid: u64) -> bool {
+    let table = TABLE.lock();
+    table
+        .processes
+        .iter()
+        .any(|p| p.pid == pid && pid != 0 && p.exit_code.is_none())
+}
+
 fn spawn_with(
     me: Current,
     name: (usize, usize),
     elf: (usize, usize),
     info: (usize, usize),
 ) -> Result<u64, isize> {
+    spawn_with_devices(me, name, elf, info, DeviceList::NONE, Priority::NORMAL)
+}
+
+fn spawn_with_devices(
+    me: Current,
+    name: (usize, usize),
+    elf: (usize, usize),
+    info: (usize, usize),
+    devices: DeviceList,
+    priority: Priority,
+) -> Result<u64, isize> {
     with_copy(me, elf, info, |buffer, start| {
         let mut short = [0; PROCESS_NAME];
         let named = read_name(me, name, &mut short);
-        let devices = DeviceList::NONE;
-        spawn_as(
-            None,
-            named,
-            buffer,
-            me.pid,
-            Priority::NORMAL,
-            devices,
-            start,
-        )
+        spawn_as(None, named, buffer, me.pid, priority, devices, start)
     })
 }
 
@@ -659,11 +687,11 @@ pub fn map_device(me: Current, phys: u64, bytes: usize, access: Access) -> Resul
 /// Allocates a page that the caller's device can access. Returns its physical address and where
 /// it is mapped. Never freed, because the device may use it after the driver died.
 pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
-    use DeviceKind::{Ac97, Ahci, E1000, Ehci, Hda, Ohci, Rtl8139, Rtl8169, Uhci, Xhci};
+    use DeviceKind::{Ac97, Ahci, E1000, Ehci, Hda, Ohci, Pci, Rtl8139, Rtl8169, Uhci, Xhci};
     let uses_memory = |device: &Device| {
         matches!(
             device.kind,
-            Ahci | Ac97 | Ehci | Hda | Ohci | Uhci | Xhci | E1000 | Rtl8139 | Rtl8169
+            Ahci | Ac97 | Ehci | Hda | Ohci | Uhci | Xhci | E1000 | Rtl8139 | Rtl8169 | Pci(_)
         )
     };
     if !devices(me.pid).iter().any(uses_memory) {

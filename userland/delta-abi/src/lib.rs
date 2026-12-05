@@ -397,6 +397,14 @@ pub enum SyscallId {
     ProcessKill = 99,
     /// Copies the last messages of the kernel (Standard edition), like [`Self::GetHardwareText`].
     KernelLog = 100,
+    /// PCI devices without a built-in driver (Standard edition): `arg0 = buffer of
+    /// [`PciDeviceInfo`], arg1 = how many fit`. Returns how many were written.
+    PciDevices = 101,
+    /// Starts a driver from disk with one of the [`Self::PciDevices`] (Standard edition):
+    /// `arg0` points to a [`SpawnRequest`], `arg1` is the index of the device. Only `init` may
+    /// call it, and only for a device that no running driver has. The driver finds the device
+    /// with `GetUsbMmioInfo` index 0, kind [`PCI_DEVICE`].
+    SpawnDriver = 102,
 }
 
 impl SyscallId {
@@ -444,6 +452,8 @@ impl SyscallId {
             98 => Some(Self::ProcessList),
             99 => Some(Self::ProcessKill),
             100 => Some(Self::KernelLog),
+            101 => Some(Self::PciDevices),
+            102 => Some(Self::SpawnDriver),
             _ => None,
         }
     }
@@ -493,6 +503,26 @@ pub struct ProcessInfo {
 }
 
 pub const PROCESS_NAME: usize = 24;
+
+/// A PCI device without a built-in driver (Standard edition), see [`SyscallId::PciDevices`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PciDeviceInfo {
+    pub vendor: u16,
+    pub product: u16,
+    /// Class, subclass and programming interface.
+    pub class: u32,
+    /// Process of the driver that has it, 0 if none.
+    pub owner: u64,
+    /// Physical address and size of its first memory BAR (0 if none).
+    pub memory: u64,
+    pub memory_bytes: u64,
+    /// First port of its first port BAR (0 if none), and its number of ports.
+    pub port: u16,
+    pub port_count: u16,
+    pub irq: u8,
+    pub _pad: [u8; 3],
+}
 /// Exit code of a process ended with [`SyscallId::ProcessKill`].
 pub const KILLED_EXIT_CODE: usize = 137;
 
@@ -715,6 +745,9 @@ pub const FIRMWARE_TABLE: u32 = 7;
 pub const NET_E1000: u32 = 8;
 pub const NET_RTL8139: u32 = 9;
 pub const NET_RTL8169: u32 = 10;
+/// A PCI device for a driver from disk (Standard edition): `virt_base` is its first memory BAR,
+/// mapped, or its first port if it has no memory.
+pub const PCI_DEVICE: u32 = 11;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]

@@ -297,6 +297,10 @@ impl Board for PcBoard {
         })
     }
 
+    fn other_devices(&self) -> [Option<Device>; hal_core::OTHER_DEVICES] {
+        pci::other_devices()
+    }
+
     fn blitter(&self) -> Option<Device> {
         self.blitter
     }

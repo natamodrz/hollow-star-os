@@ -36,6 +36,8 @@ unsafe impl Plain for ControllerInfo {}
 unsafe impl Plain for usize {}
 // SAFETY: plain integers and bytes, with explicit padding.
 unsafe impl Plain for delta_abi::ProcessInfo {}
+// SAFETY: plain integers with explicit padding (40 bytes, no gaps).
+unsafe impl Plain for delta_abi::PciDeviceInfo {}
 // SAFETY: six addresses and lengths, every bit pattern is valid.
 unsafe impl Plain for delta_abi::SpawnRequest {}
 

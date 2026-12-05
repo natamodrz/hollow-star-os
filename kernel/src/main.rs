@@ -6,6 +6,7 @@
 
 mod arch;
 mod board;
+mod extensions;
 mod fault;
 mod hardware;
 mod ipc;
@@ -280,6 +281,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     if firmware != DeviceList::NONE && screen.is_some() {
         start("battery driver", DRV_POWER, Priority::NORMAL, firmware);
     }
+    // For drivers from the disk, which `init` starts.
+    extensions::init(active_board.other_devices());
     // Last, because it starts the file server and the shell, which need the drivers.
     if let Err(code) = proc::spawn_init(INIT, Priority::NORMAL) {
         panic!("init did not start: error {code}");

@@ -96,7 +96,24 @@ pub enum DeviceKind {
     E1000,
     Rtl8139,
     Rtl8169,
+    /// A PCI device without a built-in driver, for drivers from `/system/Library/Extensions`.
+    /// Memory: its first memory BAR. Ports: its first two port BARs.
+    Pci(PciId),
 }
+
+/// Who a PCI device is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciId {
+    /// Bus, slot and function as in the configuration address: `bus << 16 | slot << 11 | f << 8`.
+    pub address: u32,
+    pub vendor: u16,
+    pub product: u16,
+    /// Class, subclass and programming interface.
+    pub class: u32,
+}
+
+/// Most PCI devices without a built-in driver that drivers from disk can get.
+pub const OTHER_DEVICES: usize = 32;
 
 /// Consecutive I/O ports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,5 +190,9 @@ pub trait Board {
     fn firmware(&self) -> DeviceList;
     /// Writes lines about the hardware for the user, see `kernel/src/hardware.rs`.
     fn describe(&self, out: &mut dyn Write) -> fmt::Result;
+    /// PCI devices that no built-in driver uses ([`DeviceKind::Pci`]).
+    fn other_devices(&self) -> [Option<Device>; OTHER_DEVICES] {
+        [None; OTHER_DEVICES]
+    }
     fn halt_forever(&self) -> !;
 }

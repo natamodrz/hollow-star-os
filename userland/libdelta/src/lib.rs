@@ -101,6 +101,39 @@ pub fn spawn_elf_with(name: &str, elf: &[u8], info: &[u8]) -> Result<usize> {
     }
 }
 
+/// PCI devices without a built-in driver (Standard edition). Returns how many were written.
+pub fn pci_devices(out: &mut [delta_abi::PciDeviceInfo]) -> Result<usize> {
+    let args = [out.as_mut_ptr() as usize, out.len(), 0, 0];
+    // SAFETY: the kernel writes at most `out.len()` entries.
+    unsafe { syscall(SyscallId::PciDevices, args) }
+}
+
+/// Starts a driver from disk with PCI device `index` of [`pci_devices`] (Standard edition, only
+/// for `init`).
+pub fn spawn_driver(name: &str, elf: &[u8], index: usize) -> Result<usize> {
+    let request = delta_abi::SpawnRequest {
+        name: name.as_ptr() as usize,
+        name_len: name.len(),
+        elf: elf.as_ptr() as usize,
+        elf_len: elf.len(),
+        info: 0,
+        info_len: 0,
+    };
+    // SAFETY: the kernel only reads the request and the slices it names.
+    unsafe {
+        syscall(
+            SyscallId::SpawnDriver,
+            [&raw const request as usize, index, 0, 0],
+        )
+    }
+}
+
+/// The device of a driver from disk (Standard edition): its first memory BAR mapped (or its first
+/// port), and its interrupt. Kind [`delta_abi::PCI_DEVICE`].
+pub fn pci_device() -> Result<ControllerInfo> {
+    controller(SyscallId::GetUsbMmioInfo, 0)
+}
+
 /// Copies this program (Standard edition). The copy gets `0`, this one the process id of the copy.
 /// Shared memory and ports are not copied.
 pub fn fork() -> Result<usize> {

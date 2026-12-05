@@ -40,6 +40,8 @@ type Path = Text<220>;
 enum State {
     /// The package can be installed.
     Ready,
+    /// It has a driver, and the user was warned once.
+    Warned,
     /// It cannot, and why.
     Refused(&'static str),
     Done,
@@ -116,7 +118,11 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
             _ => None,
         };
         match (pressed, state, &package) {
-            (Some(true), State::Ready, Some(package)) => {
+            (Some(true), State::Ready, Some(package)) if package.has_driver() => {
+                state = State::Warned;
+                sound::play(Sound::Exclamation);
+            }
+            (Some(true), State::Ready | State::Warned, Some(package)) => {
                 draw_busy(window, tr("Installing...", "Instalowanie..."));
                 state = match install(package) {
                     Ok(()) => State::Done,
@@ -134,7 +140,7 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
                     _ => Sound::Exclamation,
                 });
             }
-            (Some(false), State::Ready, _) => return Ok(()),
+            (Some(false), State::Ready | State::Warned, _) => return Ok(()),
             (Some(true), _, _) => return Ok(()),
             _ => {}
         }
@@ -338,7 +344,23 @@ fn draw_install(window: &mut Window, package: Option<&Package>, state: State) {
             MUTED,
             tr("Install", "Zainstaluj"),
         ),
+        State::Warned => (
+            tr(
+                "This package has a driver. A driver gets direct access to the hardware and starts with the next restart. Install it only if you trust its author.",
+                "Ta paczka ma sterownik. Sterownik dostaje bezpośredni dostęp do sprzętu i uruchomi się po restarcie. Zainstaluj go tylko, jeśli ufasz autorowi.",
+            ),
+            WARN_RED,
+            tr("Install driver", "Zainstaluj sterownik"),
+        ),
         State::Refused(why) => (why, WARN_RED, tr("Close", "Zamknij")),
+        State::Done if package.is_some_and(|p| p.has_driver()) => (
+            tr(
+                "Installed. The driver starts with the next restart. To remove it, use Settings > General > Packages.",
+                "Zainstalowano. Sterownik uruchomi się po restarcie. Usuniesz go w Ustawienia > Ogólne > Paczki.",
+            ),
+            OK_GREEN,
+            tr("Close", "Zamknij"),
+        ),
         State::Done => (
             tr(
                 "Installed. Programs are in /user/apps. To remove it, use Settings > General > Packages.",
@@ -350,7 +372,7 @@ fn draw_install(window: &mut Window, package: Option<&Package>, state: State) {
         State::Failed(why) => (why, WARN_RED, tr("Close", "Zamknij")),
     };
     wrapped(canvas, y.max(HEIGHT - 130), message, color);
-    if state == State::Ready {
+    if matches!(state, State::Ready | State::Warned) {
         let area = cancel();
         canvas.rounded(area, 8, PANEL_ALT, 255);
         canvas.outline(area, 8, BORDER);

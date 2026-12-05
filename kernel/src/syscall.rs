@@ -2,16 +2,17 @@
 
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
-    FIRMWARE_TABLE, NET_E1000, NET_RTL8139, NET_RTL8169, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
-    ProcessInfo, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
-    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
+    FIRMWARE_TABLE, NET_E1000, NET_RTL8139, NET_RTL8169, PCI_DEVICE, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, PciDeviceInfo, ProcessInfo, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo,
+    SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo,
+    WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
 use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
-use crate::{board, hardware, ipc, irq, log, sched, shm, smp};
+use crate::{board, extensions, hardware, ipc, irq, log, sched, shm, smp};
 
 /// Runs system call `id` and returns its result or a negative error code.
 pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
@@ -154,6 +155,18 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             Ok(count)
         }
         SyscallId::ProcessKill => proc::kill(me, a as u64).map(done),
+        SyscallId::PciDevices => {
+            let mut all = [PciDeviceInfo::default(); hal_core::OTHER_DEVICES];
+            let count = extensions::list(&mut all).min(b);
+            for (i, info) in all[..count].iter().enumerate() {
+                user::write_value(me.space, a + i * size_of::<PciDeviceInfo>(), info)?;
+            }
+            Ok(count)
+        }
+        SyscallId::SpawnDriver => {
+            let request = user::read_value(me.space, a)?;
+            extensions::spawn_driver(me, request, b).map(|pid| pid as usize)
+        }
 
         SyscallId::GetFbMmioInfo => {
             let info = screen(me)?;
@@ -246,6 +259,11 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
         }
         (DeviceKind::Uhci, _) => (USB_UHCI, device.ports[0].start.into()),
         (DeviceKind::Rtl8139, _) => (NET_RTL8139, device.ports[0].start.into()),
+        (DeviceKind::Pci(_), Some((phys, bytes))) => (
+            PCI_DEVICE,
+            proc::map_device(me, phys, bytes, Access::Device)?,
+        ),
+        (DeviceKind::Pci(_), None) => (PCI_DEVICE, device.ports[0].start.into()),
         (kind, Some((phys, bytes))) => {
             let kind = match kind {
                 DeviceKind::Hda => AUDIO_HDA,

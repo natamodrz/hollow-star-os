@@ -4,6 +4,7 @@
 //! First process. Checks that the kernel keeps programs apart, then keeps the shell running.
 
 mod checks;
+mod drivers;
 
 use libdelta::delta_abi::{
     DesktopPacket, IpcMessage, MSG_DESKTOP_CONNECT, MSG_DESKTOP_REFRESH_CFG,
@@ -33,6 +34,7 @@ fn delta_main() -> usize {
     checks::run();
     let cpus = sys_caps().map_or(0, |caps| caps.cpu_count);
     println!("[status] Milestone M5 OK ({cpus} CPUs)");
+    drivers::start();
     show_step(3);
     if let Ok(port) = desktop {
         let _ = port_call(port, &IpcMessage::new(MSG_DESKTOP_REFRESH_CFG));

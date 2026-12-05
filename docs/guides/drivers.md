@@ -67,6 +67,36 @@ in `hal/board-pc/src/pci.rs` (for example `network_controllers`). For a new kind
    workspace, to the first build list in `delta.sh` and to `kernel/build.rs`, embed and start it in
    `kernel/src/main.rs`.
 
+### 3b. Drivers from disk, outside this repository (no kernel changes)
+
+Since 0.7.35 a driver for a **PCI device without a built-in driver** does not need any change in
+`kernel/`, `hal/` or `delta.sh`. It is an ordinary program in a bundle:
+
+```text
+/system/Library/Extensions/<Name>.dkex/
+├── Info     name=<Name>, description=..., match=<vendor>:<product> or match=class:<cc><ss>
+└── exec     the driver (x86 or x86_64)
+```
+
+1. While the kernel starts, `hal/board-pc` lists the PCI devices that no built-in driver uses
+   (`DeviceKind::Pci`): first memory BAR (at most 64 MiB), first two port BARs, IRQ.
+2. After the file server, `init` (`userland/init/src/drivers.rs`) reads the bundles, and for each
+   free device that a `match=` line names calls `spawn_driver` (`SyscallId::SpawnDriver = 102`,
+   only `init` may). The kernel switches the device on (memory, ports, bus master, interrupts) and
+   starts the driver with it at priority `URGENT`.
+3. The driver calls `libdelta::pci_device()`: kind `PCI_DEVICE`, `virt_base` = its registers,
+   mapped, and `irq_num`. `dma_page()`, `irq_bind()` and port I/O work as for built-in drivers.
+   `libdelta::pci_devices()` (`SyscallId::PciDevices = 101`) lists the devices with their owners.
+4. Drivers are packed as `.hspkg` with files below `/system/Library/Extensions/`. The Packages
+   program warns that a driver gets the hardware and asks a second time; the driver starts with
+   the next restart.
+
+Drivers live in their own repository, `~/project/hollow-star-drivers` (example `drv-edu` for
+`qemu -device edu`): `./build.sh` builds every `drv-*` folder for both architectures against the
+system sources (`HOLLOW_STAR_OS`, default `../hollow-star-os`) and writes
+`target/<Name>-<arch>.hspkg`. Only important drivers (disks, screen, input, USB, sound, network)
+and the user's own stay in `drivers/` here.
+
 ### 4. Porting from Linux
 
 Linux drivers teach how the hardware behaves: the order of register writes, the quirks of chip
@@ -94,6 +124,10 @@ revisions. But most of them are GPL-2.0 only, which cannot be mixed with GPL-3.0
 ## For AI agents
 
 **Goal:** support device `<X>` with a Ring-3 driver, or add IDs of a new card to an existing driver.
+
+0. **First choice for a new PCI device:** a driver from disk in `~/project/hollow-star-drivers`
+   (section 3b), copied from `drv-edu`. It needs no change in this repository. Write it here only
+   if the user asks, or if the system cannot start without it.
 
 1. Read `AGENTS.md`, this file and the files named below. Never modify sibling repositories.
 2. Decide the case:

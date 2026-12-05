@@ -71,6 +71,11 @@ pub fn is_firmware(start: u64, len: usize) -> bool {
     })
 }
 
+/// Lets a PCI device without a built-in driver work, for the driver from disk that got it.
+pub fn enable_pci(address: u32) {
+    board_pc::pci::enable_device(address);
+}
+
 pub fn irq_handle() -> impl InterruptController {
     PcBoard::irq_handle()
 }

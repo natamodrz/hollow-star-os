@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use hal_core::{Device, DeviceKind, DeviceList, PortRange};
+use hal_core::{Device, DeviceKind, DeviceList, OTHER_DEVICES, PciId, PortRange};
 
 use crate::port::{inl, outl};
 
@@ -112,6 +112,110 @@ pub fn describe(out: &mut dyn fmt::Write) -> fmt::Result {
         result.is_err()
     });
     result
+}
+
+/// The most of the first memory BAR that a driver from disk gets.
+const MOST_MEMORY: u32 = 64 << 20;
+
+/// Whether a built-in driver (or the kernel) uses a device of this class and ID.
+fn built_in(class: u32, vendor: u32, product: u32) -> bool {
+    let known_network = matches!(
+        (vendor, product),
+        (0x10EC, 0x8136 | 0x8139 | 0x8168 | 0x8169) | (INTEL, 0x1000..=0x10FF | 0x1500..=0x15FF)
+    );
+    match class >> 8 {
+        // Disks, sound, USB.
+        0x0101 | 0x0106 | 0x0401 | 0x0403 | 0x0C03 => true,
+        0x0200 => known_network,
+        // Intel graphics copy pictures for the display driver.
+        0x0300 | 0x0380 => vendor == INTEL,
+        // Bridges belong to the board.
+        _ => class >> 16 == 0x06,
+    }
+}
+
+impl Function {
+    /// Size of BAR `index`, found by writing ones. Decoding is off meanwhile.
+    fn bar_size(&self, index: u8) -> u32 {
+        let offset = BAR0 + index * 4;
+        let (old, command) = (self.read(offset), self.read(COMMAND));
+        self.command(0, USE_PORTS | USE_MEMORY);
+        self.write(offset, 0xFFFF_FFFF);
+        let mask = self.read(offset);
+        self.write(offset, old);
+        self.write(COMMAND, command & 0xFFFF);
+        let mask = if old & 1 != 0 {
+            mask & !3 | 0xFFFF_0000
+        } else {
+            mask & !0xF
+        };
+        (!mask).wrapping_add(1)
+    }
+}
+
+/// A device that no built-in driver uses, with its first memory BAR below 4 GiB and its first
+/// two port BARs.
+fn other(device: &Function) -> Option<Device> {
+    let (class, id) = (device.read(CLASS) >> 8, device.read(0));
+    let (vendor, product) = (id & 0xFFFF, id >> 16);
+    if built_in(class, vendor, product) || device.read(HEADER) >> 16 & 0x7F != 0 {
+        return None;
+    }
+    let (mut memory, mut ports, mut index) = (None, [PortRange::NONE; 2], 0);
+    let mut free_ports = ports.iter_mut();
+    while index < 6 {
+        let bar = device.bar(index);
+        let wide = bar & 1 == 0 && bar & 6 == 4;
+        if bar & 1 != 0 {
+            let size = device.bar_size(index).min(256);
+            if let (Some(range), true) = (free_ports.next(), bar & 0xFFFC != 0) {
+                *range = PortRange::new(device.port_bar(index), size as u16);
+            }
+        } else if bar & !0xF != 0 && memory.is_none() {
+            let high = if wide { device.bar(index + 1) } else { 0 };
+            if high == 0 {
+                let size = device.bar_size(index).min(MOST_MEMORY);
+                memory = Some((u64::from(bar & !0xF), size as usize));
+            }
+        }
+        index += if wide { 2 } else { 1 };
+    }
+    let id = PciId {
+        address: device.0 & 0x00FF_FF00,
+        vendor: vendor as u16,
+        product: product as u16,
+        class,
+    };
+    Some(Device {
+        kind: DeviceKind::Pci(id),
+        ports,
+        memory,
+        irq: device.irq(),
+    })
+}
+
+/// Devices for drivers from disk ([`DeviceKind::Pci`]). They stay silent until
+/// [`enable_device`].
+pub fn other_devices() -> [Option<Device>; OTHER_DEVICES] {
+    let mut found = [None; OTHER_DEVICES];
+    let mut slots = found.iter_mut();
+    find(|device| {
+        if let Some(other) = other(device) {
+            match slots.next() {
+                Some(slot) => *slot = Some(other),
+                None => return true,
+            }
+        }
+        false
+    });
+    found
+}
+
+/// Lets the device at this configuration address use its registers, memory and interrupts, for
+/// the driver that got it.
+pub fn enable_device(address: u32) {
+    let device = Function(1 << 31 | address & 0x00FF_FF00);
+    device.command(USE_PORTS | USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);
 }
 
 /// Adds all disk controllers to `found`, and silences all other devices.

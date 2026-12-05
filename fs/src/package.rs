@@ -15,14 +15,22 @@
 //! file=<size> <sha256> <path>   one line per file, in the order of the contents
 //! ```
 //!
-//! Files may only go below [`PLACES`], so a package never changes the system. `tools/hspkg.py`
+//! Files may only go below [`PLACES`], so a package changes the system only by adding drivers. `tools/hspkg.py`
 //! makes packages; the Packages program installs them and keeps the manifest in [`RECORDS`].
 
 use crate::sha256;
 
 pub const MAGIC: &[u8; 8] = b"HSPKG\0\x01\0";
-/// Folders that packages may fill.
-pub const PLACES: [&str; 3] = ["/user/apps/", "/user/sounds/", "/user/Fonts/"];
+/// Folders that packages may fill. Drivers ([`EXTENSIONS`]) get the hardware, so the Packages
+/// program asks twice before it installs one.
+pub const PLACES: [&str; 4] = [
+    "/user/apps/",
+    "/user/sounds/",
+    "/user/Fonts/",
+    "/system/Library/Extensions/",
+];
+/// Drivers from disk: `<Name>.dkex/Info` and `<Name>.dkex/exec`, started by `init`.
+pub const EXTENSIONS: &str = "/system/Library/Extensions/";
 /// `<name>.list` there is the manifest of each installed package.
 pub const RECORDS: &str = "/user/packages";
 const MOST_FILES: usize = 64;
@@ -215,6 +223,15 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
+impl Package<'_> {
+    /// Whether it puts a driver into [`EXTENSIONS`].
+    pub fn has_driver(&self) -> bool {
+        self.files()
+            .flatten()
+            .any(|file| file.path.starts_with(EXTENSIONS))
+    }
+}
+
 /// Whether a package may write `path`: below [`PLACES`], without `..` or empty parts.
 pub fn allowed(path: &str) -> bool {
     let Some(rest) = PLACES.iter().find_map(|place| path.strip_prefix(place)) else {
@@ -326,6 +343,9 @@ mod tests {
         assert!(allowed("/user/apps/Hello.hsapp"));
         assert!(allowed("/user/apps/hello/data.txt"));
         assert!(allowed("/user/Fonts/My Font.ttf"));
+        assert!(allowed("/system/Library/Extensions/Edu.dkex/exec"));
+        assert!(!allowed("/system/Library/Extensions/../apps/Evil"));
+        assert!(!allowed("/system/apps/Evil.hsapp/exec"));
         assert!(!allowed("/user/apps/"));
         assert!(!allowed("/user/apps/../config/os.cfg"));
         assert!(!allowed("/user/apps//a"));

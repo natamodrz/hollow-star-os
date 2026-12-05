@@ -344,6 +344,12 @@ pub enum SyscallId {
     /// Like [`Self::SpawnElf`], with arguments for the new program: `a` points to a
     /// [`SpawnRequest`]. Standard edition.
     SpawnElfWith = 7,
+    /// Copies the calling program: the copy gets `0`, the caller the new process id. Shared memory
+    /// and devices stay with the caller. Standard edition.
+    Fork = 8,
+    /// Replaces the calling program by another one and keeps its process id: `a` points to a
+    /// [`SpawnRequest`]. Returns only on errors. Standard edition.
+    Exec = 9,
     PortCreate = 10,
     PortSend = 11,
     PortRecv = 12,
@@ -405,6 +411,8 @@ impl SyscallId {
             5 => Some(Self::GetSysCaps),
             6 => Some(Self::PowerControl),
             7 => Some(Self::SpawnElfWith),
+            8 => Some(Self::Fork),
+            9 => Some(Self::Exec),
             10 => Some(Self::PortCreate),
             11 => Some(Self::PortSend),
             12 => Some(Self::PortRecv),

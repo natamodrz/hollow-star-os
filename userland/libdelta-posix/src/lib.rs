@@ -109,6 +109,7 @@ fn delta_main() -> usize {
 
 fn finish(code: c_int) -> usize {
     files::flush_all();
+    files::close_pipes();
     code as u8 as usize
 }
 
@@ -120,12 +121,14 @@ pub extern "C" fn exit(code: c_int) -> ! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _exit(code: c_int) -> ! {
+    files::close_pipes();
     libdelta::exit(code as u8 as usize)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn abort() -> ! {
     files::flush_out();
+    files::close_pipes();
     libdelta::exit(134)
 }
 

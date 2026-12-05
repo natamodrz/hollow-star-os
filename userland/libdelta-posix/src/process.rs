@@ -1,14 +1,15 @@
-//! Starting other programs (`posix_spawn`, there is no `fork`), waiting for them, signals and
+//! Starting other programs (`posix_spawn`, `fork`, `execve`), waiting for them, signals and
 //! time.
 
 use core::ffi::{CStr, c_char, c_int, c_long, c_void};
 use core::fmt::{self, Write};
 
 use libdelta::delta_abi::{START_INFO_MAX, errno as code};
-use libdelta::{fs, spawn_elf_with, try_wait_pid, uptime_ms, wait_pid};
+use libdelta::{Shm, fs, spawn_elf_with, try_wait_pid, uptime_ms, wait_pid};
 
 use crate::files::{self, Fd, MOST};
 use crate::info::{self, Timespec};
+use crate::path::Path;
 use crate::{Global, fail, pipe};
 
 /// The start information of a new program, as the kernel takes it.
@@ -74,33 +75,48 @@ unsafe fn strings<'a>(list: *const *const c_char) -> impl Iterator<Item = &'a CS
     })
 }
 
-/// Starts the program `name` with `argv` and `envp` and the descriptors after `actions`.
-/// Returns its process number, or a negative error.
+/// A program ready to start: its code, its start information and the descriptors it gets.
+struct Start {
+    program: Shm,
+    info: Info,
+    plan: [Option<Fd>; MOST],
+    file: Path,
+}
+
+impl Start {
+    /// The ends of pipes that the program gets.
+    fn pipes(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.plan.iter().flatten().filter_map(|what| match what {
+            Fd::Pipe { id, write } => Some((*id, *write)),
+            _ => None,
+        })
+    }
+
+    /// The name of the process, like `Hello.hsapp`.
+    fn name(&self) -> &str {
+        let short = self.file.as_str().trim_end_matches("/exec");
+        short.rsplit('/').next().unwrap_or("program")
+    }
+}
+
+/// Reads the program `name` and writes its start information: `argv`, `envp`, the folder and
+/// the descriptors after `actions`. Errors are negative.
 ///
 /// # Safety
 /// C arrays and strings as `posix_spawn` takes them; `actions` has `count` steps.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __delta_spawn(
+unsafe fn prepare(
     name: *const c_char,
     argv: *const *const c_char,
     envp: *const *const c_char,
     actions: *const Action,
     count: c_int,
-) -> c_int {
-    let Some(path) = crate::path::from_c(name) else {
-        return code::ENOENT as c_int;
-    };
+) -> Result<Start, isize> {
+    let path = crate::path::from_c(name).ok_or(code::ENOENT)?;
     let mut file = path;
     if fs::stat(path.as_str()).is_ok_and(|s| s.is_dir) {
-        match path.join("exec") {
-            Some(exec) => file = exec,
-            None => return code::EINVAL as c_int,
-        }
+        file = path.join("exec").ok_or(code::EINVAL)?;
     }
-    let program = match fs::read(file.as_str()) {
-        Ok(program) => program,
-        Err(error) => return error as c_int,
-    };
+    let program = fs::read(file.as_str())?;
     // What each descriptor of the new program is.
     let (mut plan, mut private) = files::current_plan();
     let mut opened = Info {
@@ -117,7 +133,7 @@ pub unsafe extern "C" fn __delta_spawn(
     for action in actions {
         let (fd, new) = (action.fd as usize, action.new as usize);
         if fd >= MOST || (action.kind == 2 && new >= MOST) {
-            return files::EBADF as c_int;
+            return Err(files::EBADF);
         }
         match action.kind {
             1 => plan[fd] = None,
@@ -134,7 +150,7 @@ pub unsafe extern "C" fn __delta_spawn(
                 let path = info::current().join(path).unwrap_or(info::current());
                 let _ = write!(opened, "{fd}=o{}:{};", action.flags, path.as_str());
             }
-            _ => return code::EINVAL as c_int,
+            _ => return Err(code::EINVAL),
         }
     }
     // Descriptors with `FD_CLOEXEC` stay here.
@@ -172,30 +188,53 @@ pub unsafe extern "C" fn __delta_spawn(
         info.zero()
     })();
     if written.is_err() {
-        return -7;
+        return Err(-7);
     }
-    // The new program gets its own ends of the pipes.
-    let pipes = || {
-        plan.iter().flatten().filter_map(|what| match what {
-            Fd::Pipe { id, write } => Some((*id, *write)),
-            _ => None,
-        })
+    Ok(Start {
+        program,
+        info,
+        plan,
+        file,
+    })
+}
+
+/// Starts the program `name` with `argv` and `envp` and the descriptors after `actions`.
+/// Returns its process number, or a negative error.
+///
+/// # Safety
+/// C arrays and strings as `posix_spawn` takes them; `actions` has `count` steps.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __delta_spawn(
+    name: *const c_char,
+    argv: *const *const c_char,
+    envp: *const *const c_char,
+    actions: *const Action,
+    count: c_int,
+) -> c_int {
+    // SAFETY: the caller keeps the promises of `prepare`.
+    let start = match unsafe { prepare(name, argv, envp, actions, count) } {
+        Ok(start) => start,
+        Err(error) => return error as c_int,
     };
-    pipes().for_each(|(id, write)| pipe::share(id, write));
-    let short = file.as_str().trim_end_matches("/exec");
-    let short = short.rsplit('/').next().unwrap_or("program");
+    // The new program gets its own ends of the pipes.
+    start.pipes().for_each(|(id, write)| pipe::share(id, write));
     files::flush_out();
-    match spawn_elf_with(short, &program, &info.bytes[..info.len]) {
+    let info = &start.info.bytes[..start.info.len];
+    match spawn_elf_with(start.name(), &start.program, info) {
         Ok(pid) => {
-            if let Some(free) = children().iter_mut().find(|c| **c == 0) {
-                *free = pid;
-            }
+            remember(pid);
             pid as c_int
         }
         Err(error) => {
-            pipes().for_each(|(id, write)| pipe::close(id, write));
+            start.pipes().for_each(|(id, write)| pipe::close(id, write));
             error as c_int
         }
+    }
+}
+
+fn remember(pid: usize) {
+    if let Some(free) = children().iter_mut().find(|c| **c == 0) {
+        *free = pid;
     }
 }
 
@@ -268,24 +307,61 @@ pub unsafe extern "C" fn wait(status: *mut c_int) -> c_int {
     unsafe { waitpid(-1, status, 0) }
 }
 
-/// There is no copy of a running program here; `posix_spawn` starts new ones.
+/// Copies this program. The copy gets 0, this one the process id of the copy. Both have the
+/// same descriptors; shared memory is not copied.
 #[unsafe(no_mangle)]
 pub extern "C" fn fork() -> c_int {
-    fail(-38)
+    files::flush_out();
+    // The copy gets its own ends of the pipes.
+    files::pipe_ends().for_each(|(id, write)| pipe::share(id, write));
+    match libdelta::fork() {
+        Ok(0) => {
+            // The children of the original are not the copy's.
+            children().fill(0);
+            0
+        }
+        Ok(pid) => {
+            remember(pid);
+            pid as c_int
+        }
+        Err(error) => {
+            files::pipe_ends().for_each(|(id, write)| pipe::close(id, write));
+            fail(error)
+        }
+    }
 }
 
+/// Like [`fork`]: the copy has its own memory, which is all that differs from `vfork`.
 #[unsafe(no_mangle)]
 pub extern "C" fn vfork() -> c_int {
-    fail(-38)
+    fork()
 }
 
+/// Replaces this program by `name`, keeping the process id and the descriptors without
+/// `FD_CLOEXEC`. Returns only on errors.
+///
+/// # Safety
+/// C strings and arrays as `execve` takes them.
 #[unsafe(no_mangle)]
-pub extern "C" fn execve(
-    _name: *const c_char,
-    _argv: *const *const c_char,
-    _envp: *const *const c_char,
+pub unsafe extern "C" fn execve(
+    name: *const c_char,
+    argv: *const *const c_char,
+    envp: *const *const c_char,
 ) -> c_int {
-    fail(-38)
+    // SAFETY: the caller passes C strings and arrays.
+    let start = match unsafe { prepare(name, argv, envp, core::ptr::null(), 0) } {
+        Ok(start) => start,
+        Err(error) => return fail(error),
+    };
+    files::flush_out();
+    // The new program gets its own ends of the pipes, and this one lets go of its own.
+    start.pipes().for_each(|(id, write)| pipe::share(id, write));
+    files::pipe_ends().for_each(|(id, write)| pipe::close(id, write));
+    let info = &start.info.bytes[..start.info.len];
+    let error = libdelta::exec_elf(start.name(), &start.program, info);
+    files::pipe_ends().for_each(|(id, write)| pipe::share(id, write));
+    start.pipes().for_each(|(id, write)| pipe::close(id, write));
+    fail(error)
 }
 
 const SIGNALS: usize = 32;

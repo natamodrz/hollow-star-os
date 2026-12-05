@@ -18,6 +18,22 @@ unsafe extern "C" {
     ///
     /// The current thread must own the active address space.
     pub fn enter_user(entry: usize, stack_top: usize) -> !;
+    /// Continues in Ring 3 with the registers in `*state`.
+    ///
+    /// # Safety
+    ///
+    /// The current thread must own the active address space, and `state` must lie on its stack
+    /// and come from a system call of a program.
+    pub fn resume_user(state: *const UserState) -> !;
+}
+
+/// Registers of a program at a system call, with which a copy of it continues (`fork`).
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct UserState {
+    pub frame: super::idt::TrapFrame32,
+    pub esp: u32,
+    pub ss: u32,
 }
 
 global_asm!(
@@ -68,6 +84,21 @@ enter_user:
     xor esi, esi
     xor edi, edi
     xor ebp, ebp
+    iretd
+
+.global resume_user
+resume_user:
+    mov eax, [esp + 4]
+    cli
+    mov esp, eax
+    pop eax                       /* data segment of the program */
+    mov ds, ax
+    mov es, ax
+    xor eax, eax
+    mov fs, ax
+    mov gs, ax
+    popad
+    add esp, 8                    /* vector and error code */
     iretd
 "#,
     main = sym crate::sched::thread_main,

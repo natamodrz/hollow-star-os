@@ -37,11 +37,20 @@ static int child(int argc, char **argv) {
     return 7;
 }
 
+/* Started by execl from a copy made by fork: the process id must stay the same. */
+static int replaced(char **argv) {
+    printf("exec: process %d, expected %s\n", getpid(), argv[2]);
+    return getpid() == atoi(argv[2]) ? 9 : 8;
+}
+
+static int copied = 1;
+
 static int volatile caught;
 static void on_signal(int number) { caught = number; }
 
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
+    if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
     printf("POSIX test, %d argument(s):", argc);
     for (int i = 0; i < argc; i++) printf(" [%s]", argv[i]);
     printf("\n");
@@ -131,7 +140,37 @@ int main(int argc, char **argv) {
     raise(SIGUSR1);
     check(caught == SIGUSR1, "signal handler");
     check(isatty(1) && !isatty(in[0]), "isatty");
-    check(fork() == -1 && errno == ENOSYS, "no fork");
+
+    /* fork: a copy with its own memory and the same descriptors. */
+    int ends[2];
+    pipe(ends);
+    pid_t twin = fork();
+    if (twin == 0) {
+        copied = 2;
+        close(ends[0]);
+        write(ends[1], "from the copy", 13);
+        _exit(copied + 3);
+    }
+    close(ends[1]);
+    char heard[32] = "";
+    ssize_t part, heard_len = 0;
+    while ((part = read(ends[0], heard + heard_len, sizeof heard - 1 - (size_t)heard_len)) > 0)
+        heard_len += part;
+    close(ends[0]);
+    waitpid(twin, &status, 0);
+    check(twin > 0 && !strcmp(heard, "from the copy") && WEXITSTATUS(status) == 5 && copied == 1,
+          "fork with a pipe");
+
+    /* exec: the copy becomes another program with the same process id. */
+    pid_t again = fork();
+    if (again == 0) {
+        char me[16];
+        snprintf(me, sizeof me, "%d", getpid());
+        execl(SELF, "PosixTest", "exec", me, (char *)NULL);
+        _exit(99);
+    }
+    waitpid(again, &status, 0);
+    check(again > 0 && WEXITSTATUS(status) == 9, "fork and execl");
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;

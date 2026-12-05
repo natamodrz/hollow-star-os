@@ -47,9 +47,15 @@ int gethostname(char *name, size_t size);
 long sysconf(int name);
 unsigned int sleep(unsigned int seconds);
 int usleep(unsigned int microseconds);
-/* There is no fork or exec here: these fail with ENOSYS. Use posix_spawn. */
+/* fork copies the program (vfork does the same); exec* replace it and keep the process id. */
 pid_t fork(void);
 pid_t vfork(void);
 int execve(const char *path, char *const argv[], char *const envp[]);
+int execv(const char *path, char *const argv[]);
+int execvp(const char *name, char *const argv[]);
+int execvpe(const char *name, char *const argv[], char *const envp[]);
+int execl(const char *path, const char *arg, ...);
+int execlp(const char *name, const char *arg, ...);
+int execle(const char *path, const char *arg, ...);
 _Noreturn void _exit(int code);
 #endif

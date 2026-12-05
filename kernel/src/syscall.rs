@@ -47,6 +47,12 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             let request = user::read_value(me.space, a)?;
             proc::spawn_with_args(me, request).map(|pid| pid as usize)
         }
+        // The architecture code sends `Fork` to `proc::fork` with the registers of the caller.
+        SyscallId::Fork => Err(errno::ENOSYS),
+        SyscallId::Exec => {
+            let request = user::read_value(me.space, a)?;
+            proc::exec(me, request).map(|never| match never {})
+        }
         SyscallId::WaitPid => proc::wait(me, a as u64, b == WAIT_NO_HANG),
         SyscallId::GetSysCaps => user::write_value(me.space, a, &system_info()).map(done),
         SyscallId::PowerControl => match a {

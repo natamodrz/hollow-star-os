@@ -56,6 +56,7 @@ static mut IDT64: IdtTable64 = IdtTable64 {
 };
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct TrapFrame64 {
     pub r15: u64,
     pub r14: u64,
@@ -100,6 +101,12 @@ extern "C" fn rust_exception_handler_x64(frame: &TrapFrame64) -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn rust_irq_handler_x64(frame: &mut TrapFrame64) {
     if frame.vector as u8 == SYSCALL_VECTOR {
+        if frame.rax as usize == delta_abi::SyscallId::Fork as usize {
+            let mut copy = *frame;
+            copy.rax = 0;
+            frame.rax = crate::proc::fork(super::context::UserState(copy)) as u64;
+            return;
+        }
         let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10].map(|r| r as usize);
         frame.rax = crate::syscall::dispatch(frame.rax as usize, args) as u64;
     } else {

@@ -125,6 +125,12 @@ impl Space {
     /// Maps `frame` at `va`. Fails if memory ran out or the page is already mapped.
     /// [`Self::destroy`] frees the frame unless it is `shared`.
     pub fn map(self, va: usize, frame: PhysAddr, access: Access, shared: bool) -> Option<()> {
+        let shared = if shared { SHARED } else { 0 };
+        self.map_bits(va, frame, USER | shared | access.bits())
+    }
+
+    /// Like [`Self::map`], with the bits of the entry besides the address and `PRESENT`.
+    fn map_bits(self, va: usize, frame: PhysAddr, bits: Entry) -> Option<()> {
         let mut current = self.0;
         for level in (1..LEVELS).rev() {
             // SAFETY: `current` is a page table of this space.
@@ -143,9 +149,23 @@ impl Space {
         if *entry & PRESENT != 0 {
             return None;
         }
-        let shared = if shared { SHARED } else { 0 };
-        *entry = frame.as_u64() as Entry | PRESENT | USER | shared | access.bits();
+        *entry = frame.as_u64() as Entry | PRESENT | bits;
         Some(())
+    }
+
+    /// A new space with a copy of every private page of the user half, for `fork`. Shared pages
+    /// (shared memory, registers of devices, the screen) are left out: they stay with this space.
+    pub fn copy_private(self) -> Option<Self> {
+        let copy = Self::new()?;
+        // SAFETY: the caller's thread owns this space, so its tables do not change meanwhile; the
+        // copy is not used by anybody yet.
+        let copied = unsafe { copy_table(self.0, copy, LEVELS - 1, 0, KERNEL_HALF) };
+        if copied.is_none() {
+            // SAFETY: no CPU has used the copy.
+            unsafe { copy.destroy() };
+            return None;
+        }
+        Some(copy)
     }
 
     /// Removes a mapping and returns its frame.
@@ -240,6 +260,54 @@ fn index(va: usize, level: usize) -> usize {
 #[allow(clippy::unnecessary_cast)] // `Entry` is `u32` on x86
 fn frame_of(entry: Entry) -> PhysAddr {
     PhysAddr((entry & ADDR_MASK) as u64)
+}
+
+/// Copies the private pages below the first `count` entries of table `phys` into `into`. `va`
+/// is the first address that the table covers.
+///
+/// # Safety
+///
+/// `phys` must be a user page table of `level` that does not change meanwhile.
+unsafe fn copy_table(
+    phys: usize,
+    into: Space,
+    level: usize,
+    va: usize,
+    count: usize,
+) -> Option<()> {
+    for i in 0..count {
+        // SAFETY: `i` is below `ENTRIES`.
+        let entry = unsafe { *table(phys).add(i) };
+        if entry & PRESENT == 0 {
+            continue;
+        }
+        let va = va + (i << (12 + level * INDEX_BITS));
+        if level > 0 {
+            // SAFETY: a lower table of the same space, which does not change either.
+            unsafe { copy_table(frame_of(entry).as_usize(), into, level - 1, va, ENTRIES)? };
+            continue;
+        }
+        if entry & SHARED != 0 {
+            continue;
+        }
+        let frame = pmm::alloc_zeroed_frame()?;
+        // SAFETY: both are whole frames; the new one belongs to nobody else yet.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                phys_to_virt(frame_of(entry).as_usize()) as *const u8,
+                phys_to_virt(frame.as_usize()) as *mut u8,
+                PAGE_SIZE,
+            );
+        }
+        if into
+            .map_bits(va, frame, entry & !ADDR_MASK & !PRESENT)
+            .is_none()
+        {
+            pmm::free_frame(frame).expect("frame was just allocated");
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// # Safety

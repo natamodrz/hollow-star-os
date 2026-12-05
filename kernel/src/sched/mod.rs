@@ -146,6 +146,17 @@ pub fn current_process() -> (ThreadId, u64, Space) {
     (id, extra.pid.load(Ordering::Relaxed), space)
 }
 
+/// Moves the calling thread to `space` (`exec`), so that its old one can be freed.
+pub fn switch_space(space: Space) {
+    let flags = arch::save_flags_disable_irqs();
+    EXTRA[current().slot()]
+        .space
+        .store(space.as_raw(), Ordering::Relaxed);
+    // SAFETY: the caller's process owns `space` and keeps it alive while it runs.
+    unsafe { space.activate() };
+    arch::restore_flags(flags);
+}
+
 /// Moves the calling thread to the kernel's address space, so that its own can be freed.
 pub fn leave_space() {
     let flags = arch::save_flags_disable_irqs();

@@ -20,7 +20,7 @@ use x86 as imp;
 use x86_64 as imp;
 
 pub use imp::ap::control_regs;
-pub use imp::context::{enter_user, prepare_stack, switch_context};
+pub use imp::context::{UserState, enter_user, prepare_stack, resume_user, switch_context};
 pub use imp::gdt::cpu_index;
 pub use imp::init_secondary_tables;
 pub use imp::mmu::map_device_page;

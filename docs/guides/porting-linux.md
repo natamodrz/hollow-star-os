@@ -46,7 +46,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Text | `string.h`, `ctype.h`, `strto*`, `qsort`, `rand`, `printf` family, `FILE` streams |
 | Files | `open`, `read`, `write`, `lseek`, `close`, `dup`, `dup2`, `fcntl`, `pipe`, `pipe2`, `unlink`, `mkdir`, `rmdir`, `rename`, `stat`, `fstat`, `access`, `opendir`/`readdir` |
 | Folders | `chdir`, `getcwd`, relative paths |
-| Programs | `posix_spawn`, `posix_spawnp` (with file actions), `waitpid`, `wait`, `getpid`, `exit`, `_exit`, `abort` |
+| Programs | `fork`, `vfork` (a full copy), `execve`, `execv`, `execvp`, `execl`, `execlp`, `execle`, `posix_spawn`, `posix_spawnp` (with file actions), `waitpid`, `wait`, `getpid`, `exit`, `_exit`, `abort` |
 | Environment | `getenv`, `setenv`, `unsetenv`, `putenv`, `environ` |
 | Time | `time`, `clock_gettime`, `gettimeofday`, `sleep`, `usleep`, `nanosleep`, `gmtime`, `localtime`, `mktime`, `strftime` |
 | Signals | `signal`, `sigaction`, `raise`, `kill` within one program (`kill(pid, 0)` tells whether a program runs, other signals end it) |
@@ -59,7 +59,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 
 | Missing | Do this |
 |---------|---------|
-| `fork`, `vfork`, `execve` (return `ENOSYS`) | Use `posix_spawn`. Programs that only `fork` + `exec` change easily. |
+| Shared memory after `fork` | The copy gets private memory only; `mmap(MAP_SHARED)` does not exist yet. |
 | Floating point (`float`, `double`, `math.h`) | Use integers or fixed point. |
 | `select`, `poll`, sockets, threads | Not available yet. |
 | Ctrl+C and other signals from the terminal | Not available yet. |
@@ -91,7 +91,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
    `RUSTC_BOOTSTRAP=1 cargo build --release --target x86_64-unknown-none -Z build-std=core -Z build-std-features=compiler-builtins-mem -p <name>`.
    Fix errors in this order: missing headers, missing functions (add them to `libdelta-posix` only
    if they are general; with a host test when written in Rust), then program changes (replace
-   `fork`/`exec` with `posix_spawn`, floating point with integers).
+   floating point with integers).
 4. Then build both architectures with `./delta.sh build`.
 5. Prove it runs: add a line to the smoke test only for programs that print a stable result
    (`delta.sh`, look for `PosixTest`). Otherwise test by hand in QEMU through the user.

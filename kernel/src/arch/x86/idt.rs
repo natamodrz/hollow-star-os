@@ -50,6 +50,7 @@ static mut IDT32: IdtTable32 = IdtTable32 {
 };
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct TrapFrame32 {
     pub ds: u32,
     pub edi: u32,
@@ -86,6 +87,21 @@ extern "C" fn rust_exception_handler_x86(frame: &TrapFrame32) -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn rust_irq_handler_x86(frame: &mut TrapFrame32) {
     if frame.vector as u8 == SYSCALL_VECTOR {
+        if frame.eax as usize == delta_abi::SyscallId::Fork as usize {
+            let address = &raw const *frame;
+            // SAFETY: system calls come from Ring 3, so the CPU pushed the stack pointer and stack
+            // segment of the program right after the frame.
+            let [esp, ss] = unsafe { *(address.add(1) as *const [u32; 2]) };
+            let mut copy = *frame;
+            copy.eax = 0;
+            let state = super::context::UserState {
+                frame: copy,
+                esp,
+                ss,
+            };
+            frame.eax = crate::proc::fork(state) as u32;
+            return;
+        }
         let args = [frame.ebx, frame.ecx, frame.edx, frame.edi].map(|r| r as usize);
         frame.eax = crate::syscall::dispatch(frame.eax as usize, args) as u32;
     } else {

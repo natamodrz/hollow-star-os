@@ -22,6 +22,7 @@ extern int errno;
 #define EROFS 30
 #define EPIPE 32
 #define ERANGE 34
+#define ENAMETOOLONG 36
 #define E2BIG 7
 #define ENOSYS 38
 #endif

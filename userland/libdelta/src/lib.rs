@@ -101,6 +101,29 @@ pub fn spawn_elf_with(name: &str, elf: &[u8], info: &[u8]) -> Result<usize> {
     }
 }
 
+/// Copies this program (Standard edition). The copy gets `0`, this one the process id of the copy.
+/// Shared memory and ports are not copied.
+pub fn fork() -> Result<usize> {
+    // SAFETY: the kernel copies the memory and changes nothing here.
+    unsafe { syscall(SyscallId::Fork, [0; 4]) }
+}
+
+/// Replaces this program by `elf` with the start information `info`, keeping the process id
+/// (Standard edition). Returns only on errors.
+pub fn exec_elf(name: &str, elf: &[u8], info: &[u8]) -> isize {
+    let request = delta_abi::SpawnRequest {
+        name: name.as_ptr() as usize,
+        name_len: name.len(),
+        elf: elf.as_ptr() as usize,
+        elf_len: elf.len(),
+        info: info.as_ptr() as usize,
+        info_len: info.len(),
+    };
+    // SAFETY: the kernel only reads the request and the slices it names.
+    let result = unsafe { syscall(SyscallId::Exec, [&raw const request as usize, 0, 0, 0]) };
+    result.err().unwrap_or(delta_abi::errno::EINVAL)
+}
+
 /// Running programs (Standard edition). Returns how many were written.
 pub fn processes(out: &mut [delta_abi::ProcessInfo]) -> Result<usize> {
     call(

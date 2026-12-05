@@ -1,6 +1,7 @@
-/* posix_spawn, for C programs (libdelta-posix). There is no fork: the new program is started
+/* posix_spawn and the exec family, for C programs (libdelta-posix). The new program is started
  * from its file, and the steps of the file actions are done when it starts. */
 #include <errno.h>
+#include <stdarg.h>
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,26 +66,79 @@ int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *
     return 0;
 }
 
-/* Names without a slash are looked for in PATH, which is /system/apps without it. Programs
- * there are folders like Name.hsapp, so `name` also finds `name.hsapp`. */
-int posix_spawnp(pid_t *pid, const char *name, const posix_spawn_file_actions_t *actions,
-                 const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
-    if (strchr(name, '/')) return posix_spawn(pid, name, actions, attr, argv, envp);
+/* Finds `name` like a shell: names with a slash as they are, others in PATH (by default
+ * /system/apps:/system/bin:/user/apps), also as `name.hsapp`. Returns 0 or ENOENT. */
+static int find_program(const char *name, char *path, size_t size) {
+    if (strchr(name, '/')) {
+        if (strlen(name) >= size) return ENAMETOOLONG;
+        strcpy(path, name);
+        return 0;
+    }
     const char *list = getenv("PATH");
     if (!list) list = "/system/apps:/system/bin:/user/apps";
-    char path[256];
-    int result = ENOENT;
     while (*list) {
         size_t len = strcspn(list, ":");
         for (int hsapp = 0; hsapp < 2; hsapp++) {
-            if (len + strlen(name) + 8 >= sizeof path) continue;
+            if (len + strlen(name) + 8 >= size) continue;
             memcpy(path, list, len);
             path[len] = '/';
             strcpy(path + len + 1, name);
             if (hsapp) strcat(path, ".hsapp");
-            if (access(path, 0) == 0) return posix_spawn(pid, path, actions, attr, argv, envp);
+            if (access(path, 0) == 0) return 0;
         }
         list += len + (list[len] == ':');
     }
-    return result;
+    return ENOENT;
+}
+
+int execv(const char *path, char *const argv[]) { return execve(path, argv, environ); }
+
+int execvpe(const char *name, char *const argv[], char *const envp[]) {
+    char path[256];
+    int result = find_program(name, path, sizeof path);
+    if (result) {
+        errno = result;
+        return -1;
+    }
+    return execve(path, argv, envp);
+}
+
+int execvp(const char *name, char *const argv[]) { return execvpe(name, argv, environ); }
+
+/* The arguments of execl and friends, as an array. At most 63 of them. */
+#define LIST_ARGUMENTS(first, extra)                                                            \
+    char *argv[64];                                                                             \
+    int count = 0;                                                                              \
+    va_list list;                                                                               \
+    va_start(list, first);                                                                      \
+    argv[count++] = (char *)first;                                                              \
+    while (argv[count - 1] && count < 63) argv[count++] = va_arg(list, char *);                \
+    argv[count] = NULL;                                                                         \
+    extra;                                                                                      \
+    va_end(list)
+
+int execl(const char *path, const char *arg, ...) {
+    LIST_ARGUMENTS(arg, (void)0);
+    return execv(path, argv);
+}
+
+int execlp(const char *name, const char *arg, ...) {
+    LIST_ARGUMENTS(arg, (void)0);
+    return execvp(name, argv);
+}
+
+int execle(const char *path, const char *arg, ...) {
+    char **envp;
+    LIST_ARGUMENTS(arg, envp = va_arg(list, char **));
+    return execve(path, argv, envp);
+}
+
+/* Names without a slash are looked for in PATH, which is /system/apps without it. Programs
+ * there are folders like Name.hsapp, so `name` also finds `name.hsapp`. */
+int posix_spawnp(pid_t *pid, const char *name, const posix_spawn_file_actions_t *actions,
+                 const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    char path[256];
+    int result = find_program(name, path, sizeof path);
+    if (result) return result;
+    return posix_spawn(pid, path, actions, attr, argv, envp);
 }

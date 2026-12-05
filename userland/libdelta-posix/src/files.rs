@@ -523,6 +523,24 @@ pub extern "C" fn isatty(fd: c_int) -> c_int {
     }
 }
 
+/// Lets go of every end of a pipe, so that readers see the end and writers that nobody reads.
+pub fn close_pipes() {
+    for place in table().fds.iter_mut() {
+        if let Some(Fd::Pipe { id, write }) = *place {
+            pipe::close(id, write);
+            *place = None;
+        }
+    }
+}
+
+/// The ends of pipes in the descriptor table, one per descriptor.
+pub fn pipe_ends() -> impl Iterator<Item = (u32, bool)> {
+    table().fds.into_iter().filter_map(|what| match what {
+        Some(Fd::Pipe { id, write }) => Some((id, write)),
+        _ => None,
+    })
+}
+
 /// What a new program gets, as `DELTA_FDS`: `0=t;1=p3w;...`. Files stay here.
 pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
     for (fd, what) in plan.iter().enumerate() {

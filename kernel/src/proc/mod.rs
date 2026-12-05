@@ -48,6 +48,8 @@ struct Process {
     exit_code: Option<usize>,
     devices: DeviceList,
     name: [u8; PROCESS_NAME],
+    /// Registers that a copy made by [`fork`] starts with.
+    resume: Option<arch::UserState>,
 }
 
 impl Process {
@@ -58,6 +60,7 @@ impl Process {
         exit_code: None,
         devices: DeviceList::NONE,
         name: [0; PROCESS_NAME],
+        resume: None,
     };
 }
 
@@ -127,6 +130,76 @@ fn spawn_as(
     devices: DeviceList,
     start: &[u8],
 ) -> Result<u64, isize> {
+    let (space, entry) = prepare(elf, start)?;
+    let started = {
+        let mut table = TABLE.lock();
+        let pid = match fixed {
+            Some(pid) => pid,
+            None => {
+                table.last_pid += 1;
+                table.last_pid
+            }
+        };
+        start_process(
+            &mut table,
+            pid,
+            parent,
+            space,
+            priority,
+            devices,
+            name,
+            |entry| {
+                // SAFETY: the scheduler activated this thread's own address space.
+                unsafe { arch::enter_user(entry, STACK_TOP) }
+            },
+            entry,
+        )
+    };
+    if started.is_err() {
+        // SAFETY: no thread ever ran in this space.
+        unsafe { space.destroy() };
+    }
+    started
+}
+
+/// Fills a free place of the table and starts the thread of the process. The new thread cannot
+/// exit before the caller lets go of the table.
+#[allow(clippy::too_many_arguments)]
+fn start_process(
+    table: &mut Table,
+    pid: u64,
+    parent: u64,
+    space: Space,
+    priority: Priority,
+    devices: DeviceList,
+    name: &[u8],
+    start: fn(usize),
+    arg: usize,
+) -> Result<u64, isize> {
+    let slot = table.get(0).ok_or(errno::ENOMEM)?;
+    let user = sched::UserThread {
+        pid,
+        space,
+        devices,
+    };
+    let thread = sched::spawn_user(priority, user, start, arg).ok_or(errno::ENOMEM)?;
+    let mut short = [0; PROCESS_NAME];
+    let len = name.len().min(PROCESS_NAME);
+    short[..len].copy_from_slice(&name[..len]);
+    *slot = Process {
+        pid,
+        parent,
+        thread: Some(thread),
+        exit_code: None,
+        devices,
+        name: short,
+        resume: None,
+    };
+    Ok(pid)
+}
+
+/// A new address space with the program and its start information, and the entry point.
+fn prepare(elf: &[u8], start: &[u8]) -> Result<(Space, usize), isize> {
     // ARM64 programs run in `arm64-runner`, which finds them at `ARM64_PROGRAM`.
     let (program, guest) = match Program::parse(elf, MACHINE) {
         Ok(program) => (program, None),
@@ -143,45 +216,12 @@ fn spawn_as(
         Some(elf) => load_guest(space, elf),
         None => Ok(()),
     });
-    let started = loaded.and_then(|()| {
-        let mut table = TABLE.lock();
-        let pid = match fixed {
-            Some(pid) => pid,
-            None => {
-                table.last_pid += 1;
-                table.last_pid
-            }
-        };
-        let slot = table.get(0).ok_or(errno::ENOMEM)?;
-        let user = sched::UserThread {
-            pid,
-            space,
-            devices,
-        };
-        // The new thread cannot exit before it gets the table lock.
-        let start = |entry| {
-            // SAFETY: the scheduler activated this thread's own address space.
-            unsafe { arch::enter_user(entry, STACK_TOP) }
-        };
-        let thread = sched::spawn_user(priority, user, start, entry).ok_or(errno::ENOMEM)?;
-        let mut short = [0; PROCESS_NAME];
-        let len = name.len().min(PROCESS_NAME);
-        short[..len].copy_from_slice(&name[..len]);
-        *slot = Process {
-            pid,
-            parent,
-            thread: Some(thread),
-            exit_code: None,
-            devices,
-            name: short,
-        };
-        Ok(pid)
-    });
-    if started.is_err() {
+    if let Err(code) = loaded {
         // SAFETY: no thread ever ran in this space.
         unsafe { space.destroy() };
+        return Err(code);
     }
-    started
+    Ok((space, entry))
 }
 
 fn load(space: Space, program: &Program<'_>, start: &[u8]) -> Result<(), isize> {
@@ -302,9 +342,41 @@ pub fn spawn_with_args(me: Current, request: SpawnRequest) -> Result<u64, isize>
 fn spawn_with(
     me: Current,
     name: (usize, usize),
+    elf: (usize, usize),
+    info: (usize, usize),
+) -> Result<u64, isize> {
+    with_copy(me, elf, info, |buffer, start| {
+        let mut short = [0; PROCESS_NAME];
+        let named = read_name(me, name, &mut short);
+        let devices = DeviceList::NONE;
+        spawn_as(
+            None,
+            named,
+            buffer,
+            me.pid,
+            Priority::NORMAL,
+            devices,
+            start,
+        )
+    })
+}
+
+/// The name of a program from the caller's memory. Programs without a name still start.
+fn read_name(me: Current, (at, len): (usize, usize), out: &mut [u8; PROCESS_NAME]) -> &[u8] {
+    let named = &mut out[..len.min(PROCESS_NAME)];
+    if user::read(me.space, at, named).is_err() {
+        named.fill(b'?');
+    }
+    named
+}
+
+/// Copies a program and its start information from the caller's memory and hands both to `run`.
+fn with_copy<T>(
+    me: Current,
     (elf, len): (usize, usize),
     (info, info_len): (usize, usize),
-) -> Result<u64, isize> {
+    run: impl FnOnce(&[u8], &[u8]) -> Result<T, isize>,
+) -> Result<T, isize> {
     const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
     if len == 0 || len > MAX_ELF_BYTES || info_len > START_INFO_MAX {
         return Err(errno::EINVAL);
@@ -324,26 +396,97 @@ fn spawn_with(
     };
     let result = user::read(me.space, elf, buffer);
     let result = result.and_then(|()| user::read(me.space, info, start));
-    let result = result.and_then(|()| {
-        let mut short = [0; PROCESS_NAME];
-        let named = &mut short[..name.1.min(PROCESS_NAME)];
-        // Programs without a name are still started.
-        if user::read(me.space, name.0, named).is_err() {
-            named.fill(b'?');
-        }
-        let devices = DeviceList::NONE;
-        spawn_as(
-            None,
-            named,
-            buffer,
-            me.pid,
-            Priority::NORMAL,
-            devices,
-            start,
-        )
-    });
+    let result = result.and_then(|()| run(buffer, start));
     pmm::free_contiguous(copy, pages);
     result
+}
+
+/// Copies the calling program with all its private memory (`fork`). The copy continues from
+/// `state` with `0` as the result; the caller gets the new process id. Shared memory, ports and
+/// devices stay with the caller.
+pub fn fork(state: arch::UserState) -> isize {
+    if sched::doomed() {
+        exit(KILLED_EXIT_CODE);
+    }
+    let me = current();
+    let Some(space) = me.space.copy_private() else {
+        return errno::ENOMEM;
+    };
+    let started = {
+        let mut table = TABLE.lock();
+        let name = table.get(me.pid).map_or([0; PROCESS_NAME], |p| p.name);
+        let len = name.iter().position(|b| *b == 0).unwrap_or(PROCESS_NAME);
+        table.last_pid += 1;
+        let pid = table.last_pid;
+        let devices = DeviceList::NONE;
+        let started = start_process(
+            &mut table,
+            pid,
+            me.pid,
+            space,
+            Priority::NORMAL,
+            devices,
+            &name[..len],
+            start_copy,
+            pid as usize,
+        );
+        if let Ok(pid) = started
+            && let Some(process) = table.get(pid)
+        {
+            process.resume = Some(state);
+        }
+        started
+    };
+    match started {
+        Ok(pid) => pid as isize,
+        Err(code) => {
+            // SAFETY: no thread ever ran in this space.
+            unsafe { space.destroy() };
+            code
+        }
+    }
+}
+
+/// First code of a copy made by [`fork`].
+fn start_copy(pid: usize) {
+    let state = TABLE.lock().get(pid as u64).and_then(|p| p.resume.take());
+    match state {
+        // SAFETY: the scheduler activated this thread's own address space, and `state` lies on
+        // its stack.
+        Some(state) => unsafe { arch::resume_user(&raw const state) },
+        None => exit(KILLED_EXIT_CODE),
+    }
+}
+
+/// Replaces the calling program by another one with the same process id (`exec`). Its ports,
+/// services and shared memory end; its children stay its children.
+pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infallible, isize> {
+    let SpawnRequest {
+        name,
+        name_len,
+        elf,
+        elf_len,
+        info,
+        info_len,
+    } = request;
+    let (space, entry) = with_copy(me, (elf, elf_len), (info, info_len), prepare)?;
+    {
+        let mut short = [0; PROCESS_NAME];
+        let named = read_name(me, (name, name_len), &mut short);
+        let len = named.len();
+        let mut table = TABLE.lock();
+        if let Some(process) = table.get(me.pid) {
+            process.name = [0; PROCESS_NAME];
+            process.name[..len].copy_from_slice(&short[..len]);
+        }
+    }
+    ipc::release(me.pid);
+    shm::release(me);
+    sched::switch_space(space);
+    // SAFETY: the only thread of this process just moved to the new space.
+    unsafe { me.space.destroy() };
+    // SAFETY: the new space is active and belongs to this thread.
+    unsafe { arch::enter_user(entry, STACK_TOP) }
 }
 
 /// Ends the current process.

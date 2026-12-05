@@ -149,6 +149,15 @@ icon app 68 48 34 24
  rect 26324E 141B2C 4 4 40 40 8
  line FFD166 F4B41A 2.6 24 9 26.5 18.5 38 19 29.5 25.5 33 37 24 30.5 15 37 18.5 25.5 10 19 21.5 18.5 24 9
 
+# The installer: an arrow into a hard disk.
+icon install 68 48 34 24
+ rect 8C9AB6 4A5670 3 25 42 20 6
+ rect 2B3858 141B2C 6 28 36 14 4
+ line C5D0E2 93A3BF 2 11 35 26 35
+ circle 5BE08A 2FB868 35 35 2.4
+ rect FFD166 F4B41A 20.5 3 7 13 2
+ poly FFD166 F4A51A 12 14 36 14 24 27
+
 icon computer 48 24
  rect 7C8BA8 4A5670 3 5 42 30 5
  rect 3D82EA 16305E 6 8 36 24 3

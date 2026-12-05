@@ -67,6 +67,7 @@ impl Item {
             Kind::Computer => &icons::COMPUTER,
             Kind::Disk => &icons::STICK,
             Kind::Folder => &icons::FOLDER,
+            Kind::App if self.name.starts_with("Install.") => &icons::INSTALL,
             Kind::App => &icons::APP,
             Kind::Text => &icons::TEXT,
             Kind::Sound | Kind::SoundTheme => &icons::SOUND,

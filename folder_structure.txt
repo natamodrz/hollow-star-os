@@ -51,7 +51,12 @@ hollow-star-os/
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   └── libdelta-ui/          # Desktop theme, fonts, icons, drawing and the window client for programs
-├── compat-arm64/             # ARM64 (EM_AARCH64) ELF64 loader, A64 translator/interpreter, and svc #0 -> delta-abi bridge
+├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
+│   ├── src/cpu.rs            # AArch64 interpreter
+│   ├── src/image.rs          # Places the program in memory
+│   ├── src/bridge.rs         # svc #0 -> native system calls
+│   ├── runner/               # arm64-runner: the Ring-3 program the kernel starts for EM_AARCH64
+│   └── tests/                # Comparison with a real ARM64 processor, Deck hello, speed
 ├── apps/
 │   ├── calculator/           # Calculator with exact decimals
 │   ├── files/                # Icons on the desktop, file windows, messages and the Trash
@@ -74,5 +79,6 @@ hollow-star-os/
     ├── make_grub.sh          # Builds the boot loader files for the USB stick
     ├── make_netboot.sh       # Builds the boot loader files for starting from the network
     ├── netboot.py            # Lets computers start the system from the network (PXE)
+    ├── arm64_test.py         # Small ARM64 program for the smoke test of M7
     ├── grub.cfg              # Boot menu of the USB stick and of the network
     └── grub-early.cfg        # Finds that menu

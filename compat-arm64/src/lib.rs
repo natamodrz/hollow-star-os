@@ -1,10 +1,14 @@
 #![cfg_attr(not(test), no_std)]
 
-//! Transparent ARM64 (`.hsapp`) binary compatibility layer for Hollow Star OS.
+//! Runs AArch64 programs of the Deck edition (`.hsapp`) on `x86` and `x86_64`.
 //!
-//! Dispatches native `EM_386` / `EM_X86_64` executables directly in Ring 3
-//! while preparing `EM_AARCH64` binaries from `hollow-star-os-deck` for
-//! software translation and `svc #0` -> `delta-abi` syscall bridging in M7.
+//! Native `EM_386` / `EM_X86_64` programs run directly in Ring 3. `EM_AARCH64` programs run in
+//! the [`cpu`] interpreter inside a Ring-3 runner, and their `svc #0` calls go to the kernel
+//! through the [`bridge`].
+
+pub mod bridge;
+pub mod cpu;
+pub mod image;
 
 use delta_abi::elf_machine::{EM_386, EM_AARCH64, EM_X86_64};
 
@@ -29,29 +33,6 @@ pub fn classify_elf_exec(elf_bytes: &[u8]) -> Option<ExecArch> {
         EM_AARCH64 => ExecArch::Arm64Translated,
         other => ExecArch::Unsupported(other),
     })
-}
-
-/// Virtual AArch64 guest register file used by the M7 ARM64 interpreter/DBT runtime.
-#[derive(Debug, Clone, Copy, Default)]
-#[repr(C)]
-pub struct AArch64State {
-    pub x: [u64; 31],
-    pub sp: u64,
-    pub pc: u64,
-    pub nzcv: u32,
-    pub tpidr_el0: u64,
-}
-
-impl AArch64State {
-    pub const fn new(entry_pc: u64, stack_sp: u64) -> Self {
-        Self {
-            x: [0; 31],
-            sp: stack_sp,
-            pc: entry_pc,
-            nzcv: 0,
-            tpidr_el0: 0,
-        }
-    }
 }
 
 #[cfg(test)]

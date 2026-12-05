@@ -16,6 +16,7 @@ fn main() {
         "drv-power",
         "desktop",
         "init",
+        "arm64-runner",
     ]);
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

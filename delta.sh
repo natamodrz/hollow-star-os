@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -190,12 +190,31 @@ sound_files() {
   return 0
 }
 
+# ARM64 programs of the Deck edition, for testing M7. Built from the folder next to this one into
+# `target/deck`, without changing that folder.
+deck_files() {
+  local deck="${DECK_DIR:-../hollow-star-os-deck}" built="target/deck/aarch64-unknown-none/release"
+  local name file
+  [ -n "${DECK:-}" ] && [ -d "$deck" ] || return 0
+  info "Building ARM64 programs of the Deck edition..." >&2
+  (cd "$deck" && CARGO_TARGET_DIR="$OLDPWD/target/deck" cargo build --quiet --locked --release \
+    -p hello-app -p terminal-app -p setup-app -p launcher-app -p hollow-star-app) >&2 || return 0
+  for name in hello terminal setup launcher hollow-star; do
+    file="$(tr '[:lower:]' '[:upper:]' <<< "${name:0:1}")${name:1}"
+    [ -f "$built/$name" ] && echo "$built/$name=/system/apps/Deck/$file.hsapp/exec"
+  done
+  return 0
+}
+
 # Creates a disk image with the programs of one architecture. Passes other arguments to `mkdisk`.
 make_disk() {
   local arch="$1" image="$2" host_target sounds=()
   shift 2
   while IFS= read -r line; do sounds+=("$line"); done < <(sound_files)
   [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
+  while IFS= read -r line; do sounds+=("$line"); done < <(deck_files)
+  # shellcheck disable=SC2206
+  [ -n "${EXTRA_FILES:-}" ] && sounds+=($EXTRA_FILES)
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
     "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec" \
@@ -234,6 +253,15 @@ cmd_usb() {
 
 # Boots with a disk on the controller "ide" or "ahci", types commands in the shell and waits until
 # the log contains a line.
+# Whether the log has lines that start with each of the `;`-separated texts.
+all_lines() {
+  local text
+  local IFS=';'
+  for text in $2; do
+    grep -q "^$text" "$1" || return 1
+  done
+}
+
 smoke_one() {
   local arch="$1" controller="$2" expected="$3"
   shift 3
@@ -312,7 +340,7 @@ smoke_one() {
         printf '%s\r' "${commands[$typed]}" >&3
         typed=$((typed + 1))
       else
-        if grep -qF "$EXPECT_MARKER" "$log_file" && grep -q "^$expected" "$log_file" &&
+        if grep -qF "$EXPECT_MARKER" "$log_file" && all_lines "$log_file" "$expected" &&
           grep -qF "[screen] Desktop" "$log_file" && grep -qF "$sound is ready" "$log_file" &&
           grep -qF "[usb]    Mouse" "$log_file" && grep -qF "[usb]    $usb" "$log_file" &&
           grep -qF "[usb]    Disk" "$log_file"; then
@@ -373,11 +401,13 @@ cmd_netboot() {
 
 cmd_smoke() {
   cmd_build
+  tools/arm64_test.py target/arm64-test.elf
   for a in $(selected_arches); do
-    make_disk "$a" "target/smoke-$a.img"
+    EXTRA_FILES="target/arm64-test.elf=/system/apps/Arm64.hsapp/exec" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live
-    smoke_one "$a" ide "Exit code 0" \
-      "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp"
+    # An ARM64 program of the Deck edition runs in arm64-runner (M7).
+    smoke_one "$a" ide "Exit code 0;ARM64 OK" \
+      "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp"
     # The same disk on the other controller still has the file.
     smoke_one "$a" ahci "saved on IDE" "hello" "cat /user/smoke.txt"
     rm -f "target/smoke-$a.img" target/smoke-stick.img
@@ -493,6 +523,7 @@ case "${1:-}" in
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
     echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"
+    echo "  DECK=1                  Puts ARM64 programs of ../hollow-star-os-deck on test disks"
     echo "  NETBOOT_ADDRESS=...     Address of the computer that runs tools/netboot.py"
     echo "  SMOKE_MEM=2048M         RAM in the smoke test"
     exit 1

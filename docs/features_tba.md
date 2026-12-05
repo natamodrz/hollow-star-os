@@ -44,8 +44,9 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-19** | Zwykłe komputery (amd64) | M6 | Standard działa też na stacjonarnych komputerach i laptopach | 🟡 Częściowo |
 | **TBA-20** | Grafika wektorowa | M6 | Ikony i czcionki ostre w każdej wielkości | 🟡 Częściowo |
 | **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | ⬜ Nierozpoczęty |
+| **TBA-22** | Szybsze programy ARM64 | M7 | Programy z Decka działają płynnie, także z rozmyciem | ⬜ Nierozpoczęty |
 
-Stan sprawdzony 5 grudnia 2026 (wersja 0.6.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
+Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
 
 ---
 
@@ -292,3 +293,14 @@ Na później. Netbook testowy (eMachines eM250) ma dwie karty:
 - **Ethernet** Atheros `1969:1062`: prostszy sterownik, więc od niego warto zacząć razem z TCP/IP (adres z DHCP, DNS).
 - **Wi-Fi** Broadcom `14e4:4315` (BCM4312): potrzebuje zamkniętego firmware, którego nie można dołączyć do systemu. Użytkownik musi dodać go sam. Do tego skanowanie sieci i WPA2.
 - Przyciski i ustawienia sieci pojawiają się dopiero, gdy działa sterownik.
+
+## TBA-22 — Szybsze programy ARM64
+
+**Stan:** ⬜ Nierozpoczęty.
+
+M7 uruchamia programy z Decka w interpreterze. W QEMU wykonuje on około 8 milionów instrukcji na sekundę, więc proste programy (`Hello`) działają, ale `Terminal` z Decka z rozmytym tłem (`frost_box`) reaguje na klawisze po kilku sekundach.
+
+- **Tłumaczenie bloków:** ciągi instrukcji ARM64 tłumaczone raz na kod `x86` i trzymane w pamięci (strony `VmAllocate` + `VmProtect` RX, nigdy zapisywalne i wykonywalne naraz).
+- **Szybkie funkcje:** rysowanie i rozmycie z `libdelta-ui` Decka zastąpione naszymi, gdy program ich używa.
+- **Tytuły okien:** okno programu z Decka pokazuje jego nazwę zamiast „Program”.
+- **Gotowe, gdy:** `Terminal` z Decka na netbooku pokazuje wpisany znak od razu.

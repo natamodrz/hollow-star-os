@@ -7,3 +7,4 @@ description = "ARM64 (EM_AARCH64) .hsapp binary translation runtime and ELF disp
 
 [dependencies]
 delta-abi = { path = "../userland/delta-abi" }
+elf-core = { path = "../kernel/elf-core" }

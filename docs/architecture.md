@@ -187,11 +187,8 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 
 ## 6. ARM64 `.hsapp` Translation Architecture (`compat-arm64/`)
 
-1. **Bundle Layout (`<AppName>.hsapp/`):**
-   - `Assets/` (shared assets), `exec` (`ELF` executable — native `EM_386`/`EM_X86_64` or `EM_AARCH64`), optional `exec.arm64`, and `icon.png`.
-2. **Dispatch Flow:**
-   - `compat-arm64` parses the ELF header `e_machine`:
-     - Native (`0x03` on `x86`, `0x3E` on `x86_64`): spawned directly into Ring 3.
-     - `EM_AARCH64` (`0xB7`): spawned inside `hs-armrun` (Ring-3 host runtime) with a dedicated guest virtual memory arena.
-3. **Syscall & `Shm` Bridge:**
-   - Guest `svc #0` traps into `hs-armrun`, reads `X8` (`SyscallId`) and `X0..X5`, translates guest pointers (`guest_va -> host_ptr`), maps `ShmMap` results into the guest arena, invokes the host `delta-abi` syscall, writes the return value into guest `X0`, and resumes execution at `PC + 4`.
+1. **Bundle Layout (`<AppName>.hsapp/`):** `exec` is an `ELF` program, native (`EM_386` / `EM_X86_64`) or `EM_AARCH64` from `hollow-star-os-deck`.
+2. **Start:** `SpawnElf` gives the kernel the program. A native one is loaded as usual. For `EM_AARCH64` (`0xB7`) the kernel loads `arm64-runner` (embedded like the drivers) and maps the guest program read-only at `ARM64_PROGRAM` (`0x7000_0000`): its length in the first page, its bytes from the next page.
+3. **Runner (`compat-arm64/runner`, Ring 3):** copies the `PT_LOAD` parts into pages from `VmAllocate`, allocates a 256 KiB stack and runs `cpu::Cpu` from the entry point. Guest addresses inside the program are moved to those pages; all other addresses (stack, `Shm`, `VmAllocate`) are the same in guest and runner, so shared memory needs no copying.
+4. **Syscall Bridge (`bridge.rs`):** `svc #0` stops the interpreter with `x8` = `SyscallId` and `x0..x3` as arguments. Pointers are checked against guest memory and translated, the native call runs through `INT 0x80`, and the result goes to `x0` sign-extended to 64 bits. Values the kernel writes as `usize` (`ShmCreate`, `ShmMap`) are widened for 32-bit `x86`. `IpcMessage`, `DesktopPacket` and `SysCaps` have the same layout in both editions, so messages pass unchanged.
+5. **Tests:** `compat-arm64/tests/native.rs` compares the interpreter with the processor of an ARM64 Mac, `tests/hello.rs` runs Deck `hello` on a pretend kernel, and the smoke test runs the program from `tools/arm64_test.py`.

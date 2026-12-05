@@ -246,6 +246,12 @@ pub mod elf_machine {
     pub const EM_AARCH64: u16 = 0xB7;
 }
 
+/// Where the kernel puts an ARM64 program for `arm64-runner` (Standard edition): its length as a
+/// `u64` in the first page, its bytes from the next page on. Read-only.
+pub const ARM64_PROGRAM: usize = 0x7000_0000;
+/// The largest ARM64 program that the kernel accepts.
+pub const ARM64_PROGRAM_MAX: usize = 8 * 1024 * 1024;
+
 /// Software interrupt for system calls on `x86` and `x86_64` (Standard edition).
 pub const SYSCALL_VECTOR: u8 = 0x80;
 

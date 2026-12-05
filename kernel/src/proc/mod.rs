@@ -4,7 +4,8 @@ pub mod user;
 
 use core::ops::Range;
 
-use delta_abi::{errno, vm_prot};
+use delta_abi::elf_machine::EM_AARCH64;
+use delta_abi::{ARM64_PROGRAM, ARM64_PROGRAM_MAX, errno, vm_prot};
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr};
 
@@ -30,6 +31,9 @@ const STACK_TOP: usize = USER_END - PAGE_SIZE;
 const STACK_PAGES: usize = 32;
 
 const MAX_VM_PAGES: usize = 4096;
+
+/// Runs ARM64 programs of the Deck edition (M7).
+static ARM64_RUNNER: &[u8] = include_bytes!(env!("PROGRAM_ARM64_RUNNER"));
 
 struct Process {
     /// `0` = unused.
@@ -87,13 +91,23 @@ pub fn spawn(
     priority: Priority,
     devices: DeviceList,
 ) -> Result<u64, isize> {
-    let program = Program::parse(elf, MACHINE).map_err(|e| match e {
-        ElfError::OtherMachine(_) => errno::ENOSYS, // ARM64 programs: M7
-        ElfError::Malformed => errno::EINVAL,
-    })?;
+    // ARM64 programs run in `arm64-runner`, which finds them at `ARM64_PROGRAM`.
+    let (program, guest) = match Program::parse(elf, MACHINE) {
+        Ok(program) => (program, None),
+        Err(ElfError::OtherMachine(EM_AARCH64)) if elf.len() <= ARM64_PROGRAM_MAX => {
+            let runner = Program::parse(ARM64_RUNNER, MACHINE).map_err(|_| errno::ENOSYS)?;
+            (runner, Some(elf))
+        }
+        Err(ElfError::OtherMachine(_)) => return Err(errno::ENOSYS),
+        Err(ElfError::Malformed) => return Err(errno::EINVAL),
+    };
     let entry = program.entry as usize;
     let space = Space::new().ok_or(errno::ENOMEM)?;
-    let started = load(space, &program).and_then(|()| {
+    let loaded = load(space, &program).and_then(|()| match guest {
+        Some(elf) => load_guest(space, elf),
+        None => Ok(()),
+    });
+    let started = loaded.and_then(|()| {
         let mut table = TABLE.lock();
         let pid = table.last_pid + 1;
         table.last_pid = pid;
@@ -135,6 +149,25 @@ fn load(space: Space, program: &Program<'_>) -> Result<(), isize> {
     Ok(())
 }
 
+/// Puts an ARM64 program where `arm64-runner` reads it.
+fn load_guest(space: Space, elf: &[u8]) -> Result<(), isize> {
+    let length = (elf.len() as u64).to_le_bytes();
+    copy_pages(
+        space,
+        ARM64_PROGRAM,
+        &length,
+        length.len(),
+        Access::ReadOnly,
+    )?;
+    copy_pages(
+        space,
+        ARM64_PROGRAM + PAGE_SIZE,
+        elf,
+        elf.len(),
+        Access::ReadOnly,
+    )
+}
+
 fn load_segment(space: Space, segment: &Segment<'_>) -> Result<(), isize> {
     let access = match (segment.writable, segment.executable) {
         (true, true) => return Err(errno::EINVAL),
@@ -146,13 +179,24 @@ fn load_segment(space: Space, segment: &Segment<'_>) -> Result<(), isize> {
     if segment.vaddr < PROGRAM_AREA.start as u64 || end > PROGRAM_AREA.end as u64 {
         return Err(errno::EINVAL);
     }
-    let (start, end) = (segment.vaddr as usize, end as usize);
-    for page in (start & !(PAGE_SIZE - 1)..end).step_by(PAGE_SIZE) {
+    let (start, size) = (segment.vaddr as usize, segment.mem_size as usize);
+    copy_pages(space, start, segment.data, size, access)
+}
+
+/// Maps zeroed pages for `size` bytes at `start` and copies `data` to their beginning.
+fn copy_pages(
+    space: Space,
+    start: usize,
+    data: &[u8],
+    size: usize,
+    access: Access,
+) -> Result<(), isize> {
+    for page in (start & !(PAGE_SIZE - 1)..start + size).step_by(PAGE_SIZE) {
         let frame = map_zeroed(space, page, access)?;
         let from = page.max(start);
-        let to = (page + PAGE_SIZE).min(start + segment.data.len());
+        let to = (page + PAGE_SIZE).min(start + data.len());
         if from < to {
-            let data = &segment.data[from - start..to - start];
+            let data = &data[from - start..to - start];
             // SAFETY: the target lies inside the frame just allocated for this page.
             unsafe {
                 let target = (frame + (from - page)) as *mut u8;

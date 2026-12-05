@@ -1,0 +1,16 @@
+[package]
+name = "arm64-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs ARM64 programs of the Deck edition, which the kernel gives it"
+
+[[bin]]
+name = "arm64-runner"
+test = false
+bench = false
+
+[dependencies]
+compat-arm64 = { path = ".." }
+delta-abi = { path = "../../userland/delta-abi" }
+libdelta = { path = "../../userland/libdelta" }

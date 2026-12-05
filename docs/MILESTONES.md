@@ -16,7 +16,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 | **M4** | Ring 3 Isolation, Capabilities & IPC | **Completed** (QEMU; not yet tested on a physical netbook) | Isolated Ring-3 processes, `delta-abi` system calls through `INT 0x80`, `Port*` + `Shm*`, `VmAllocate`/`VmProtect` (base for `.dkex`/`.dylib`), `drv-serial`, `init`, interactive shell that starts ELF programs |
 | **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | **Completed** (QEMU; not yet tested on a physical netbook) | Ring-3 `drv-ata` for IDE and AHCI disks (`svc.blk`), `vfsd` (`DeltaFS` + `FAT32` with long names + read-only `ext2`), programs started from disk, background jobs in the shell |
 | **M6** | Netbook GUI, Multitasking & Audio | **Completed** (QEMU and a netbook, eMachines eM250) | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `Help` program, desktop programs |
-| **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | Planned | `EM_AARCH64` ELF64 loader, A64 interpreter/DBT in Ring 3, `svc #0` + `Shm` bridge running real `hollow-star-os-deck` `.hsapp` bundles |
+| **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | **Completed** (QEMU; not yet tested on a physical netbook) | `EM_AARCH64` programs start in `arm64-runner`: AArch64 interpreter (integer, loads/stores, the Advanced SIMD the compiler emits) and `svc #0` bridge. Real Deck `Hello` and `Terminal` open windows on the desktop |
 | **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`), GitHub Releases via `gh` |
 
 ---
@@ -127,3 +127,17 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - The text shell speaks only English.
   - A USB stick forgets the settings at restart, so `1st Setup` comes back each time.
   - Text mode shows only the start messages, because the shell then needs a serial port.
+
+---
+
+### M7 — ARM64 `.hsapp` Translation (`x86` + `x86_64`) *(Completed in QEMU)*
+- **Scope:**
+  - The kernel starts every `EM_AARCH64` program in `arm64-runner` (`compat-arm64/runner`) and maps the program read-only at `ARM64_PROGRAM` (`0x7000_0000`). Callers of `SpawnElf` (shell, Terminal, desktop, Deck programs) change nothing.
+  - `compat-arm64/src/cpu.rs`: AArch64 interpreter for the integer instructions, loads and stores, exclusives, `MRS`/`MSR` of `TPIDR_EL0`/`FPCR`/`NZCV`/counter, and the part of Advanced SIMD that Rust emits (`MOVI`, `DUP`, `INS`, `UMOV`, `CMEQ`, `ADDP`, `EXT`, `ZIP`/`UZP`/`TRN`, shifts, across-lane, `LD1`/`ST1`, `FMOV`). Floating-point arithmetic is not used by Deck programs.
+  - `compat-arm64/src/image.rs` places the program in pages of the runner (it also lies at `0x40_0000`); stack, `Shm` and `VmAllocate` pages keep their addresses.
+  - `compat-arm64/src/bridge.rs`: `svc #0` with `x8` = `SyscallId` and `x0..x3` → native `INT 0x80`. Addresses in arguments are checked and translated; what the kernel writes as `usize` (`ShmCreate`, `ShmMap`) and `SysCaps` is widened to 64 bits for `x86`. Raspberry Pi hardware calls return `ENOSYS`.
+  - `DECK=1` puts the Deck programs (built from `../hollow-star-os-deck` into `target/deck`) on test disks under `/system/apps/Deck/`.
+- **Acceptance:** host tests run every data-processing instruction of six Deck programs (11 640 different instructions, 8 random register sets each) against the processor of an ARM64 Mac and run Deck `hello` on a pretend kernel; the smoke test runs the program of `tools/arm64_test.py` (`ARM64 OK`) on both architectures; Deck `Hello` and `Terminal` open windows on the desktop in QEMU.
+- **Known limits:**
+  - About 8 million guest instructions per second in QEMU, so Deck programs with frosted blur (`frost_box`) react to keys after seconds. Faster translation is TBA-22.
+  - Windows of Deck programs are titled "Program".

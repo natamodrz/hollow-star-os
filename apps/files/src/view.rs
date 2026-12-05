@@ -3,8 +3,8 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FOLDER, LAUNCH_INFO, LAUNCH_NOTICE,
-    LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, errno, pointer_btn,
+    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO,
+    LAUNCH_NOTICE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
@@ -811,6 +811,7 @@ impl View {
             Some(Kind::Text) => LAUNCH_TEXT,
             Some(Kind::Sound) => LAUNCH_SOUND,
             Some(Kind::Picture) => LAUNCH_PICTURE,
+            Some(Kind::Font) => LAUNCH_FONT,
             Some(Kind::SoundTheme | Kind::File) => 0,
         };
         let mut buffer = [0; CLIPBOARD_SIZE];
@@ -1066,6 +1067,7 @@ impl View {
             Kind::App => open_path(LAUNCH_PROGRAM, &path),
             Kind::Sound => open_path(LAUNCH_SOUND, &path),
             Kind::Picture => open_path(LAUNCH_PICTURE, &path),
+            Kind::Font => open_path(LAUNCH_FONT, &path),
             Kind::SoundTheme => items::use_sounds(&path),
             Kind::Text | Kind::File => open_path(LAUNCH_TEXT, &path),
         }

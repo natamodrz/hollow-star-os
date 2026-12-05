@@ -18,5 +18,6 @@ fn main() {
         "system",
         "disks",
         "tasks",
+        "fonts",
     ]);
 }

@@ -3,6 +3,7 @@
 use crate::font::Font;
 use crate::icons::Icon;
 use crate::theme::chosen;
+use crate::ttf::{Rasterizer, TrueType};
 use crate::{Rect, blur, lerp_color};
 
 pub struct Canvas<'a> {
@@ -253,6 +254,58 @@ impl<'a> Canvas<'a> {
     pub fn text_centered(&mut self, font: &Font, area: Rect, text: &str, color: u32) {
         let x = area.x + (area.w - font.width(text)) / 2;
         self.text(font, x, area.y + (area.h - font.capitals) / 2, text, color);
+    }
+
+    /// Draws a line of text in a TrueType font, `size` pixels to the em, with its baseline at
+    /// `baseline`. Returns where it ends.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ttf_text(
+        &mut self,
+        font: &TrueType,
+        raster: &mut Rasterizer,
+        x: i32,
+        baseline: i32,
+        size: f32,
+        text: &str,
+        color: u32,
+    ) -> i32 {
+        let color = chosen(color);
+        let mut pen = x as f32;
+        for character in text.chars() {
+            let whole = pen as i32;
+            let glyph = font.glyph(character);
+            let Some(drawn) = raster.draw(font, glyph, size, pen - whole as f32) else {
+                continue;
+            };
+            let rows =
+                raster.coverage[..drawn.width * drawn.height].chunks_exact(drawn.width.max(1));
+            for (i, coverage) in rows.enumerate() {
+                let left = whole + drawn.left;
+                let (x0, row) = self.row(
+                    baseline - drawn.top + i as i32,
+                    left,
+                    left + drawn.width as i32,
+                );
+                let visible = coverage.iter().skip((x0 - left) as usize);
+                for (pixel, coverage) in row.iter_mut().zip(visible) {
+                    if *coverage > 0 {
+                        *pixel = lerp_color(*pixel, color, *coverage);
+                    }
+                }
+            }
+            pen += drawn.advance;
+        }
+        pen as i32
+    }
+
+    /// Width of a text in a TrueType font, in pixels.
+    pub fn ttf_width(font: &TrueType, size: f32, text: &str) -> i32 {
+        let scale = size / font.units_per_em();
+        let units: u32 = text
+            .chars()
+            .map(|c| u32::from(font.advance(font.glyph(c))))
+            .sum();
+        (units as f32 * scale) as i32
     }
 
     /// Draws an icon with the given height, which must be one of its sizes.

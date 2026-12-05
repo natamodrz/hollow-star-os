@@ -37,6 +37,7 @@ pub enum Kind {
     Sound,
     SoundTheme,
     Picture,
+    Font,
     File,
     Trash,
 }
@@ -49,6 +50,7 @@ impl Kind {
             "wav" | "WAV" | "m4a" => Self::Sound,
             "stheme" => Self::SoundTheme,
             "png" | "PNG" => Self::Picture,
+            "ttf" | "TTF" => Self::Font,
             "txt" | "md" | "cfg" | "log" | "toml" | "plist" | "" => Self::Text,
             _ => Self::File,
         }
@@ -72,6 +74,7 @@ impl Item {
             Kind::Text => &icons::TEXT,
             Kind::Sound | Kind::SoundTheme => &icons::SOUND,
             Kind::Picture => &icons::PICTURE,
+            Kind::Font => &icons::FONTS,
             Kind::File => &icons::FILE,
             Kind::Trash if trash_full => &icons::TRASH_FULL,
             Kind::Trash => &icons::TRASH,

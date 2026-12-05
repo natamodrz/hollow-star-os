@@ -170,6 +170,13 @@ icon tasks 68 48 34 24
  rect FFD166 F4B41A 25 16 5 22 1
  rect FF6B6B E04848 33 26 5 12 1
 
+# Fonts: a page with a large letter A.
+icon fonts 68 48 34 24
+ rect EDF2FA C5D0E2 6 3 36 42 6
+ line FFD166 F4B41A 4.5 12 37 24 11 36 37
+ line FFD166 F4B41A 3.5 16.5 28 31.5 28
+ line 5CA8FF 2E6FD6 2.5 12 42 36 42
+
 # The installer: an arrow into a hard disk.
 icon install 68 48 34 24
  rect 8C9AB6 4A5670 3 25 42 20 6

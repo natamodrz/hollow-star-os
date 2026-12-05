@@ -219,6 +219,8 @@ pub const LAUNCH_DELETE: u64 = 7;
 pub const LAUNCH_ERROR: u64 = 8;
 pub const LAUNCH_WARNING: u64 = 9;
 pub const LAUNCH_NOTICE: u64 = 10;
+/// Shows a TrueType font (Standard edition).
+pub const LAUNCH_FONT: u64 = 11;
 
 /// Plays a sound of the desktop, whose number is in the first byte. No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;

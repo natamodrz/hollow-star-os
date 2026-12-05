@@ -51,7 +51,7 @@ hollow-star-os/
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
-│   └── libdelta-ui/          # Desktop theme, fonts, icons, drawing and the window client for programs
+│   └── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing and the window client
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
 │   ├── src/image.rs          # Places the program in memory
@@ -76,6 +76,7 @@ hollow-star-os/
 │   ├── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
 │   └── utilities/            # Start → Utilities
 │       ├── disks/            # Disks with their partitions, and how full they are
+│       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file
 │       └── tasks/            # Task manager: running programs, processor use, ending them
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)

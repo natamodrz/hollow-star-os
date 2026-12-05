@@ -24,6 +24,7 @@ pub mod sidebar;
 pub mod sound;
 mod text;
 pub mod theme;
+pub mod ttf;
 pub mod wallpaper;
 
 pub use canvas::Canvas;

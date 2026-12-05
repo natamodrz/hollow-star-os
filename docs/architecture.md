@@ -204,3 +204,9 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - `ProcessKill = 99` marks the threads of a program as ended. A thread ends at its next system call, and blocking calls (`IpcReceive`, `IpcCall`, `Wait`) return `EINTR` so it gets there. The exit code is `KILLED_EXIT_CODE` (137); calls the program had not answered are dropped, so no caller waits forever.
 - Programs started by the kernel and children of `init` are part of the system and cannot be ended (`EPERM`).
 - Start → Utilities holds `Disks` (`apps/utilities/disks`) and `Tasks` (`apps/utilities/tasks`).
+
+## TrueType fonts (0.7.12)
+- `libdelta-ui::ttf` reads `.ttf` files without memory allocation: `cmap` formats 4 and 12, simple and composite `glyf` outlines, `hmtx` advances. No hinting or kerning.
+- `Rasterizer` turns outlines into exact anti-aliased coverage (signed area summed along rows), with curves split by how much they bend and a sub-pixel start, so text is smooth and not pixelated. Characters up to 160 pixels.
+- `Canvas::ttf_text` and `Canvas::ttf_width` draw and measure text. The built-in fonts stay pre-drawn by `build.rs`.
+- `Fonts` (Start → Utilities, `LAUNCH_FONT = 11`) lists `.ttf` files in `/system/Fonts` and `/user/Fonts`, and Files opens `.ttf` files with it. The system ships no TrueType font of its own yet.

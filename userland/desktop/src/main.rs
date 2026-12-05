@@ -16,7 +16,7 @@ use libdelta::delta_abi::{
     AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
     DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
     DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
-    KeyCode, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PICTURE,
+    KeyCode, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PICTURE,
     LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
@@ -71,6 +71,7 @@ static PAINT: &[u8] = include_bytes!(env!("PROGRAM_PAINT"));
 static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 static DISKS: &[u8] = include_bytes!(env!("PROGRAM_DISKS"));
 static TASKS: &[u8] = include_bytes!(env!("PROGRAM_TASKS"));
+static FONTS: &[u8] = include_bytes!(env!("PROGRAM_FONTS"));
 
 /// Program started by the desktop.
 #[derive(Clone, Copy)]
@@ -408,6 +409,7 @@ impl Desktop {
                     LAUNCH_PROGRAM => self.launch("Terminal", text),
                     LAUNCH_SOUND => self.launch("Player", text),
                     LAUNCH_PICTURE => self.launch("Paint", text),
+                    LAUNCH_FONT => self.launch("Fonts", text),
                     _ => Err(errno::EINVAL),
                 };
                 started.map(|()| DesktopPacket::empty())
@@ -651,6 +653,7 @@ impl Desktop {
             "Sounds" => SOUNDS,
             "Disks" => DISKS,
             "Tasks" => TASKS,
+            "Fonts" => FONTS,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
         };

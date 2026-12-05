@@ -1,0 +1,15 @@
+[package]
+name = "fonts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shows TrueType fonts (.ttf) in several sizes"
+
+[[bin]]
+name = "fonts"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

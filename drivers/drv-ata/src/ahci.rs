@@ -30,6 +30,7 @@ const COMMAND: usize = 0x18;
 const TASK: usize = 0x20;
 const SIGNATURE: usize = 0x24;
 const LINK: usize = 0x28;
+const LINK_CONTROL: usize = 0x2C;
 const LINK_ERRORS: usize = 0x30;
 const ISSUED: usize = 0x38;
 
@@ -51,6 +52,8 @@ const WRITE: u8 = 0x35;
 const FLUSH: u8 = 0xEA;
 
 const LINK_MS: u64 = 50;
+/// After a reset; disks that spin up may take this long.
+const LINK_UP_MS: u64 = 1000;
 const READY_MS: u64 = 10_000;
 const COMMAND_MS: u64 = 30_000;
 
@@ -210,9 +213,14 @@ pub fn probe(registers: usize, irq: Irq, found: &mut dyn FnMut(Disk)) -> Result<
             sectors: 0,
             name: [b' '; _],
         };
-        // Ports without a working SATA disk are skipped.
-        if start(&mut disk).is_ok() {
-            found(disk);
+        // Ports without a working SATA disk are skipped. The log helps with real computers.
+        match start(&mut disk) {
+            Ok(()) => found(disk),
+            Err(code) => libdelta::println!(
+                "[disk]   AHCI port {number}: no disk (error {code}, link {:#x}, signature {:#x})",
+                disk.port.read(LINK),
+                disk.port.read(SIGNATURE)
+            ),
         }
     }
     Ok(())
@@ -235,9 +243,17 @@ fn start(disk: &mut Disk) -> Result<()> {
     port.write(COMMAND, port.read(COMMAND) | RECEIVE | SPIN_UP | POWER_ON);
 
     const CONNECTED: u32 = 3;
-    disk.irq.wait(LINK_MS, || {
-        (port.read(LINK) & 0xF == CONNECTED).then_some(())
-    })?;
+    let connected = || (port.read(LINK) & 0xF == CONNECTED).then_some(());
+    if disk.irq.wait(LINK_MS, connected).is_err() {
+        // Ports that the BIOS did not use need a reset of the link (COMRESET), at least 1 ms.
+        const RESET: u32 = 1;
+        let control = port.read(LINK_CONTROL) & !0xF;
+        port.write(LINK_CONTROL, control | RESET);
+        let _ = disk.irq.wait(2, || None::<()>);
+        port.write(LINK_CONTROL, control);
+        disk.irq.wait(LINK_UP_MS, connected)?;
+        port.write(LINK_ERRORS, u32::MAX);
+    }
     disk.irq
         .wait(READY_MS, || (port.read(TASK) & BUSY == 0).then_some(()))?;
     if port.read(SIGNATURE) != SATA_DISK {

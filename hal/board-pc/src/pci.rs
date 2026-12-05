@@ -303,11 +303,30 @@ pub fn bochs_screen() -> Option<u64> {
     memory
 }
 
+/// ICH6 and ICH7 controllers (as in netbooks with Atom N270/N450) only reach the disks on
+/// ports that are switched on in their register `PCS`, which some BIOSes leave off in AHCI mode
+/// (Linux: `board_ahci_pcs7`).
+fn enable_sata_ports(device: &Function) {
+    let id = device.read(0);
+    let ports = match (id & 0xFFFF, id >> 16) {
+        (0x8086, 0x2652 | 0x2653 | 0x27C1 | 0x27C3) => 0x0F,
+        // The mobile chips have ports 0 and 2.
+        (0x8086, 0x2654 | 0x27C5 | 0x27C6) => 0x05,
+        _ => return,
+    };
+    let value = device.read(0x90);
+    let enabled = value | ports << 16;
+    if enabled != value {
+        device.write(0x90, enabled);
+    }
+}
+
 fn add(device: &Function, found: &mut DeviceList) {
     let class = device.read(CLASS) >> 8;
     let registers = device.bar(5) & !0xF;
     if class == AHCI && registers != 0 {
         device.command(USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);
+        enable_sata_ports(device);
         found.add(Device {
             kind: DeviceKind::Ahci,
             ports: [PortRange::NONE; 2],

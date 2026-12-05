@@ -9,6 +9,7 @@ use libdelta::delta_abi::{
 use libdelta::{Result, Shm, println, sleep, uptime_ms};
 use libdelta_ui::sound::{self, Sound};
 
+use crate::hid::{self, Layout};
 use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, SLOTS, Speed, Token};
 use crate::input::{self, Keyboard};
 use crate::storage::Storage;
@@ -36,6 +37,10 @@ const CONFIGURATION: u8 = 2;
 const INTERFACE: u8 = 4;
 const ENDPOINT: u8 = 5;
 const HUB: u8 = 0x29;
+/// HID report descriptor.
+const REPORT: u8 = 0x22;
+const BOOT_PROTOCOL: u8 = 0;
+const REPORT_PROTOCOL: u8 = 1;
 
 // State of a hub port.
 const PORT_RESET: u8 = 4;
@@ -50,9 +55,9 @@ const CHANGES: u8 = 16;
 
 #[derive(Default)]
 enum Kind {
-    #[default]
-    Mouse,
+    Mouse(Layout),
     Keyboard(Keyboard),
+    #[default]
     Hub,
 }
 
@@ -206,18 +211,23 @@ impl<H: Host> Bus<H> {
         let Some(result) = self.host.done(slot) else {
             return;
         };
-        let mut report = [0; 8];
+        let mut report = [0; 16];
         let mut hub = None;
         match result {
             Ok(bytes) => {
-                self.host.read(slot, &mut report[..bytes.min(8)]);
+                self.host.read(slot, &mut report[..bytes.min(16)]);
                 source.toggle = !source.toggle;
                 source.errors = 0;
-                let [a, b, c, d, ..] = report;
                 match &mut source.kind {
                     _ if bytes == 0 => {}
-                    Kind::Keyboard(keyboard) => keyboard.report(report),
-                    Kind::Mouse => input::mouse([a, b, c, d]),
+                    Kind::Keyboard(keyboard) => {
+                        keyboard.report(*report.first_chunk().expect("16 bytes"));
+                    }
+                    Kind::Mouse(layout) => {
+                        if let Some(moved) = layout.read(&report[..bytes.min(16)]) {
+                            input::mouse(moved);
+                        }
+                    }
                     Kind::Hub => hub = Some(source.endpoint.address),
                 }
             }
@@ -392,7 +402,7 @@ impl<H: Host> Bus<H> {
                     disk = is_disk.then_some(*number);
                     interface = match (class, subclass, protocol) {
                         (3, 1, 1) => (*number, Some(Kind::Keyboard(Keyboard::default()))),
-                        (3, 1, 2) => (*number, Some(Kind::Mouse)),
+                        (3, 1, 2) => (*number, Some(Kind::Mouse(hid::BOOT))),
                         (9, ..) => (*number, Some(Kind::Hub)),
                         _ => (*number, None),
                     };
@@ -433,12 +443,18 @@ impl<H: Host> Bus<H> {
         Ok(())
     }
 
-    fn add(&mut self, control: &Endpoint, number: u8, kind: Kind, from: Endpoint) -> Result<()> {
+    fn add(
+        &mut self,
+        control: &Endpoint,
+        number: u8,
+        mut kind: Kind,
+        from: Endpoint,
+    ) -> Result<()> {
         let free = self.sources.iter().position(Option::is_none);
         let free = free.ok_or(errno::ENOMEM)?;
         let name = match kind {
             Kind::Keyboard(_) => "Keyboard",
-            Kind::Mouse => "Mouse",
+            Kind::Mouse(_) => "Mouse",
             Kind::Hub => "Hub",
         };
         let mut ports = 0;
@@ -451,17 +467,38 @@ impl<H: Host> Bus<H> {
                 self.port_feature(control, SET, PORT_POWER, port)?;
             }
         } else {
-            // The simple reports that all keyboards and mice have, and only after changes.
-            for command in [SET_PROTOCOL, SET_IDLE] {
-                let request = [CLASS | TO_INTERFACE, command, 0, 0, number, 0, 0, 0];
+            // Mice are read as their report descriptor says (wireless ones often ignore the boot
+            // protocol). Otherwise the simple reports that all keyboards and mice have.
+            let mut protocol = BOOT_PROTOCOL;
+            if let Kind::Mouse(layout) = &mut kind {
+                let mut descriptor = [0; 512];
+                let request = [
+                    GET | TO_INTERFACE,
+                    GET_DESCRIPTOR,
+                    0,
+                    REPORT,
+                    number,
+                    0,
+                    0,
+                    2,
+                ];
+                if self.host.request(control, request, &mut descriptor).is_ok()
+                    && let Some(found) = hid::layout(&descriptor)
+                {
+                    *layout = found;
+                    protocol = REPORT_PROTOCOL;
+                }
+            }
+            for (command, value) in [(SET_PROTOCOL, protocol), (SET_IDLE, 0)] {
+                let request = [CLASS | TO_INTERFACE, command, value, 0, number, 0, 0, 0];
                 // Some devices only know one kind of report.
                 let _ = self.host.request(control, request, &mut []);
             }
         }
         self.host.open(&from, ports)?;
-        if let Kind::Mouse = kind {
+        if let Kind::Mouse(_) = kind {
             // Tells the desktop that there is a pointer.
-            input::mouse([0; 4]);
+            input::mouse((0, 0, 0, 0));
         }
         self.sources[free] = Some(Source {
             kind,

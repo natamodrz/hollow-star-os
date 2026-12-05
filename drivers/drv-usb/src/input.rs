@@ -182,12 +182,11 @@ fn key(code: u8, pressed: bool) {
 }
 
 /// Buttons, movement to the right and down, and the wheel.
-pub fn mouse(report: [u8; 4]) {
-    let [buttons, x, y, wheel] = report;
+pub fn mouse((buttons, x, y, wheel): (u8, i16, i16, i8)) {
     let packet = PointerPacket {
-        x: i16::from(x as i8),
-        y: i16::from(y as i8),
-        wheel: wheel as i8,
+        x,
+        y,
+        wheel,
         buttons: buttons & 0b111,
         flags: POINTER_FLAG_PRESENT | POINTER_FLAG_REPORT,
         _pad: 0,

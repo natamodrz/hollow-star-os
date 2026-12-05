@@ -170,6 +170,8 @@ pub struct View {
     /// New name of the selected item.
     name: Option<NewName>,
     press: Option<Press>,
+    /// Computer, Trash or a disk that is being moved on the desktop, and the pointer.
+    shift: Option<(usize, i32, i32)>,
     last_click: (usize, u64),
     time: Option<ClockPacket>,
     change: Rect,
@@ -209,6 +211,7 @@ impl View {
             menu: None,
             name: None,
             press: None,
+            shift: None,
             last_click: (0, 0),
             time: None,
             change: Rect::new(0, 0, 0, 0),
@@ -308,7 +311,7 @@ impl View {
 
     /// The items must stay where they are.
     fn busy(&self) -> bool {
-        self.name.is_some() || self.press.is_some() || self.band.is_some()
+        self.name.is_some() || self.press.is_some() || self.band.is_some() || self.shift.is_some()
     }
 
     fn several(&self) -> bool {
@@ -402,6 +405,10 @@ impl View {
             let (column, row) = (i % self.columns(), i / self.columns() - self.scroll);
             let x = self.side() + 6 + column * CELL_WIDTH;
             (x, HEADER + 8 + row * CELL_HEIGHT)
+        } else if let Some((_, x, y)) = self.shift.filter(|s| s.0 == index) {
+            (x - CELL_WIDTH / 2, y - 30)
+        } else if let Some(place) = self.spot(index) {
+            place
         } else if index + 1 == self.count {
             let y = self.screen.h - CELL_HEIGHT - 6;
             (self.screen.w - CELL_WIDTH - 8, y)
@@ -439,26 +446,41 @@ impl View {
 
     /// Where the user has put an icon of the desktop.
     fn spot(&self, index: usize) -> Option<(i32, i32)> {
+        self.spots.get(&self.spot_name(index)?)
+    }
+
+    /// The name its place is kept under. Others than files have a '/', which no file name has.
+    fn spot_name(&self, index: usize) -> Option<Text<60>> {
         let item = self.item(Some(index))?;
-        if matches!(item.kind, Kind::Computer | Kind::Disk | Kind::Trash) {
-            return None;
+        let mut name: Text<60> = Text::default();
+        let _ = match item.kind {
+            Kind::Computer => write!(name, "/computer"),
+            Kind::Trash => write!(name, "/trash"),
+            Kind::Disk => write!(name, "/disk/{}", &*item.name),
+            _ => write!(name, "{}", &*item.name),
+        };
+        Some(name)
+    }
+
+    /// Where an icon dropped at the pointer goes: on the grid when it is on, and on the screen.
+    fn snap(&self, x: i32, y: i32) -> (i32, i32) {
+        let mut place = (x - CELL_WIDTH / 2, y - 30);
+        if self.spots.grid {
+            let column = (place.0 - 8 + CELL_WIDTH / 2).div_euclid(CELL_WIDTH);
+            let row = (place.1 - HOME_TOP + CELL_HEIGHT / 2).div_euclid(CELL_HEIGHT);
+            place = (8 + column * CELL_WIDTH, HOME_TOP + row * CELL_HEIGHT);
         }
-        self.spots.get(&item.name)
+        let bottom = self.screen.h - HOME_BOTTOM - self.dock_icon - CELL_HEIGHT;
+        place.0 = place.0.clamp(0, self.screen.w - CELL_WIDTH);
+        place.1 = place.1.clamp(HOME_TOP, bottom.max(HOME_TOP));
+        place
     }
 
     /// Puts desktop icons where they were dropped. Several go below each other.
     fn move_icons(&mut self, x: i32, y: i32, paths: &str) {
         for (i, path) in paths.lines().enumerate() {
             let name = path.rsplit_once('/').map_or(path, |p| p.1);
-            let mut place = (x - CELL_WIDTH / 2, y - 30 + i as i32 * CELL_HEIGHT);
-            if self.spots.grid {
-                let column = (place.0 - 8 + CELL_WIDTH / 2).div_euclid(CELL_WIDTH);
-                let row = (place.1 - HOME_TOP + CELL_HEIGHT / 2).div_euclid(CELL_HEIGHT);
-                place = (8 + column * CELL_WIDTH, HOME_TOP + row * CELL_HEIGHT);
-            }
-            let bottom = self.screen.h - HOME_BOTTOM - self.dock_icon - CELL_HEIGHT;
-            place.0 = place.0.clamp(0, self.screen.w - CELL_WIDTH);
-            place.1 = place.1.clamp(HOME_TOP, bottom.max(HOME_TOP));
+            let place = self.snap(x, y + i as i32 * CELL_HEIGHT);
             self.spots.set(name, place);
         }
         self.spots.save();
@@ -780,6 +802,14 @@ impl View {
     }
 
     fn release(&mut self) {
+        if let Some((index, x, y)) = self.shift.take() {
+            if let Some(name) = self.spot_name(index) {
+                let place = self.snap(x, y);
+                self.spots.set(&name, place);
+                self.spots.save();
+            }
+            self.change_all();
+        }
         if self.band.take().is_some() {
             self.change_all();
         }
@@ -799,13 +829,23 @@ impl View {
             self.change(area_of(new));
             return self.mark(area_of(new).intersect(self.items_area()));
         }
+        if let Some(shift) = &mut self.shift {
+            (shift.1, shift.2) = (x, y);
+            return self.change_all();
+        }
         let Some(press) = &self.press else { return };
         if (x - press.x).abs().max((y - press.y).abs()) < DRAG_START {
             return;
         }
         let index = press.item;
         self.press = None;
-        let kind = match self.item(Some(index)).map(|item| item.kind) {
+        let kind = self.item(Some(index)).map(|item| item.kind);
+        // These are no files, so only this window moves them.
+        if self.home && matches!(kind, Some(Kind::Computer | Kind::Disk | Kind::Trash)) {
+            self.shift = Some((index, x, y));
+            return self.change_all();
+        }
+        let kind = match kind {
             None | Some(Kind::Computer | Kind::Disk | Kind::Trash) => return,
             Some(Kind::Folder) => LAUNCH_FOLDER,
             Some(Kind::App) => LAUNCH_PROGRAM,

@@ -34,6 +34,8 @@ unsafe impl Plain for DmaPageInfo {}
 unsafe impl Plain for ControllerInfo {}
 // SAFETY: an integer.
 unsafe impl Plain for usize {}
+// SAFETY: plain integers and bytes, with explicit padding.
+unsafe impl Plain for delta_abi::ProcessInfo {}
 
 pub fn read(space: Space, from: usize, to: &mut [u8]) -> Result<(), isize> {
     let target = to.as_mut_ptr();

@@ -306,6 +306,11 @@ pub enum SyscallId {
     /// Maps memory of the BIOS (Standard edition): `arg0 = physical address, arg1 = bytes`. Only
     /// for drivers that run ACPI code.
     MapFirmware = 97,
+    /// Running programs (Standard edition): `arg0 = buffer of [`ProcessInfo`], arg1 = how many
+    /// fit`. Returns how many were written.
+    ProcessList = 98,
+    /// Ends a program (Standard edition): `arg0 = pid`. `EPERM` for parts of the system.
+    ProcessKill = 99,
 }
 
 impl SyscallId {
@@ -347,6 +352,8 @@ impl SyscallId {
             51 => Some(Self::VmProtect),
             96 => Some(Self::GetHardwareText),
             97 => Some(Self::MapFirmware),
+            98 => Some(Self::ProcessList),
+            99 => Some(Self::ProcessKill),
             _ => None,
         }
     }
@@ -376,6 +383,34 @@ pub mod errno {
     pub const ENODEV: isize = -19;
     pub const EINVAL: isize = -22;
     pub const ENOSYS: isize = -38;
+    /// The program was ended while it waited.
+    pub const EINTR: isize = -4;
+}
+
+/// One running program, for the task manager (Standard edition).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub parent: u32,
+    /// Timer ticks (1/100 s) in which it ran.
+    pub ticks: u64,
+    pub name: [u8; PROCESS_NAME],
+    pub name_len: u8,
+    /// Part of the system: it cannot be ended.
+    pub system: u8,
+    pub _pad: [u8; 6],
+}
+
+pub const PROCESS_NAME: usize = 24;
+/// Exit code of a process ended with [`SyscallId::ProcessKill`].
+pub const KILLED_EXIT_CODE: usize = 137;
+
+impl ProcessInfo {
+    pub fn name(&self) -> &str {
+        let len = usize::from(self.name_len).min(PROCESS_NAME);
+        core::str::from_utf8(&self.name[..len]).unwrap_or("?")
+    }
 }
 
 /// Capability rights bitmask for IPC ports.

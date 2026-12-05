@@ -7,7 +7,14 @@ use std::{env, fs};
 #[allow(dead_code)]
 pub fn link_program() {
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "none" {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../userland/user.ld");
+        // Programs lie at different depths below the workspace.
+        let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+        let script = manifest
+            .ancestors()
+            .map(|dir| dir.join("userland/user.ld"))
+            .find(|script| script.exists())
+            .expect("userland/user.ld is above the program");
+        let script = script.display();
         println!("cargo:rerun-if-changed={script}");
         println!("cargo:rustc-link-arg=-T{script}");
         println!("cargo:rustc-link-arg=-zmax-page-size=0x1000");

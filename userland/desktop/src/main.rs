@@ -15,9 +15,9 @@ use libdelta::delta_abi::power::{
 use libdelta::delta_abi::{
     AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
     DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
-    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KbdPacket, KeyCode,
-    LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PICTURE, LAUNCH_PROGRAM,
-    LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
+    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
+    KeyCode, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PICTURE,
+    LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
     MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
@@ -69,6 +69,8 @@ static PLAYER: &[u8] = include_bytes!(env!("PROGRAM_PLAYER"));
 static MINES: &[u8] = include_bytes!(env!("PROGRAM_MINES"));
 static PAINT: &[u8] = include_bytes!(env!("PROGRAM_PAINT"));
 static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
+static DISKS: &[u8] = include_bytes!(env!("PROGRAM_DISKS"));
+static TASKS: &[u8] = include_bytes!(env!("PROGRAM_TASKS"));
 
 /// Program started by the desktop.
 #[derive(Clone, Copy)]
@@ -647,6 +649,8 @@ impl Desktop {
             "Mines" => MINES,
             "Paint" => PAINT,
             "Sounds" => SOUNDS,
+            "Disks" => DISKS,
+            "Tasks" => TASKS,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
         };
@@ -756,7 +760,9 @@ impl Desktop {
             self.remove(child.pid as u64);
             // Stopped by the kernel. The message itself or the icons could otherwise fail forever.
             const FAULT: usize = 128;
-            if let Some(app) = child.app.filter(|_| code.is_ok_and(|code| code >= FAULT))
+            if let Some(app) = child
+                .app
+                .filter(|_| code.is_ok_and(|code| code >= FAULT && code != KILLED_EXIT_CODE))
                 && child.kind == 0
                 && &*child.argument != HOME
             {
@@ -1118,6 +1124,9 @@ impl Desktop {
             self.menu = menu;
             return;
         }
+        if menu == Menu::None {
+            shell::open_folder(false);
+        }
         self.start_glass.forget();
         self.screen.change_top(self.menu_area(self.menu));
         self.screen.change_top(self.menu_area(menu));
@@ -1141,7 +1150,7 @@ impl Desktop {
         let screen = self.screen.area;
         match self.menu {
             Menu::None => None,
-            Menu::Start(_) => (0..APPS.len())
+            Menu::Start(_) => (0..shell::start_apps().len())
                 .find(|i| shell::start_tile(screen, *i).contains(x, y))
                 .map(Menu::Start),
             Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) => {
@@ -1157,10 +1166,20 @@ impl Desktop {
     }
 
     fn choose(&mut self, menu: Menu) {
+        // Closing the menu leaves the folder, so find the program first.
+        let first = shell::start_apps().start;
         self.set_menu(Menu::None);
         sound::play(Sound::Command);
         match menu {
-            Menu::Start(index) => self.open(APPS[index].name),
+            Menu::Start(index) => {
+                let app = first + index;
+                if app == shell::FOLDER {
+                    shell::open_folder(true);
+                    self.screen.change_top(shell::start_area(self.screen.area));
+                    return self.set_menu(Menu::Start(0));
+                }
+                self.open(APPS[app].name)
+            }
             Menu::System(0) => self.open("System"),
             Menu::System(1) => self.open("Settings"),
             Menu::System(2) => self.open("Help"),
@@ -1242,7 +1261,7 @@ impl Desktop {
         }
         let (selected, count) = match self.menu {
             Menu::None => (0, 0),
-            Menu::Start(selected) => (selected, APPS.len()),
+            Menu::Start(selected) => (selected, shell::start_apps().len()),
             Menu::System(selected) | Menu::Bar(_, selected) | Menu::Dock(_, selected) => {
                 (selected, self.labels(self.menu).1)
             }
@@ -1275,6 +1294,14 @@ impl Desktop {
                 KeyCode::Up | KeyCode::Left => selected.checked_sub(1).unwrap_or(count - 1),
                 KeyCode::Down | KeyCode::Right | KeyCode::Tab => (selected + 1) % count,
                 KeyCode::Enter => return self.choose(self.menu),
+                // Out of the folder first.
+                KeyCode::Esc | KeyCode::Backspace
+                    if matches!(self.menu, Menu::Start(_)) && shell::in_folder() =>
+                {
+                    shell::open_folder(false);
+                    self.screen.change_top(shell::start_area(self.screen.area));
+                    return self.set_menu(Menu::Start(shell::FOLDER));
+                }
                 KeyCode::Esc => return self.set_menu(Menu::None),
                 _ => return,
             };
@@ -1479,7 +1506,12 @@ impl Desktop {
         let right = buttons & pointer_btn::RIGHT != 0;
         if self.menu != Menu::None {
             return match self.menu_entry(x, y) {
-                Some(Menu::Start(app)) if right => self.pin(app),
+                Some(Menu::Start(index)) if right => {
+                    let app = shell::start_apps().start + index;
+                    if app != shell::FOLDER {
+                        self.pin(app);
+                    }
+                }
                 Some(entry) => self.choose(entry),
                 None if self.menu_area(self.menu).contains(x, y) => {}
                 None => self.set_menu(Menu::None),

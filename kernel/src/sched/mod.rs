@@ -1,6 +1,6 @@
 //! Kernel threads: runs the decisions of `sched-core` on real CPUs.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use hal_core::{DeviceList, PAGE_SIZE, PhysAddr, PortRange};
 use sched_core::{MAX_THREADS, Scheduler, Switch};
@@ -29,6 +29,10 @@ struct Extra {
     pid: AtomicU64,
     /// I/O ports open to Ring 3: first port, then their count in the upper 16 bits.
     ports: [AtomicU32; NO_PORTS.len()],
+    /// Timer ticks in which the thread ran.
+    ticks: AtomicU64,
+    /// Another program has ended it; it exits at its next chance.
+    doomed: AtomicBool,
 }
 
 static EXTRA: [Extra; MAX_THREADS] = [const {
@@ -37,6 +41,8 @@ static EXTRA: [Extra; MAX_THREADS] = [const {
         space: AtomicUsize::new(0),
         pid: AtomicU64::new(0),
         ports: [const { AtomicU32::new(0) }; NO_PORTS.len()],
+        ticks: AtomicU64::new(0),
+        doomed: AtomicBool::new(false),
     }
 }; MAX_THREADS];
 
@@ -114,6 +120,22 @@ pub fn current() -> ThreadId {
     sched
         .current(arch::cpu_index())
         .expect("scheduler runs on this CPU")
+}
+
+/// Timer ticks in which a thread ran.
+pub fn ticks(id: ThreadId) -> u64 {
+    EXTRA[id.slot()].ticks.load(Ordering::Relaxed)
+}
+
+/// Asks a thread to exit, and wakes it if it waits.
+pub fn kill(id: ThreadId) {
+    EXTRA[id.slot()].doomed.store(true, Ordering::Relaxed);
+    wake(id);
+}
+
+/// Whether the calling thread has been ended by another program.
+pub fn doomed() -> bool {
+    EXTRA[current().slot()].doomed.load(Ordering::Relaxed)
 }
 
 /// Thread, process and address space of the caller. Only for threads of processes.
@@ -197,6 +219,9 @@ pub fn exit() -> ! {
 pub fn on_tick() {
     reschedule(
         |sched, cpu| {
+            if let Some(running) = sched.current(cpu) {
+                EXTRA[running.slot()].ticks.fetch_add(1, Ordering::Relaxed);
+            }
             sched.tick(cpu);
             true
         },
@@ -304,6 +329,8 @@ fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize
         .store(stack + STACK_PAGES * PAGE_SIZE, Ordering::Relaxed);
     extra.pid.store(pid, Ordering::Relaxed);
     extra.space.store(space, Ordering::Relaxed);
+    extra.ticks.store(0, Ordering::Relaxed);
+    extra.doomed.store(false, Ordering::Relaxed);
     // SAFETY: `stack` is a fresh page-aligned allocation owned by this thread.
     let sp = unsafe { arch::prepare_stack(stack + STACK_PAGES * PAGE_SIZE, entry, arg) };
     SAVED_SP[id.slot()].store(sp, Ordering::Relaxed);

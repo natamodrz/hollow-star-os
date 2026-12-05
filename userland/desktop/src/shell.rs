@@ -2,6 +2,7 @@
 
 use core::cmp::Ordering;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering as Atomic};
 
 use libdelta::delta_abi::ClockPacket;
 use libdelta::delta_abi::power::{POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket};
@@ -47,8 +48,8 @@ pub struct App {
 /// How many of [`APPS`] are in the dock until the user changes that.
 const PINNED: usize = 6;
 
-/// Programs in Start.
-pub const APPS: [App; 10] = [
+/// Programs in Start. Those after [`FOLDER`] are inside it.
+pub const APPS: [App; 13] = [
     App {
         name: "Terminal",
         polish: "Terminal",
@@ -99,7 +100,45 @@ pub const APPS: [App; 10] = [
         polish: "Paint",
         icon: &icons::PAINT,
     },
+    App {
+        name: "Utilities",
+        polish: "Narzędzia",
+        icon: &icons::FOLDER,
+    },
+    App {
+        name: "Disks",
+        polish: "Dyski",
+        icon: &icons::DISKS,
+    },
+    App {
+        name: "Tasks",
+        polish: "Zadania",
+        icon: &icons::TASKS,
+    },
 ];
+
+/// Place of the folder of utilities in [`APPS`]. It opens in Start.
+pub const FOLDER: usize = 10;
+/// Whether Start shows the utilities.
+static IN_FOLDER: AtomicBool = AtomicBool::new(false);
+
+/// Shows the programs of Start or of its folder.
+pub fn open_folder(open: bool) {
+    IN_FOLDER.store(open, Atomic::Relaxed);
+}
+
+pub fn in_folder() -> bool {
+    IN_FOLDER.load(Atomic::Relaxed)
+}
+
+/// Places in [`APPS`] that Start shows now.
+pub fn start_apps() -> core::ops::Range<usize> {
+    if in_folder() {
+        FOLDER + 1..APPS.len()
+    } else {
+        0..FOLDER + 1
+    }
+}
 
 impl App {
     pub fn label(&self) -> &'static str {
@@ -379,8 +418,8 @@ pub fn dock_label(canvas: &mut Canvas, dock: &Dock, slot: usize, name: &str) {
 }
 
 pub fn start_area(screen: Rect) -> Rect {
-    let columns = APPS.len().min(START_COLUMNS) as i32;
-    let rows = APPS.len().div_ceil(START_COLUMNS) as i32;
+    let columns = (FOLDER + 1).min(START_COLUMNS) as i32;
+    let rows = (FOLDER + 1).div_ceil(START_COLUMNS) as i32;
     let w = columns * TILE_WIDTH + 2 * START_EDGE - 8;
     let h = START_HEADER + rows * TILE_HEIGHT + START_FOOTER;
     Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
@@ -409,11 +448,15 @@ pub fn start(
         &font::BOLD,
         x,
         area.y + 17,
-        tr("Start - Applications", "Start - Programy"),
+        if in_folder() {
+            tr("Start - Utilities", "Start - Narzędzia")
+        } else {
+            tr("Start - Applications", "Start - Programy")
+        },
         ACCENT_AMBER,
     );
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
-    for (i, app) in APPS.iter().enumerate() {
+    for (i, app) in APPS[start_apps()].iter().enumerate() {
         let tile = start_tile(screen, i);
         if tile.intersect(canvas.clip()).is_empty() {
             continue;

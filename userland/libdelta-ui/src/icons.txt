@@ -149,6 +149,27 @@ icon app 68 48 34 24
  rect 26324E 141B2C 4 4 40 40 8
  line FFD166 F4B41A 2.6 24 9 26.5 18.5 38 19 29.5 25.5 33 37 24 30.5 15 37 18.5 25.5 10 19 21.5 18.5 24 9
 
+# Disks: two hard disks, the upper one with its parts.
+icon disks 68 48 34 24
+ rect 8C9AB6 4A5670 3 6 42 16 5
+ rect 5CA8FF 2E6FD6 6 9 16 10 2
+ rect FFD166 F4B41A 23 9 10 10 2
+ rect 5BE08A 2FB868 34 9 8 10 2
+ rect 8C9AB6 4A5670 3 26 42 16 5
+ rect 2B3858 141B2C 6 29 36 10 3
+ circle 5BE08A 2FB868 36 34 2.2
+
+# Tasks: a window with bars of how busy the programs are.
+icon tasks 68 48 34 24
+ rect 55637E 323D55 2 4 44 40 7
+ rect 16305E 0D1B38 5 11 38 30 3
+ circle FF6B6B E04848 8.5 7.5 1.5
+ circle FFD166 F4B41A 13 7.5 1.5
+ rect 5BE08A 2FB868 9 30 5 8 1
+ rect 5CA8FF 2E6FD6 17 22 5 16 1
+ rect FFD166 F4B41A 25 16 5 22 1
+ rect FF6B6B E04848 33 26 5 12 1
+
 # The installer: an arrow into a hard disk.
 icon install 68 48 34 24
  rect 8C9AB6 4A5670 3 25 42 20 6

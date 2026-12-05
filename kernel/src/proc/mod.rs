@@ -5,7 +5,7 @@ pub mod user;
 use core::ops::Range;
 
 use delta_abi::elf_machine::EM_AARCH64;
-use delta_abi::{ARM64_PROGRAM, ARM64_PROGRAM_MAX, errno, vm_prot};
+use delta_abi::{ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, errno, vm_prot};
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr};
 
@@ -16,6 +16,7 @@ use crate::sync::IrqSpinLock;
 use crate::{arch, ipc, shm};
 
 const MAX_PROCESSES: usize = 32;
+pub use delta_abi::KILLED_EXIT_CODE;
 
 #[cfg(target_arch = "x86")]
 const MACHINE: u16 = delta_abi::elf_machine::EM_386;
@@ -43,6 +44,7 @@ struct Process {
     thread: Option<ThreadId>,
     exit_code: Option<usize>,
     devices: DeviceList,
+    name: [u8; PROCESS_NAME],
 }
 
 impl Process {
@@ -52,6 +54,7 @@ impl Process {
         thread: None,
         exit_code: None,
         devices: DeviceList::NONE,
+        name: [0; PROCESS_NAME],
     };
 }
 
@@ -86,6 +89,7 @@ pub fn current() -> Current {
 
 /// Starts a program. Only drivers get `devices`.
 pub fn spawn(
+    name: &[u8],
     elf: &[u8],
     parent: u64,
     priority: Priority,
@@ -123,12 +127,16 @@ pub fn spawn(
             unsafe { arch::enter_user(entry, STACK_TOP) }
         };
         let thread = sched::spawn_user(priority, user, start, entry).ok_or(errno::ENOMEM)?;
+        let mut short = [0; PROCESS_NAME];
+        let len = name.len().min(PROCESS_NAME);
+        short[..len].copy_from_slice(&name[..len]);
         *slot = Process {
             pid,
             parent,
             thread: Some(thread),
             exit_code: None,
             devices,
+            name: short,
         };
         Ok(pid)
     });
@@ -218,7 +226,12 @@ fn map_zeroed(space: Space, va: usize, access: Access) -> Result<usize, isize> {
 }
 
 /// Starts a program from the caller's memory.
-pub fn spawn_from_user(me: Current, elf: usize, len: usize) -> Result<u64, isize> {
+pub fn spawn_from_user(
+    me: Current,
+    name: (usize, usize),
+    elf: usize,
+    len: usize,
+) -> Result<u64, isize> {
     const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
     if len == 0 || len > MAX_ELF_BYTES {
         return Err(errno::EINVAL);
@@ -231,8 +244,15 @@ pub fn spawn_from_user(me: Current, elf: usize, len: usize) -> Result<u64, isize
         core::ptr::write_bytes(buffer, 0, len);
         core::slice::from_raw_parts_mut(buffer, len)
     };
-    let result = user::read(me.space, elf, buffer)
-        .and_then(|()| spawn(buffer, me.pid, Priority::NORMAL, DeviceList::NONE));
+    let result = user::read(me.space, elf, buffer).and_then(|()| {
+        let mut short = [0; PROCESS_NAME];
+        let named = &mut short[..name.1.min(PROCESS_NAME)];
+        // Programs without a name are still started.
+        if user::read(me.space, name.0, named).is_err() {
+            named.fill(b'?');
+        }
+        spawn(named, buffer, me.pid, Priority::NORMAL, DeviceList::NONE)
+    });
     pmm::free_contiguous(copy, pages);
     result
 }
@@ -240,6 +260,7 @@ pub fn spawn_from_user(me: Current, elf: usize, len: usize) -> Result<u64, isize
 /// Ends the current process.
 pub fn exit(code: usize) -> ! {
     let me = current();
+    ipc::abandon(me.thread);
     ipc::release(me.pid);
     shm::release(me);
     sched::leave_space();
@@ -290,8 +311,75 @@ pub fn wait(me: Current, pid: u64, no_hang: bool) -> Result<usize, isize> {
         if no_hang {
             return Err(errno::EAGAIN);
         }
+        if sched::doomed() {
+            return Err(errno::EINTR);
+        }
         sched::block();
     }
+}
+
+/// Running programs, for the task manager. Returns how many were written.
+pub fn list(out: &mut [ProcessInfo]) -> usize {
+    let mut table = TABLE.lock();
+    let system = system_pids(&mut table);
+    let running = table
+        .processes
+        .iter()
+        .filter(|p| p.pid != 0 && p.exit_code.is_none());
+    let mut count = 0;
+    for (place, process) in out.iter_mut().zip(running) {
+        let len = process
+            .name
+            .iter()
+            .position(|b| *b == 0)
+            .unwrap_or(PROCESS_NAME);
+        *place = ProcessInfo {
+            pid: process.pid as u32,
+            parent: process.parent as u32,
+            ticks: process.thread.map_or(0, sched::ticks),
+            name: process.name,
+            name_len: len as u8,
+            system: u8::from(system.contains(&process.pid)),
+            _pad: [0; 6],
+        };
+        count += 1;
+    }
+    count
+}
+
+/// Programs that the kernel started (drivers, `init`) and those that `init` started (services,
+/// desktop, shell). Ending them would stop the system.
+fn system_pids(table: &mut Table) -> [u64; MAX_PROCESSES] {
+    let mut found = [0; MAX_PROCESSES];
+    let started_by_kernel: [u64; MAX_PROCESSES] = core::array::from_fn(|i| {
+        Some(&table.processes[i])
+            .filter(|p| p.parent == 0)
+            .map_or(0, |p| p.pid)
+    });
+    for (place, process) in found.iter_mut().zip(&table.processes) {
+        let parent_is_kernel = process.parent == 0;
+        let parent_is_init = started_by_kernel.contains(&process.parent)
+            && table
+                .processes
+                .iter()
+                .any(|p| p.pid == process.parent && p.name.starts_with(b"init"));
+        if process.pid != 0 && (parent_is_kernel || parent_is_init) {
+            *place = process.pid;
+        }
+    }
+    found
+}
+
+/// Ends another program. Parts of the system cannot be ended.
+pub fn kill(me: Current, pid: u64) -> Result<(), isize> {
+    let mut table = TABLE.lock();
+    if pid == me.pid || system_pids(&mut table).contains(&pid) {
+        return Err(errno::EPERM);
+    }
+    let process = table.get(pid).filter(|_| pid != 0).ok_or(errno::ENOENT)?;
+    let thread = process.thread.ok_or(errno::ENOENT)?;
+    sched::kill(thread);
+    Ok(())
 }
 
 /// Parent, grandparent and so on, as far as they still run. `0` marks the end.

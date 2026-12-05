@@ -2,9 +2,9 @@
 
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
-    FIRMWARE_TABLE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SERVICE_FOR_CHILDREN, ScreenInfo,
-    SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo,
-    WAIT_NO_HANG, errno,
+    FIRMWARE_TABLE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, ProcessInfo, SERVICE_FOR_CHILDREN,
+    ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind,
+    UartMmioInfo, WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -18,7 +18,15 @@ pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
     let Some(id) = SyscallId::from_raw(id) else {
         return errno::ENOSYS;
     };
-    match run(proc::current(), id, args) {
+    // A program ended by another one exits when it next asks the kernel for something.
+    if sched::doomed() {
+        proc::exit(proc::KILLED_EXIT_CODE);
+    }
+    let result = run(proc::current(), id, args);
+    if sched::doomed() {
+        proc::exit(proc::KILLED_EXIT_CODE);
+    }
+    match result {
         Ok(value) => value as isize,
         Err(code) => code,
     }
@@ -34,7 +42,7 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         }
         SyscallId::GetPid => Ok(me.pid as usize),
         // `a` and `b` are the program's name, which the kernel does not need.
-        SyscallId::SpawnElf => proc::spawn_from_user(me, c, d).map(|pid| pid as usize),
+        SyscallId::SpawnElf => proc::spawn_from_user(me, (a, b), c, d).map(|pid| pid as usize),
         SyscallId::WaitPid => proc::wait(me, a as u64, b == WAIT_NO_HANG),
         SyscallId::GetSysCaps => user::write_value(me.space, a, &system_info()).map(done),
         SyscallId::PowerControl => match a {
@@ -126,6 +134,15 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             proc::map_device(me, a as u64, b, Access::Device)
         }
         SyscallId::GetHardwareText => hardware::read(me, a, b, c),
+        SyscallId::ProcessList => {
+            let mut all = [ProcessInfo::default(); 32];
+            let count = proc::list(&mut all).min(b);
+            for (i, info) in all[..count].iter().enumerate() {
+                user::write_value(me.space, a + i * size_of::<ProcessInfo>(), info)?;
+            }
+            Ok(count)
+        }
+        SyscallId::ProcessKill => proc::kill(me, a as u64).map(done),
 
         SyscallId::GetFbMmioInfo => {
             let info = screen(me)?;

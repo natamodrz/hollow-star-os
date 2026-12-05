@@ -272,7 +272,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
 }
 
 fn start(name: &str, program: &[u8], priority: Priority, devices: DeviceList) {
-    if let Err(code) = proc::spawn(program, 0, priority, devices) {
+    if let Err(code) = proc::spawn(name.as_bytes(), program, 0, priority, devices) {
         panic!("{name} did not start: error {code}");
     }
 }

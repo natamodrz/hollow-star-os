@@ -82,6 +82,19 @@ pub fn spawn_elf(name: &str, elf: &[u8]) -> Result<usize> {
     unsafe { syscall(SyscallId::SpawnElf, args) }
 }
 
+/// Running programs (Standard edition). Returns how many were written.
+pub fn processes(out: &mut [delta_abi::ProcessInfo]) -> Result<usize> {
+    call(
+        SyscallId::ProcessList,
+        [out.as_mut_ptr() as usize, out.len(), 0, 0],
+    )
+}
+
+/// Ends another program. `EPERM` for parts of the system.
+pub fn end_process(pid: usize) -> Result<usize> {
+    call(SyscallId::ProcessKill, [pid, 0, 0, 0])
+}
+
 /// Waits for a child process and returns its exit code.
 pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])

@@ -16,5 +16,7 @@ fn main() {
         "mines",
         "paint",
         "system",
+        "disks",
+        "tasks",
     ]);
 }

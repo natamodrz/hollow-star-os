@@ -1,0 +1,15 @@
+[package]
+name = "tasks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Task manager: running programs, how busy they keep the processor, ending them"
+
+[[bin]]
+name = "tasks"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

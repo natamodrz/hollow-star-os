@@ -198,3 +198,9 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 3. **Runner (`compat-arm64/runner`, Ring 3):** copies the `PT_LOAD` parts into pages from `VmAllocate`, allocates a 256 KiB stack and runs `cpu::Cpu` from the entry point. Guest addresses inside the program are moved to those pages; all other addresses (stack, `Shm`, `VmAllocate`) are the same in guest and runner, so shared memory needs no copying.
 4. **Syscall Bridge (`bridge.rs`):** `svc #0` stops the interpreter with `x8` = `SyscallId` and `x0..x3` as arguments. Pointers are checked against guest memory and translated, the native call runs through `INT 0x80`, and the result goes to `x0` sign-extended to 64 bits. Values the kernel writes as `usize` (`ShmCreate`, `ShmMap`) are widened for 32-bit `x86`. `IpcMessage`, `DesktopPacket` and `SysCaps` have the same layout in both editions, so messages pass unchanged.
 5. **Tests:** `compat-arm64/tests/native.rs` compares the interpreter with the processor of an ARM64 Mac, `tests/hello.rs` runs Deck `hello` on a pretend kernel, and the smoke test runs the program from `tools/arm64_test.py`.
+
+## Process list and ending programs (0.7.11)
+- `ProcessList = 98` fills `ProcessInfo` records (pid, parent, timer ticks used, name, whether it is part of the system). Standard edition only.
+- `ProcessKill = 99` marks the threads of a program as ended. A thread ends at its next system call, and blocking calls (`IpcReceive`, `IpcCall`, `Wait`) return `EINTR` so it gets there. The exit code is `KILLED_EXIT_CODE` (137); calls the program had not answered are dropped, so no caller waits forever.
+- Programs started by the kernel and children of `init` are part of the system and cannot be ended (`EPERM`).
+- Start → Utilities holds `Disks` (`apps/utilities/disks`) and `Tasks` (`apps/utilities/tasks`).

@@ -425,9 +425,24 @@ impl Ipc {
 
     fn finish_call(&mut self, call: usize, state: CallState, wake: Wake) {
         self.calls[call].state = state;
-        if let Some((caller, _)) = self.calls[call].caller {
-            wake(caller);
+        match self.calls[call].caller {
+            Some((caller, _)) => wake(caller),
+            // The caller was ended: nobody takes the answer.
+            None => self.calls[call].state = CallState::Unused,
         }
+    }
+
+    /// Forgets a thread that was ended while it waited: its calls and its place among senders.
+    pub fn abandon(&mut self, thread: ThreadId) {
+        for call in &mut self.calls {
+            if call.caller.is_some_and(|(caller, _)| caller == thread) {
+                call.caller = None;
+                if !matches!(call.state, CallState::Waiting) {
+                    call.state = CallState::Unused;
+                }
+            }
+        }
+        self.senders[thread.slot()] = None;
     }
 
     fn push(&mut self, port: usize, me: ThreadId, msg: IpcMessage, wake: Wake) -> Option<()> {

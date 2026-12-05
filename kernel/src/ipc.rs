@@ -37,6 +37,9 @@ pub fn receive(me: Current, port: usize, timeout_ms: usize) -> Result<IpcMessage
         if irq::timer_ticks() >= deadline {
             return Err(errno::EAGAIN);
         }
+        if sched::doomed() {
+            return Err(errno::EINTR);
+        }
         sched::block_until(deadline);
     }
 }
@@ -106,6 +109,11 @@ pub fn irq_fired(irq: u8) {
     IPC.lock().irq_fired(irq.into(), &mut sched::wake);
 }
 
+/// Forgets the calls of a thread that was ended while it waited.
+pub fn abandon(thread: crate::sched::ThreadId) {
+    IPC.lock().abandon(thread);
+}
+
 /// Frees everything an exiting process owns.
 pub fn release(pid: u64) {
     IPC.lock().release(pid, &mut sched::wake);
@@ -118,6 +126,9 @@ fn blocking<R>(
     loop {
         if let Some(result) = operation(&mut IPC.lock())? {
             return Ok(result);
+        }
+        if sched::doomed() {
+            return Err(errno::EINTR);
         }
         sched::block();
     }

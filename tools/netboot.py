@@ -48,8 +48,9 @@ def options(packet):
     return found
 
 
-def answer(packet, server):
-    """The answer of a proxy for a PXE request, or None if it is not one."""
+def answer(packet, server, choose=None):
+    """The answer of a proxy for a PXE request, or None if it is not one. `choose(options, arch)`
+    names the boot file instead of BOOT_FILES (tools/ipxe-server.py)."""
     if len(packet) < 240 or packet[0] != 1 or packet[236:240] != MAGIC:
         return None
     found = options(packet)
@@ -57,7 +58,7 @@ def answer(packet, server):
     if kind not in (DISCOVER, REQUEST) or not found.get(60, b"").startswith(b"PXEClient"):
         return None
     arch = struct.unpack(">H", found[93][:2])[0] if len(found.get(93, b"")) >= 2 else 0
-    name = BOOT_FILES.get(arch)
+    name = choose(found, arch) if choose else BOOT_FILES.get(arch)
     if name is None:
         return None
     reply = bytearray(240)
@@ -94,10 +95,10 @@ def bound(port, host=""):
     return sock
 
 
-def serve_dhcp(sock, port, server, log):
+def serve_dhcp(sock, port, server, log, choose=None):
     while True:
         packet, (address, client_port) = sock.recvfrom(1500)
-        result = answer(packet, server)
+        result = answer(packet, server, choose)
         if result is None:
             continue
         reply, name = result

@@ -454,6 +454,28 @@ cmd_netboot() {
   ok "Built $out for $address. Offer it with: sudo tools/netboot.py $out"
 }
 
+# Folder for tools/ipxe-server.py: kernels and live disks of both architectures, unpacked, because
+# iPXE loads them over HTTP and old versions cannot unpack.
+cmd_ipxe() {
+  local out="target/ipxe" arch objcopy kernel name
+  PROFILE=release ARCH=all cmd_build
+  objcopy="$(find_objcopy)"
+  mkdir -p "$out/hollow-star"
+  rm -f "$out"/hollow-star/kernel-* "$out"/hollow-star/live-*
+  for arch in x86 x86_64; do
+    kernel="target/kernel-$arch.elf"
+    name="kernel-$arch.elf"
+    if [ "$arch" = "x86_64" ]; then
+      kernel="target/kernel-x86_64.mb.elf"
+      name="kernel-x86_64.mb.elf"
+    fi
+    "$objcopy" --strip-all "$kernel" "$out/hollow-star/$name"
+    make_disk "$arch" "$out/hollow-star/live-$arch.img" --live
+  done
+  ok "Built $out. Download iPXE once: tools/ipxe-server.py $out --fetch"
+  ok "Then: sudo tools/ipxe-server.py $out"
+}
+
 cmd_smoke() {
   cmd_build
   tools/arm64_test.py target/arm64-test.elf
@@ -566,13 +588,14 @@ case "${1:-}" in
   usb)   cmd_usb ;;
   iso)   cmd_iso ;;
   netboot) cmd_netboot ;;
+  ipxe)  cmd_ipxe ;;
   put)   cmd_put "${@:2}" ;;
   mount) cmd_mount "${@:2}" ;;
   pack)  python3 tools/hspkg.py "${@:2}" ;;
   ci)    cmd_ci ;;
   clean) cmd_clean ;;
   *)
-    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|pack|usb|iso|netboot|gdb|ci|clean}"
+    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|pack|usb|iso|netboot|ipxe|gdb|ci|clean}"
     echo ""
     echo "Optional environment variables:"
     echo "  ARCH=all|x86|x86_64     Target architecture (default: all)"

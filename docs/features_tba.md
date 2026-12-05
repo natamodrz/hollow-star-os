@@ -45,7 +45,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-20** | Grafika wektorowa | M6 | Ikony i czcionki ostre w każdej wielkości | 🟡 Częściowo |
 | **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | 🟡 W toku |
 | **TBA-22** | Szybsze programy ARM64 | M7 | Programy z Decka działają płynnie, także z rozmyciem | ⬜ Nierozpoczęty |
-| **TBA-23** | Vulkan | TBA-2 | Programy i gry z Vulkanem działają na kartach, które go znają | ⬜ Nierozpoczęty |
+| **TBA-23** | Vulkan | TBA-2 | Programy i gry z Vulkanem działają na kartach, które go znają | 🟡 Częściowo |
 
 Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
 
@@ -328,7 +328,7 @@ M7 uruchamia programy z Decka w interpreterze. W QEMU wykonuje on około 8 milio
 
 ## TBA-23 — Vulkan
 
-**Stan:** ⬜ Nierozpoczęty (prośba użytkownika z 5 grudnia 2026).
+**Stan:** 🟡 Częściowo (od 0.7.34). Gotowy programowy Vulkan 1.0 w Ruście (`userland/libvulkan`, na `libgl`): instancja, procesor jako urządzenie, kolejka, potoki ze stałymi krokami zamiast shaderów, bufory poleceń, rysowanie z indeksami. Przykład `VkCube` obraca sześcian w oknie w QEMU (ok. 22 klatki/s). Brakuje interfejsu C (`vkCreateInstance`) w `libvulkan.dylib`, shaderów SPIR-V, swapchainu w kompozytorze i sterowników kart.
 
 Netbooki (GMA 950 i 3150) nie znają Vulkana, więc dotyczy to zwykłych komputerów z TBA-19.
 

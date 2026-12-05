@@ -5,3 +5,4 @@ hello-app /system/apps/Hello.hsapp/exec
 hello-c /system/apps/HelloC.hsapp/exec
 posix-test /system/apps/PosixTest.hsapp/exec
 hello-window /system/apps/HelloWindow.hsapp/exec
+vk-cube /system/apps/VkCube.hsapp/exec

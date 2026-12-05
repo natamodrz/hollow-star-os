@@ -55,6 +55,7 @@ hollow-star-os/
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Commands for the graphics of Intel netbooks
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
+│   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   └── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing and the window client
@@ -72,6 +73,7 @@ hollow-star-os/
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── hello-c/              # The first program in C (hello.c), built with libdelta-posix
 │   ├── hello-window/         # The smallest program with a window; template of tools/new-app.sh
+│   ├── vk-cube/              # Turning cube drawn with libvulkan (example of TBA-23)
 │   ├── disk-apps.txt         # Programs put on every system disk as /system/apps/<Name>.hsapp/exec
 │   ├── posix-test/           # Checks the POSIX layer in the smoke test (pipes, posix_spawn, folders)
 │   ├── help/                 # Pages about the system and its programs

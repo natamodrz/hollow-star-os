@@ -29,6 +29,7 @@ members = [
     "userland/libvector",
     "userland/libgma",
     "userland/libgl",
+    "userland/libvulkan",
     "userland/libtouch",
     "compat-arm64",
     "compat-arm64/runner",
@@ -41,6 +42,7 @@ members = [
     "apps/hello",
     "apps/hello-c",
     "apps/hello-window",
+    "apps/vk-cube",
     "apps/posix-test",
     "userland/libdelta-posix",
     "userland/libc-delta",
@@ -62,7 +64,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.33"
+version = "0.7.34"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

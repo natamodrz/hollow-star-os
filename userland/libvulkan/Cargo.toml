@@ -1,0 +1,9 @@
+[package]
+name = "libvulkan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A software subset of Vulkan 1.0 drawn by the processor with libgl"
+
+[dependencies]
+libgl = { path = "../libgl" }

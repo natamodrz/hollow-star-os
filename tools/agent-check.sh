@@ -57,7 +57,7 @@ if git ls-files | grep -q '^releases/'; then fail "releases/ is in Git; images s
 if ! grep -qx 'first-prompt.txt' .gitignore; then fail "first-prompt.txt must be in .gitignore"; fi
 private="$(echo "$changed" | while read -r file; do
   [ -f "$file" ] && grep -IlE '\b(192\.168|10\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\b' "$file"
-done | grep -v '^tools/netboot.py$\|^tools/ipxe-server.py$' || true)"
+done | grep -vE '^tools/(netboot|ipxe-server)\.py$' || true)"
 [ -n "$private" ] && warn "addresses of a home network in: $(echo "$private" | tr '\n' ' ')- never commit a real server address"
 bad="$(echo "$changed" | grep -iE '\.(ttf|otf|m4a|mp3|aml|dat)$|cookies\.txt' || true)"
 [ -n "$bad" ] && fail "files that may not be committed (fonts, music, ACPI tables, cookies): $bad"

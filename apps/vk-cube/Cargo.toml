@@ -1,0 +1,16 @@
+[package]
+name = "vk-cube"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Turning cube drawn with the software Vulkan of libvulkan (TBA-23)"
+
+[[bin]]
+name = "vk-cube"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }
+libvulkan = { path = "../../userland/libvulkan" }

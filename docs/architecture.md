@@ -151,7 +151,7 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 
 ### Installing on a Disk (TBA-1.5)
 - The live disk (USB stick, `./delta.sh iso`, netboot) carries `Install.hsapp` on the desktop and, in `/system/install`, GRUB (`boot.img`, `core.img`, `BOOT*.EFI`), `grub.cfg` and the kernel of its architecture.
-- `apps/install` writes to fixed disks of `svc.blk` itself (not the RAM disk, not disks that already have DeltaFS). `vfs_core::install` places the system in the largest free space or on the whole disk (MBR): 1 MiB for GRUB's `core.img`, FAT32 `/boot` 64 MiB, DeltaFS `/system` 64 MiB, DeltaFS `/user` up to 1 GiB. The disk signature and the partitions of other systems stay; the table is written last.
+- `apps/install` writes to fixed disks of `svc.blk` itself (not the RAM disk, not disks that already have DeltaFS). `vfs_core::install` places the system in the largest free space or on the whole disk (MBR): 1 MiB for GRUB's `core.img`, FAT32 `/boot` 64 MiB, DeltaFS `/system` 64 MiB, DeltaFS `/user` with all the rest (up to the MBR limit of 2 TiB). The disk signature and the partitions of other systems stay; the table is written last.
 - `install::Files` writes to the new partitions by their place, never to a FAT32 partition of another system. `install::describe` adds `installed` (GRUB loads no live disk), `arch.cfg` (the kernel that fits the copied programs), `other.cfg` (chainloader entries) and `old-mbr.bin`.
 - Then `/system` and `/user` of the live system are copied, without the installer.
 

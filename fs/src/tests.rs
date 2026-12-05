@@ -552,7 +552,8 @@ mod install {
     use crate::disk::{Disk, Error, Partition, SECTOR, put};
     use crate::fat32::Fat32;
     use crate::install::{
-        Choice, Files, Grub, LEAST_SECTORS, Table, describe, install, other_systems, plan, survey,
+        Choice, Files, Grub, LEAST_SECTORS, Survey, Table, describe, install, other_systems, plan,
+        survey,
     };
     use crate::{FileSystem, PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions};
 
@@ -638,6 +639,23 @@ mod install {
     }
 
     #[test]
+    fn user_fills_the_disk() {
+        let empty = |sectors| Survey {
+            table: Table::Empty,
+            sectors,
+            used: [None; 4],
+            free: None,
+        };
+        // 16 GiB: `/user` takes everything after the system, apart from the MiB at the end.
+        let plan16 = plan(&empty(32 << 20), Choice::WholeDisk).unwrap();
+        assert_eq!(plan16.user.0 + plan16.user.1, 32 << 20);
+        // 4 TiB: the MBR ends before 2 TiB.
+        let big = plan(&empty(8 << 30), Choice::WholeDisk).unwrap();
+        assert!(big.user.0 + big.user.1 <= u64::from(u32::MAX));
+        assert!(big.user.1 > 3 << 30);
+    }
+
+    #[test]
     fn installs_on_an_empty_disk() {
         let mut disk = Ram::new(2048);
         let found = survey(&mut disk).unwrap();
@@ -676,8 +694,8 @@ mod install {
         vfs.write("/user/notes.txt", b"kept").unwrap();
         vfs.make_dir("/boot/hollow-star").unwrap();
         vfs.write("/system/apps.txt", b"apps").unwrap();
-        // DeltaFS v1 holds 1 GiB.
-        assert_eq!(plan.user.1, 1024 * 2048);
+        // `/user` takes the rest of the disk, to the last whole MiB.
+        assert_eq!(plan.user.0 + plan.user.1, disk.sectors() / 2048 * 2048);
     }
 
     #[test]

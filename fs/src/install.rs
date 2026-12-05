@@ -16,8 +16,8 @@ const ALIGN: u64 = MIB;
 const GRUB_AREA: u64 = MIB;
 const BOOT_SIZE: u64 = 64 * MIB;
 const SYSTEM_SIZE: u64 = 64 * MIB;
-/// DeltaFS v1 holds at most 1 GiB (TBA-1.5: v2 of the Deck removes the limit).
-const MOST_USER: u64 = 1024 * MIB;
+/// The MBR counts sectors in 32 bits, so a partition ends before 2 TiB.
+const MBR_END: u64 = u32::MAX as u64;
 const LEAST_USER: u64 = 32 * MIB;
 /// What the system needs at least.
 pub const LEAST_SECTORS: u64 = GRUB_AREA + BOOT_SIZE + SYSTEM_SIZE + LEAST_USER;
@@ -162,7 +162,12 @@ pub fn plan(survey: &Survey, choice: Choice) -> Result<Plan> {
     let boot = start + GRUB_AREA;
     let system = boot + BOOT_SIZE;
     let user = system + SYSTEM_SIZE;
-    let user_size = ((start + size - user) / ALIGN * ALIGN).min(MOST_USER);
+    // `/user` takes all the rest; the format sizes its bitmap to fit.
+    let end = (start + size).min(MBR_END);
+    let user_size = end.saturating_sub(user) / ALIGN * ALIGN;
+    if user_size < LEAST_USER {
+        return Err(Error::NoSpace);
+    }
     Ok(Plan {
         grub: start,
         boot: (boot, BOOT_SIZE),

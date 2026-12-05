@@ -45,6 +45,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-20** | Grafika wektorowa | M6 | Ikony i czcionki ostre w każdej wielkości | 🟡 Częściowo |
 | **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | 🟡 W toku |
 | **TBA-22** | Szybsze programy ARM64 | M7 | Programy z Decka działają płynnie, także z rozmyciem | ⬜ Nierozpoczęty |
+| **TBA-23** | Vulkan | TBA-2 | Programy i gry z Vulkanem działają na kartach, które go znają | ⬜ Nierozpoczęty |
 
 Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
 
@@ -314,3 +315,15 @@ M7 uruchamia programy z Decka w interpreterze. W QEMU wykonuje on około 8 milio
 - **Szybkie funkcje:** rysowanie i rozmycie z `libdelta-ui` Decka zastąpione naszymi, gdy program ich używa.
 - **Tytuły okien:** okno programu z Decka pokazuje jego nazwę zamiast „Program”.
 - **Gotowe, gdy:** `Terminal` z Decka na netbooku pokazuje wpisany znak od razu.
+
+## TBA-23 — Vulkan
+
+**Stan:** ⬜ Nierozpoczęty (prośba użytkownika z 5 grudnia 2026).
+
+Netbooki (GMA 950 i 3150) nie znają Vulkana, więc dotyczy to zwykłych komputerów z TBA-19.
+
+- **Programowy Vulkan:** `libvulkan.dylib` rysujący procesorem, jak OpenGL ES 1.0 w `userland/libgl`, żeby programy z Vulkanem uruchamiały się wszędzie, choć wolno.
+- **Sterowniki kart:** sprzętowy Vulkan najpierw dla Intel HD Graphics (od Ivy Bridge) przez `svc.gpu`, potem AMD. Sterownik działa w Ring 3, a pamięć karty dostaje przez `Shm`.
+- **Okna:** obraz z Vulkana (swapchain) trafia do kompozytora pulpitu bez kopiowania.
+- **Wydajność:** karta Wydajność w Zadaniach pokazuje obciążenie karty graficznej.
+- **Gotowe, gdy:** przykładowy program z obracającym się sześcianem działa w oknie na komputerze z Intel HD i programowo w QEMU.

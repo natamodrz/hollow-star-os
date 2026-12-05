@@ -1,0 +1,13 @@
+[package]
+name = "libdelta-posix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A small C library for programs written in C, on top of libdelta"
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../libdelta" }

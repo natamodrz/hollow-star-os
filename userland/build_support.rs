@@ -38,3 +38,72 @@ pub fn embed(names: &[&str]) {
         println!("cargo:rustc-env=PROGRAM_{variable}={}", path.display());
     }
 }
+
+/// Compiles a program written in C, with the C part of `libdelta-posix`, and links it in.
+/// `sources` lie next to `Cargo.toml`. Programs are built without floating point, like Rust ones.
+#[allow(dead_code)]
+pub fn compile_c(sources: &[&str]) {
+    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "none" {
+        return;
+    }
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let posix = manifest
+        .ancestors()
+        .map(|dir| dir.join("userland/libdelta-posix"))
+        .find(|dir| dir.exists())
+        .expect("userland/libdelta-posix is above the program");
+    let include = posix.join("include");
+    let library = fs::read_dir(posix.join("src/c"))
+        .expect("the C part of libdelta-posix")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "c"));
+    let mut all: Vec<PathBuf> = sources.iter().map(|s| manifest.join(s)).collect();
+    all.extend(library);
+    all.extend(
+        fs::read_dir(&include)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path()),
+    );
+    let target = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86") => ["--target=i686-unknown-none-elf", "-march=i686"],
+        _ => ["--target=x86_64-unknown-none-elf", "-mno-red-zone"],
+    };
+    let out = PathBuf::from(env::var("OUT_DIR").expect("set by Cargo"));
+    let compiler = env::var("DELTA_CC").unwrap_or_else(|_| "clang".into());
+    for source in all
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "c"))
+    {
+        println!("cargo:rerun-if-changed={}", source.display());
+        let stem = source.file_stem().expect("a file").to_string_lossy();
+        let object = out.join(format!("{stem}.o"));
+        let status = std::process::Command::new(&compiler)
+            .args(target)
+            .args([
+                "-std=c11",
+                "-O2",
+                "-ffreestanding",
+                "-nostdlibinc",
+                "-fPIE",
+                "-mgeneral-regs-only",
+                "-fno-stack-protector",
+                "-fno-asynchronous-unwind-tables",
+                "-ffunction-sections",
+                "-Wall",
+                "-Wextra",
+                "-c",
+            ])
+            .arg("-I")
+            .arg(&include)
+            .arg(source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("clang is installed (or DELTA_CC names a C compiler)");
+        assert!(status.success(), "{} does not compile", source.display());
+        println!("cargo:rustc-link-arg={}", object.display());
+    }
+    println!("cargo:rerun-if-env-changed=DELTA_CC");
+}

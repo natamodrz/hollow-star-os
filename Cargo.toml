@@ -39,6 +39,8 @@ members = [
     "apps/paint",
     "apps/player",
     "apps/hello",
+    "apps/hello-c",
+    "userland/libdelta-posix",
     "apps/help",
     "apps/notes",
     "apps/settings",
@@ -55,7 +57,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.26"
+version = "0.7.27"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

@@ -41,6 +41,7 @@ hollow-star-os/
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and files, print!/println!
+│   ├── libdelta-posix/       # Small C library (stdio, stdlib, string, files) and C headers for programs in C
 │   ├── init/                 # First process: starts the file server, the self-test and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Interactive text shell (serial port and Terminal)
@@ -64,6 +65,7 @@ hollow-star-os/
 │   ├── calculator/           # Calculator with exact decimals
 │   ├── files/                # Icons on the desktop, file windows, messages and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
+│   ├── hello-c/              # The first program in C (hello.c), built with libdelta-posix
 │   ├── help/                 # Pages about the system and its programs
 │   ├── install/              # Installs the system on a hard disk or SSD (icon of the live system)
 │   ├── mines/                # Game: find the fields without mines

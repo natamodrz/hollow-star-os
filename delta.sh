@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net vfsd hello-app selftest system files help notes settings setup install disks tasks fonts update sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net vfsd hello-app hello-c selftest system files help notes settings setup install disks tasks fonts update sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -218,6 +218,7 @@ make_disk() {
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
     "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec" \
+    "$(program_dir "$arch")/hello-c=/system/apps/HelloC.hsapp/exec" \
     ${sounds[@]+"${sounds[@]}"}
 }
 
@@ -450,8 +451,10 @@ cmd_smoke() {
     EXTRA_FILES="target/arm64-test.elf=/system/apps/Arm64.hsapp/exec" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
-    smoke_one "$a" ide "Exit code 0;ARM64 OK" \
-      "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp"
+    # A program in C writes a file and reads it back (TBA-7).
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line" \
+      "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
+      "run /system/apps/HelloC.hsapp"
     # The same disk on the other controller still has the file.
     smoke_one "$a" ahci "saved on IDE" "hello" "cat /user/smoke.txt"
     rm -f "target/smoke-$a.img" target/smoke-stick.img

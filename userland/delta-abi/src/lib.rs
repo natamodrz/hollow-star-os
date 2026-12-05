@@ -82,6 +82,12 @@ pub const MSG_VFS_RENAME: u64 = 0x380;
 /// Saves everything and lets go of the removable disk with `path`, so that it can be unplugged.
 /// Standard edition.
 pub const MSG_VFS_EJECT: u64 = 0x381;
+/// Creates or replaces the file `path` with `offset` bytes, filled later with
+/// [`MSG_VFS_WRITE_AT`]. Standard edition.
+pub const MSG_VFS_CREATE: u64 = 0x382;
+/// Writes the `Shm` (`size` bytes) inside the file `path` from byte `offset` on, a multiple of
+/// 64 KiB. The file keeps its size. Standard edition.
+pub const MSG_VFS_WRITE_AT: u64 = 0x383;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -247,6 +253,9 @@ pub const LAUNCH_WARNING: u64 = 9;
 pub const LAUNCH_NOTICE: u64 = 10;
 /// Shows a TrueType font (Standard edition).
 pub const LAUNCH_FONT: u64 = 11;
+/// Copies files in a window that shows how far it got. The text is the path of a file whose first
+/// line is the target folder and the others what goes there (Standard edition).
+pub const LAUNCH_COPY: u64 = 12;
 
 /// Plays a sound of the desktop, whose number is in the first byte. No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;

@@ -194,8 +194,8 @@ impl DeltaFs {
         let total = disk.sectors() / SECTORS_PER_BLOCK;
         let bitmap = 1 + JOURNAL_BLOCKS;
         let inodes = bitmap + total.div_ceil(BITS_PER_BLOCK);
-        // One inode for 16 KiB, but at most 32768.
-        let inode_blocks = (total / 4 / INODES_PER_BLOCK).clamp(4, 1024);
+        // One inode for 16 KiB, but at most 262144 (a large music collection fits).
+        let inode_blocks = (total / 4 / INODES_PER_BLOCK).clamp(4, 8192);
         let data = inodes + inode_blocks;
         // Everything before `data`, and the first block of the root directory.
         let used = data + 1;
@@ -372,6 +372,65 @@ impl DeltaFs {
             Err(Error::NotDir)
         }
     }
+
+    /// Creates or replaces a file of `size` bytes, with `data` or with contents written later.
+    fn store(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        size: u64,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
+        let (parent, name) = self.parent(disk, path)?;
+        let old = match self.find(disk, &parent, name)? {
+            Some((id, _)) => Some(self.inode(disk, id)?),
+            None => None,
+        };
+        if old.is_some_and(|old| old.is_dir()) {
+            return Err(Error::IsDir);
+        }
+
+        let mut change = Change::new(*self, disk);
+        let blocks =
+            u32::try_from(size.div_ceil(BLOCK as u64).max(1)).map_err(|_| Error::NoSpace)?;
+        // The old blocks are still in use here, so they cannot be overwritten.
+        let start = change.allocate(blocks)?;
+        if let Some(data) = data {
+            let whole = data.len() - data.len() % BLOCK;
+            if whole > 0 {
+                change
+                    .disk
+                    .write(start * SECTORS_PER_BLOCK, &data[..whole])?;
+            }
+            if whole < data.len() {
+                let mut last = [0; BLOCK];
+                last[..data.len() - whole].copy_from_slice(&data[whole..]);
+                write_block(change.disk, start + (whole / BLOCK) as u64, &last)?;
+            }
+        }
+
+        let id = match &old {
+            Some(old) => {
+                change.release(old)?;
+                old.id
+            }
+            None => change.free_inode()?,
+        };
+        let mut inode = Inode::new(id, FILE, start, blocks);
+        inode.size = size;
+        let kind: &[u8] = match name.rsplit_once('.') {
+            Some((_, "md")) => b"text/markdown",
+            Some((_, "wav")) => b"audio/wav",
+            _ => b"application/octet-stream",
+        };
+        inode.content_type[..kind.len()].copy_from_slice(kind);
+        change.put_inode(&inode)?;
+        if old.is_none() {
+            change.add_name(parent, &inode, name)?;
+        }
+        *self = change.commit()?;
+        Ok(())
+    }
 }
 
 impl FileSystem for DeltaFs {
@@ -450,52 +509,51 @@ impl FileSystem for DeltaFs {
     }
 
     fn write(&mut self, disk: &mut dyn Disk, path: &str, data: &[u8]) -> Result<()> {
-        let (parent, name) = self.parent(disk, path)?;
-        let old = match self.find(disk, &parent, name)? {
-            Some((id, _)) => Some(self.inode(disk, id)?),
-            None => None,
-        };
-        if old.is_some_and(|old| old.is_dir()) {
+        self.store(disk, path, data.len() as u64, Some(data))
+    }
+
+    fn create(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        self.store(disk, path, size, None)
+    }
+
+    fn write_at(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        let inode = self.resolve(disk, path)?;
+        if inode.is_dir() {
             return Err(Error::IsDir);
         }
-
-        let mut change = Change::new(*self, disk);
-        let blocks = data.len().div_ceil(BLOCK).max(1) as u32;
-        // The old blocks are still in use here, so they cannot be overwritten.
-        let start = change.allocate(blocks)?;
-        let whole = data.len() - data.len() % BLOCK;
-        if whole > 0 {
-            change
-                .disk
-                .write(start * SECTORS_PER_BLOCK, &data[..whole])?;
+        let end = offset + data.len() as u64;
+        if !offset.is_multiple_of(BLOCK as u64) || end > inode.size {
+            return Err(Error::BadName);
         }
-        if whole < data.len() {
-            let mut last = [0; BLOCK];
-            last[..data.len() - whole].copy_from_slice(&data[whole..]);
-            write_block(change.disk, start + (whole / BLOCK) as u64, &last)?;
-        }
-
-        let id = match &old {
-            Some(old) => {
-                change.release(old)?;
-                old.id
+        let (mut done, mut extent_start) = (0, 0);
+        for &(start, blocks) in inode.extents() {
+            let bytes = u64::from(blocks) * BLOCK as u64;
+            let at = offset + done as u64;
+            if done < data.len() && at < extent_start + bytes {
+                let block = start + (at - extent_start) / BLOCK as u64;
+                let count = ((extent_start + bytes - at) as usize).min(data.len() - done);
+                let part = &data[done..done + count];
+                let whole = count - count % BLOCK;
+                if whole > 0 {
+                    disk.write(block * SECTORS_PER_BLOCK, &part[..whole])?;
+                }
+                if whole < count {
+                    // The end of the file: the rest of its last block is not part of it.
+                    let mut last = [0; BLOCK];
+                    last[..count - whole].copy_from_slice(&part[whole..]);
+                    write_block(disk, block + (whole / BLOCK) as u64, &last)?;
+                }
+                done += count;
             }
-            None => change.free_inode()?,
-        };
-        let mut inode = Inode::new(id, FILE, start, blocks);
-        inode.size = data.len() as u64;
-        let kind: &[u8] = match name.rsplit_once('.') {
-            Some((_, "md")) => b"text/markdown",
-            Some((_, "wav")) => b"audio/wav",
-            _ => b"application/octet-stream",
-        };
-        inode.content_type[..kind.len()].copy_from_slice(kind);
-        change.put_inode(&inode)?;
-        if old.is_none() {
-            change.add_name(parent, &inode, name)?;
+            extent_start += bytes;
         }
-        *self = change.commit()?;
-        Ok(())
+        disk.flush()
     }
 
     fn make_dir(&mut self, disk: &mut dyn Disk, path: &str) -> Result<()> {
@@ -706,7 +764,8 @@ impl<'a> Change<'a> {
         let (block, offset) = match place {
             Some(place) => place,
             None if dir.extent_count < EXTENTS => {
-                let blocks = dir.blocks().count().max(1) as u32;
+                // Each new part holds twice the parts before it: six parts hold 7776 names.
+                let blocks = (2 * dir.blocks().count()).max(1) as u32;
                 let start = self.allocate(blocks)?;
                 for i in 0..u64::from(blocks) {
                     write_block(self.disk, start + i, &[0; BLOCK])?;

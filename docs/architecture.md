@@ -143,7 +143,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - A service can be private: `Terminal` offers its own `svc.uart`, which only the shell it has started finds instead of the serial port.
 - A boot module becomes a RAM disk, which `drv-ata` serves as the first disk. The USB stick uses it for `/system` and `/user`.
 - Start from the network: `./delta.sh netboot` (on Linux, which has `grub-mkimage`) makes `target/netboot`, and `sudo tools/netboot.py target/netboot` offers it. The script answers only computers that start from the network (proxyDHCP), so the router still gives the addresses. Their BIOS or UEFI loads GRUB from it with TFTP, and GRUB loads the same menu, kernel and RAM disk as from the USB stick. The address of the server is built into the GRUB images.
-- Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, `DESKTOP_POLL_HOVER`, `DESKTOP_BACKGROUND`, the `LAUNCH_*` values, `MSG_VFS_RENAME`, `MSG_DESKTOP_DRAG`, `MSG_DESKTOP_START_STEP` (`init` tells the desktop how far the start is), `KeyCode::Drop`, `svc.clock`, and `WAIT_NO_HANG` for programs started by others.
+- Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, `DESKTOP_POLL_HOVER`, `DESKTOP_BACKGROUND`, the `LAUNCH_*` values (with `LAUNCH_COPY`), `MSG_VFS_RENAME`, `MSG_VFS_CREATE` + `MSG_VFS_WRITE_AT`, `MSG_DESKTOP_DRAG`, `MSG_DESKTOP_START_STEP` (`init` tells the desktop how far the start is), `KeyCode::Drop`, `svc.clock`, and `WAIT_NO_HANG` for programs started by others.
 
 ### USB Stick
 
@@ -228,3 +228,9 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - `drv-net` polls the card (no interrupts) and keeps a small IPv4 stack in one thread: ARP, answers to ping, DHCP (again every 10 s without an address), DNS, one TCP connection at a time and HTTP/1.0 GET.
 - `svc.net`: `MSG_NET_STATUS = 0x5A0` answers `NetStatus` (MAC, link, card, address, gateway, DNS); `MSG_NET_FETCH = 0x5A1` downloads `<URL>\n<path>` from shared memory into a file.
 - `Update` uses it when no stick has a system: it downloads `version`, `sums`, `grub.cfg` and the kernel from the folder in `/user/config/update-url` (or `/boot/hollow-star/update-url`) to `/user/update`, then installs as from a stick.
+
+## Copying large files (0.7.19)
+- `Files` no longer copies inside its own window. `copy::start` writes the job (target folder, then one path per line) to `/user/.copy-<ms>` and asks the desktop for `LAUNCH_COPY`, which starts another `Files` with a small "Copying" window: file name, bar, amount, files, speed, time left and Cancel (`Esc`). Moving on the same partition stays a rename.
+- Files up to 1 MiB are read and written whole. Larger ones are created at their full size (`MSG_VFS_CREATE`, `FileSystem::create`) and filled in 1 MiB parts (`MSG_VFS_WRITE_AT`, `FileSystem::write_at`, offsets a multiple of 64 KiB), so the 8 MiB limit of `fs::read` no longer applies. A cancelled or failed file is removed.
+- DeltaFS: a new directory part holds twice the parts before it (six parts: 7776 names instead of 1024), and new file systems get one inode per 16 KiB up to 262144 (was 32768). Older volumes keep their inode count until they are formatted again.
+- AHCI (0.7.18): a SATA disk that the BIOS left with BSY or DRQ set gets a COMRESET, then CLO, and one more IDENTIFY after a reset (eM250, ICH7-M).

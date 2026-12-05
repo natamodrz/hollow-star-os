@@ -1,9 +1,10 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
-    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH,
-    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
+    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT,
+    MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno, pack_msg,
+    unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -92,6 +93,21 @@ pub fn write(path: &str, data: &[u8]) -> Result<()> {
     copy[..data.len()].copy_from_slice(data);
     request(MSG_VFS_WRITE_FILE, path, Some(&copy)).map(drop)
 }
+
+/// Creates or replaces a file of `size` bytes, to be filled with [`write_part`].
+pub fn create(path: &str, size: u64) -> Result<()> {
+    request_at(MSG_VFS_CREATE, path, size, None).map(drop)
+}
+
+/// Writes `data` inside a file from `offset` on, a multiple of [`PART`].
+pub fn write_part(path: &str, offset: u64, data: &[u8]) -> Result<()> {
+    let mut copy = Shm::new(data.len())?;
+    copy[..data.len()].copy_from_slice(data);
+    request_at(MSG_VFS_WRITE_AT, path, offset, Some(&copy)).map(drop)
+}
+
+/// Size of the parts in which large files are copied.
+pub const PART: usize = 1024 * 1024;
 
 pub fn make_dir(path: &str) -> Result<()> {
     request(MSG_VFS_MKDIR, path, None).map(drop)

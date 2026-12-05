@@ -546,6 +546,76 @@ impl Fat32 {
         let parent = self.resolve(disk, parent)?;
         Ok((self.dir(parent)?, name))
     }
+
+    /// Writes `data` into the clusters from `next` on.
+    fn fill(&self, disk: &mut dyn Disk, mut next: Option<u32>, data: &[u8]) -> Result<()> {
+        let mut rest = data;
+        while !rest.is_empty() {
+            let first = next.ok_or(Error::Damaged)?;
+            let lba = self.lba(first)?;
+            // Consecutive clusters are written together.
+            let mut bytes = self.cluster_bytes();
+            let mut last = first;
+            next = self.next(disk, last)?;
+            while next == Some(last + 1) && bytes < rest.len() {
+                last += 1;
+                bytes += self.cluster_bytes();
+                next = self.next(disk, last)?;
+            }
+            let part;
+            (part, rest) = rest.split_at(bytes.min(rest.len()));
+            let whole = part.len() - part.len() % SECTOR;
+            if whole > 0 {
+                disk.write(lba, &part[..whole])?;
+            }
+            if whole < part.len() {
+                let mut last = [0; SECTOR];
+                last[..part.len() - whole].copy_from_slice(&part[whole..]);
+                disk.write(lba + (whole / SECTOR) as u64, &last)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates or replaces a file of `size` bytes, with `data` or with contents written later.
+    fn store(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        size: u64,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
+        let (dir, name) = self.parent(disk, path)?;
+        let old = self.find(disk, dir, name)?;
+        if old.is_some_and(|old| old.is_dir) {
+            return Err(Error::IsDir);
+        }
+        // FAT32 files end before 4 GiB.
+        let size = u32::try_from(size).map_err(|_| Error::NoSpace)?;
+        let clusters = (size as usize).div_ceil(self.cluster_bytes()) as u32;
+        let start = match clusters {
+            0 => 0,
+            _ => self.allocate(disk, clusters)?,
+        };
+        if let Some(data) = data {
+            self.fill(disk, (start != 0).then_some(start), data)?;
+        }
+        // The old contents stay in place until the new ones are complete.
+        disk.flush()?;
+        match old {
+            Some(old) => {
+                self.change_slot(disk, dir, old.last_slot, |slot| {
+                    put(slot, 20, ((start >> 16) as u16).to_le_bytes());
+                    put(slot, 26, (start as u16).to_le_bytes());
+                    put(slot, 28, size.to_le_bytes());
+                })?;
+                disk.flush()?;
+                self.release(disk, old.cluster)?;
+            }
+            None => self.create(disk, dir, name, ARCHIVE, start, size)?,
+        }
+        disk.flush()
+    }
 }
 
 impl FileSystem for Fat32 {
@@ -629,56 +699,33 @@ impl FileSystem for Fat32 {
     }
 
     fn write(&mut self, disk: &mut dyn Disk, path: &str, data: &[u8]) -> Result<()> {
-        let (dir, name) = self.parent(disk, path)?;
-        let old = self.find(disk, dir, name)?;
-        if old.is_some_and(|old| old.is_dir) {
+        self.store(disk, path, data.len() as u64, Some(data))
+    }
+
+    fn create(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        self.store(disk, path, size, None)
+    }
+
+    fn write_at(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        let found = self.resolve(disk, path)?.ok_or(Error::NotFound)?;
+        if found.is_dir {
             return Err(Error::IsDir);
         }
-        let size = u32::try_from(data.len()).map_err(|_| Error::NoSpace)?;
-        let clusters = data.len().div_ceil(self.cluster_bytes()) as u32;
-        let start = match clusters {
-            0 => 0,
-            _ => self.allocate(disk, clusters)?,
-        };
-        let (mut next, mut rest) = ((start != 0).then_some(start), data);
-        while !rest.is_empty() {
-            let first = next.ok_or(Error::Damaged)?;
-            let lba = self.lba(first)?;
-            // Consecutive clusters are written together.
-            let mut bytes = self.cluster_bytes();
-            let mut last = first;
-            next = self.next(disk, last)?;
-            while next == Some(last + 1) && bytes < rest.len() {
-                last += 1;
-                bytes += self.cluster_bytes();
-                next = self.next(disk, last)?;
-            }
-            let part;
-            (part, rest) = rest.split_at(bytes.min(rest.len()));
-            let whole = part.len() - part.len() % SECTOR;
-            if whole > 0 {
-                disk.write(lba, &part[..whole])?;
-            }
-            if whole < part.len() {
-                let mut last = [0; SECTOR];
-                last[..part.len() - whole].copy_from_slice(&part[whole..]);
-                disk.write(lba + (whole / SECTOR) as u64, &last)?;
-            }
+        let size = self.cluster_bytes() as u64;
+        if !offset.is_multiple_of(size) || offset + data.len() as u64 > u64::from(found.size) {
+            return Err(Error::BadName);
         }
-        // The old contents stay in place until the new ones are complete.
-        disk.flush()?;
-        match old {
-            Some(old) => {
-                self.change_slot(disk, dir, old.last_slot, |slot| {
-                    put(slot, 20, ((start >> 16) as u16).to_le_bytes());
-                    put(slot, 26, (start as u16).to_le_bytes());
-                    put(slot, 28, size.to_le_bytes());
-                })?;
-                disk.flush()?;
-                self.release(disk, old.cluster)?;
-            }
-            None => self.create(disk, dir, name, ARCHIVE, start, size)?,
+        let mut next = (found.cluster != 0).then_some(found.cluster);
+        for _ in 0..offset / size {
+            next = self.next(disk, next.ok_or(Error::Damaged)?)?;
         }
+        self.fill(disk, next, data)?;
         disk.flush()
     }
 

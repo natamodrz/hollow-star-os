@@ -67,6 +67,24 @@ pub trait FileSystem {
         Err(Error::ReadOnly)
     }
 
+    /// Creates or replaces a file of `size` bytes whose contents come later from [`write_at`].
+    ///
+    /// [`write_at`]: FileSystem::write_at
+    fn create(&mut self, _: &mut dyn Disk, _path: &str, _size: u64) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+
+    /// Writes inside a file, whose size stays. `offset` is a multiple of 64 KiB.
+    fn write_at(
+        &mut self,
+        _: &mut dyn Disk,
+        _path: &str,
+        _offset: u64,
+        _data: &[u8],
+    ) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+
     /// Creates a directory unless it exists.
     fn make_dir(&mut self, _: &mut dyn Disk, _path: &str) -> Result<()> {
         Err(Error::ReadOnly)
@@ -336,6 +354,14 @@ impl<D: Disk> Vfs<D> {
 
     pub fn write(&mut self, path: &str, data: &[u8]) -> Result<()> {
         self.on(path, |fs, disk, path| fs.write(disk, path, data))
+    }
+
+    pub fn create(&mut self, path: &str, size: u64) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.create(disk, path, size))
+    }
+
+    pub fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.write_at(disk, path, offset, data))
     }
 
     pub fn make_dir(&mut self, path: &str) -> Result<()> {

@@ -17,6 +17,7 @@ use libdelta_ui::{
     menu, settings,
 };
 
+use crate::copy;
 use crate::items::{self, DESKTOP, Item, Kind, Path, TRASH};
 use crate::places::{MAX_DISKS, Places};
 use crate::spots::Spots;
@@ -844,15 +845,24 @@ impl View {
             return self.move_icons(x, y, paths);
         }
         let result = dir.and_then(|dir| {
-            let moves = paths.lines().map(|path| {
+            // Dropped where it was.
+            let elsewhere = |path: &&str| {
                 let parent = path.rsplit_once('/').map_or("", |p| p.0);
-                // Dropped where it was.
-                if &*dir == path || *dir == *parent {
-                    return Ok(());
+                &*dir != *path && *dir != *parent
+            };
+            let mut copied: Text<2048> = Text::default();
+            let mut moved = Ok(());
+            for path in paths.lines().filter(elsewhere) {
+                if items::copies(path, &dir) {
+                    let _ = writeln!(copied, "{path}");
+                } else {
+                    moved = moved.and(items::move_to(path, &dir));
                 }
-                items::transfer(path, &dir)
-            });
-            moves.fold(Ok(()), Result::and)
+            }
+            if !copied.is_empty() {
+                moved = moved.and(copy::start(&copied, &dir));
+            }
+            moved
         });
         self.report(result);
         self.reload();
@@ -994,8 +1004,7 @@ impl View {
         if path.is_empty() || path.lines().any(|path| path.len() > 64) {
             return Err(errno::ENOENT);
         }
-        let mut copies = path.lines().map(|path| items::copy_to(path, &self.dir));
-        copies.try_for_each(|copy| copy)
+        copy::start(path, &self.dir)
     }
 
     /// Creates something and lets the user choose its name.

@@ -3,13 +3,14 @@
 
 //! Files as icons: on the desktop behind all windows, and in windows of their own.
 
+mod copy;
 mod dialog;
 mod items;
 mod places;
 mod spots;
 mod view;
 
-use libdelta::delta_abi::LAUNCH_INFO;
+use libdelta::delta_abi::{LAUNCH_COPY, LAUNCH_INFO};
 use libdelta::{println, uptime_ms};
 use libdelta_ui::client::{Event, Window};
 use view::View;
@@ -23,6 +24,11 @@ const HIDDEN_MS: u64 = 1000;
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let purpose = Window::purpose();
+    if let Ok((launch, text)) = &purpose
+        && launch & 0xFFFF_FFFF == LAUNCH_COPY
+    {
+        return usize::from(copy::run(text).is_err());
+    }
     if let Ok((launch, text)) = &purpose
         && launch & 0xFFFF_FFFF >= LAUNCH_INFO
     {

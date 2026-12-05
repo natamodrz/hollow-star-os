@@ -170,6 +170,55 @@ fn fat32_files() {
     exercise(&mut disk, &|disk| Box::new(Fat32::mount(disk).unwrap()));
 }
 
+/// Large files are copied in parts: created at their full size, then filled.
+fn written_in_parts(fs: &mut dyn FileSystem, disk: &mut dyn Disk) {
+    const PART: usize = 64 * 1024;
+    let data = pattern(5 * PART + 1234, 7);
+    fs.create(disk, "big.wav", data.len() as u64).unwrap();
+    assert_eq!(fs.stat(disk, "big.wav").unwrap().size, data.len() as u64);
+    for (i, part) in data.chunks(PART).enumerate() {
+        fs.write_at(disk, "big.wav", (i * PART) as u64, part)
+            .unwrap();
+    }
+    assert_eq!(content(fs, disk, "big.wav").unwrap(), data);
+    // Not beyond the end, and only from the start of a part.
+    assert!(fs.write_at(disk, "big.wav", 6 * PART as u64, b"x").is_err());
+    assert!(fs.write_at(disk, "big.wav", 3, b"x").is_err());
+    // An empty file.
+    fs.create(disk, "empty", 0).unwrap();
+    assert!(content(fs, disk, "empty").unwrap().is_empty());
+}
+
+#[test]
+fn deltafs_writes_in_parts() {
+    let mut disk = Ram::new(16);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    written_in_parts(&mut fs, &mut disk);
+}
+
+#[test]
+fn fat32_writes_in_parts() {
+    let mut disk = Ram::new(34);
+    Fat32::format(&mut disk, "boot").unwrap();
+    let mut fs = Fat32::mount(&mut disk).unwrap();
+    written_in_parts(&mut fs, &mut disk);
+}
+
+/// A folder with a whole music collection.
+#[test]
+fn deltafs_folder_holds_thousands_of_files() {
+    let mut disk = Ram::new(64);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    fs.make_dir(&mut disk, "music").unwrap();
+    for i in 0..3000 {
+        fs.write(&mut disk, &format!("music/song {i}.mp3"), b"x")
+            .unwrap();
+    }
+    assert_eq!(names(&mut fs, &mut disk, "music").len(), 3000);
+}
+
 #[test]
 fn fat32_ignores_case_and_gives_unique_short_names() {
     let mut disk = Ram::new(34);

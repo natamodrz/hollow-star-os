@@ -190,7 +190,7 @@ fn reason(code: isize) -> Text<160> {
 }
 
 /// Size in the largest unit that fits.
-fn amount(bytes: u64) -> Text<64> {
+pub fn amount(bytes: u64) -> Text<64> {
     let mut text = Text::default();
     let units = ["B", "KiB", "MiB", "GiB"];
     let unit = (0..3).find(|i| bytes >> (10 * (i + 1)) == 0).unwrap_or(3);

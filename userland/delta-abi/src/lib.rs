@@ -273,6 +273,8 @@ pub const LAUNCH_FONT: u64 = 11;
 /// Copies files in a window that shows how far it got. The text is the path of a file whose first
 /// line is the target folder and the others what goes there (Standard edition).
 pub const LAUNCH_COPY: u64 = 12;
+/// Shows a package (`.hspkg`) and offers to install it (Standard edition).
+pub const LAUNCH_PACKAGE: u64 = 13;
 
 /// Plays a sound of the desktop, whose number is in the first byte. No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;

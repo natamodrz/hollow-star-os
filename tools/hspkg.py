@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Packages of Hollow Star OS (.hspkg): programs, sound themes and fonts in one file.
+
+  hspkg.py pack <out.hspkg> <manifest.txt> <file>=<path on Hollow Star> ...
+  hspkg.py list <package.hspkg>
+  hspkg.py verify <package.hspkg>
+
+The manifest has `key=value` lines: name, version, author, arch (any, x86, x86_64), description,
+and any number of `needs=` and `permissions=`. `pack` adds a `file=<size> <sha256> <path>` line
+for each file. Paths must be below /user/apps/, /user/sounds/ or /user/Fonts/. The format is
+described in fs/src/package.rs.
+"""
+
+import hashlib
+import re
+import struct
+import sys
+
+MAGIC = b"HSPKG\0\x01\0"
+PLACES = ("/user/apps/", "/user/sounds/", "/user/Fonts/")
+NAME = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,39}$")
+
+
+def allowed(path):
+    place = next((p for p in PLACES if path.startswith(p)), None)
+    if place is None or len(path) > 200:
+        return False
+    parts = path[len(place):].split("/")
+    return all(part not in ("", ".", "..") and "\\" not in part for part in parts)
+
+
+def fail(message):
+    sys.exit(f"hspkg: {message}")
+
+
+def pack(out, manifest_file, pairs):
+    with open(manifest_file, encoding="utf-8") as f:
+        lines = [l.rstrip("\n") for l in f if l.strip() and not l.lstrip().startswith("#")]
+    keys = dict(l.split("=", 1) for l in lines if "=" in l)
+    if "file" in keys:
+        fail("the manifest must not have file= lines; pack adds them")
+    if not NAME.match(keys.get("name", "")):
+        fail("name= must be letters, digits, '-', '_' or '.', at most 40")
+    if not keys.get("version"):
+        fail("version= is missing")
+    if keys.get("arch", "any") not in ("any", "x86", "x86_64"):
+        fail("arch= must be any, x86 or x86_64")
+    contents = []
+    for pair in pairs:
+        source, _, path = pair.partition("=")
+        if not allowed(path):
+            fail(f"{path}: files may only go below {', '.join(PLACES)}")
+        if path != path.strip():
+            fail(f"{path}: no spaces at the ends")
+        with open(source, "rb") as f:
+            data = f.read()
+        lines.append(f"file={len(data)} {hashlib.sha256(data).hexdigest()} {path}")
+        contents.append(data)
+    if not contents:
+        fail("a package needs at least one file")
+    manifest = ("\n".join(lines) + "\n").encode()
+    with open(out, "wb") as f:
+        f.write(MAGIC + struct.pack("<I", len(manifest)) + manifest + b"".join(contents))
+    print(f"{out}: {len(contents)} files, {sum(map(len, contents))} bytes")
+
+
+def read(package):
+    with open(package, "rb") as f:
+        data = f.read()
+    if data[:8] != MAGIC:
+        fail(f"{package}: not a package")
+    (length,) = struct.unpack("<I", data[8:12])
+    manifest = data[12:12 + length].decode()
+    return manifest, data[12 + length:]
+
+
+def files(manifest):
+    for line in manifest.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "file":
+            size, digest, path = value.strip().split(" ", 2)
+            yield int(size), digest, path
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    command, package = sys.argv[1], sys.argv[2]
+    if command == "pack" and len(sys.argv) >= 4:
+        pack(package, sys.argv[3], sys.argv[4:])
+    elif command == "list":
+        manifest, _ = read(package)
+        print(manifest, end="")
+    elif command == "verify":
+        manifest, contents = read(package)
+        offset = 0
+        for size, digest, path in files(manifest):
+            if not allowed(path):
+                fail(f"{path}: not allowed")
+            if hashlib.sha256(contents[offset:offset + size]).hexdigest() != digest:
+                fail(f"{path}: wrong SHA-256")
+            offset += size
+        if offset != len(contents):
+            fail("the package has the wrong length")
+        print(f"{package}: OK")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

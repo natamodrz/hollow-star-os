@@ -1,0 +1,581 @@
+#![no_std]
+#![no_main]
+
+//! Packages: installs a package (`.hspkg`) that Files opens, and lists and removes installed ones.
+//!
+//! Everything is checked before the first file is written: the manifest, the processor, the
+//! places of the files (only below `/user/apps`, `/user/sounds` and `/user/Fonts`) and the SHA-256
+//! digest of each file. The manifest of an installed package stays in `/user/packages`, so that
+//! removing it takes away exactly its files.
+
+use core::fmt::Write;
+
+use libdelta::delta_abi::{KeyCode, errno};
+use libdelta::{Result, Shm, fs, println};
+use libdelta_ui::client::{Event, Window};
+use libdelta_ui::i18n::tr;
+use libdelta_ui::sound::{self, Sound};
+use libdelta_ui::theme::{OK_GREEN, WARN_RED};
+use libdelta_ui::{
+    ACCENT, ACCENT_AMBER, BG, BORDER, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+};
+use vfs_core::package::{self, Error, Package, RECORDS};
+
+const WIDTH: i32 = 540;
+const HEIGHT: i32 = 400;
+const MARGIN: i32 = 20;
+const ROW: i32 = 48;
+const MOST: usize = 32;
+/// A file is already there (`EEXIST`, which `delta_abi::errno` does not have).
+const EXISTS: isize = -17;
+const ARCH: &str = if cfg!(target_arch = "x86_64") {
+    "x86_64"
+} else {
+    "x86"
+};
+
+type Path = Text<220>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    /// The package can be installed.
+    Ready,
+    /// It cannot, and why.
+    Refused(&'static str),
+    Done,
+    Failed(&'static str),
+}
+
+#[unsafe(no_mangle)]
+fn delta_main() -> usize {
+    match run() {
+        Ok(()) => 0,
+        Err(code) => {
+            println!("Packages ended: error {code}");
+            1
+        }
+    }
+}
+
+fn run() -> Result<()> {
+    let argument = Window::argument().unwrap_or_default();
+    let title = tr("Packages", "Paczki");
+    let mut window = Window::open(title, WIDTH as usize, HEIGHT as usize)?;
+    if argument.ends_with(".hspkg") {
+        install_window(&mut window, &argument)
+    } else {
+        manage_window(&mut window)
+    }
+}
+
+/// The first package that `package` needs and that is not installed.
+fn missing_need(package: &Package) -> Option<Text<48>> {
+    package.values("needs").find_map(|need| {
+        let record = record_path(need);
+        fs::stat(&record).is_err().then(|| Text::from(need))
+    })
+}
+
+fn record_path(name: &str) -> Path {
+    let mut path = Path::default();
+    let _ = write!(path, "{RECORDS}/{name}.list");
+    path
+}
+
+fn describe(error: Error) -> &'static str {
+    let (english, polish) = error.describe();
+    tr(english, polish)
+}
+
+fn install_window(window: &mut Window, path: &str) -> Result<()> {
+    let data = fs::read(path);
+    let parsed = data.as_deref().map(Package::parse);
+    let mut state = match &parsed {
+        Err(_) => State::Refused(tr(
+            "The package cannot be read. It may be larger than 8 MiB.",
+            "Nie można odczytać paczki. Może jest większa niż 8 MiB.",
+        )),
+        Ok(Err(error)) => State::Refused(describe(*error)),
+        Ok(Ok(package)) => match package.check(ARCH) {
+            Err(error) => State::Refused(describe(error)),
+            Ok(()) if missing_need(package).is_some() => State::Refused(tr(
+                "First install the packages that this one needs.",
+                "Najpierw zainstaluj paczki, których ta potrzebuje.",
+            )),
+            Ok(()) => State::Ready,
+        },
+    };
+    let package = parsed.ok().and_then(|p| p.ok());
+    loop {
+        draw_install(window, package.as_ref(), state);
+        let pressed = match window.event(60_000) {
+            Some(Event::Key(KeyCode::Esc, _)) => return Ok(()),
+            Some(Event::Key(KeyCode::Enter, _)) => Some(true),
+            Some(Event::Click { x, y, .. }) if button().contains(x, y) => Some(true),
+            Some(Event::Click { x, y, .. }) if cancel().contains(x, y) => Some(false),
+            _ => None,
+        };
+        match (pressed, state, &package) {
+            (Some(true), State::Ready, Some(package)) => {
+                draw_busy(window, tr("Installing...", "Instalowanie..."));
+                state = match install(package) {
+                    Ok(()) => State::Done,
+                    Err(EXISTS) => State::Failed(tr(
+                        "A file of the package is already there and belongs to something else.",
+                        "Plik z paczki już istnieje i należy do czegoś innego.",
+                    )),
+                    Err(_) => State::Failed(tr(
+                        "Installing failed. Nothing was left behind.",
+                        "Instalacja nie powiodła się. Nic nie zostało.",
+                    )),
+                };
+                sound::play(match state {
+                    State::Done => Sound::Notice,
+                    _ => Sound::Exclamation,
+                });
+            }
+            (Some(false), State::Ready, _) => return Ok(()),
+            (Some(true), _, _) => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+/// Writes the files of a checked package and its record.
+fn install(package: &Package) -> Result<()> {
+    let old = fs::read(&record_path(package.name())).ok();
+    let old_manifest = old.as_deref().and_then(|o| core::str::from_utf8(o).ok());
+    let owned = |path: &str| {
+        old_manifest.is_some_and(|m| package::files(m).flatten().any(|e| e.path == path))
+    };
+    // Nothing of another package or of the user is replaced.
+    for entry in package.files().flatten() {
+        if fs::stat(entry.path).is_ok() && !owned(entry.path) {
+            return Err(EXISTS);
+        }
+    }
+    let mut written = 0;
+    let mut result = Ok(());
+    for (number, entry) in package.files().flatten().enumerate() {
+        let data = package.content(number).ok_or(errno::EINVAL)?;
+        result = make_parents(entry.path).and_then(|()| fs::write(entry.path, data));
+        if result.is_err() {
+            break;
+        }
+        written += 1;
+    }
+    if let Err(code) = result {
+        for entry in package.files().flatten().take(written) {
+            if !owned(entry.path) {
+                let _ = fs::remove(entry.path);
+            }
+        }
+        return Err(code);
+    }
+    // Files of the older version that the new one no longer has.
+    if let Some(old) = old_manifest {
+        for entry in package::files(old).flatten() {
+            if !package.files().flatten().any(|e| e.path == entry.path) {
+                remove_file(entry.path);
+            }
+        }
+    }
+    let _ = fs::make_dir(RECORDS);
+    fs::write(&record_path(package.name()), package.manifest.as_bytes())
+}
+
+/// Creates the folders above `path` that are missing.
+fn make_parents(path: &str) -> Result<()> {
+    let mut end = 0;
+    while let Some(next) = path[end + 1..].find('/') {
+        end += 1 + next;
+        let dir = &path[..end];
+        if fs::stat(dir).is_err() {
+            fs::make_dir(dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes a file of a package and the folders above it that it leaves empty.
+fn remove_file(path: &str) {
+    if !package::allowed(path) || fs::remove(path).is_err() {
+        return;
+    }
+    let mut dir = path;
+    while let Some((parent, _)) = dir.rsplit_once('/') {
+        if !package::allowed(parent) || fs::remove(parent).is_err() {
+            break;
+        }
+        dir = parent;
+    }
+}
+
+fn button() -> Rect {
+    Rect::new(WIDTH - MARGIN - 150, HEIGHT - MARGIN - 36, 150, 36)
+}
+
+fn cancel() -> Rect {
+    let button = button();
+    Rect::new(button.x - 130, button.y, 120, 36)
+}
+
+fn draw_busy(window: &mut Window, text: &str) {
+    let canvas = &mut window.canvas();
+    let area = button();
+    canvas.rounded(area, 8, PANEL_ALT, 255);
+    canvas.text_centered(&font::BOLD, area, text, MUTED);
+    window.present();
+}
+
+fn amount(bytes: usize) -> Text<24> {
+    let mut text = Text::default();
+    let _ = match bytes {
+        0..1024 => write!(text, "{bytes} B"),
+        1024..1_048_576 => write!(text, "{} KiB", bytes.div_ceil(1024)),
+        _ => write!(
+            text,
+            "{}.{} MiB",
+            bytes >> 20,
+            ((bytes & 0xF_FFFF) * 10) >> 20
+        ),
+    };
+    text
+}
+
+/// Writes `text` in lines that fit and returns where the next line goes.
+fn wrapped(canvas: &mut libdelta_ui::Canvas, mut y: i32, text: &str, color: u32) -> i32 {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len();
+        while font::TEXT.width(&rest[..end]) > WIDTH - 2 * MARGIN {
+            match rest[..end].rfind(' ') {
+                Some(space) if space > 0 => end = space,
+                _ => break,
+            }
+        }
+        canvas.text(&font::TEXT, MARGIN, y, &rest[..end], color);
+        rest = rest[end..].trim_start();
+        y += 20;
+    }
+    y
+}
+
+fn draw_install(window: &mut Window, package: Option<&Package>, state: State) {
+    let canvas = &mut window.canvas();
+    canvas.fill(canvas.clip(), BG);
+    let mut y = 18;
+    if let Some(package) = package {
+        let mut line: Text<96> = Text::default();
+        let _ = write!(
+            line,
+            "{} {}",
+            package.name(),
+            package.get("version").unwrap_or("")
+        );
+        canvas.text(&font::TITLE, MARGIN, y, &line, ACCENT_AMBER);
+        y += 36;
+        if let Some(author) = package.get("author") {
+            line = Text::default();
+            let _ = write!(line, "{} {author}", tr("By", "Autor:"));
+            canvas.text(&font::TEXT, MARGIN, y, &line, MUTED);
+            y += 22;
+        }
+        y = wrapped(canvas, y, package.get("description").unwrap_or(""), TEXT) + 8;
+
+        let files = package.files().flatten().count();
+        line = Text::default();
+        let _ = write!(
+            line,
+            "{}: {files}, {}",
+            tr("Files", "Pliki"),
+            &*amount(package.total_size())
+        );
+        canvas.text(&font::BOLD, MARGIN, y, &line, TEXT);
+        y += 22;
+        for entry in package.files().flatten().take(4) {
+            canvas.text(&font::TEXT, MARGIN + 12, y, entry.path, MUTED);
+            y += 20;
+        }
+        if files > 4 {
+            canvas.text(&font::TEXT, MARGIN + 12, y, "...", MUTED);
+            y += 20;
+        }
+        y += 6;
+        line = Text::default();
+        let _ = write!(line, "{}: ", tr("Asks for", "Prosi o"));
+        let mut any = false;
+        for permission in package.values("permissions") {
+            let _ = write!(line, "{}{permission}", if any { ", " } else { "" });
+            any = true;
+        }
+        if !any {
+            line = Text::from(tr("Asks for no permissions", "Nie prosi o uprawnienia"));
+        }
+        canvas.text(&font::TEXT, MARGIN, y, &line, TEXT);
+        y += 22;
+        let mut needs = package.values("needs").peekable();
+        if needs.peek().is_some() {
+            line = Text::default();
+            let _ = write!(line, "{}: ", tr("Needs", "Potrzebuje"));
+            for (i, need) in needs.enumerate() {
+                let _ = write!(line, "{}{need}", if i > 0 { ", " } else { "" });
+            }
+            canvas.text(&font::TEXT, MARGIN, y, &line, TEXT);
+            y += 22;
+        }
+    } else {
+        let title = tr("Package", "Paczka");
+        canvas.text(&font::TITLE, MARGIN, y, title, ACCENT_AMBER);
+        y += 40;
+    }
+    let (message, color, action) = match state {
+        State::Ready => (
+            tr(
+                "Programs go to /user/apps, sounds to /user/sounds and fonts to /user/Fonts. The system stays as it is.",
+                "Programy trafią do /user/apps, dźwięki do /user/sounds, a czcionki do /user/Fonts. System się nie zmieni.",
+            ),
+            MUTED,
+            tr("Install", "Zainstaluj"),
+        ),
+        State::Refused(why) => (why, WARN_RED, tr("Close", "Zamknij")),
+        State::Done => (
+            tr(
+                "Installed. Programs are in /user/apps. To remove it, use Settings > General > Packages.",
+                "Zainstalowano. Programy są w /user/apps. Usuniesz ją w Ustawienia > Ogólne > Paczki.",
+            ),
+            OK_GREEN,
+            tr("Close", "Zamknij"),
+        ),
+        State::Failed(why) => (why, WARN_RED, tr("Close", "Zamknij")),
+    };
+    wrapped(canvas, y.max(HEIGHT - 130), message, color);
+    if state == State::Ready {
+        let area = cancel();
+        canvas.rounded(area, 8, PANEL_ALT, 255);
+        canvas.outline(area, 8, BORDER);
+        canvas.text_centered(&font::BOLD, area, tr("Cancel", "Anuluj"), TEXT);
+    }
+    let area = button();
+    canvas.rounded(area, 8, ACCENT, 255);
+    canvas.text_centered(&font::BOLD, area, action, BG);
+    window.present();
+}
+
+/// An installed package: its name, and its manifest in `records`.
+struct Installed {
+    records: [Option<Shm>; MOST],
+    selected: usize,
+    message: Option<(&'static str, u32)>,
+    /// Remove was pressed once for the selected package.
+    asked: bool,
+}
+
+impl Installed {
+    fn find(&mut self) {
+        self.records = [const { None }; MOST];
+        let Ok(list) = fs::list(RECORDS) else {
+            return;
+        };
+        let text = core::str::from_utf8(&list).unwrap_or("");
+        let names = text.lines().filter_map(|line| {
+            // `[FILE] name.list (size)`
+            let name = line.split_once(']').map_or("", |p| p.1.trim_start());
+            let name = name.rsplit_once(" (").map_or(name, |p| p.0);
+            name.strip_suffix(".list")
+        });
+        for (place, name) in self.records.iter_mut().zip(names) {
+            *place = fs::read(&record_path(name)).ok();
+        }
+        self.records
+            .sort_unstable_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+        self.selected = self.selected.min(self.count().saturating_sub(1));
+    }
+
+    fn count(&self) -> usize {
+        self.records.iter().flatten().count()
+    }
+
+    fn manifest(&self, index: usize) -> &str {
+        let record = self.records.iter().flatten().nth(index);
+        record.map_or("", |r| core::str::from_utf8(r).unwrap_or(""))
+    }
+
+    /// Takes away the selected package, unless another one needs it.
+    fn remove(&mut self) {
+        let name: Text<48> = Text::from(manifest_value(
+            self.manifest(self.selected).as_bytes(),
+            "name",
+        ));
+        let name = &*name;
+        if name.is_empty() {
+            return;
+        }
+        let needed = (0..self.count()).any(|i| {
+            let other = self.manifest(i);
+            other.lines().any(|line| {
+                line.split_once('=')
+                    .is_some_and(|(k, v)| k.trim() == "needs" && v.trim() == name)
+            })
+        });
+        if !self.asked && !needed {
+            self.asked = true;
+            self.message = Some((
+                tr(
+                    "Press Remove again to remove the package and its files.",
+                    "Naciśnij Usuń jeszcze raz, aby usunąć paczkę i jej pliki.",
+                ),
+                ACCENT_AMBER,
+            ));
+            return;
+        }
+        self.asked = false;
+        if needed {
+            self.message = Some((
+                tr(
+                    "Another package needs this one. Remove that one first.",
+                    "Inna paczka potrzebuje tej. Najpierw usuń tamtą.",
+                ),
+                WARN_RED,
+            ));
+            sound::play(Sound::Exclamation);
+            return;
+        }
+        for entry in package::files(self.manifest(self.selected)).flatten() {
+            remove_file(entry.path);
+        }
+        let record = record_path(name);
+        let _ = fs::remove(&record);
+        self.message = Some((tr("Removed.", "Usunięto."), OK_GREEN));
+        self.find();
+    }
+}
+
+/// Installed packages by name, then the free places.
+fn sort_key(record: &Option<Shm>) -> (bool, &str) {
+    let name = record.as_deref().map_or("", |r| manifest_value(r, "name"));
+    (record.is_none(), name)
+}
+
+fn manifest_value<'a>(manifest: &'a [u8], key: &str) -> &'a str {
+    let text = core::str::from_utf8(manifest).unwrap_or("");
+    text.lines()
+        .find_map(|line| {
+            let (k, value) = line.split_once('=')?;
+            (k.trim() == key).then(|| value.trim())
+        })
+        .unwrap_or("")
+}
+
+fn row(index: usize) -> Rect {
+    Rect::new(
+        MARGIN,
+        60 + index as i32 * (ROW + 6),
+        WIDTH - 2 * MARGIN,
+        ROW,
+    )
+}
+
+/// Rows that fit above the button.
+fn rows() -> usize {
+    ((button().y - 16 - 60) / (ROW + 6)) as usize
+}
+
+fn manage_window(window: &mut Window) -> Result<()> {
+    let mut installed = Installed {
+        records: [const { None }; MOST],
+        selected: 0,
+        message: None,
+        asked: false,
+    };
+    installed.find();
+    loop {
+        draw_manage(window, &installed);
+        let count = installed.count();
+        let before = installed.selected;
+        match window.event(60_000) {
+            Some(Event::Key(KeyCode::Esc, _)) => return Ok(()),
+            Some(Event::Key(KeyCode::Up, _)) => {
+                installed.selected = installed.selected.saturating_sub(1);
+            }
+            Some(Event::Key(KeyCode::Down, _)) if installed.selected + 1 < count => {
+                installed.selected += 1;
+            }
+            Some(Event::Key(KeyCode::Backspace, _)) if count > 0 => installed.remove(),
+            Some(Event::Click { x, y, .. }) if count > 0 && button().contains(x, y) => {
+                installed.remove();
+            }
+            Some(Event::Click { x, y, .. }) => {
+                let first = installed.selected.saturating_sub(rows() - 1);
+                if let Some(i) = (0..rows()).find(|&i| row(i).contains(x, y))
+                    && first + i < count
+                {
+                    installed.selected = first + i;
+                }
+            }
+            _ => {}
+        }
+        if installed.selected != before {
+            installed.asked = false;
+            installed.message = None;
+        }
+    }
+}
+
+fn draw_manage(window: &mut Window, installed: &Installed) {
+    let canvas = &mut window.canvas();
+    canvas.fill(canvas.clip(), BG);
+    let title = tr("Installed packages", "Zainstalowane paczki");
+    canvas.text(&font::TITLE, MARGIN, 18, title, ACCENT_AMBER);
+    let count = installed.count();
+    if count == 0 {
+        wrapped(
+            canvas,
+            70,
+            tr(
+                "No packages yet. To install one, open a .hspkg file in Files.",
+                "Nie ma jeszcze paczek. Aby zainstalować, otwórz plik .hspkg w Plikach.",
+            ),
+            MUTED,
+        );
+    }
+    let first = installed.selected.saturating_sub(rows() - 1);
+    for (place, index) in (first..count).take(rows()).enumerate() {
+        let area = row(place);
+        let chosen = index == installed.selected;
+        canvas.rounded(area, 8, if chosen { PANEL_ALT } else { PANEL }, 255);
+        if chosen {
+            canvas.outline(area, 8, ACCENT);
+        }
+        let manifest = installed.manifest(index).as_bytes();
+        let mut line: Text<96> = Text::default();
+        let _ = write!(
+            line,
+            "{}  {}",
+            manifest_value(manifest, "name"),
+            manifest_value(manifest, "version")
+        );
+        canvas.text(&font::BOLD, area.x + 12, area.y + 6, &line, TEXT);
+        let description = manifest_value(manifest, "description");
+        let mut end = description.len();
+        while font::TEXT.width(&description[..end]) > area.w - 24 {
+            end = description[..end]
+                .char_indices()
+                .last()
+                .map_or(0, |(i, _)| i);
+        }
+        let short = &description[..end];
+        canvas.text(&font::TEXT, area.x + 12, area.y + 26, short, MUTED);
+    }
+    let area = button();
+    if let Some((message, color)) = installed.message {
+        canvas.text(&font::TEXT, MARGIN, area.y - 26, message, color);
+    }
+    if count > 0 {
+        canvas.rounded(area, 8, ACCENT, 255);
+        canvas.text_centered(&font::BOLD, area, tr("Remove", "Usuń"), BG);
+        let hint = tr("[Up, Down] Choose", "[Góra, Dół] Wybór");
+        canvas.text(&font::TEXT, MARGIN, area.y + 9, hint, MUTED);
+    }
+    window.present();
+}

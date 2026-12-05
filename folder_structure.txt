@@ -84,10 +84,12 @@ hollow-star-os/
 │       ├── disks/            # Disks with their partitions, and how full they are
 │       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file
 │       ├── tasks/            # Task manager: running programs, processor use, ending them
-│       └── update/           # Updates an installed system from a USB stick (SHA-256 checked)
+│       ├── update/           # Updates an installed system from a USB stick (SHA-256 checked)
+│       └── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
+    ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
     ├── make_grub.sh          # Builds the boot loader files for the USB stick
     ├── make_netboot.sh       # Builds the boot loader files for starting from the network

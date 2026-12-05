@@ -20,5 +20,6 @@ fn main() {
         "tasks",
         "fonts",
         "update",
+        "packages",
     ]);
 }

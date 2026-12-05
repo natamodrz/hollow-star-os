@@ -271,6 +271,7 @@ impl Dialog {
             Kind::SoundTheme => tr("Sound theme", "Motyw dźwięków"),
             Kind::Picture => tr("Picture", "Obrazek"),
             Kind::Font => tr("Font", "Czcionka"),
+            Kind::Package => tr("Package", "Paczka"),
             Kind::Folder => tr("Folder", "Folder"),
             _ => tr("File", "Plik"),
         };

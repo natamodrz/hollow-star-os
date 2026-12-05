@@ -1,0 +1,16 @@
+[package]
+name = "packages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Installs and removes packages (.hspkg): programs, sound themes and fonts"
+
+[[bin]]
+name = "packages"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }
+vfs-core = { path = "../../../fs" }

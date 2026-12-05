@@ -17,12 +17,12 @@ use libdelta::delta_abi::{
     DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
     DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
     KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE,
-    LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING, MSG_AUDIO_STATUS,
-    MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING,
+    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER,
+    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
     POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno,
     pack_msg, pointer_btn, unpack_msg,
 };
@@ -84,6 +84,7 @@ static DISKS: &[u8] = include_bytes!(env!("PROGRAM_DISKS"));
 static TASKS: &[u8] = include_bytes!(env!("PROGRAM_TASKS"));
 static FONTS: &[u8] = include_bytes!(env!("PROGRAM_FONTS"));
 static UPDATE: &[u8] = include_bytes!(env!("PROGRAM_UPDATE"));
+static PACKAGES: &[u8] = include_bytes!(env!("PROGRAM_PACKAGES"));
 
 /// Program started by the desktop.
 #[derive(Clone, Copy)]
@@ -432,6 +433,7 @@ impl Desktop {
                     LAUNCH_SOUND => self.launch("Player", text),
                     LAUNCH_PICTURE => self.launch("Paint", text),
                     LAUNCH_FONT => self.launch("Fonts", text),
+                    LAUNCH_PACKAGE => self.launch("Packages", text),
                     _ => Err(errno::EINVAL),
                 };
                 started.map(|()| DesktopPacket::empty())
@@ -679,6 +681,7 @@ impl Desktop {
             "Tasks" => TASKS,
             "Fonts" => FONTS,
             "Update" => UPDATE,
+            "Packages" => PACKAGES,
             "Setup" => SETUP_PROGRAM,
             _ => return Err(errno::ENOENT),
         };

@@ -27,6 +27,7 @@ Tab = Menu of the chosen file|Menu wybranego pliku
 Mouse|Mysz = Drag files to any window|Przeciągaj pliki do okien
 Eject|Wysuń = Before you unplug a USB stick|Zanim odłączysz pendrive
 .stheme = Double-click installs the sounds|Dwa kliknięcia instalują dźwięki
+.hspkg = Double-click shows the package and installs it|Dwa kliknięcia pokazują paczkę i ją instalują
 [Notes|Notatki]
 icon = notes
 Ctrl + N = New note|Nowa notatka

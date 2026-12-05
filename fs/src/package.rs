@@ -1,0 +1,341 @@
+//! Packages (`.hspkg`): programs, sound themes and fonts that the user adds and removes as one.
+//!
+//! A package is the 8 bytes of [`MAGIC`], the length of the manifest (`u32`, little endian), the
+//! manifest and then the files, one after another. The manifest is UTF-8 with one `key=value`
+//! per line:
+//!
+//! ```text
+//! name=hello-c            letters, digits, '-', '_' and '.', at most 40
+//! version=1.0.0
+//! author=Someone
+//! arch=any                any, x86 or x86_64
+//! description=Says hello
+//! needs=other-package     any number of these lines
+//! permissions=network     any number of these lines; shown before installing
+//! file=<size> <sha256> <path>   one line per file, in the order of the contents
+//! ```
+//!
+//! Files may only go below [`PLACES`], so a package never changes the system. `tools/hspkg.py`
+//! makes packages; the Packages program installs them and keeps the manifest in [`RECORDS`].
+
+use crate::sha256;
+
+pub const MAGIC: &[u8; 8] = b"HSPKG\0\x01\0";
+/// Folders that packages may fill.
+pub const PLACES: [&str; 3] = ["/user/apps/", "/user/sounds/", "/user/Fonts/"];
+/// `<name>.list` there is the manifest of each installed package.
+pub const RECORDS: &str = "/user/packages";
+const MOST_FILES: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Not a package, or a newer kind of package.
+    NotPackage,
+    /// The package ends too soon or its manifest is not text.
+    Damaged,
+    /// A line of the manifest that must be there is missing or wrong; its key.
+    Manifest(&'static str),
+    /// The package is for another processor.
+    WrongArch,
+    /// A file would go outside [`PLACES`]; its number.
+    Place(usize),
+    /// The contents of a file differ from its SHA-256 digest; its number.
+    Sum(usize),
+}
+
+impl Error {
+    /// English and Polish.
+    pub fn describe(self) -> (&'static str, &'static str) {
+        match self {
+            Self::NotPackage => ("This is not a package.", "To nie jest paczka."),
+            Self::Damaged => ("The package is damaged.", "Paczka jest uszkodzona."),
+            Self::Manifest(_) => (
+                "The description of the package is wrong.",
+                "Opis paczki jest błędny.",
+            ),
+            Self::WrongArch => (
+                "The package is for another processor.",
+                "Paczka jest dla innego procesora.",
+            ),
+            Self::Place(_) => (
+                "The package wants to change the system. It cannot be installed.",
+                "Paczka chce zmienić system. Nie można jej zainstalować.",
+            ),
+            Self::Sum(_) => (
+                "A file in the package is damaged (wrong SHA-256).",
+                "Plik w paczce jest uszkodzony (zły SHA-256).",
+            ),
+        }
+    }
+}
+
+/// One file of a package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry<'a> {
+    pub size: usize,
+    pub sum: [u8; 32],
+    pub path: &'a str,
+}
+
+pub struct Package<'a> {
+    pub manifest: &'a str,
+    contents: &'a [u8],
+}
+
+impl<'a> Package<'a> {
+    /// Reads the header and the manifest. [`Package::check`] tells whether it can be installed.
+    pub fn parse(data: &'a [u8]) -> Result<Self, Error> {
+        if data.len() < 12 || &data[..8] != MAGIC {
+            return Err(Error::NotPackage);
+        }
+        let len = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
+        let manifest = data.get(12..12 + len).ok_or(Error::Damaged)?;
+        let manifest = core::str::from_utf8(manifest).map_err(|_| Error::Damaged)?;
+        Ok(Self {
+            manifest,
+            contents: &data[12 + len..],
+        })
+    }
+
+    pub fn get(&self, key: &str) -> Option<&'a str> {
+        self.manifest.lines().find_map(|line| {
+            let (k, value) = line.split_once('=')?;
+            (k.trim() == key).then(|| value.trim())
+        })
+    }
+
+    pub fn values(&self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        values(self.manifest, key)
+    }
+
+    pub fn name(&self) -> &'a str {
+        self.get("name").unwrap_or("")
+    }
+
+    /// The files in order, with where their contents start.
+    pub fn files(&self) -> impl Iterator<Item = Result<Entry<'a>, Error>> + 'a {
+        files(self.manifest)
+    }
+
+    pub fn total_size(&self) -> usize {
+        self.files().flatten().map(|entry| entry.size).sum()
+    }
+
+    /// Checks everything before anything is written: the manifest, the processor (`x86` or
+    /// `x86_64`), the places of the files and their digests.
+    pub fn check(&self, arch: &str) -> Result<(), Error> {
+        if !valid_name(self.name()) {
+            return Err(Error::Manifest("name"));
+        }
+        if self.get("version").is_none_or(str::is_empty) {
+            return Err(Error::Manifest("version"));
+        }
+        match self.get("arch").unwrap_or("any") {
+            "any" => {}
+            wanted if wanted == arch => {}
+            "x86" | "x86_64" => return Err(Error::WrongArch),
+            _ => return Err(Error::Manifest("arch")),
+        }
+        if self.values("needs").any(|need| !valid_name(need)) {
+            return Err(Error::Manifest("needs"));
+        }
+        let mut offset = 0;
+        let mut count = 0;
+        for (number, entry) in self.files().enumerate() {
+            let entry = entry?;
+            if !allowed(entry.path) {
+                return Err(Error::Place(number));
+            }
+            // Two files with one path would leave a half-written package behind.
+            if self
+                .files()
+                .take(number)
+                .flatten()
+                .any(|e| e.path == entry.path)
+            {
+                return Err(Error::Manifest("file"));
+            }
+            let end = offset + entry.size;
+            let data = self.contents.get(offset..end).ok_or(Error::Damaged)?;
+            if sha256::digest(data) != entry.sum {
+                return Err(Error::Sum(number));
+            }
+            offset = end;
+            count += 1;
+        }
+        if count == 0 || count > MOST_FILES {
+            return Err(Error::Manifest("file"));
+        }
+        if offset != self.contents.len() {
+            return Err(Error::Damaged);
+        }
+        Ok(())
+    }
+
+    /// The contents of file number `number`, after [`Package::check`].
+    pub fn content(&self, number: usize) -> Option<&'a [u8]> {
+        let mut offset = 0;
+        for (i, entry) in self.files().enumerate() {
+            let entry = entry.ok()?;
+            if i == number {
+                return self.contents.get(offset..offset + entry.size);
+            }
+            offset += entry.size;
+        }
+        None
+    }
+}
+
+fn values<'a>(manifest: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    manifest.lines().filter_map(move |line| {
+        let (k, value) = line.split_once('=')?;
+        (k.trim() == key).then(|| value.trim())
+    })
+}
+
+/// The `file=` lines of a manifest, also of an installed one in [`RECORDS`].
+pub fn files<'a>(manifest: &'a str) -> impl Iterator<Item = Result<Entry<'a>, Error>> + 'a {
+    values(manifest, "file").map(|line| {
+        let mut parts = line.splitn(3, ' ');
+        let size = parts.next().and_then(|s| s.parse().ok());
+        let sum = parts.next().and_then(sha256::parse_hex);
+        let path = parts.next().map(str::trim);
+        match (size, sum, path) {
+            (Some(size), Some(sum), Some(path)) => Ok(Entry { size, sum, path }),
+            _ => Err(Error::Manifest("file")),
+        }
+    })
+}
+
+pub fn valid_name(name: &str) -> bool {
+    (1..=40).contains(&name.len())
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// Whether a package may write `path`: below [`PLACES`], without `..` or empty parts.
+pub fn allowed(path: &str) -> bool {
+    let Some(rest) = PLACES.iter().find_map(|place| path.strip_prefix(place)) else {
+        return false;
+    };
+    path.len() <= 200
+        && !rest.is_empty()
+        && rest.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part.chars().all(|c| !c.is_control() && c != '\\')
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(bytes: [u8; 32]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Like `tools/hspkg.py pack`.
+    fn pack(head: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut manifest = head.to_string();
+        for (path, data) in files {
+            let sum = hex(sha256::digest(data));
+            manifest += &format!("file={} {sum} {path}\n", data.len());
+        }
+        let mut out = MAGIC.to_vec();
+        out.extend((manifest.len() as u32).to_le_bytes());
+        out.extend(manifest.as_bytes());
+        for (_, data) in files {
+            out.extend(*data);
+        }
+        out
+    }
+
+    const HEAD: &str = "name=hello\nversion=1.0\narch=any\nneeds=base\npermissions=network\n";
+
+    #[test]
+    fn reads_and_checks_a_package() {
+        let data = pack(
+            HEAD,
+            &[
+                ("/user/apps/Hello.hsapp", b"program"),
+                ("/user/Fonts/a.ttf", b""),
+                ("/user/sounds/x.stheme", b"sounds"),
+            ],
+        );
+        let package = Package::parse(&data).unwrap();
+        assert_eq!(package.check("x86_64"), Ok(()));
+        assert_eq!(package.name(), "hello");
+        assert_eq!(package.values("needs").collect::<Vec<_>>(), ["base"]);
+        assert_eq!(package.total_size(), 13);
+        assert_eq!(package.content(0), Some(&b"program"[..]));
+        assert_eq!(package.content(1), Some(&b""[..]));
+        assert_eq!(package.content(2), Some(&b"sounds"[..]));
+        assert_eq!(package.content(3), None);
+    }
+
+    #[test]
+    fn refuses_bad_packages() {
+        let good = pack(HEAD, &[("/user/apps/A.hsapp", b"abc")]);
+        assert!(matches!(Package::parse(b"HSPKG"), Err(Error::NotPackage)));
+        assert!(matches!(Package::parse(&good[..20]), Err(Error::Damaged)));
+
+        let mut broken = good.clone();
+        *broken.last_mut().unwrap() = b'x';
+        let package = Package::parse(&broken).unwrap();
+        assert_eq!(package.check("x86"), Err(Error::Sum(0)));
+
+        let longer = [good.as_slice(), b"!"].concat();
+        assert_eq!(
+            Package::parse(&longer).unwrap().check("x86"),
+            Err(Error::Damaged)
+        );
+
+        let system = pack(HEAD, &[("/system/apps/A.hsapp", b"abc")]);
+        assert_eq!(
+            Package::parse(&system).unwrap().check("x86"),
+            Err(Error::Place(0))
+        );
+
+        let twice = pack(HEAD, &[("/user/apps/A", b"a"), ("/user/apps/A", b"b")]);
+        let twice = Package::parse(&twice).unwrap();
+        assert_eq!(twice.check("x86"), Err(Error::Manifest("file")));
+
+        let other = pack(
+            "name=a\nversion=1\narch=x86_64\n",
+            &[("/user/apps/A", b"a")],
+        );
+        let other = Package::parse(&other).unwrap();
+        assert_eq!(other.check("x86"), Err(Error::WrongArch));
+        assert_eq!(other.check("x86_64"), Ok(()));
+
+        let unnamed = pack("name=../a\nversion=1\n", &[("/user/apps/A", b"a")]);
+        let unnamed = Package::parse(&unnamed).unwrap();
+        assert_eq!(unnamed.check("x86"), Err(Error::Manifest("name")));
+
+        let empty = pack(HEAD, &[]);
+        let empty = Package::parse(&empty).unwrap();
+        assert_eq!(empty.check("x86"), Err(Error::Manifest("file")));
+    }
+
+    #[test]
+    fn allows_only_user_places() {
+        assert!(allowed("/user/apps/Hello.hsapp"));
+        assert!(allowed("/user/apps/hello/data.txt"));
+        assert!(allowed("/user/Fonts/My Font.ttf"));
+        assert!(!allowed("/user/apps/"));
+        assert!(!allowed("/user/apps/../config/os.cfg"));
+        assert!(!allowed("/user/apps//a"));
+        assert!(!allowed("/user/apps/./a"));
+        assert!(!allowed("/user/appsx/a"));
+        assert!(!allowed("/system/apps/a"));
+        assert!(!allowed("/boot/hollow-star/kernel-x86.elf"));
+        assert!(valid_name("hello-c_1.2"));
+        assert!(!valid_name(""));
+        assert!(!valid_name(".hidden"));
+        assert!(!valid_name("a/b"));
+    }
+}

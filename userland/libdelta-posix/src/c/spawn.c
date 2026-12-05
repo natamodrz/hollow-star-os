@@ -71,7 +71,7 @@ int posix_spawnp(pid_t *pid, const char *name, const posix_spawn_file_actions_t 
                  const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
     if (strchr(name, '/')) return posix_spawn(pid, name, actions, attr, argv, envp);
     const char *list = getenv("PATH");
-    if (!list) list = "/system/apps:/system/bin";
+    if (!list) list = "/system/apps:/system/bin:/user/apps";
     char path[256];
     int result = ENOENT;
     while (*list) {

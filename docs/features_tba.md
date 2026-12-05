@@ -40,7 +40,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | ⬜ Nierozpoczęty |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` | ⬜ Nierozpoczęty |
 | **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia | ⬜ Nierozpoczęty |
-| **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | ⬜ Nierozpoczęty |
+| **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | 🟡 Etap 2 gotowy |
 | **TBA-19** | Zwykłe komputery (amd64) | M6 | Standard działa też na stacjonarnych komputerach i laptopach | 🟡 Częściowo |
 | **TBA-20** | Grafika wektorowa | M6 | Ikony i czcionki ostre w każdej wielkości | 🟡 Częściowo |
 | **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | 🟡 W toku |
@@ -259,8 +259,11 @@ Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, prz
 
 ## TBA-18 — Usługa instalatora `.hspkg`
 
-**Stan:** ⬜ Nierozpoczęty.
-Usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapisywać zainstalowane składniki systemu.
+**Stan:** 🟡 Etap 2 (dodatki) gotowy w 0.7.29, etap 1 (sterowniki) czeka na ładowanie `.dkex`.
+- **Zrobione (0.7.29):** format `.hspkg` w `fs/src/package.rs` (nagłówek `HSPKG`, opis `klucz=wartość`, `file=<rozmiar> <sha256> <ścieżka>`, potem pliki), `tools/hspkg.py` i `./delta.sh pack` do pakowania, program Paczki (Narzędzia, Ustawienia > Ogólne > Paczki). Pliki trafiają tylko do `/user/apps`, `/user/sounds` i `/user/Fonts`, więc paczka nie zmienia systemu. Wszystkie sumy SHA-256 są sprawdzane przed zapisem, a nieudana instalacja usuwa zapisane pliki. Opis zainstalowanej paczki zostaje w `/user/packages/<nazwa>.list`. Usuwanie pyta drugi raz i odmawia, gdy inna paczka jej potrzebuje.
+- **Brakuje:** sterowników `.dkex` (nie ma jeszcze ich ładowania), podpisów (TBA-9), egzekwowania uprawnień (TBA-5; teraz tylko pokazane), stron paczek w Ustawieniach i Pomocy, ikon zainstalowanych programów w Start i paczek większych niż 8 MiB.
+
+Docelowo usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapisywać zainstalowane składniki systemu.
 - **Etap 1, sterowniki:** paczka zawiera sterownik `.dkex` dla `x86` i `x86_64` oraz listę obsługiwanych urządzeń PCI i USB. Instalator proponuje tylko sterowniki pasujące do komputera.
 - **Etap 2, dodatki:** kompozycje `.hstheme` (TBA-13), dźwięki `.stheme` i aplikacje `.hsapp`, także kilka naraz w jednej paczce.
 - **Opis paczki:** nazwa, wersja, autor, architektura, wymagane paczki, potrzebne uprawnienia (TBA-5) i suma kontrolna każdego pliku.

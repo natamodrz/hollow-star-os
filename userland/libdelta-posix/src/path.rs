@@ -1,0 +1,96 @@
+//! The current folder, and paths relative to it.
+
+use core::ffi::{CStr, c_char};
+
+use crate::Global;
+
+pub const MOST: usize = 256;
+
+/// A whole path, without `.` and `..`.
+#[derive(Clone, Copy)]
+pub struct Path {
+    bytes: [u8; MOST],
+    len: usize,
+}
+
+impl Path {
+    pub const ROOT: Self = Self {
+        bytes: {
+            let mut bytes = [0; MOST];
+            bytes[0] = b'/';
+            bytes
+        },
+        len: 1,
+    };
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("/")
+    }
+
+    /// With a zero after it, for C.
+    pub fn bytes_with_zero(&self) -> &[u8] {
+        &self.bytes[..=self.len.min(MOST - 1)]
+    }
+
+    fn push(&mut self, part: &str) -> Option<()> {
+        match part {
+            "" | "." => {}
+            ".." => {
+                let parent = self.as_str().rfind('/').unwrap_or(0);
+                self.len = parent.max(1);
+                self.bytes[self.len..].fill(0);
+            }
+            _ => {
+                let slash = usize::from(self.len > 1);
+                let end = self.len + slash + part.len();
+                if end >= MOST {
+                    return None;
+                }
+                if slash == 1 {
+                    self.bytes[self.len] = b'/';
+                }
+                self.bytes[self.len + slash..end].copy_from_slice(part.as_bytes());
+                self.len = end;
+            }
+        }
+        Some(())
+    }
+
+    /// `path` from here, or from the root if it starts with `/`.
+    pub fn join(&self, path: &str) -> Option<Self> {
+        let mut result = if path.starts_with('/') {
+            Self::ROOT
+        } else {
+            *self
+        };
+        for part in path.split('/') {
+            result.push(part)?;
+        }
+        Some(result)
+    }
+}
+
+static CURRENT: Global<Path> = Global::new(Path::ROOT);
+
+pub fn current() -> Path {
+    // SAFETY: one thread; the value is copied out.
+    unsafe { *CURRENT.get() }
+}
+
+pub fn set_current(path: Path) {
+    // SAFETY: one thread; nothing else holds a reference.
+    unsafe { *CURRENT.get() = path };
+}
+
+/// A path from C, made whole.
+pub fn from_c(name: *const c_char) -> Option<Path> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: C passes a string that ends with zero.
+    let text = unsafe { CStr::from_ptr(name) }.to_str().ok()?;
+    if text.is_empty() {
+        return None;
+    }
+    current().join(text)
+}

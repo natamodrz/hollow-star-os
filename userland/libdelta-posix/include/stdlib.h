@@ -11,6 +11,11 @@ void free(void *data);
 _Noreturn void exit(int code);
 _Noreturn void abort(void);
 char *getenv(const char *name);
+int setenv(const char *name, const char *value, int replace);
+int unsetenv(const char *name);
+int putenv(char *entry);
+/* Not available: there is no shell to run the command yet. */
+int system(const char *command);
 int atoi(const char *s);
 long atol(const char *s);
 long strtol(const char *s, char **end, int base);

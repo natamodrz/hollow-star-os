@@ -41,4 +41,5 @@ int ferror(FILE *file);
 int fileno(FILE *file);
 void perror(const char *what);
 int remove(const char *path);
+int rename(const char *from, const char *to);
 #endif

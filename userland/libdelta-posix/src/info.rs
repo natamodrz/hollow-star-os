@@ -1,0 +1,253 @@
+//! `stat`, folders and the current folder.
+
+use core::ffi::{c_char, c_int, c_long};
+use core::ptr::null_mut;
+
+use libdelta::delta_abi::errno as code;
+use libdelta::{Shm, fs};
+
+use crate::files::{self, Fd};
+use crate::path::{self, Path};
+use crate::{Global, fail};
+
+const S_IFIFO: u32 = 0o010000;
+const S_IFCHR: u32 = 0o020000;
+const S_IFDIR: u32 = 0o040000;
+const S_IFREG: u32 = 0o100000;
+
+#[repr(C)]
+pub struct Timespec {
+    pub tv_sec: i64,
+    pub tv_nsec: c_long,
+}
+
+/// As `struct stat` in `include/sys/stat.h`.
+#[repr(C)]
+pub struct Stat {
+    st_dev: i64,
+    st_ino: i64,
+    st_mode: u32,
+    st_nlink: u32,
+    st_uid: u32,
+    st_gid: u32,
+    st_rdev: i64,
+    st_size: i64,
+    st_blksize: i64,
+    st_blocks: i64,
+    st_atim: Timespec,
+    st_mtim: Timespec,
+    st_ctim: Timespec,
+}
+
+fn fill(out: *mut Stat, mode: u32, size: usize) -> c_int {
+    if out.is_null() {
+        return fail(code::EINVAL);
+    }
+    let zero = || Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let stat = Stat {
+        st_dev: 1,
+        st_ino: 1,
+        // Everybody may read and write; there are no owners yet.
+        st_mode: mode | if mode == S_IFDIR { 0o755 } else { 0o644 },
+        st_nlink: 1,
+        st_uid: 0,
+        st_gid: 0,
+        st_rdev: 0,
+        st_size: size as i64,
+        st_blksize: 4096,
+        st_blocks: size.div_ceil(512) as i64,
+        st_atim: zero(),
+        st_mtim: zero(),
+        st_ctim: zero(),
+    };
+    // SAFETY: the caller passes room for one `struct stat`.
+    unsafe { out.write(stat) };
+    0
+}
+
+/// # Safety
+/// `name` ends with zero; `out` has room for a `struct stat`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stat(name: *const c_char, out: *mut Stat) -> c_int {
+    let Some(path) = path::from_c(name) else {
+        return fail(code::ENOENT);
+    };
+    match fs::stat(path.as_str()) {
+        Ok(found) if found.is_dir => fill(out, S_IFDIR, 0),
+        Ok(found) => fill(out, S_IFREG, found.size),
+        Err(error) => fail(error),
+    }
+}
+
+/// # Safety
+/// As [`stat`]; there are no links.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lstat(name: *const c_char, out: *mut Stat) -> c_int {
+    // SAFETY: the same promise.
+    unsafe { stat(name, out) }
+}
+
+/// # Safety
+/// `out` has room for a `struct stat`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
+    match files::get(fd) {
+        Some(Fd::Terminal) => fill(out, S_IFCHR, 0),
+        Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0),
+        Some(Fd::File(_)) => fill(out, S_IFREG, files::size(fd)),
+        None => fail(files::EBADF),
+    }
+}
+
+/// 0 if `name` exists. Everything may be read, written and run.
+#[unsafe(no_mangle)]
+pub extern "C" fn access(name: *const c_char, _mode: c_int) -> c_int {
+    match path::from_c(name).map(|p| fs::stat(p.as_str())) {
+        Some(Ok(_)) => 0,
+        Some(Err(error)) => fail(error),
+        None => fail(code::ENOENT),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn chdir(name: *const c_char) -> c_int {
+    let Some(path) = path::from_c(name) else {
+        return fail(code::ENOENT);
+    };
+    match fs::stat(path.as_str()) {
+        Ok(found) if found.is_dir => {
+            path::set_current(path);
+            0
+        }
+        Ok(_) => fail(-20),
+        Err(error) => fail(error),
+    }
+}
+
+/// # Safety
+/// `out` has room for `size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getcwd(out: *mut c_char, size: usize) -> *mut c_char {
+    let current = path::current();
+    let bytes = current.bytes_with_zero();
+    if out.is_null() || size < bytes.len() {
+        fail(-34);
+        return null_mut();
+    }
+    // SAFETY: the caller passes room for `size` bytes, which is enough.
+    unsafe { out.copy_from(bytes.as_ptr().cast(), bytes.len()) };
+    out
+}
+
+/// As `struct dirent` in `include/dirent.h`.
+#[repr(C)]
+pub struct Dirent {
+    d_ino: u64,
+    d_type: u8,
+    d_name: [u8; 256],
+}
+
+struct Dir {
+    list: Shm,
+    place: usize,
+    entry: Dirent,
+}
+
+const DIRS: usize = 8;
+static OPEN: Global<[Option<Dir>; DIRS]> = Global::new([const { None }; DIRS]);
+
+fn dirs() -> &'static mut [Option<Dir>; DIRS] {
+    // SAFETY: one thread; no caller keeps the reference across another call.
+    unsafe { OPEN.get() }
+}
+
+/// `DIR *` is the number of the folder, plus one.
+#[unsafe(no_mangle)]
+pub extern "C" fn opendir(name: *const c_char) -> *mut core::ffi::c_void {
+    let Some(path) = path::from_c(name) else {
+        fail(code::ENOENT);
+        return null_mut();
+    };
+    let Some(slot) = dirs().iter().position(Option::is_none) else {
+        fail(-24);
+        return null_mut();
+    };
+    match fs::list(path.as_str()) {
+        Ok(list) => {
+            dirs()[slot] = Some(Dir {
+                list,
+                place: 0,
+                entry: Dirent {
+                    d_ino: 0,
+                    d_type: 0,
+                    d_name: [0; 256],
+                },
+            });
+            (slot + 1) as *mut _
+        }
+        Err(error) => {
+            fail(if fs::stat(path.as_str()).is_ok() {
+                -20
+            } else {
+                error
+            });
+            null_mut()
+        }
+    }
+}
+
+fn dir(handle: *mut core::ffi::c_void) -> Option<&'static mut Dir> {
+    dirs().get_mut((handle as usize).checked_sub(1)?)?.as_mut()
+}
+
+/// The next name: lines are `[DIR]  name/` or `[FILE] name (size)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn readdir(handle: *mut core::ffi::c_void) -> *mut Dirent {
+    let Some(dir) = dir(handle) else {
+        fail(files::EBADF);
+        return null_mut();
+    };
+    let text = core::str::from_utf8(&dir.list).unwrap_or("");
+    let text = text.trim_end_matches('\0');
+    let Some(line) = text.get(dir.place..).and_then(|rest| rest.lines().next()) else {
+        return null_mut();
+    };
+    dir.place += line.len() + 1;
+    let Some((tag, name)) = line.split_once(']') else {
+        return null_mut();
+    };
+    let name = name.trim_start();
+    let (name, kind) = match tag {
+        "[DIR" => (name.trim_end_matches('/'), 4),
+        _ => (name.rsplit_once(" (").map_or(name, |n| n.0), 8),
+    };
+    let len = name.len().min(255);
+    dir.entry.d_ino += 1;
+    dir.entry.d_type = kind;
+    dir.entry.d_name = [0; 256];
+    dir.entry.d_name[..len].copy_from_slice(&name.as_bytes()[..len]);
+    &raw mut dir.entry
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn closedir(handle: *mut core::ffi::c_void) -> c_int {
+    match (handle as usize).checked_sub(1).filter(|i| *i < DIRS) {
+        Some(slot) if dirs()[slot].take().is_some() => 0,
+        _ => fail(files::EBADF),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rewinddir(handle: *mut core::ffi::c_void) {
+    if let Some(dir) = dir(handle) {
+        dir.place = 0;
+    }
+}
+
+/// The path of the current folder, for `PWD` of new programs.
+pub fn current() -> Path {
+    path::current()
+}

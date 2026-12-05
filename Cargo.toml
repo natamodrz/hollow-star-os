@@ -40,7 +40,9 @@ members = [
     "apps/player",
     "apps/hello",
     "apps/hello-c",
+    "apps/posix-test",
     "userland/libdelta-posix",
+    "userland/pipes",
     "apps/help",
     "apps/notes",
     "apps/settings",
@@ -57,7 +59,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.27"
+version = "0.7.28"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

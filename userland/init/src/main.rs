@@ -14,6 +14,7 @@ use libdelta::{
 };
 
 static VFSD: &[u8] = include_bytes!(env!("PROGRAM_VFSD"));
+static PIPES: &[u8] = include_bytes!(env!("PROGRAM_PIPES"));
 static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
 
 #[unsafe(no_mangle)]
@@ -58,6 +59,10 @@ fn show_step(step: u64) {
 
 /// Starts the file server and waits until it has checked all disks.
 fn start_files() {
+    // Pipes between programs in C, which nothing waits for.
+    if let Err(code) = spawn_elf("pipes", PIPES) {
+        println!("[init]   Cannot start the pipe server: error {code}");
+    }
     if let Err(code) = spawn_elf("vfsd", VFSD) {
         println!("[init]   Cannot start the file server: error {code}");
         return;

@@ -1,0 +1,138 @@
+/* Checks the POSIX layer of libdelta-posix (TBA-7 stage 2). Started as "PosixTest child", it is
+ * the program on the other end of the pipes. Prints "POSIX OK" when everything works. */
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SELF "/system/apps/PosixTest.hsapp"
+
+static int failures;
+
+static void check(int ok, const char *what) {
+    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) failures++;
+}
+
+/* Reads the pipe to its end; writes upper-case text to stdout; ends with 7. */
+static int child(int argc, char **argv) {
+    char folder[64];
+    printf("child: %s, TEST_VAR=%s, folder %s\n", argc > 2 ? argv[2] : "-", getenv("TEST_VAR"),
+           getcwd(folder, sizeof folder));
+    char text[128];
+    ssize_t got, total = 0;
+    while ((got = read(0, text + total, sizeof text - 1 - (size_t)total)) > 0) total += got;
+    text[total] = 0;
+    for (ssize_t i = 0; i < total; i++) text[i] = (char)toupper(text[i]);
+    printf("child read: %s", text);
+    return 7;
+}
+
+static int volatile caught;
+static void on_signal(int number) { caught = number; }
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
+    printf("POSIX test, %d argument(s):", argc);
+    for (int i = 0; i < argc; i++) printf(" [%s]", argv[i]);
+    printf("\n");
+
+    /* A program on the other ends of two pipes. */
+    setenv("TEST_VAR", "inherited", 1);
+    check(chdir("/system") == 0, "chdir /system");
+    int in[2], out[2];
+    check(pipe2(in, O_CLOEXEC) == 0 && pipe2(out, O_CLOEXEC) == 0, "pipes");
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, in[0], 0);
+    posix_spawn_file_actions_adddup2(&actions, out[1], 1);
+    char *child_argv[] = {"PosixTest", "child", "two words", NULL};
+    pid_t pid = -1;
+    int started = posix_spawn(&pid, SELF, &actions, NULL, child_argv, environ);
+    check(started == 0 && pid > 0, "posix_spawn with pipes");
+    posix_spawn_file_actions_destroy(&actions);
+    close(in[0]);
+    close(out[1]);
+    const char *message = "through a pipe\n";
+    check(write(in[1], message, strlen(message)) == (ssize_t)strlen(message), "write to pipe");
+    close(in[1]);
+    char answer[512];
+    ssize_t got, total = 0;
+    while ((got = read(out[0], answer + total, sizeof answer - 1 - (size_t)total)) > 0) total += got;
+    answer[total] = 0;
+    close(out[0]);
+    printf("%s", answer);
+    check(strstr(answer, "child: two words, TEST_VAR=inherited, folder /system") != NULL,
+          "arguments, environment and folder");
+    check(strstr(answer, "child read: THROUGH A PIPE") != NULL, "pipe to the child and back");
+    int status = 0;
+    check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7,
+          "waitpid gives exit code 7");
+    check(waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD, "no more children");
+
+    /* Output of a program into a file, by a relative path. */
+    check(chdir("/user") == 0, "chdir /user");
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 0, "/system/apps/Hello.hsapp/exec", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 1, "posix-out.txt", O_WRONLY | O_CREAT | O_TRUNC,
+                                     0644);
+    char *quiet_argv[] = {"PosixTest", "child", "to a file", NULL};
+    check(posix_spawn(&pid, SELF, &actions, NULL, quiet_argv, NULL) == 0, "posix_spawn into file");
+    posix_spawn_file_actions_destroy(&actions);
+    waitpid(pid, &status, 0);
+    FILE *file = fopen("posix-out.txt", "r");
+    char line[128] = "";
+    if (file) {
+        fgets(line, sizeof line, file);
+        fclose(file);
+    }
+    check(!strncmp(line, "child: to a file", 16), "output redirected to /user/posix-out.txt");
+
+    /* Folders and files. */
+    DIR *dir = opendir("/system/apps");
+    int entries = 0, found = 0;
+    struct dirent *entry;
+    while (dir && (entry = readdir(dir))) {
+        entries++;
+        if (!strcmp(entry->d_name, "PosixTest.hsapp") && entry->d_type == DT_DIR) found = 1;
+    }
+    if (dir) closedir(dir);
+    printf("%d entries in /system/apps\n", entries);
+    check(found, "opendir and readdir");
+    struct stat info;
+    check(stat("posix-out.txt", &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 16,
+          "stat of a file");
+    check(stat("/system", &info) == 0 && S_ISDIR(info.st_mode), "stat of a folder");
+    check(stat("/no/such/file", &info) == -1 && errno == ENOENT, "stat of nothing");
+    int fd = open("posix-out.txt", O_RDONLY);
+    int copy = dup(fd);
+    char first[6] = "";
+    check(fd >= 0 && copy > fd && read(copy, first, 5) == 5 && !strcmp(first, "child"), "dup");
+    close(fd);
+    close(copy);
+    check(unlink("posix-out.txt") == 0 && access("posix-out.txt", F_OK) == -1, "unlink");
+
+    /* Time and signals. */
+    time_t now = time(NULL);
+    char date[32];
+    strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S", localtime(&now));
+    printf("Now: %s\n", date);
+    check(now > 1700000000 || now < 100000, "time");
+    signal(SIGUSR1, on_signal);
+    raise(SIGUSR1);
+    check(caught == SIGUSR1, "signal handler");
+    check(isatty(1) && !isatty(in[0]), "isatty");
+    check(fork() == -1 && errno == ENOSYS, "no fork");
+
+    printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
+    return failures != 0;
+}

@@ -7,7 +7,9 @@ mod jobs;
 
 use jobs::Jobs;
 use libdelta::delta_abi::{VFS_MAX_PATH, errno};
-use libdelta::{fs, power_off, print, println, read_char, reboot, spawn_elf, sys_caps};
+use libdelta::{
+    fs, power_off, print, println, read_char, reboot, spawn_elf, spawn_elf_with, sys_caps,
+};
 
 static HELLO: &[u8] = include_bytes!(env!("PROGRAM_HELLO_APP"));
 
@@ -81,13 +83,25 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
             println!("{path}: {free} MiB free of {total} MiB ({kind}{access})");
         })?,
         "run" => {
-            let mut path = PathBuffer::new(rest.trim_end_matches('/'))?;
+            // The words after the program are its arguments.
+            let (file, arguments) = rest.split_once(' ').unwrap_or((rest, ""));
+            let mut path = PathBuffer::new(file.trim_end_matches('/'))?;
             if fs::stat(path.get())?.is_dir {
                 path.push("/exec")?;
             }
             let program = fs::read(path.get())?;
-            let name = rest.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-            let pid = spawn_elf(name, &program)?;
+            let name = file.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+            let mut info = [0; 512];
+            let mut len = 0;
+            for word in core::iter::once(file).chain(arguments.split_whitespace()) {
+                let place = info.get_mut(len..len + word.len() + 1);
+                let place = place.ok_or(errno::EINVAL)?;
+                place[..word.len()].copy_from_slice(word.as_bytes());
+                len += word.len() + 1;
+            }
+            // The ends of the arguments and of the (empty) environment.
+            len += 2;
+            let pid = spawn_elf_with(name, &program, info.get(..len).ok_or(errno::EINVAL)?)?;
             drop(program);
             jobs.started(pid, name, background)?;
         }

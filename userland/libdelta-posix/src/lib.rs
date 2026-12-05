@@ -1,35 +1,109 @@
 //! A small C library, so that programs written in C run as `.hsapp`. The parts that talk to the
-//! system are here; text, numbers and `printf` are C in `src/c`, which [`build_support`] compiles
-//! together with the program.
+//! system are here; text, numbers, `printf`, the environment and `posix_spawn` are C in `src/c`,
+//! which `build_support::compile_c` compiles together with the program.
 //!
-//! The program's `main(argc, argv)` is called from `delta_main`. Output goes to the terminal,
-//! files are read whole and written when they are closed.
-//!
-//! [`build_support`]: ../../build_support.rs
+//! `delta_main` reads the arguments and the environment that the kernel put at
+//! [`START_INFO`], takes the descriptors in `DELTA_FDS` and the folder in `PWD`, and calls the
+//! program's `main(argc, argv, envp)`.
 
 #![no_std]
 
 mod files;
+mod info;
 mod memory;
+mod path;
+mod pipe;
+mod process;
 
 use core::ffi::{c_char, c_int};
+use core::ptr::null_mut;
+
+use libdelta::delta_abi::START_INFO;
 
 pub use files::flush_all;
 
-/// Name of the program, for `argv[0]`.
-static NAME: [u8; 8] = *b"program\0";
+/// The environment, for `getenv` and the others in `src/c/environ.c`.
+#[unsafe(no_mangle)]
+pub static mut environ: *mut *mut c_char = null_mut();
 
 unsafe extern "C" {
-    fn main(argc: c_int, argv: *const *const c_char) -> c_int;
+    fn main(argc: c_int, argv: *mut *mut c_char, envp: *mut *mut c_char) -> c_int;
+}
+
+/// Name of programs started without arguments.
+static NAME: [u8; 8] = *b"program\0";
+
+/// What the kernel put at [`START_INFO`]: arguments, a zero, variables, a zero.
+#[cfg(target_os = "none")]
+fn start_info() -> &'static [u8] {
+    // SAFETY: the kernel maps this read-only page in every program.
+    let page = unsafe { core::slice::from_raw_parts(START_INFO as *const u8, 4096) };
+    let len = u32::from_le_bytes([page[4], page[5], page[6], page[7]]) as usize;
+    if &page[..4] == b"ARGS" && len <= 4096 - 8 {
+        &page[8..8 + len]
+    } else {
+        &[]
+    }
+}
+
+/// A null-terminated array of the zero-terminated strings in `text` before an empty one, and
+/// what follows them.
+fn array(text: &'static [u8]) -> Option<(*mut *mut c_char, usize, &'static [u8])> {
+    let mut count = 0;
+    let mut place = 0;
+    while let Some(len) = text
+        .get(place..)
+        .and_then(|rest| rest.iter().position(|b| *b == 0))
+    {
+        if len == 0 {
+            break;
+        }
+        count += 1;
+        place += len + 1;
+    }
+    let list = memory::malloc((count + 1) * size_of::<*mut c_char>()).cast::<*mut c_char>();
+    if list.is_null() {
+        return None;
+    }
+    let mut start = 0;
+    for i in 0..count {
+        let len = text[start..].iter().position(|b| *b == 0).unwrap_or(0);
+        // SAFETY: `list` has room for `count + 1` pointers; the string lies in the start page.
+        unsafe {
+            list.add(i)
+                .write(text.as_ptr().add(start).cast_mut().cast())
+        };
+        start += len + 1;
+    }
+    // SAFETY: as above.
+    unsafe { list.add(count).write(null_mut()) };
+    Some((list, count, text.get(place + 1..).unwrap_or(&[])))
 }
 
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let name = (&raw const NAME).cast::<c_char>();
-    let argv = [name, core::ptr::null()];
-    // SAFETY: C programs define `main`; `argv` ends with null and lives until it returns.
-    let code = unsafe { main(1, argv.as_ptr()) };
+    let info = start_info();
+    let (mut argv, mut argc, rest) = array(info).unwrap_or((null_mut(), 0, &[]));
+    let mut name = [NAME.as_ptr().cast_mut().cast::<c_char>(), null_mut()];
+    if argc == 0 {
+        (argv, argc) = (name.as_mut_ptr(), 1);
+    }
+    let (envp, _, _) = array(rest).unwrap_or((null_mut(), 0, &[]));
+    // SAFETY: set once, before the program runs.
+    unsafe { environ = envp };
+    let variable = |key: &str| {
+        let text = core::str::from_utf8(rest).ok()?;
+        text.split('\0').find_map(|v| v.strip_prefix(key))
+    };
+    if let Some(fds) = variable("DELTA_FDS=") {
+        files::take_inherited(fds);
+    }
+    if let Some(folder) = variable("PWD=").and_then(|p| path::Path::ROOT.join(p)) {
+        path::set_current(folder);
+    }
+    // SAFETY: C programs define `main`; the arrays end with null and live until it returns.
+    let code = unsafe { main(argc as c_int, argv, envp) };
     finish(code)
 }
 
@@ -51,31 +125,13 @@ pub extern "C" fn _exit(code: c_int) -> ! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn abort() -> ! {
+    files::flush_out();
     libdelta::exit(134)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn getpid() -> c_int {
     libdelta::getpid() as c_int
-}
-
-/// Seconds since the computer started; there is no clock of the day here yet.
-#[unsafe(no_mangle)]
-/// # Safety
-/// `out` is null or has room for one number.
-pub unsafe extern "C" fn time(out: *mut i64) -> i64 {
-    let now = (libdelta::uptime_ms() / 1000) as i64;
-    if !out.is_null() {
-        // SAFETY: the caller passes room for one number or null.
-        unsafe { out.write(now) };
-    }
-    now
-}
-
-/// No variables yet.
-#[unsafe(no_mangle)]
-pub extern "C" fn getenv(_name: *const c_char) -> *mut c_char {
-    core::ptr::null_mut()
 }
 
 /// Error of the last call that failed.

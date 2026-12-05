@@ -5,7 +5,10 @@ pub mod user;
 use core::ops::Range;
 
 use delta_abi::elf_machine::EM_AARCH64;
-use delta_abi::{ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, errno, vm_prot};
+use delta_abi::{
+    ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, START_INFO, START_INFO_MAX,
+    SpawnRequest, errno, vm_prot,
+};
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr};
 
@@ -99,12 +102,20 @@ pub fn spawn(
     priority: Priority,
     devices: DeviceList,
 ) -> Result<u64, isize> {
-    spawn_as(None, name, elf, parent, priority, devices)
+    spawn_as(None, name, elf, parent, priority, devices, &[])
 }
 
 /// Like [`spawn`], with a fixed process id for `init`.
 pub fn spawn_init(elf: &[u8], priority: Priority) -> Result<u64, isize> {
-    spawn_as(Some(INIT_PID), b"init", elf, 0, priority, DeviceList::NONE)
+    spawn_as(
+        Some(INIT_PID),
+        b"init",
+        elf,
+        0,
+        priority,
+        DeviceList::NONE,
+        &[],
+    )
 }
 
 fn spawn_as(
@@ -114,6 +125,7 @@ fn spawn_as(
     parent: u64,
     priority: Priority,
     devices: DeviceList,
+    start: &[u8],
 ) -> Result<u64, isize> {
     // ARM64 programs run in `arm64-runner`, which finds them at `ARM64_PROGRAM`.
     let (program, guest) = match Program::parse(elf, MACHINE) {
@@ -127,7 +139,7 @@ fn spawn_as(
     };
     let entry = program.entry as usize;
     let space = Space::new().ok_or(errno::ENOMEM)?;
-    let loaded = load(space, &program).and_then(|()| match guest {
+    let loaded = load(space, &program, start).and_then(|()| match guest {
         Some(elf) => load_guest(space, elf),
         None => Ok(()),
     });
@@ -172,9 +184,22 @@ fn spawn_as(
     started
 }
 
-fn load(space: Space, program: &Program<'_>) -> Result<(), isize> {
+fn load(space: Space, program: &Program<'_>, start: &[u8]) -> Result<(), isize> {
     for segment in program.segments() {
         load_segment(space, &segment.map_err(|_| errno::EINVAL)?)?;
+    }
+    // Arguments and environment, after a marker and their length.
+    let mut info = [0; 8];
+    if !start.is_empty() {
+        info[..4].copy_from_slice(b"ARGS");
+        info[4..].copy_from_slice(&(start.len() as u32).to_le_bytes());
+    }
+    let frame = map_zeroed(space, START_INFO, Access::ReadOnly)?;
+    // SAFETY: the frame was just mapped here for this space only, and has a page of room.
+    unsafe {
+        let page = frame as *mut u8;
+        core::ptr::copy_nonoverlapping(info.as_ptr(), page, 8);
+        core::ptr::copy_nonoverlapping(start.as_ptr(), page.add(8), start.len());
     }
     for page in 1..=STACK_PAGES {
         map_zeroed(space, STACK_TOP - page * PAGE_SIZE, Access::ReadWrite)?;
@@ -257,26 +282,65 @@ pub fn spawn_from_user(
     elf: usize,
     len: usize,
 ) -> Result<u64, isize> {
+    spawn_with(me, name, (elf, len), (0, 0))
+}
+
+/// Like [`spawn_from_user`], with arguments and environment that the program finds at
+/// [`START_INFO`].
+pub fn spawn_with_args(me: Current, request: SpawnRequest) -> Result<u64, isize> {
+    let SpawnRequest {
+        name,
+        name_len,
+        elf,
+        elf_len,
+        info,
+        info_len,
+    } = request;
+    spawn_with(me, (name, name_len), (elf, elf_len), (info, info_len))
+}
+
+fn spawn_with(
+    me: Current,
+    name: (usize, usize),
+    (elf, len): (usize, usize),
+    (info, info_len): (usize, usize),
+) -> Result<u64, isize> {
     const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
-    if len == 0 || len > MAX_ELF_BYTES {
+    if len == 0 || len > MAX_ELF_BYTES || info_len > START_INFO_MAX {
         return Err(errno::EINVAL);
     }
-    let pages = len.div_ceil(PAGE_SIZE);
+    // One more page for the start information.
+    let pages = len.div_ceil(PAGE_SIZE) + 1;
     let copy = pmm::alloc_contiguous(pages).ok_or(errno::ENOMEM)?;
     let buffer = phys_to_virt(copy.as_usize()) as *mut u8;
     // SAFETY: exclusive access to `pages` mapped frames; zeroing initializes them.
-    let buffer = unsafe {
-        core::ptr::write_bytes(buffer, 0, len);
-        core::slice::from_raw_parts_mut(buffer, len)
+    let (buffer, start) = unsafe {
+        core::ptr::write_bytes(buffer, 0, pages * PAGE_SIZE);
+        let start = buffer.add((pages - 1) * PAGE_SIZE);
+        (
+            core::slice::from_raw_parts_mut(buffer, len),
+            core::slice::from_raw_parts_mut(start, info_len),
+        )
     };
-    let result = user::read(me.space, elf, buffer).and_then(|()| {
+    let result = user::read(me.space, elf, buffer);
+    let result = result.and_then(|()| user::read(me.space, info, start));
+    let result = result.and_then(|()| {
         let mut short = [0; PROCESS_NAME];
         let named = &mut short[..name.1.min(PROCESS_NAME)];
         // Programs without a name are still started.
         if user::read(me.space, name.0, named).is_err() {
             named.fill(b'?');
         }
-        spawn(named, buffer, me.pid, Priority::NORMAL, DeviceList::NONE)
+        let devices = DeviceList::NONE;
+        spawn_as(
+            None,
+            named,
+            buffer,
+            me.pid,
+            Priority::NORMAL,
+            devices,
+            start,
+        )
     });
     pmm::free_contiguous(copy, pages);
     result

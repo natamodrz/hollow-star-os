@@ -155,6 +155,20 @@ pub const MSG_KBD_DIAG: u64 = 0x603;
 pub const SVC_USB: &str = "svc.usb";
 /// Wired network (Standard edition, `drv-net`).
 pub const SVC_NET: &str = "svc.net";
+/// Pipes between programs in C (`userland/pipes`). Standard edition.
+pub const SVC_PIPE: &str = "svc.pipe";
+/// New pipe with one reader and one writer. Reply: `flags` = its number, or a negative error.
+/// Requests below name the pipe in `flags`; replies give a count or a negative error in `flags`.
+pub const MSG_PIPE_CREATE: u64 = 0x7A0;
+/// Writes the `len` bytes of `data`. Waits while the pipe is full; `-32` (EPIPE) without readers.
+pub const MSG_PIPE_WRITE: u64 = 0x7A1;
+/// Reads at most `IPC_MAX_DATA` bytes (or `data[0]`, if `len` is 1) into the reply. Waits while it is empty and has writers;
+/// 0 bytes mean the end.
+pub const MSG_PIPE_READ: u64 = 0x7A2;
+/// Gives up one end: `data[0]` is 0 for reading, 1 for writing.
+pub const MSG_PIPE_CLOSE: u64 = 0x7A3;
+/// Adds one end, for another program or descriptor: `data[0]` as in [`MSG_PIPE_CLOSE`].
+pub const MSG_PIPE_SHARE: u64 = 0x7A4;
 /// Asks `svc.net` about the network: the answer has [`NetStatus`].
 pub const MSG_NET_STATUS: u64 = 0x5A0;
 /// Downloads a file over HTTP. `data[0..8]` is the id of shared memory that holds
@@ -276,6 +290,25 @@ pub const POWER_CMD_SHUTDOWN: usize = 2;
 /// Maximum inline payload size inside [`IpcMessage`].
 pub const IPC_MAX_DATA: usize = 96;
 
+/// Read-only page of every program with what [`SyscallId::SpawnElfWith`] passed (zeros
+/// otherwise): `b"ARGS"`, a `u32` length, then the bytes. Standard edition.
+pub const START_INFO: usize = 0x7FFF_F000;
+/// Most bytes after the magic and the length.
+pub const START_INFO_MAX: usize = 4096 - 8;
+
+/// Request of [`SyscallId::SpawnElfWith`]: name, program and start information, as addresses and
+/// lengths in the caller's memory.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpawnRequest {
+    pub name: usize,
+    pub name_len: usize,
+    pub elf: usize,
+    pub elf_len: usize,
+    pub info: usize,
+    pub info_len: usize,
+}
+
 /// Maximum VFS path bytes carried inside [`VfsPacket`].
 pub const VFS_MAX_PATH: usize = 64;
 
@@ -306,6 +339,9 @@ pub enum SyscallId {
     WaitPid = 4,
     GetSysCaps = 5,
     PowerControl = 6,
+    /// Like [`Self::SpawnElf`], with arguments for the new program: `a` points to a
+    /// [`SpawnRequest`]. Standard edition.
+    SpawnElfWith = 7,
     PortCreate = 10,
     PortSend = 11,
     PortRecv = 12,
@@ -366,6 +402,7 @@ impl SyscallId {
             4 => Some(Self::WaitPid),
             5 => Some(Self::GetSysCaps),
             6 => Some(Self::PowerControl),
+            7 => Some(Self::SpawnElfWith),
             10 => Some(Self::PortCreate),
             11 => Some(Self::PortSend),
             12 => Some(Self::PortRecv),

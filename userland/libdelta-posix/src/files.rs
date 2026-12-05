@@ -1,7 +1,9 @@
-//! File descriptors: 0 is the keyboard of the terminal, 1 and 2 its screen. Files are read
-//! whole when they are opened and written when they are closed.
+//! File descriptors. Each is the terminal (keyboard and screen), an open file or one end of a
+//! pipe. Files are read whole when they are opened and written when the last descriptor closes.
+//! Programs started with `posix_spawn` get their descriptors in `DELTA_FDS`.
 
-use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
+use core::fmt::Write;
 use core::ptr::null_mut;
 use core::slice;
 
@@ -9,21 +11,29 @@ use libdelta::delta_abi::errno as code;
 use libdelta::{Shm, fs};
 
 use crate::memory::{free, realloc};
-use crate::{Global, fail};
+use crate::path::{self, Path};
+use crate::{Global, fail, pipe};
 
-const MOST: usize = 16;
-const PATH: usize = 256;
+pub const MOST: usize = 32;
+const FILES: usize = 16;
 
 const O_ACCMODE: c_int = 3;
 const O_RDONLY: c_int = 0;
 const O_CREAT: c_int = 0o100;
+const O_EXCL: c_int = 0o200;
 const O_TRUNC: c_int = 0o1000;
 const O_APPEND: c_int = 0o2000;
 const O_DIRECTORY: c_int = 0o200000;
+const O_CLOEXEC: c_int = 0o2000000;
+const F_GETFD: c_int = 1;
+const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
 
 const SEEK_SET: c_int = 0;
 const SEEK_CUR: c_int = 1;
 const SEEK_END: c_int = 2;
+
+pub const EBADF: isize = -9;
 
 enum Content {
     Read(Shm),
@@ -32,13 +42,38 @@ enum Content {
 }
 
 struct File {
-    path: [u8; PATH],
-    path_len: usize,
+    path: Path,
     content: Content,
     place: usize,
+    /// Descriptors that use it.
+    users: u32,
 }
 
-static FILES: Global<[Option<File>; MOST]> = Global::new([const { None }; MOST]);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fd {
+    Terminal,
+    File(usize),
+    Pipe { id: u32, write: bool },
+}
+
+struct Table {
+    fds: [Option<Fd>; MOST],
+    /// Descriptors that new programs do not get.
+    private: [bool; MOST],
+    files: [Option<File>; FILES],
+}
+
+static TABLE: Global<Table> = Global::new(Table {
+    fds: {
+        let mut fds = [None; MOST];
+        fds[0] = Some(Fd::Terminal);
+        fds[1] = Some(Fd::Terminal);
+        fds[2] = Some(Fd::Terminal);
+        fds
+    },
+    private: [false; MOST],
+    files: [const { None }; FILES],
+});
 
 /// Waiting for the end of the line.
 struct Out {
@@ -51,9 +86,13 @@ static OUT: Global<Out> = Global::new(Out {
     len: 0,
 });
 
-fn files() -> &'static mut [Option<File>; MOST] {
+fn table() -> &'static mut Table {
     // SAFETY: programs have one thread, and no caller keeps the reference across another call.
-    unsafe { FILES.get() }
+    unsafe { TABLE.get() }
+}
+
+pub fn get(fd: c_int) -> Option<Fd> {
+    *table().fds.get(usize::try_from(fd).ok()?)?
 }
 
 fn show(bytes: &[u8]) {
@@ -65,8 +104,8 @@ fn show(bytes: &[u8]) {
     }
 }
 
-fn flush_out() {
-    // SAFETY: see `files`.
+pub fn flush_out() {
+    // SAFETY: see `table`.
     let out = unsafe { OUT.get() };
     show(&out.bytes[..out.len]);
     out.len = 0;
@@ -74,7 +113,7 @@ fn flush_out() {
 
 fn to_screen(bytes: &[u8]) {
     for byte in bytes {
-        // SAFETY: see `files`; the reference ends before `flush_out` takes another.
+        // SAFETY: see `table`; the reference ends before `flush_out` takes another.
         if unsafe { OUT.get() }.len == 256 {
             flush_out();
         }
@@ -88,71 +127,97 @@ fn to_screen(bytes: &[u8]) {
     }
 }
 
-/// Shows what waits and writes the files that are still open.
+/// Shows what waits, writes the files and gives up the pipes.
 pub fn flush_all() {
     flush_out();
-    for fd in 3..MOST {
+    for fd in 0..MOST {
         close(fd as c_int);
     }
 }
 
-fn path<'a>(name: *const c_char) -> Option<&'a str> {
-    if name.is_null() {
-        return None;
+/// The lowest free descriptor from `from` on.
+fn free_fd(from: usize) -> Option<usize> {
+    (from..MOST).find(|fd| table().fds[*fd].is_none())
+}
+
+/// Opens a file for a descriptor. Errors as negative numbers.
+fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
+    let name = path.as_str();
+    let stat = fs::stat(name);
+    if stat.as_ref().is_ok_and(|s| s.is_dir) {
+        return Err(-21);
     }
-    // SAFETY: C passes a string that ends with zero.
-    unsafe { CStr::from_ptr(name) }.to_str().ok()
+    if flags & O_DIRECTORY != 0 {
+        return Err(if stat.is_ok() { -20 } else { code::ENOENT });
+    }
+    if stat.is_ok() && flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+        return Err(-17);
+    }
+    let content = if flags & O_ACCMODE == O_RDONLY {
+        Content::Read(fs::read(name)?)
+    } else {
+        if stat.is_err() && flags & O_CREAT == 0 {
+            return Err(code::ENOENT);
+        }
+        let mut written = Content::Write(null_mut(), 0);
+        if stat.is_ok() && flags & O_TRUNC == 0 {
+            let old = fs::read(name)?;
+            put(&mut written, 0, &old).ok_or(code::ENOMEM)?;
+        }
+        written
+    };
+    let place = match (&content, flags & O_APPEND != 0) {
+        (Content::Write(_, len), true) => *len,
+        _ => 0,
+    };
+    let files = &mut table().files;
+    let slot = files.iter().position(Option::is_none).ok_or(-23isize)?;
+    files[slot] = Some(File {
+        path,
+        content,
+        place,
+        users: 1,
+    });
+    Ok(Fd::File(slot))
+}
+
+/// Puts `what` at descriptor `fd`, which must be free.
+pub fn install(fd: usize, what: Fd) {
+    table().fds[fd] = Some(what);
+    table().private[fd] = false;
+}
+
+/// Opens `path` with `flags` straight into descriptor `fd` (for `DELTA_FDS`).
+pub fn open_into(fd: usize, path: &str, flags: c_int) {
+    if let Some(path) = path::current().join(path)
+        && let Ok(what) = open_file(path, flags)
+    {
+        close(fd as c_int);
+        install(fd, what);
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn open(name: *const c_char, flags: c_int, _mode: c_int) -> c_int {
-    let Some(name) = path(name) else {
-        return fail(code::EINVAL);
+    let Some(path) = path::from_c(name) else {
+        return fail(code::ENOENT);
     };
-    if name.len() > PATH {
-        return fail(code::EINVAL);
-    }
-    let Some(fd) = (3..MOST).find(|fd| files()[*fd].is_none()) else {
+    let Some(fd) = free_fd(0) else {
         return fail(-24);
     };
-    let stat = fs::stat(name);
-    if stat.as_ref().is_ok_and(|s| s.is_dir) || flags & O_DIRECTORY != 0 {
-        return fail(-21);
+    match open_file(path, flags) {
+        Ok(what) => {
+            install(fd, what);
+            table().private[fd] = flags & O_CLOEXEC != 0;
+            fd as c_int
+        }
+        Err(error) => fail(error),
     }
-    let content = if flags & O_ACCMODE == O_RDONLY {
-        match fs::read(name) {
-            Ok(data) => Content::Read(data),
-            Err(error) => return fail(error),
-        }
-    } else {
-        if stat.is_err() && flags & O_CREAT == 0 {
-            return fail(code::ENOENT);
-        }
-        let mut written = Content::Write(null_mut(), 0);
-        if stat.is_ok() && flags & O_TRUNC == 0 {
-            let Ok(old) = fs::read(name) else {
-                return fail(code::EIO);
-            };
-            if put(&mut written, 0, &old).is_none() {
-                return fail(code::ENOMEM);
-            }
-        }
-        written
-    };
-    let mut file = File {
-        path: [0; PATH],
-        path_len: name.len(),
-        content,
-        place: 0,
-    };
-    file.path[..name.len()].copy_from_slice(name.as_bytes());
-    if flags & O_APPEND != 0
-        && let Content::Write(_, len) = file.content
-    {
-        file.place = len;
-    }
-    files()[fd] = Some(file);
-    fd as c_int
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn creat(name: *const c_char, mode: c_int) -> c_int {
+    open(name, 1 | O_CREAT | O_TRUNC, mode)
 }
 
 /// Writes `data` at `place`, making room.
@@ -176,6 +241,13 @@ fn put(content: &mut Content, place: usize, data: &[u8]) -> Option<()> {
     Some(())
 }
 
+fn file(fd: c_int) -> Option<&'static mut File> {
+    match get(fd)? {
+        Fd::File(slot) => table().files[slot].as_mut(),
+        _ => None,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
     if data.is_null() && count > 0 {
@@ -183,21 +255,27 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
     }
     // SAFETY: the caller passes `count` readable bytes.
     let data = unsafe { slice::from_raw_parts(data.cast::<u8>(), count) };
-    if matches!(fd, 1 | 2) {
-        to_screen(data);
-        return count as isize;
+    match get(fd) {
+        Some(Fd::Terminal) => {
+            to_screen(data);
+            count as isize
+        }
+        Some(Fd::Pipe { id, write: true }) => match pipe::write(id, data) {
+            Ok(count) => count as isize,
+            Err(error) => fail(error) as isize,
+        },
+        Some(Fd::File(_)) => {
+            let Some(file) = file(fd) else {
+                return fail(EBADF) as isize;
+            };
+            if put(&mut file.content, file.place, data).is_none() {
+                return fail(EBADF) as isize;
+            }
+            file.place += count;
+            count as isize
+        }
+        _ => fail(EBADF) as isize,
     }
-    let file = usize::try_from(fd)
-        .ok()
-        .and_then(|fd| files().get_mut(fd)?.as_mut());
-    let Some(file) = file else {
-        return fail(-9) as isize;
-    };
-    if put(&mut file.content, file.place, data).is_none() {
-        return fail(-9) as isize;
-    }
-    file.place += count;
-    count as isize
 }
 
 #[unsafe(no_mangle)]
@@ -207,51 +285,57 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
     }
     // SAFETY: the caller passes room for `count` bytes.
     let out = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), count) };
-    if fd == 0 {
-        // A line at most, as a terminal gives it.
-        flush_out();
-        let mut len = 0;
-        while len < count {
-            let Ok(byte) = libdelta::read_char() else {
-                break;
-            };
-            let byte = if byte == b'\r' { b'\n' } else { byte };
-            out[len] = byte;
-            len += 1;
-            if byte == b'\n' {
-                break;
-            }
-        }
-        return len as isize;
-    }
-    let file = usize::try_from(fd)
-        .ok()
-        .and_then(|fd| files().get_mut(fd)?.as_mut());
-    let Some(file) = file else {
-        return fail(-9) as isize;
-    };
-    let data: &[u8] = match &file.content {
-        Content::Read(data) => data,
-        // SAFETY: the first `len` bytes are written.
-        Content::Write(bytes, len) if !bytes.is_null() => unsafe {
-            slice::from_raw_parts(*bytes, *len)
+    match get(fd) {
+        Some(Fd::Terminal) => read_terminal(out) as isize,
+        Some(Fd::Pipe { id, write: false }) if count > 0 => match pipe::read(id, out) {
+            Ok(len) => len as isize,
+            Err(error) => fail(error) as isize,
         },
-        Content::Write(..) => &[],
-    };
-    let rest = data.get(file.place..).unwrap_or(&[]);
-    let len = rest.len().min(count);
-    out[..len].copy_from_slice(&rest[..len]);
-    file.place += len;
-    len as isize
+        Some(Fd::Pipe { write: false, .. }) => 0,
+        Some(Fd::File(_)) => {
+            let Some(file) = file(fd) else {
+                return fail(EBADF) as isize;
+            };
+            let data: &[u8] = match &file.content {
+                Content::Read(data) => data,
+                // SAFETY: the first `len` bytes are written.
+                Content::Write(bytes, len) if !bytes.is_null() => unsafe {
+                    slice::from_raw_parts(*bytes, *len)
+                },
+                Content::Write(..) => &[],
+            };
+            let rest = data.get(file.place..).unwrap_or(&[]);
+            let len = rest.len().min(count);
+            out[..len].copy_from_slice(&rest[..len]);
+            file.place += len;
+            len as isize
+        }
+        _ => fail(EBADF) as isize,
+    }
+}
+
+/// A line at most, as a terminal gives it.
+fn read_terminal(out: &mut [u8]) -> usize {
+    flush_out();
+    let mut len = 0;
+    while len < out.len() {
+        let Ok(byte) = libdelta::read_char() else {
+            break;
+        };
+        let byte = if byte == b'\r' { b'\n' } else { byte };
+        out[len] = byte;
+        len += 1;
+        if byte == b'\n' {
+            break;
+        }
+    }
+    len
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
-    let file = usize::try_from(fd)
-        .ok()
-        .and_then(|fd| files().get_mut(fd)?.as_mut());
-    let Some(file) = file else {
-        return fail(-29).into();
+    let Some(file) = file(fd) else {
+        return fail(if get(fd).is_some() { -29 } else { EBADF }).into();
     };
     let size = match &file.content {
         Content::Read(data) => data.len(),
@@ -272,55 +356,260 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
     }
 }
 
+/// Size, for `fstat`.
+pub fn size(fd: c_int) -> usize {
+    file(fd).map_or(0, |file| match &file.content {
+        Content::Read(data) => data.len(),
+        Content::Write(_, len) => *len,
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn close(fd: c_int) -> c_int {
-    if (0..3).contains(&fd) {
-        return 0;
+    let Some(what) = get(fd) else {
+        return fail(EBADF);
+    };
+    table().fds[fd as usize] = None;
+    match what {
+        Fd::Terminal => 0,
+        Fd::Pipe { id, write } => {
+            if write {
+                flush_out();
+            }
+            pipe::close(id, write);
+            0
+        }
+        Fd::File(slot) => {
+            let files = &mut table().files;
+            let Some(file) = files[slot].as_mut() else {
+                return 0;
+            };
+            file.users -= 1;
+            if file.users > 0 {
+                return 0;
+            }
+            let Some(file) = files[slot].take() else {
+                return 0;
+            };
+            let Content::Write(bytes, len) = file.content else {
+                return 0;
+            };
+            let data = if bytes.is_null() {
+                &[][..]
+            } else {
+                // SAFETY: the first `len` bytes are written.
+                unsafe { slice::from_raw_parts(bytes, len) }
+            };
+            let result = fs::write(file.path.as_str(), data);
+            free(bytes.cast());
+            match result {
+                Ok(()) => 0,
+                Err(error) => fail(error),
+            }
+        }
     }
-    let file = usize::try_from(fd)
-        .ok()
-        .and_then(|fd| files().get_mut(fd)?.take());
-    let Some(file) = file else {
-        return fail(-9);
+}
+
+/// Another descriptor for the same thing.
+fn share(what: Fd) {
+    match what {
+        Fd::Terminal => {}
+        Fd::Pipe { id, write } => pipe::share(id, write),
+        Fd::File(slot) => {
+            if let Some(file) = table().files[slot].as_mut() {
+                file.users += 1;
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dup(fd: c_int) -> c_int {
+    let Some(what) = get(fd) else {
+        return fail(EBADF);
     };
-    let Content::Write(bytes, len) = file.content else {
-        return 0;
+    let Some(new) = free_fd(0) else {
+        return fail(-24);
     };
-    let path = core::str::from_utf8(&file.path[..file.path_len]).unwrap_or("");
-    let data = if bytes.is_null() {
-        &[][..]
+    share(what);
+    install(new, what);
+    new as c_int
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dup2(fd: c_int, new: c_int) -> c_int {
+    let Some(what) = get(fd) else {
+        return fail(EBADF);
+    };
+    if !(0..MOST as c_int).contains(&new) {
+        return fail(EBADF);
+    }
+    if fd == new {
+        return new;
+    }
+    if get(new).is_some() {
+        close(new);
+    }
+    share(what);
+    install(new as usize, what);
+    new
+}
+
+/// `F_DUPFD` (0) gives the lowest free descriptor from `arg` on; the flags are not kept.
+#[unsafe(no_mangle)]
+pub extern "C" fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int {
+    let Some(what) = get(fd) else {
+        return fail(EBADF);
+    };
+    match command {
+        0 | 1030 => {
+            let Some(new) = free_fd(arg.max(0) as usize) else {
+                return fail(-24);
+            };
+            share(what);
+            install(new, what);
+            table().private[new] = command == 1030;
+            new as c_int
+        }
+        F_GETFD => c_int::from(table().private[fd as usize]) * FD_CLOEXEC,
+        F_SETFD => {
+            table().private[fd as usize] = arg & FD_CLOEXEC != 0;
+            0
+        }
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pipe(fds: *mut c_int) -> c_int {
+    pipe2(fds, 0)
+}
+
+/// `pipe` with `O_CLOEXEC` for both ends, if wanted.
+#[unsafe(no_mangle)]
+pub extern "C" fn pipe2(fds: *mut c_int, flags: c_int) -> c_int {
+    if fds.is_null() {
+        return fail(code::EINVAL);
+    }
+    let Some(read_end) = free_fd(0) else {
+        return fail(-24);
+    };
+    let Some(write_end) = (read_end + 1..MOST).find(|fd| table().fds[*fd].is_none()) else {
+        return fail(-24);
+    };
+    let id = match pipe::create() {
+        Ok(id) => id,
+        Err(error) => return fail(error),
+    };
+    install(read_end, Fd::Pipe { id, write: false });
+    install(write_end, Fd::Pipe { id, write: true });
+    let private = flags & O_CLOEXEC != 0;
+    (table().private[read_end], table().private[write_end]) = (private, private);
+    // SAFETY: the caller passes room for two descriptors.
+    unsafe { fds.write(read_end as c_int) };
+    // SAFETY: as above.
+    unsafe { fds.add(1).write(write_end as c_int) };
+    0
+}
+
+/// Whether the program talks to a terminal.
+#[unsafe(no_mangle)]
+pub extern "C" fn isatty(fd: c_int) -> c_int {
+    if get(fd) == Some(Fd::Terminal) {
+        1
     } else {
-        // SAFETY: the first `len` bytes are written.
-        unsafe { slice::from_raw_parts(bytes, len) }
-    };
-    let result = fs::write(path, data);
-    free(bytes.cast());
-    match result {
-        Ok(()) => 0,
-        Err(error) => fail(error),
+        fail(if get(fd).is_some() { -25 } else { EBADF });
+        0
+    }
+}
+
+/// What a new program gets, as `DELTA_FDS`: `0=t;1=p3w;...`. Files stay here.
+pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
+    for (fd, what) in plan.iter().enumerate() {
+        let _ = match what {
+            Some(Fd::Terminal) => write!(out, "{fd}=t;"),
+            Some(Fd::Pipe { id, write }) => {
+                write!(out, "{fd}=p{id}{};", if *write { 'w' } else { 'r' })
+            }
+            Some(Fd::File(_)) | None => Ok(()),
+        };
+    }
+}
+
+/// The descriptors that a new program could get (not files), and which of them are private.
+pub fn current_plan() -> ([Option<Fd>; MOST], [bool; MOST]) {
+    let mut plan = table().fds;
+    for what in &mut plan {
+        if matches!(what, Some(Fd::File(_))) {
+            *what = None;
+        }
+    }
+    (plan, table().private)
+}
+
+/// Takes the descriptors that `DELTA_FDS` describes. The others stay closed.
+pub fn take_inherited(text: &str) {
+    table().fds = [None; MOST];
+    for item in text.split(';') {
+        let Some((fd, what)) = item.split_once('=') else {
+            continue;
+        };
+        let Some(fd) = fd.parse::<usize>().ok().filter(|fd| *fd < MOST) else {
+            continue;
+        };
+        let mut chars = what.chars();
+        match chars.next() {
+            Some('t') => install(fd, Fd::Terminal),
+            Some('p') => {
+                let rest = chars.as_str();
+                let write = rest.ends_with('w');
+                if let Ok(id) = rest.trim_end_matches(['r', 'w']).parse() {
+                    install(fd, Fd::Pipe { id, write });
+                }
+            }
+            Some('o') => {
+                // `o<flags>:<path>`
+                if let Some((flags, path)) = chars.as_str().split_once(':')
+                    && let Ok(flags) = flags.parse()
+                {
+                    open_into(fd, path, flags);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn unlink(name: *const c_char) -> c_int {
-    match path(name).map(fs::remove) {
+    match path::from_c(name).map(|p| fs::remove(p.as_str())) {
         Some(Ok(())) => 0,
         Some(Err(error)) => fail(error),
-        None => fail(code::EINVAL),
+        None => fail(code::ENOENT),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rmdir(name: *const c_char) -> c_int {
+    unlink(name)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mkdir(name: *const c_char, _mode: c_int) -> c_int {
-    match path(name).map(fs::make_dir) {
+    match path::from_c(name).map(|p| fs::make_dir(p.as_str())) {
         Some(Ok(())) => 0,
         Some(Err(error)) => fail(error),
-        None => fail(code::EINVAL),
+        None => fail(code::ENOENT),
     }
 }
 
-/// Whether the program talks to a terminal: only the first three do.
 #[unsafe(no_mangle)]
-pub extern "C" fn isatty(fd: c_int) -> c_int {
-    (0..3).contains(&fd).into()
+pub extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int {
+    let (Some(from), Some(to)) = (path::from_c(from), path::from_c(to)) else {
+        return fail(code::ENOENT);
+    };
+    match fs::rename(from.as_str(), to.as_str()) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
 }

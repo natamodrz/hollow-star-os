@@ -29,7 +29,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | ⬜ Nierozpoczęty |
 | **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała | ⬜ Nierozpoczęty |
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
-| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (0.7.27: `libdelta-posix`, programy w C) |
+| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (0.7.28: warstwa POSIX, potoki, `posix_spawn`) |
 | **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` | ⬜ Nierozpoczęty |
 | **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall i skaner integralności | ⬜ Nierozpoczęty |
 | **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet | ⬜ Nierozpoczęty |
@@ -139,7 +139,8 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 
 **Stan:** 🟡 W toku.
 - **Etap 1 (0.7.27, gotowy):** `userland/libdelta-posix` — mała biblioteka C. `main(argc, argv)`, `printf` i rodzina (bez liczb zmiennoprzecinkowych), `FILE`, `malloc`, teksty, `qsort`, `open`/`read`/`write`/`lseek`/`close` (pliki czytane w całości, zapisywane przy zamknięciu), `unlink`, `mkdir`. `build_support::compile_c` kompiluje C clangiem (`-mgeneral-regs-only`). Przykład `apps/hello-c` → `/system/apps/HelloC.hsapp`, sprawdzany w teście smoke na `x86` i `x86_64`.
-- **Etap 2:** argumenty i zmienne środowiska przy uruchamianiu, `waitpid`/`posix_spawn` (bez `fork`; BusyBox w trybie NOMMU używa `vfork`), potoki i `dup2` w jądrze lub serwerze, `termios`, sygnały (Ctrl+C), czas, katalogi (`opendir`).
+- **Etap 2 (0.7.28, gotowy):** argumenty i zmienne środowiska (`SpawnElfWith = 7`, strona `START_INFO` pod `0x7FFF_F000`), `run program argumenty` w powłoce, `posix_spawn`/`posix_spawnp` z `addopen`/`adddup2`/`addclose`, `waitpid` (także `-1` i `WNOHANG`), potoki przez serwer `svc.pipe` (`userland/pipes`), `dup`/`dup2`/`fcntl`/`FD_CLOEXEC`, folder bieżący i ścieżki względne, `stat`/`opendir`/`readdir`, `time`/`clock_gettime`/`strftime`/`sleep`, `signal`/`sigaction`/`raise`/`kill`, `termios` i `ioctl(TIOCGWINSZ)` jako zapamiętane ustawienia. `apps/posix-test` sprawdza to w teście smoke na `x86` i `x86_64`.
+- **Brakuje jeszcze:** `fork`/`exec` (nie będzie — programy trzeba przerobić na `posix_spawn`), sygnały od innych programów i Ctrl+C, odczyt znak po znaku z terminala (tryb surowy), liczby zmiennoprzecinkowe w C, `select`/`poll`, gniazda, wątki.
 - **Etap 3:** Toybox lub BusyBox, potem Bash (pobranie źródeł za zgodą użytkownika).
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.
 - BusyBox lub Toybox oraz Bash w Terminalu.

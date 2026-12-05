@@ -43,6 +43,10 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::GetPid => Ok(me.pid as usize),
         // `a` and `b` are the program's name, which the kernel does not need.
         SyscallId::SpawnElf => proc::spawn_from_user(me, (a, b), c, d).map(|pid| pid as usize),
+        SyscallId::SpawnElfWith => {
+            let request = user::read_value(me.space, a)?;
+            proc::spawn_with_args(me, request).map(|pid| pid as usize)
+        }
         SyscallId::WaitPid => proc::wait(me, a as u64, b == WAIT_NO_HANG),
         SyscallId::GetSysCaps => user::write_value(me.space, a, &system_info()).map(done),
         SyscallId::PowerControl => match a {

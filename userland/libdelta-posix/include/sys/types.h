@@ -7,5 +7,10 @@ typedef long ssize_t;
 typedef int64_t off_t;
 typedef int pid_t;
 typedef unsigned int mode_t;
+typedef unsigned int uid_t;
+typedef unsigned int gid_t;
 typedef int64_t time_t;
+typedef long clock_t;
+typedef int64_t ino_t;
+typedef int64_t dev_t;
 #endif

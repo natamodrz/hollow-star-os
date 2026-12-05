@@ -36,6 +36,8 @@ unsafe impl Plain for ControllerInfo {}
 unsafe impl Plain for usize {}
 // SAFETY: plain integers and bytes, with explicit padding.
 unsafe impl Plain for delta_abi::ProcessInfo {}
+// SAFETY: six addresses and lengths, every bit pattern is valid.
+unsafe impl Plain for delta_abi::SpawnRequest {}
 
 pub fn read(space: Space, from: usize, to: &mut [u8]) -> Result<(), isize> {
     let target = to.as_mut_ptr();

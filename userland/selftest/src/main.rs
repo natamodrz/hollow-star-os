@@ -90,7 +90,8 @@ fn run_return_instruction(page: *mut u8) {
 fn bad_pointers() {
     let port = port_create(1).expect("port");
     let read_only = &raw const CONSTANT as usize;
-    for address in [0, KERNEL_ADDRESS, usize::MAX - 8, 0x7FFF_F000 - 8] {
+    // The last one runs past the end of the program's memory (after the start information).
+    for address in [0, KERNEL_ADDRESS, usize::MAX - 8, 0x8000_0000 - 8] {
         // SAFETY: the kernel must not touch these addresses.
         let sent = unsafe { syscall(SyscallId::PortSend, [port, address, 0, 0]) };
         assert_eq!(sent, Err(errno::EFAULT));

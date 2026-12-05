@@ -82,6 +82,25 @@ pub fn spawn_elf(name: &str, elf: &[u8]) -> Result<usize> {
     unsafe { syscall(SyscallId::SpawnElf, args) }
 }
 
+/// Starts a program with arguments and environment (`delta_abi::START_INFO` in it).
+pub fn spawn_elf_with(name: &str, elf: &[u8], info: &[u8]) -> Result<usize> {
+    let request = delta_abi::SpawnRequest {
+        name: name.as_ptr() as usize,
+        name_len: name.len(),
+        elf: elf.as_ptr() as usize,
+        elf_len: elf.len(),
+        info: info.as_ptr() as usize,
+        info_len: info.len(),
+    };
+    // SAFETY: the kernel only reads the request and the slices it names.
+    unsafe {
+        syscall(
+            SyscallId::SpawnElfWith,
+            [&raw const request as usize, 0, 0, 0],
+        )
+    }
+}
+
 /// Running programs (Standard edition). Returns how many were written.
 pub fn processes(out: &mut [delta_abi::ProcessInfo]) -> Result<usize> {
     call(

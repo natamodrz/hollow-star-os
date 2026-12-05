@@ -194,7 +194,9 @@ impl Track {
         let stereo = if channels == 2 { AUDIO_STEREO } else { 0 };
         match self.call(MSG_AUDIO_PLAY_PCM_SHM, AUDIO_QUEUE | stereo, &request) {
             Ok(_) => self.sent += moments,
-            Err(errno::EAGAIN) => self.waiting = Some((part, channels, moments)),
+            // The driver is busy, for example with the sounds of the settings. The song goes on
+            // with the same part instead of being skipped.
+            Err(code) if code != errno::ENODEV => self.waiting = Some((part, channels, moments)),
             Err(code) => return Err(code),
         }
         Ok(())

@@ -10,6 +10,7 @@ use crate::irq::Irq;
 use crate::{MAX_SECTORS, Name, SECTOR, capacity, name};
 
 // Controller registers.
+const CAPABILITIES: usize = 0x00;
 const CONTROL: usize = 0x04;
 const INTERRUPTS: usize = 0x08;
 const PORTS: usize = 0x0C;
@@ -34,7 +35,11 @@ const LINK_CONTROL: usize = 0x2C;
 const LINK_ERRORS: usize = 0x30;
 const ISSUED: usize = 0x38;
 
+/// The controller can clear BSY and DRQ of a port (CAP.SCLO).
+const CAN_OVERRIDE: u32 = 1 << 24;
+
 const START: u32 = 1 << 0;
+const OVERRIDE: u32 = 1 << 3;
 const SPIN_UP: u32 = 1 << 1;
 const POWER_ON: u32 = 1 << 2;
 const RECEIVE: u32 = 1 << 4;
@@ -54,6 +59,8 @@ const FLUSH: u8 = 0xEA;
 const LINK_MS: u64 = 50;
 /// After a reset; disks that spin up may take this long.
 const LINK_UP_MS: u64 = 1000;
+/// A disk the BIOS used is ready by then; otherwise its state is stale and the link is reset.
+const SETTLED_MS: u64 = 500;
 const READY_MS: u64 = 10_000;
 const COMMAND_MS: u64 = 30_000;
 
@@ -217,12 +224,31 @@ pub fn probe(registers: usize, irq: Irq, found: &mut dyn FnMut(Disk)) -> Result<
         match start(&mut disk) {
             Ok(()) => found(disk),
             Err(code) => libdelta::println!(
-                "[disk]   AHCI port {number}: no disk (error {code}, link {:#x}, signature {:#x})",
+                "[disk]   AHCI port {number}: no disk (error {code}, link {:#x}, signature {:#x}, \
+                 state {:#x}, events {:#x}, link errors {:#x})",
                 disk.port.read(LINK),
-                disk.port.read(SIGNATURE)
+                disk.port.read(SIGNATURE),
+                disk.port.read(TASK),
+                disk.port.read(PORT_INTERRUPTS),
+                disk.port.read(LINK_ERRORS)
             ),
         }
     }
+    Ok(())
+}
+
+/// Resets the link (COMRESET, at least 1 ms) and waits until the disk is connected again.
+fn reset_link(disk: &Disk) -> Result<()> {
+    const RESET: u32 = 1;
+    let port = disk.port;
+    let control = port.read(LINK_CONTROL) & !0xF;
+    port.write(LINK_CONTROL, control | RESET);
+    let _ = disk.irq.wait(2, || None::<()>);
+    port.write(LINK_CONTROL, control);
+    disk.irq
+        .wait(LINK_UP_MS, || (port.read(LINK) & 0xF == 3).then_some(()))?;
+    port.write(LINK_ERRORS, u32::MAX);
+    port.write(PORT_INTERRUPTS, u32::MAX);
     Ok(())
 }
 
@@ -244,18 +270,23 @@ fn start(disk: &mut Disk) -> Result<()> {
 
     const CONNECTED: u32 = 3;
     let connected = || (port.read(LINK) & 0xF == CONNECTED).then_some(());
+    let ready = || (port.read(TASK) & BUSY == 0).then_some(());
     if disk.irq.wait(LINK_MS, connected).is_err() {
-        // Ports that the BIOS did not use need a reset of the link (COMRESET), at least 1 ms.
-        const RESET: u32 = 1;
-        let control = port.read(LINK_CONTROL) & !0xF;
-        port.write(LINK_CONTROL, control | RESET);
-        let _ = disk.irq.wait(2, || None::<()>);
-        port.write(LINK_CONTROL, control);
-        disk.irq.wait(LINK_UP_MS, connected)?;
-        port.write(LINK_ERRORS, u32::MAX);
+        reset_link(disk)?;
+    } else if disk.irq.wait(SETTLED_MS, ready).is_err() {
+        // Some BIOSes (ICH7-M in AHCI mode) leave BSY or DRQ set after their last command. The
+        // disk then answers nothing until the link is reset and it sends its state again.
+        reset_link(disk)?;
     }
-    disk.irq
-        .wait(READY_MS, || (port.read(TASK) & BUSY == 0).then_some(()))?;
+    if disk.irq.wait(READY_MS, ready).is_err() {
+        if disk.controller.read(CAPABILITIES) & CAN_OVERRIDE == 0 {
+            return Err(errno::EIO);
+        }
+        port.write(COMMAND, port.read(COMMAND) | OVERRIDE);
+        disk.irq.wait(LINK_MS * 10, || {
+            (port.read(COMMAND) & OVERRIDE == 0).then_some(())
+        })?;
+    }
     if port.read(SIGNATURE) != SATA_DISK {
         return Err(errno::ENODEV);
     }
@@ -265,7 +296,15 @@ fn start(disk: &mut Disk) -> Result<()> {
         .write(CONTROL, ENABLE_AHCI | ENABLE_INTERRUPTS);
 
     let mut data = [0; SECTOR];
-    disk.run(IDENTIFY, 0, SECTOR, false)?;
+    if disk.run(IDENTIFY, 0, SECTOR, false).is_err() {
+        // Once more after a reset of the link, as for a disk that the BIOS left busy.
+        disk.stop()?;
+        reset_link(disk)?;
+        disk.irq
+            .wait(READY_MS, || (port.read(TASK) & BUSY == 0).then_some(()))?;
+        port.write(COMMAND, port.read(COMMAND) | START);
+        disk.run(IDENTIFY, 0, SECTOR, false)?;
+    }
     disk.take(&mut data);
     match capacity(&data) {
         (sectors, true) => {

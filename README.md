@@ -132,3 +132,11 @@ The folder then shows the DeltaFS partitions, which you can read and write. A re
 ## License
 
 Licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for the full text.
+
+**Exception — the C library.** The crates that end up inside programs linked with
+`libc.a` (`userland/delta-abi`, `userland/libdelta`, `userland/libdelta-posix` with its C headers and
+sources, and `userland/libc-delta`) are licensed under the **GNU Lesser General Public License
+v2.1 or later** — see [LICENSES/LGPL-2.1-or-later.txt](LICENSES/LGPL-2.1-or-later.txt). Like glibc,
+this lets programs under other licenses (GPL-2.0-only BusyBox, GPL-3 Bash, BSD and MIT tools) be
+built with `tools/delta-cc` and shipped as packages. Everything else, the kernel included, stays
+GPL-3.0-or-later.

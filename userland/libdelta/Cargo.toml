@@ -2,7 +2,7 @@
 name = "libdelta"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "LGPL-2.1-or-later"
 description = "Ring-3 userspace syscall, IPC, Shm, and VFS client library for Hollow Star OS"
 
 [dependencies]

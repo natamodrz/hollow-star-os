@@ -99,8 +99,10 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 
 **Goal:** a C program `<Name>` from existing sources, running in QEMU on both architectures.
 
-1. Read `AGENTS.md` and this file. Check the license of the sources: GPL-2.0-only code cannot be
-   added; GPL-2.0-or-later, GPL-3, LGPL, MIT, BSD and Apache-2.0 can, with the notices kept.
+1. Read `AGENTS.md` and this file. Check the license of the sources. The C library (`libc.a`) is
+   LGPL-2.1-or-later, so a ported program may have any free license, GPL-2.0-only (BusyBox)
+   included, and keeps its own license and notices. Its sources and patches never go into the
+   system crates; they stay a port (recipe in `ports/<name>/`, sources in `target/ports/`).
    Large third-party sources (more than a few files) are not committed: download them into
    `target/ports/<name>/` and commit only a recipe (`ports/<name>/build.sh`) and patches.
 2. `tools/new-app.sh <Name> --c`. List all `.c` files in `apps/<name>/build.rs`.

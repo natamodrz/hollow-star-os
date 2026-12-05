@@ -2,5 +2,5 @@
 name = "delta-abi"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "LGPL-2.1-or-later"
 description = "Canonical syscall numbers, error codes, and IPC/Shm packet ABI shared with Hollow Star OS+"

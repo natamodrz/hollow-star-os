@@ -2,7 +2,7 @@
 name = "libdelta-posix"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "LGPL-2.1-or-later"
 description = "A small C library for programs written in C, on top of libdelta"
 
 [lib]

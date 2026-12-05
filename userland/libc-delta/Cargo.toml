@@ -2,7 +2,7 @@
 name = "libc-delta"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "LGPL-2.1-or-later"
 description = "libdelta-posix as a static library (libc.a) for tools/delta-cc"
 
 [lib]

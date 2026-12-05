@@ -588,6 +588,49 @@ mod install {
         disk
     }
 
+    /// A reinstall replaces the earlier system, with the free space after it, and keeps Windows.
+    #[test]
+    fn reinstalls_in_place_of_the_earlier_system() {
+        let mut disk = with_other_system(1024);
+        let (boot, core) = grub();
+        let grub = Grub {
+            boot_img: &boot,
+            core_img: &core,
+        };
+        let found = survey(&mut disk).unwrap();
+        assert!(plan(&found, Choice::Reinstall).is_err());
+        // As before 0.7.16: `/user` stopped at 200 MiB, the rest stayed free.
+        let mut first = plan(&found, Choice::FreeSpace).unwrap();
+        first.user.1 = 200 * 2048;
+        install(&mut disk, &first, &grub).unwrap();
+
+        let found = survey(&mut disk).unwrap();
+        let again = plan(&found, Choice::Reinstall).unwrap();
+        assert_eq!(again.grub, first.grub);
+        assert_eq!(again.user.0 + again.user.1, 1024 * 2048);
+        assert_eq!(again.keep[0].map(|w| w.start), Some(63));
+        install(&mut disk, &again, &grub).unwrap();
+        let kinds = partitions(&mut disk).map(|p| p.map(|p| p.0));
+        assert_eq!(
+            kinds,
+            [
+                Some(PARTITION_FAT32),
+                Some(PARTITION_FAT32),
+                Some(PARTITION_DELTAFS),
+                Some(PARTITION_DELTAFS)
+            ]
+        );
+        let mut windows = Partition {
+            disk: &mut disk,
+            start: 63,
+            sectors: 500 * 2048,
+        };
+        let mut fs = Fat32::mount(&mut windows).unwrap();
+        let mut out = [0; 16];
+        let len = fs.read(&mut windows, "boot.ini", 0, &mut out).unwrap();
+        assert_eq!(&out[..len], b"[boot loader]");
+    }
+
     /// The files go to the new partitions, not to the FAT32 partition of the other system.
     #[test]
     fn writes_files_next_to_another_fat32() {

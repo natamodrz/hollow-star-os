@@ -61,6 +61,9 @@ pub enum Choice {
     WholeDisk,
     /// The largest free space. Other partitions stay.
     FreeSpace,
+    /// In place of Hollow Star OS that is already on the disk, together with the free space
+    /// next to it. Its files are erased; other systems stay.
+    Reinstall,
 }
 
 /// Start and size of the parts of the system.
@@ -146,12 +149,46 @@ fn largest_gap(used: &[Option<Used>; 4], sectors: u64) -> Option<(u64, u64)> {
     best
 }
 
+/// Slots of an earlier Hollow Star OS: its DeltaFS partitions and the FAT32 `/boot` that ends
+/// where the first of them starts (the installer puts them one after another).
+pub fn earlier(survey: &Survey) -> [bool; 4] {
+    let mut ours = [false; 4];
+    let parts = survey.used.iter().flatten();
+    let Some(first) = parts
+        .clone()
+        .filter(|p| p.kind == PARTITION_DELTAFS)
+        .map(|p| p.start)
+        .min()
+    else {
+        return ours;
+    };
+    for part in parts {
+        ours[part.slot] = part.kind == PARTITION_DELTAFS
+            || (part.kind == PARTITION_FAT32 && part.start + part.sectors == first);
+    }
+    ours
+}
+
 /// Places the system. `NoSpace` if it does not fit or the MBR has too few free slots.
 pub fn plan(survey: &Survey, choice: Choice) -> Result<Plan> {
     let (keep, (start, size)) = match choice {
         Choice::WholeDisk => ([None; 4], (ALIGN, survey.sectors.saturating_sub(ALIGN))),
         Choice::FreeSpace if survey.table == Table::Gpt => return Err(Error::NoSpace),
         Choice::FreeSpace => (survey.used, survey.free.ok_or(Error::NoSpace)?),
+        Choice::Reinstall => {
+            let ours = earlier(survey);
+            if !ours.contains(&true) {
+                return Err(Error::NoSpace);
+            }
+            let mut keep = survey.used;
+            for (part, ours) in keep.iter_mut().zip(ours) {
+                if ours {
+                    *part = None;
+                }
+            }
+            let free = largest_gap(&keep, survey.sectors).ok_or(Error::NoSpace)?;
+            (keep, free)
+        }
     };
     if size < LEAST_SECTORS {
         return Err(Error::NoSpace);

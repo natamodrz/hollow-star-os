@@ -35,6 +35,8 @@ const ARCH: &str = if cfg!(target_arch = "x86_64") {
     "x86"
 };
 const PAGE: usize = 4096;
+/// The rows of the place page.
+const CHOICES: [Choice; 3] = [Choice::FreeSpace, Choice::Reinstall, Choice::WholeDisk];
 
 /// A disk that the system could go to.
 #[derive(Clone, Copy)]
@@ -44,6 +46,8 @@ struct Found {
     survey: Survey,
     /// Why it cannot be used, in both languages.
     unusable: Option<(&'static str, &'static str)>,
+    /// Hollow Star OS is already on it.
+    has_system: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,7 +146,7 @@ impl Installer {
         }
         let rows = match self.page {
             Page::Disks => MAX_DISKS,
-            Page::Place => 2,
+            Page::Place => CHOICES.len(),
             _ => 0,
         };
         (0..rows)
@@ -174,25 +178,25 @@ impl Installer {
                 }
             }
             (Page::Disks, Action::Next) if self.found().is_some_and(|d| d.unusable.is_none()) => {
-                self.choice = if self.plan(Choice::FreeSpace).is_some() {
-                    Choice::FreeSpace
-                } else {
-                    Choice::WholeDisk
-                };
+                let first = [Choice::Reinstall, Choice::FreeSpace, Choice::WholeDisk];
+                self.choice = (first.into_iter())
+                    .find(|&choice| self.plan(choice).is_some())
+                    .unwrap_or(Choice::WholeDisk);
                 self.page = Page::Place;
             }
             (Page::Place, Action::Pick(i)) => {
-                let choice = [Choice::FreeSpace, Choice::WholeDisk][i];
+                let choice = CHOICES[i];
                 if self.plan(choice).is_some() {
                     self.choice = choice;
                 }
             }
-            (Page::Place, Action::Move(_)) => {
-                let other = match self.choice {
-                    Choice::FreeSpace => Choice::WholeDisk,
-                    Choice::WholeDisk => Choice::FreeSpace,
-                };
-                if self.plan(other).is_some() {
+            (Page::Place, Action::Move(step)) => {
+                let now = CHOICES.iter().position(|&c| c == self.choice).unwrap_or(0) as i32;
+                let count = CHOICES.len() as i32;
+                if let Some(other) = (1..count)
+                    .map(|i| CHOICES[(now + step * i).rem_euclid(count) as usize])
+                    .find(|&choice| self.plan(choice).is_some())
+                {
                     self.choice = other;
                 }
             }
@@ -243,12 +247,7 @@ fn find_disks(disks: &mut [Option<Found>; MAX_DISKS]) {
             continue;
         };
         let has_system = (survey.used.iter().flatten()).any(|used| used.kind == PARTITION_DELTAFS);
-        let unusable = if has_system {
-            Some((
-                "Hollow Star OS is already here",
-                "Hollow Star OS już tu jest",
-            ))
-        } else if install::plan(&survey, Choice::WholeDisk).is_err() {
+        let unusable = if install::plan(&survey, Choice::WholeDisk).is_err() {
             Some(("Too small", "Za mały"))
         } else {
             None
@@ -258,6 +257,7 @@ fn find_disks(disks: &mut [Option<Found>; MAX_DISKS]) {
             name: Text::from(disk.name()),
             survey,
             unusable,
+            has_system,
         });
     }
 }
@@ -539,6 +539,14 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
                 let others = found.survey.used.iter().flatten().count();
                 let _ = match found.unusable {
                     Some(why) => write!(second, "{}", tr(why.0, why.1)),
+                    None if found.has_system => write!(
+                        second,
+                        "{}",
+                        tr(
+                            "Hollow Star OS is here: you can install it again",
+                            "Hollow Star OS już tu jest: można zainstalować go ponownie"
+                        )
+                    ),
                     None if found.survey.table == Table::Gpt => {
                         write!(
                             second,
@@ -582,10 +590,7 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
                 tr("Where on the disk?", "W którym miejscu dysku?"),
                 TEXT,
             );
-            for (i, choice) in [Choice::FreeSpace, Choice::WholeDisk]
-                .into_iter()
-                .enumerate()
-            {
+            for (i, choice) in CHOICES.into_iter().enumerate() {
                 let plan = installer.plan(choice);
                 let mut second: Text<96> = Text::default();
                 let first = match choice {
@@ -608,6 +613,32 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
                             ),
                         };
                         tr("Next to the other systems", "Obok innych systemów")
+                    }
+                    Choice::Reinstall => {
+                        let _ = match plan {
+                            Some(plan) => write!(
+                                second,
+                                "{} {}. {}",
+                                tr("Uses", "Zajmuje"),
+                                &*size(plan.user.0 + plan.user.1 - plan.grub),
+                                tr(
+                                    "Its files are erased, other systems stay.",
+                                    "Jego pliki zostaną usunięte, inne systemy zostają."
+                                )
+                            ),
+                            None => write!(
+                                second,
+                                "{}",
+                                tr(
+                                    "Hollow Star OS is not on this disk.",
+                                    "Na tym dysku nie ma Hollow Star OS."
+                                )
+                            ),
+                        };
+                        tr(
+                            "Install Hollow Star OS again",
+                            "Zainstaluj Hollow Star OS ponownie",
+                        )
                     }
                     Choice::WholeDisk => {
                         let _ = write!(
@@ -640,6 +671,14 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
                     ),
                     WARN_RED,
                 )
+            } else if installer.choice == Choice::Reinstall {
+                (
+                    tr(
+                        "Hollow Star OS here and all its files will be erased.",
+                        "Obecny Hollow Star OS i wszystkie jego pliki zostaną usunięte.",
+                    ),
+                    WARN_RED,
+                )
             } else {
                 (
                     tr(
@@ -651,8 +690,9 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
             };
             line(canvas, 116, erased, color);
             let mut y = 144;
+            let plan = installer.plan(installer.choice);
             if !erases {
-                for used in found.survey.used.iter().flatten() {
+                for used in plan.iter().flat_map(|plan| plan.keep).flatten() {
                     let mut text: Text<96> = Text::default();
                     let _ = write!(
                         text,
@@ -666,7 +706,8 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
                     y += 22;
                 }
             }
-            let others = found.survey.used.iter().flatten().any(|used| used.bootable);
+            let others =
+                (plan.iter().flat_map(|plan| plan.keep).flatten()).any(|used| used.bootable);
             if others && !erases {
                 line(
                     canvas,
@@ -678,10 +719,10 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
                     MUTED,
                 );
             }
-            let label = match (installer.armed, erases) {
+            let label = match (installer.armed, installer.choice) {
                 (false, _) => tr("Install", "Zainstaluj"),
-                (true, true) => tr("Yes, erase and install", "Tak, wymaż i instaluj"),
-                (true, false) => tr("Yes, install", "Tak, instaluj"),
+                (true, Choice::FreeSpace) => tr("Yes, install", "Tak, instaluj"),
+                (true, _) => tr("Yes, erase and install", "Tak, wymaż i instaluj"),
             };
             (label, Some(tr("Back", "Wstecz")))
         }
@@ -719,7 +760,7 @@ fn draw(canvas: &mut Canvas, installer: &Installer) {
         }
     };
     let danger =
-        installer.page == Page::Sure && installer.armed && installer.choice == Choice::WholeDisk;
+        installer.page == Page::Sure && installer.armed && installer.choice != Choice::FreeSpace;
     button(
         canvas,
         next_button(),

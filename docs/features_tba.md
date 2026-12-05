@@ -77,7 +77,7 @@ Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w ca
 - obraz płyty `./delta.sh iso` (`tools/make_iso.py`: ISO 9660 z nazwami Rock Ridge, El Torito dla BIOS i UEFI 32/64-bit, 10 MiB), który startuje w QEMU na wszystkich czterech rodzajach firmware;
 - rdzeń instalatora `fs/src/install.rs`: wolne miejsce albo cały dysk (MBR), GRUB w pierwszym MiB własnego obszaru, więc działa też za partycją Windows XP od sektora 63, podpis dysku i inne partycje zostają, a GRUB dostaje wpis „Other system”. Na kopii obrazu (`mkdisk --install`) w QEMU startuje Hollow Star z dysku (BIOS i UEFI) i drugi system.
 
-- program `apps/install` (ikona „Install” na pulpicie systemu z pendrive'a, płyty lub sieci, EN/PL): lista dysków stałych (bez dysku w pamięci i dysków z Hollow Star), wolne miejsce albo cały dysk, podsumowanie z partycjami, które zostają, drugie potwierdzenie i postęp. Kopiuje `/system` i `/user` (ustawienia i język zostają, Setup się nie powtarza), GRUB, jądro jednej architektury (`arch.cfg`) i pliki UEFI z `/system/install` dysku live. W QEMU (wersja 0.7.4): instalacja z płyty obok partycji FAT32 (64-bit) i na cały pusty dysk (32-bit), potem start z dysku przez BIOS i UEFI oraz start drugiego systemu z menu GRUB-a.
+- program `apps/install` (ikona „Install” na pulpicie systemu z pendrive'a, płyty lub sieci, EN/PL): lista dysków stałych (bez dysku w pamięci), wolne miejsce, ponowna instalacja w miejscu poprzedniego Hollow Star (od 0.7.17, razem z wolnym miejscem obok, więc `/user` rośnie; inne systemy zostają) albo cały dysk, podsumowanie z partycjami, które zostają, drugie potwierdzenie i postęp. Kopiuje `/system` i `/user` (ustawienia i język zostają, Setup się nie powtarza), GRUB, jądro jednej architektury (`arch.cfg`) i pliki UEFI z `/system/install` dysku live. W QEMU (wersja 0.7.4): instalacja z płyty obok partycji FAT32 (64-bit) i na cały pusty dysk (32-bit), potem start z dysku przez BIOS i UEFI oraz start drugiego systemu z menu GRUB-a.
 
 Brakuje ATAPI i odczytu ISO 9660 w systemie, wyboru konkretnej partycji, instalacji obok systemu na dysku GPT, SMART i sprawdzenia na prawdziwym komputerze.
 Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może sam zająć całego dysku, bo często jest tam Windows lub Linux.
@@ -87,7 +87,7 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 - Widok dysków i partycji (MBR i GPT). Do wyboru: wolne miejsce, wskazana partycja albo cały dysk.
 - Przed zapisem podsumowanie z listą partycji, które zostaną usunięte, i osobne potwierdzenie.
 - Rozruch BIOS i UEFI (`BOOTIA32.EFI`, `BOOTX64.EFI`) z zachowaniem wpisu istniejącego systemu.
-- `/user` zajmuje wybrane miejsce. DeltaFS v2 z Decka znosi limit 1 GiB.
+- `/user` zajmuje całe wybrane miejsce (od 0.7.16, do 2 TiB w MBR).
 - **Gotowe, gdy:** instalacja obok innego systemu w QEMU pozostawia tamten system sprawny, a instalacja z płyty na dysk talerzowy działa na prawdziwym komputerze.
 
 ## TBA-2 — DWM i grafika GPU

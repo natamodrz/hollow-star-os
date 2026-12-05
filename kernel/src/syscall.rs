@@ -11,7 +11,7 @@ use hal_core::{Device, DeviceKind, PAGE_SIZE};
 use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
-use crate::{board, hardware, ipc, irq, sched, shm, smp};
+use crate::{board, hardware, ipc, irq, log, sched, shm, smp};
 
 /// Runs system call `id` and returns its result or a negative error code.
 pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
@@ -134,6 +134,7 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             proc::map_device(me, a as u64, b, Access::Device)
         }
         SyscallId::GetHardwareText => hardware::read(me, a, b, c),
+        SyscallId::KernelLog => log::read(me, a, b, c),
         SyscallId::ProcessList => {
             let mut all = [ProcessInfo::default(); 32];
             let count = proc::list(&mut all).min(b);

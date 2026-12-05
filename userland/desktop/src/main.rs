@@ -56,6 +56,15 @@ const MIN_HEIGHT: i32 = 140;
 const HOME: &str = "desktop";
 /// Argument of the program for the first start.
 const SETUP: &str = "setup";
+const TESTS_PROGRAM: &str = "/user/desktop/Tests.hsapp/exec";
+
+/// Whether `autotest` was chosen in the boot menu (see `kernel/src/hardware.rs`).
+fn autotest() -> bool {
+    let mut buffer = [0; 512];
+    let text = libdelta::hardware_text(&mut buffer).unwrap_or("");
+    let options = text.lines().find_map(|line| line.strip_prefix("boot "));
+    options.is_some_and(|options| options.split(' ').any(|o| o == "autotest"))
+}
 
 static TERMINAL: &[u8] = include_bytes!(env!("PROGRAM_TERMINAL"));
 static SYSTEM: &[u8] = include_bytes!(env!("PROGRAM_SYSTEM"));
@@ -152,6 +161,8 @@ struct Desktop {
     end: Option<(End, u64)>,
     /// First start: only its window can be used.
     setup: bool,
+    /// Whether the boot menu asked for the automatic tests, and whether they have started.
+    autotest: Option<bool>,
     time: Option<ClockPacket>,
     menu: Menu,
     /// When the menu was opened, while it appears.
@@ -220,6 +231,7 @@ fn serve() -> Result<()> {
         battery_warned: false,
         end: None,
         setup: false,
+        autotest: autotest().then_some(false),
         time: None,
         menu: Menu::None,
         menu_start: None,
@@ -460,7 +472,8 @@ impl Desktop {
                 // Without a place for the settings, the questions would come back every time.
                 self.setup = !finished
                     && settings::get(&settings, "setup_done") != Some("1")
-                    && fs::stat("/user").is_ok();
+                    && fs::stat("/user").is_ok()
+                    && self.autotest.is_none();
                 for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
                     window.send(Event::key(KeyCode::Settings, 0));
                 }
@@ -667,8 +680,27 @@ impl Desktop {
         Ok(())
     }
 
+    /// The test program is on the desktop only on systems made with `TESTS=1`.
+    fn start_tests(&mut self) -> Result<()> {
+        let program = fs::read(TESTS_PROGRAM)?;
+        let free = self.children.iter_mut().find(|c| c.is_none());
+        *free.ok_or(errno::ENOMEM)? = Some(Child {
+            pid: spawn_elf("Tests", &program)?,
+            app: None,
+            argument: Text::from("auto"),
+            kind: 0,
+        });
+        Ok(())
+    }
+
     /// Starts the program for the first start, or the one behind all windows, unless it runs.
     fn start_home(&mut self) {
+        if self.autotest == Some(false) {
+            self.autotest = Some(true);
+            if let Err(code) = self.start_tests() {
+                println!("[screen] The automatic tests did not start: error {code}");
+            }
+        }
         let mut children = self.children.iter().flatten();
         let (name, argument) = match self.setup {
             true => ("Setup", SETUP),

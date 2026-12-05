@@ -248,6 +248,11 @@ boot_files() {
     echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
     echo "target/boot/live-$arch.img.gz=$folder/live-$arch.img.gz"
   done
+  # Shows the entry for the automatic tests in the boot menu.
+  if [ -n "$TESTS" ]; then
+    echo "The automatic tests save their results in hollow-tests/ on this stick." >target/boot/tests
+    echo "target/boot/tests=$folder/tests"
+  fi
 }
 
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.

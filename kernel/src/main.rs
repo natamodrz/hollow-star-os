@@ -10,6 +10,7 @@ mod fault;
 mod hardware;
 mod ipc;
 mod irq;
+mod log;
 mod mem;
 mod proc;
 mod sched;
@@ -69,7 +70,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let loader_str = boot_info.loader_name_str();
 
     {
-        let mut out = active_board.console().writer();
+        let mut tee = log::Tee(active_board.console());
+        let mut out = tee.writer();
         let _ = writeln!(
             out,
             "============================================================"
@@ -146,7 +148,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     pmm::free_frame(probe_frame).expect("PMM free_frame must succeed");
     let pmm_stats = pmm::stats();
     {
-        let mut out = active_board.console().writer();
+        let mut tee = log::Tee(active_board.console());
+        let mut out = tee.writer();
         let _ = writeln!(
             out,
             "[pmm]    4 KiB frame allocator: total={} frames ({} MiB), free={}, probe={:#x}",
@@ -165,7 +168,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     board::set_phys_window(HIGHER_HALF_OFFSET);
 
     {
-        let mut out = active_board.console().writer();
+        let mut tee = log::Tee(active_board.console());
+        let mut out = tee.writer();
         let _ = writeln!(
             out,
             "[mmu]    Paging active (CR3={:#x}, 4K={}, 2M={}, NX={})",
@@ -192,7 +196,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let timer_hz = active_board.timer().frequency_hz();
 
     {
-        let mut out = active_board.console().writer();
+        let mut tee = log::Tee(active_board.console());
+        let mut out = tee.writer();
         let _ = writeln!(
             out,
             "[irq]    PIC remapped (0x20..0x2F); PIT Timer={} Hz, ticks={}",
@@ -211,7 +216,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let cpus = active_board.cpus();
     smp::start(&cpus);
     {
-        let mut out = active_board.console().writer();
+        let mut tee = log::Tee(active_board.console());
+        let mut out = tee.writer();
         let _ = writeln!(
             out,
             "[smp]    {} of {} CPUs online",
@@ -221,7 +227,8 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     }
     selftest::run();
     {
-        let mut out = active_board.console().writer();
+        let mut tee = log::Tee(active_board.console());
+        let mut out = tee.writer();
         let _ = writeln!(
             out,
             "[sched]  Preemption, wakeups & priority inheritance OK ({} switches)",
@@ -235,6 +242,9 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     start("serial driver", DRV_SERIAL, Priority::URGENT, serial);
     // The screen comes first, because it shows how far the start is.
     let screen = active_board.screen();
+    // Before the desktop, which reads it. What does not fit is missing, which does no harm.
+    let options = boot_info.cmdline_str();
+    let _ = hardware::describe(&active_board, screen.map(|device| device.kind), options);
     if let Some(device) = screen {
         let mut screen = DeviceList::NONE;
         screen.add(device);
@@ -265,8 +275,6 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     if firmware != DeviceList::NONE && screen.is_some() {
         start("battery driver", DRV_POWER, Priority::NORMAL, firmware);
     }
-    // What does not fit is missing, which does no harm.
-    let _ = hardware::describe(&active_board, screen.map(|device| device.kind));
     start("init", INIT, Priority::NORMAL, DeviceList::NONE);
     sched::exit()
 }

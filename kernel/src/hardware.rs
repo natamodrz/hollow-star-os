@@ -1,6 +1,7 @@
 //! Text about the hardware, which programs can read. Every line starts with what it describes:
 //!
 //! ```text
+//! boot autotest
 //! cpu Intel(R) Atom(TM) CPU N270 @ 1.60GHz
 //! screen 1024x600 32
 //! acpi 1 PTLTD APIC HPET MCFG
@@ -39,8 +40,12 @@ impl fmt::Write for Writer {
 }
 
 /// Collects the text while the kernel starts. What does not fit is left out.
-pub fn describe(board: &impl Board, screen: Option<DeviceKind>) -> fmt::Result {
+pub fn describe(board: &impl Board, screen: Option<DeviceKind>, options: &str) -> fmt::Result {
     use fmt::Write;
+    // Options from the boot menu, such as `autotest`.
+    if !options.trim().is_empty() {
+        writeln!(Writer, "boot {}", options.trim())?;
+    }
     writeln!(Writer, "cpu {}", board.info().cpu_brand_str())?;
     if let Some(DeviceKind::Screen(screen)) = screen {
         let (width, height, bits) = (screen.width, screen.height, screen.bpp);

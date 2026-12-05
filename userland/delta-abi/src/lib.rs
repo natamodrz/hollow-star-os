@@ -47,6 +47,9 @@ pub const MSG_UART_READ: u64 = 3;
 /// `flags` value for [`MSG_UART_READ`]: answer only when there is input (Standard edition; Deck
 /// ignores it and answers at once).
 pub const UART_READ_WAIT: u32 = 1;
+/// IPC tag asking `drv-serial` for its last output (Standard edition): `data[0..8]` is the offset
+/// as `u64`. The answer has up to [`IPC_MAX_DATA`] bytes, none at the end.
+pub const MSG_UART_LOG: u64 = 4;
 
 /// Kernel-injected IRQ forwarding notification delivered to a bound driver port.
 pub const MSG_IRQ_NOTIFY: u64 = 0x100;
@@ -313,6 +316,8 @@ pub enum SyscallId {
     ProcessList = 98,
     /// Ends a program (Standard edition): `arg0 = pid`. `EPERM` for parts of the system.
     ProcessKill = 99,
+    /// Copies the last messages of the kernel (Standard edition), like [`Self::GetHardwareText`].
+    KernelLog = 100,
 }
 
 impl SyscallId {
@@ -356,6 +361,7 @@ impl SyscallId {
             97 => Some(Self::MapFirmware),
             98 => Some(Self::ProcessList),
             99 => Some(Self::ProcessKill),
+            100 => Some(Self::KernelLog),
             _ => None,
         }
     }

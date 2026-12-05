@@ -15,7 +15,7 @@ const ICONS: &str = include_str!("../../../userland/libdelta-ui/src/icons.txt");
 /// Width of the part with the results.
 const SIDE: i32 = 230;
 const LARGEST: i32 = 512;
-const SIZES: [i32; 5] = [24, 48, 128, 256, 512];
+pub(crate) const SIZES: [i32; 5] = [24, 48, 128, 256, 512];
 /// How long each size is measured.
 const TEST_MS: u64 = 300;
 
@@ -59,6 +59,16 @@ fn measure(paper: &mut Paper, name: &str) -> [u64; SIZES.len()] {
             }
         }
     })
+}
+
+/// Microseconds for one icon of each size in [`SIZES`], for the automatic tests.
+pub(crate) fn benchmark() -> Result<[u64; SIZES.len()]> {
+    let bytes = (LARGEST * LARGEST * 4) as usize;
+    let mut paper = Paper {
+        pixels: Shm::new(bytes)?,
+        cells: Shm::new(bytes)?,
+    };
+    Ok(measure(&mut paper, "files"))
 }
 
 pub struct Graphics {

@@ -382,6 +382,39 @@ pub fn hardware_text(buffer: &mut [u8]) -> Result<&str> {
     core::str::from_utf8(&buffer[..len]).map_err(|_| delta_abi::errno::EIO)
 }
 
+/// Copies the last messages of the kernel to `buffer` (Standard edition), oldest first.
+pub fn kernel_log(buffer: &mut [u8]) -> Result<&[u8]> {
+    let mut len = 0;
+    while len < buffer.len() {
+        let rest = &mut buffer[len..];
+        let args = [rest.as_mut_ptr() as usize, rest.len(), len, 0];
+        // SAFETY: the kernel writes at most `rest.len()` bytes.
+        match unsafe { syscall(SyscallId::KernelLog, args) }? {
+            0 => break,
+            count => len += count,
+        }
+    }
+    Ok(&buffer[..len])
+}
+
+/// Copies the last output of programs and drivers from the serial driver to `buffer`.
+pub fn serial_log(buffer: &mut [u8]) -> Result<&[u8]> {
+    let port = service_lookup(SVC_UART)?;
+    let mut len = 0;
+    while len < buffer.len() {
+        let ask = IpcMessage::from_bytes(delta_abi::MSG_UART_LOG, &(len as u64).to_le_bytes());
+        let reply = port_call(port, &ask)?;
+        let part = reply.payload();
+        let count = part.len().min(buffer.len() - len);
+        if count == 0 {
+            break;
+        }
+        buffer[len..len + count].copy_from_slice(&part[..count]);
+        len += count;
+    }
+    Ok(&buffer[..len])
+}
+
 /// Allocates a zeroed page that a device can access. It is never freed.
 pub fn dma_page() -> Result<DmaPageInfo> {
     let mut page = DmaPageInfo {

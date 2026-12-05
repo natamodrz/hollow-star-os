@@ -29,7 +29,7 @@ pub fn handle(fault: Fault) -> ! {
         arch::enable_irqs();
         let mut console = board::log_console();
         let _ = writeln!(
-            console.writer(),
+            crate::log::Tee(&mut console).writer(),
             "[proc]   Process {} stopped: exception {} at {:#x}, address {:#x}",
             proc::current().pid,
             fault.vector,

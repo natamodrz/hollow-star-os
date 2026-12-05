@@ -3,6 +3,7 @@
 
 //! Tests sound, graphics, load, input and 3D. Only built with `TESTS=1`.
 
+mod auto;
 mod graphics;
 mod input;
 mod load;
@@ -95,6 +96,9 @@ fn delta_main() -> usize {
 
 fn run() -> Result<()> {
     let mut window = Window::growable("Tests", WIDTH, HEIGHT)?;
+    if auto::wanted() {
+        return auto::run(&mut window);
+    }
     let mut sound = sound::Sound::default();
     let mut graphics = graphics::Graphics::new()?;
     let mut load = load::Load::new()?;

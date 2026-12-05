@@ -210,3 +210,9 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - `Rasterizer` turns outlines into exact anti-aliased coverage (signed area summed along rows), with curves split by how much they bend and a sub-pixel start, so text is smooth and not pixelated. Characters up to 160 pixels.
 - `Canvas::ttf_text` and `Canvas::ttf_width` draw and measure text. The built-in fonts stay pre-drawn by `build.rs`.
 - `Fonts` (Start → Utilities, `LAUNCH_FONT = 11`) lists `.ttf` files in `/system/Fonts` and `/user/Fonts`, and Files opens `.ttf` files with it. The system ships no TrueType font of its own yet.
+
+## Automatic tests on a USB stick (0.7.13)
+- A stick made with `TESTS=1 ./delta.sh usb` has `/hollow-star/tests`, so the boot menu shows "Automatic tests (results are saved on this stick)". It passes `autotest` to the kernel.
+- The kernel puts the boot options in the first line of its hardware text (`boot autotest`), written before the desktop starts. The desktop then skips the first-start wizard and starts `/user/desktop/Tests.hsapp` instead.
+- `apps/tests/src/auto.rs` checks the computer, the programs, memory (8 MiB written and compared), the processor, the clock against the timer, the disks and `/user`, graphics speed, sound (codec, one second of 440 Hz) and writing to the stick, with nobody at the computer.
+- The results go to `hollow-tests/<date>_<time>/` on the first writable stick (or `/user` without one): `report.txt`, `kernel.txt` (the last 16 KiB the kernel printed, `KernelLog = 100`) and `messages.txt` (the last 48 KiB of drivers and programs, kept by `drv-serial`, `MSG_UART_LOG = 4`). Netbooks without a serial port need these.

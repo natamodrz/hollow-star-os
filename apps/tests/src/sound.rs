@@ -39,7 +39,7 @@ const GET_VENDOR_DATA: u32 = 0xC0000;
 /// The part of the codec that has the others.
 const GROUP: u32 = 1;
 const VENDOR_NODE: u32 = 0x20;
-const MAX_LINES: usize = 24;
+pub(crate) const MAX_LINES: usize = 24;
 
 #[derive(Default)]
 pub struct Sound {
@@ -50,7 +50,7 @@ pub struct Sound {
     error: Option<isize>,
 }
 
-fn call(msg: &mut IpcMessage) -> Result<AudioPacket> {
+pub(crate) fn call(msg: &mut IpcMessage) -> Result<AudioPacket> {
     let port = service_lookup(SVC_AUDIO)?;
     let reply = unpack_msg::<AudioPacket>(&port_call(port, msg)?).ok_or(errno::EIO)?;
     match reply.status {
@@ -70,7 +70,7 @@ fn get(node: u32, command: u32) -> u32 {
 }
 
 /// One second of a tone.
-fn tone(left: bool, right: bool) -> Result<Shm> {
+pub(crate) fn tone(left: bool, right: bool) -> Result<Shm> {
     let mut samples = Shm::new(RATE * 4)?;
     for (i, frame) in samples.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let wave = sine((i * TONE_HZ) as u64 * TURN / RATE as u64);
@@ -110,7 +110,7 @@ fn beep() -> Result<()> {
 }
 
 /// Settings of everything that the sound can go through.
-fn describe(lines: &mut [Text<60>; MAX_LINES]) {
+pub(crate) fn describe(lines: &mut [Text<60>; MAX_LINES]) {
     let mut free = lines.iter_mut();
     let children = get(GROUP, GET | CHILDREN);
     let first = children >> 16 & 0xFF;

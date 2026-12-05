@@ -69,7 +69,7 @@ fn measure(mut step: impl FnMut() -> Result<u64>) -> Result<u64> {
 }
 
 /// Millions of steps per second.
-fn use_cpu() -> u64 {
+pub(crate) fn use_cpu() -> u64 {
     let mut value = 1u32;
     let speed = measure(|| {
         for _ in 0..100_000 {
@@ -84,7 +84,7 @@ fn use_cpu() -> u64 {
 }
 
 /// Writes memory and checks it. Returns MiB per second.
-fn use_memory(memory: &mut Option<&'static mut [u32]>) -> Result<u64> {
+pub(crate) fn use_memory(memory: &mut Option<&'static mut [u32]>) -> Result<u64> {
     let words = match memory {
         Some(words) => words,
         None => {
@@ -110,7 +110,7 @@ fn use_memory(memory: &mut Option<&'static mut [u32]>) -> Result<u64> {
 }
 
 /// Writes a file and checks it. Returns KiB per second.
-fn use_disk(path: &str) -> Result<u64> {
+pub(crate) fn use_disk(path: &str) -> Result<u64> {
     let mut data = Shm::new(FILE)?;
     let speed = measure(|| {
         data.fill(uptime_ms() as u8);

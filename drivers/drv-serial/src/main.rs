@@ -8,11 +8,11 @@
 use core::arch::asm;
 
 use libdelta::delta_abi::{
-    IpcMessage, MSG_IRQ_NOTIFY, MSG_UART_ACK, MSG_UART_READ, MSG_UART_WRITE, SVC_UART,
-    UART_READ_WAIT,
+    IPC_MAX_DATA, IpcMessage, MSG_IRQ_NOTIFY, MSG_UART_ACK, MSG_UART_LOG, MSG_UART_READ,
+    MSG_UART_WRITE, SVC_UART, UART_READ_WAIT,
 };
 use libdelta::{
-    irq_ack, irq_bind, port_create, port_recv, port_reply, service_register, uart_info,
+    irq_ack, irq_bind, port_create, port_recv, port_reply, service_register, uart_info, vm_allocate,
 };
 
 const DATA: u16 = 0;
@@ -92,6 +92,33 @@ fn answer(request: &IpcMessage, input: Option<u8>) {
     let _ = port_reply(request, &reply);
 }
 
+/// The last output, for the automatic tests on computers without a serial port.
+const LOG: usize = 48 * 1024;
+
+struct Log {
+    bytes: [u8; LOG],
+    /// All bytes ever written.
+    written: usize,
+}
+
+impl Log {
+    fn keep(&mut self, byte: u8) {
+        self.bytes[self.written % LOG] = byte;
+        self.written += 1;
+    }
+
+    /// Copies kept bytes from `offset` on, oldest first.
+    fn read(&self, offset: usize, out: &mut [u8]) -> usize {
+        let kept = self.written.min(LOG);
+        let first = self.written - kept;
+        let count = kept.saturating_sub(offset).min(out.len());
+        for (i, byte) in out[..count].iter_mut().enumerate() {
+            *byte = self.bytes[(first + offset + i) % LOG];
+        }
+        count
+    }
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     serve().map_or(1, |()| 0)
@@ -113,6 +140,9 @@ fn serve() -> libdelta::Result<()> {
         len: 0,
     };
     let mut reader: Option<IpcMessage> = None;
+    let memory = vm_allocate(size_of::<Log>().div_ceil(4096))?;
+    // SAFETY: the new pages belong to nobody else, and an empty log is all zero.
+    let log = unsafe { &mut *memory.cast::<Log>() };
     loop {
         let msg = port_recv(port)?;
         match msg.tag {
@@ -129,6 +159,7 @@ fn serve() -> libdelta::Result<()> {
             }
             MSG_UART_WRITE => {
                 for &byte in msg.payload() {
+                    log.keep(byte);
                     if byte == b'\n' {
                         uart.output(b'\r');
                     }
@@ -145,6 +176,12 @@ fn serve() -> libdelta::Result<()> {
                 }
             }
             MSG_UART_READ => answer(&msg, input.pop()),
+            MSG_UART_LOG => {
+                let offset = msg.data[..8].try_into().map_or(0, u64::from_le_bytes) as usize;
+                let mut part = [0; IPC_MAX_DATA];
+                let count = log.read(offset, &mut part);
+                let _ = port_reply(&msg, &IpcMessage::from_bytes(MSG_UART_ACK, &part[..count]));
+            }
             _ => answer(&msg, None),
         }
     }

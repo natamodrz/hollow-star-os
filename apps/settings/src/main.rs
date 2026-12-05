@@ -311,6 +311,8 @@ fn delta_main() -> usize {
     let mut level = None;
     // Last sound that was tested.
     let mut tested = 0;
+    // Last volume given to the driver.
+    let mut sent_volume = None;
     loop {
         bar.height = window.canvas().height();
         // The disk would be too slow for every movement.
@@ -379,7 +381,9 @@ fn delta_main() -> usize {
                     if let Some(slider) = &row.slider
                         && row.track().contains(x, y)
                     {
+                        // A click alone is a change too, even if no release follows (touchpads).
                         (active, level) = (i, Some(row.level_at(slider, x)));
+                        new = level;
                     }
                 }
                 rows.iter().flatten().enumerate().find_map(|(i, row)| {
@@ -404,8 +408,12 @@ fn delta_main() -> usize {
             continue;
         }
         let Some(row) = rows[active] else { continue };
-        if let Some(volume) = level.or(new).filter(|_| row.key == "vol") {
+        // Only real changes reach the driver, so that a click changes the volume once.
+        if let Some(volume) = level.or(new).filter(|_| row.key == "vol")
+            && sent_volume != Some(volume)
+        {
             set_volume(volume);
+            sent_volume = Some(volume);
         }
         let mut value = choice.map(|choice| row.choices[choice].0);
         if let Some(new) = new
@@ -420,6 +428,8 @@ fn delta_main() -> usize {
                 tested = choice.unwrap_or(0);
             }
             saved = row.choose(&value).is_ok();
+            // The release after a click must not save the same value again.
+            all = settings::load();
             if !saved {
                 sound::play(Sound::Exclamation);
             }

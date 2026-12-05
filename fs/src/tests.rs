@@ -546,3 +546,179 @@ fn finds_partitions_of_a_gpt() {
     let expected = [Some((crate::PARTITION_FAT32, 50, 50)), None, None, None];
     assert_eq!(crate::partitions(&mut disk), expected);
 }
+
+mod install {
+    use super::Ram;
+    use crate::disk::{Disk, Error, Partition, SECTOR, put};
+    use crate::fat32::Fat32;
+    use crate::install::{
+        Choice, Grub, LEAST_SECTORS, Table, install, other_systems, plan, survey,
+    };
+    use crate::{PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions};
+
+    fn grub() -> (Vec<u8>, Vec<u8>) {
+        let mut boot = vec![0xB0; SECTOR];
+        boot[510..].copy_from_slice(&[0x55, 0xAA]);
+        let mut core = vec![0xC0; 3 * SECTOR];
+        core[500..508].copy_from_slice(&2u64.to_le_bytes());
+        (boot, core)
+    }
+
+    /// A disk with another system in the first 500 MiB, starting at sector 63 like Windows XP.
+    fn with_other_system(mib: u64) -> Ram {
+        let mut disk = Ram::new(mib);
+        let mut table = [0; SECTOR];
+        table[0..4].copy_from_slice(b"XPMB");
+        table[440..444].copy_from_slice(&[1, 2, 3, 4]);
+        table[446] = 0x80;
+        put(&mut table, 446 + 4, [PARTITION_FAT32]);
+        put(&mut table, 446 + 8, 63u32.to_le_bytes());
+        put(&mut table, 446 + 12, (500 * 2048u32).to_le_bytes());
+        put(&mut table, 510, [0x55, 0xAA]);
+        disk.write(0, &table).unwrap();
+        let mut partition = Partition {
+            disk: &mut disk,
+            start: 63,
+            sectors: 500 * 2048,
+        };
+        Fat32::format(&mut partition, "WINDOWS").unwrap();
+        let mut vfs = Vfs::mount([Some(&mut disk), None, None, None]);
+        vfs.write("/boot/boot.ini", b"[boot loader]").unwrap();
+        disk
+    }
+
+    #[test]
+    fn installs_on_an_empty_disk() {
+        let mut disk = Ram::new(2048);
+        let found = survey(&mut disk).unwrap();
+        assert_eq!(found.table, Table::Empty);
+        let plan = plan(&found, Choice::WholeDisk).unwrap();
+        let (boot, core) = grub();
+        install(
+            &mut disk,
+            &plan,
+            &Grub {
+                boot_img: &boot,
+                core_img: &core,
+            },
+        )
+        .unwrap();
+
+        let kinds = partitions(&mut disk).map(|p| p.map(|p| p.0));
+        assert_eq!(
+            kinds,
+            [
+                Some(PARTITION_FAT32),
+                Some(PARTITION_DELTAFS),
+                Some(PARTITION_DELTAFS),
+                None
+            ]
+        );
+        let mut first = [0; SECTOR];
+        disk.read(0, &mut first).unwrap();
+        assert_eq!(&first[..0x5C], &boot[..0x5C]);
+        assert_eq!(first[0x5C..0x64], plan.grub.to_le_bytes());
+        let mut core_start = [0; SECTOR];
+        disk.read(plan.grub, &mut core_start).unwrap();
+        assert_eq!(core_start[500..508], (plan.grub + 1).to_le_bytes());
+
+        let mut vfs = Vfs::mount([Some(&mut disk), None, None, None]);
+        vfs.write("/user/notes.txt", b"kept").unwrap();
+        vfs.make_dir("/boot/hollow-star").unwrap();
+        vfs.write("/system/apps.txt", b"apps").unwrap();
+        // DeltaFS v1 holds 1 GiB.
+        assert_eq!(plan.user.1, 1024 * 2048);
+    }
+
+    #[test]
+    fn keeps_the_other_system() {
+        let mut disk = with_other_system(2048);
+        let before: Vec<_> = (0..500 * 2048 + 63)
+            .filter_map(|lba| disk.data.get(&lba).copied().map(|d| (lba, d)))
+            .collect();
+        let found = survey(&mut disk).unwrap();
+        let other = found.used[0].unwrap();
+        assert!(other.bootable && other.start == 63);
+        let plan = plan(&found, Choice::FreeSpace).unwrap();
+        assert_eq!(plan.slots, [1, 2, 3]);
+        assert!(plan.grub >= 63 + 500 * 2048);
+        let (boot, core) = grub();
+        install(
+            &mut disk,
+            &plan,
+            &Grub {
+                boot_img: &boot,
+                core_img: &core,
+            },
+        )
+        .unwrap();
+
+        for (lba, data) in before.iter().filter(|(lba, _)| *lba > 0) {
+            assert_eq!(
+                disk.data.get(lba),
+                Some(data),
+                "sector {lba} of the other system changed"
+            );
+        }
+        let mut first = [0; SECTOR];
+        disk.read(0, &mut first).unwrap();
+        assert_eq!(first[440..444], [1, 2, 3, 4], "the disk signature stays");
+        assert_eq!(first[446], 0, "GRUB starts the other system");
+        assert_eq!(first[446 + 4..446 + 16], before[0].1[446 + 4..446 + 16]);
+        let mut vfs = Vfs::mount([Some(&mut disk), None, None, None]);
+        let mut out = [0; 32];
+        let read = vfs.read("/disk1/boot.ini", 0, &mut out);
+        assert!(read.is_ok() || vfs.read("/boot/boot.ini", 0, &mut out).is_ok());
+        let mut menu = String::new();
+        other_systems(&plan, &mut menu).unwrap();
+        assert!(menu.contains("set root=(hd0,msdos1); chainloader +1"));
+    }
+
+    #[test]
+    fn refuses_what_does_not_fit() {
+        let mut small = Ram::new(LEAST_SECTORS / 2048 - 1);
+        assert_eq!(
+            plan(&survey(&mut small).unwrap(), Choice::WholeDisk),
+            Err(Error::NoSpace)
+        );
+
+        let mut full = with_other_system(2048);
+        let mut table = [0; SECTOR];
+        full.read(0, &mut table).unwrap();
+        for slot in 1..4u32 {
+            let at = 446 + slot as usize * 16;
+            put(&mut table, at + 4, [0x83]);
+            put(&mut table, at + 8, (600 * 2048 + slot * 2048).to_le_bytes());
+            put(&mut table, at + 12, 2048u32.to_le_bytes());
+        }
+        full.write(0, &table).unwrap();
+        assert_eq!(
+            plan(&survey(&mut full).unwrap(), Choice::FreeSpace),
+            Err(Error::NoSpace)
+        );
+
+        let mut gpt = Ram::new(2048);
+        let mut protective = [0; SECTOR];
+        put(&mut protective, 446 + 4, [0xEE]);
+        put(&mut protective, 510, [0x55, 0xAA]);
+        gpt.write(0, &protective).unwrap();
+        gpt.write(1, &[b'E'; SECTOR]).unwrap();
+        let found = survey(&mut gpt).unwrap();
+        assert_eq!(found.table, Table::Gpt);
+        assert_eq!(plan(&found, Choice::FreeSpace), Err(Error::NoSpace));
+        let whole = plan(&found, Choice::WholeDisk).unwrap();
+        let (boot, core) = grub();
+        install(
+            &mut gpt,
+            &whole,
+            &Grub {
+                boot_img: &boot,
+                core_img: &core,
+            },
+        )
+        .unwrap();
+        let mut header = [0; SECTOR];
+        gpt.read(1, &mut header).unwrap();
+        assert_eq!(header, [0; SECTOR], "the old GPT is gone");
+    }
+}

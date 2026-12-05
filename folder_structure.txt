@@ -33,7 +33,8 @@ hollow-star-os/
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
 ├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
-│   ├── examples/mkdisk.rs    # Creates disk and USB stick images on the development computer
+│   ├── src/install.rs        # Installs the system on a disk next to other systems
+│   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, layout checks)

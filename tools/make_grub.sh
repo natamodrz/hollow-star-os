@@ -31,7 +31,7 @@ modules() {
   fi
 }
 
-MODULES=(part_msdos part_gpt fat iso9660 search search_fs_file configfile normal test echo cpuid gzio multiboot2 reboot all_video progress)
+MODULES=(part_msdos part_gpt fat iso9660 chain search search_fs_file configfile normal test echo cpuid gzio multiboot2 reboot all_video progress)
 
 # $1: platform of the modules, $2: format of the image, $3: package, $4: file.
 make_image() {

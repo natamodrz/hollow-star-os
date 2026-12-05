@@ -1,7 +1,9 @@
 //! Creates a disk image on the development computer:
-//! `mkdisk [--add | --live | --usb <GRUB folder>] <image> [<file>=</system/path>]...`
+//! `mkdisk [--add | --live | --usb <GRUB folder> | --install <GRUB folder>] <image>
+//! [<file>=</system/path>]...`
 //!
 //! `--add` puts files on a disk that exists.
+//! `--install` installs the system in the free space of a disk that exists, like the installer.
 //! `--live` makes a small disk that fits into memory, for a system started from a USB stick.
 //! `--usb` makes the USB stick, which starts on PCs with BIOS or UEFI.
 
@@ -11,6 +13,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use vfs_core::deltafs::{DeltaFs, ROLE_SYSTEM, ROLE_USER};
 use vfs_core::disk::{Disk, Error, Partition, Result, SECTOR, put};
 use vfs_core::fat32::Fat32;
+use vfs_core::install::{self, Choice, Grub, Table};
 use vfs_core::{PARTITION_DELTAFS, PARTITION_FAT32, Vfs};
 
 const MIB: u32 = 2048;
@@ -63,7 +66,8 @@ fn main() {
     let add = arguments.next_if_eq("--add").is_some();
     let live = arguments.next_if_eq("--live").is_some();
     let usb = arguments.next_if_eq("--usb").is_some();
-    let grub = usb.then(|| arguments.next().expect("GRUB folder"));
+    let installs = arguments.next_if_eq("--install").is_some();
+    let grub = (usb || installs).then(|| arguments.next().expect("GRUB folder"));
     let partitions: &[Layout] = match (live, usb) {
         (true, _) => &LIVE_PARTITIONS,
         (_, true) => &USB_PARTITIONS,
@@ -76,12 +80,16 @@ fn main() {
         .read(true)
         .write(true)
         .create(true)
-        .truncate(!add)
+        .truncate(!add && !installs)
         .open(&path);
     let file = file.expect("the image can be created");
-    if add {
+    if add || installs {
         let sectors = file.metadata().expect("the image exists").len() / SECTOR as u64;
-        return add_files(Image { file, sectors }, arguments);
+        let mut image = Image { file, sectors };
+        if let Some(folder) = grub.filter(|_| installs) {
+            install_here(&mut image, &folder);
+        }
+        return add_files(image, arguments);
     }
     let sectors = partitions.last().map_or(0, |last| last.1 + last.2).into();
     file.set_len(sectors * SECTOR as u64).expect("enough space");
@@ -131,6 +139,39 @@ fn add_files(image: Image, arguments: impl Iterator<Item = String>) {
         let data = fs::read(source).expect("the file is readable");
         files.write(target, &data).expect("the file fits");
     }
+}
+
+/// Installs the system like the installer does, and keeps the first sector in the boot partition.
+fn install_here(image: &mut Image, folder: &str) {
+    let read = |name: &str| fs::read(format!("{folder}/{name}")).expect(name);
+    let found = install::survey(image).expect("the image is readable");
+    let choice = match found.table {
+        Table::Mbr => Choice::FreeSpace,
+        Table::Empty | Table::Gpt => Choice::WholeDisk,
+    };
+    let plan = install::plan(&found, choice).expect("enough free space and MBR slots");
+    let (boot_img, core_img) = (read("boot.img"), read("core.img"));
+    let grub = Grub {
+        boot_img: &boot_img,
+        core_img: &core_img,
+    };
+    let old = install::install(image, &plan, &grub).expect("the system is installed");
+    let mut menu = String::new();
+    install::other_systems(&plan, &mut menu).expect("text");
+    let copy = Image {
+        file: image.file.try_clone().expect("the image stays open"),
+        sectors: image.sectors,
+    };
+    let mut files = Vfs::mount([Some(copy), None, None, None]);
+    files
+        .make_dir("/boot/hollow-star")
+        .expect("an empty boot partition");
+    files
+        .write("/boot/hollow-star/old-mbr.bin", &old)
+        .expect("space");
+    files
+        .write("/boot/hollow-star/other.cfg", menu.as_bytes())
+        .expect("space");
 }
 
 /// Writes GRUB for BIOSes between the partition table and the first partition. Returns the first

@@ -72,5 +72,7 @@ hollow-star-os/
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
     ├── make_grub.sh          # Builds the boot loader files for the USB stick
-    ├── grub.cfg              # Boot menu of the USB stick
+    ├── make_netboot.sh       # Builds the boot loader files for starting from the network
+    ├── netboot.py            # Lets computers start the system from the network (PXE)
+    ├── grub.cfg              # Boot menu of the USB stick and of the network
     └── grub-early.cfg        # Finds that menu

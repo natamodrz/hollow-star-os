@@ -142,6 +142,7 @@ Programs use `INT 0x80`. A negative result is an error code.
 - The boot loader sets the screen mode. Without one, the kernel uses QEMU's Bochs display at 1024x600. The kernel maps the pixels write-combining, and only `drv-fb` can reach them.
 - A service can be private: `Terminal` offers its own `svc.uart`, which only the shell it has started finds instead of the serial port.
 - A boot module becomes a RAM disk, which `drv-ata` serves as the first disk. The USB stick uses it for `/system` and `/user`.
+- Start from the network: `./delta.sh netboot` (on Linux, which has `grub-mkimage`) makes `target/netboot`, and `sudo tools/netboot.py target/netboot` offers it. The script answers only computers that start from the network (proxyDHCP), so the router still gives the addresses. Their BIOS or UEFI loads GRUB from it with TFTP, and GRUB loads the same menu, kernel and RAM disk as from the USB stick. The address of the server is built into the GRUB images.
 - Standard-only additions to the ABI, with unchanged layouts: `ScreenInfo` (answer of `GetFbMmioInfo`), `DISK_RAM`, `SERVICE_FOR_CHILDREN`, `DESKTOP_POLL_WAIT`, `DESKTOP_POLL_HOVER`, `DESKTOP_BACKGROUND`, the `LAUNCH_*` values, `MSG_VFS_RENAME`, `MSG_DESKTOP_DRAG`, `MSG_DESKTOP_START_STEP` (`init` tells the desktop how far the start is), `KeyCode::Drop`, `svc.clock`, and `WAIT_NO_HANG` for programs started by others.
 
 ### USB Stick

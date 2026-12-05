@@ -141,6 +141,9 @@ impl<'a> Canvas<'a> {
     /// Draws the picture of [`Self::frost`] with round corners.
     pub fn glass(&mut self, area: Rect, radius: i32, glass: &[u32]) {
         let visible = area.intersect(self.clip);
+        if visible.is_empty() || glass.len() < (area.w * area.h) as usize {
+            return;
+        }
         for y in visible.y..visible.y + visible.h {
             let distance = (y - area.y).min(area.y + area.h - 1 - y);
             let start = ((y - area.y) * area.w + visible.x - area.x) as usize;

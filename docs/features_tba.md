@@ -2,7 +2,7 @@
 
 Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument powstał z `hollow-star-os-deck/docs/features_tba.md` i zachowuje tę samą numerację, więc `TBA-5` oznacza tu to samo co w Decku. Etapy od `TBA-14` są na razie tylko w tej edycji. Treść jest dostosowana do komputerów `x86` i `x86_64`.
 
-> Zasady bez zmian: żadnych adresów sprzętu w `kernel/`, sterowniki w Ring 3, zgodność z kanonicznym `delta-abi` i przechodzące `./delta.sh ci` na obu architekturach. Wersje według `MAJOR.MINOR.PATCH`: etap `TBA-*` podnosi `MINOR`, poprawka podnosi `PATCH`.
+> Zasady bez zmian: żadnych adresów sprzętu w `kernel/`, sterowniki w Ring 3, zgodność z kanonicznym `delta-abi` i przechodzące `./delta.sh ci` na obu architekturach. Wersje według `MAJOR.MILESTONE.PATCH`: druga liczba to ostatni ukończony kamień milowy, a każda poprawka i nowa funkcja podnosi `PATCH`.
 >
 > Jeśli etapu nie da się skończyć za jednym razem, brakującą część dopisujemy tutaj.
 
@@ -19,34 +19,39 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 
 ## Przegląd
 
-| Etap | Nazwa | Wymaga | Cel |
-| :--- | :--- | :--- | :--- |
-| **TBA-0** | Klawiatura, touchpad i mysz | M6 | Wejście działa na prawdziwym netbooku bez podłączania czegokolwiek |
-| **TBA-1** | Boot logo, rozdzielczość i pulpit z oknami | M6 | Pulpit PC z Topbarem, Dockiem, oknem Start i wieloma oknami |
-| **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji |
-| **TBA-2** | DWM i grafika GPU | TBA-1 | Płynna kompozycja okien, na początku na CPU, potem na Intel GMA |
-| **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS |
-| **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe |
-| **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała |
-| **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii |
-| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` |
-| **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` |
-| **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall i skaner integralności |
-| **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet |
-| **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI |
-| **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji |
-| **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem |
-| **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji |
-| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS |
-| **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` |
-| **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia |
-| **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki |
+| Etap | Nazwa | Wymaga | Cel | Stan |
+| :--- | :--- | :--- | :--- | :--- |
+| **TBA-0** | Klawiatura, touchpad i mysz | M6 | Wejście działa na prawdziwym netbooku bez podłączania czegokolwiek | 🟡 Częściowo |
+| **TBA-1** | Boot logo, rozdzielczość i pulpit z oknami | M6 | Pulpit PC z Topbarem, Dockiem, oknem Start i wieloma oknami | 🟡 Częściowo |
+| **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji | ⬜ Nierozpoczęty |
+| **TBA-2** | DWM i grafika GPU | TBA-1 | Płynna kompozycja okien, na początku na CPU, potem na Intel GMA | 🟡 Częściowo |
+| **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS | ⬜ Nierozpoczęty |
+| **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | ⬜ Nierozpoczęty |
+| **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała | ⬜ Nierozpoczęty |
+| **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
+| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | ⬜ Nierozpoczęty |
+| **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` | ⬜ Nierozpoczęty |
+| **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall i skaner integralności | ⬜ Nierozpoczęty |
+| **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet | ⬜ Nierozpoczęty |
+| **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI | 🟡 Częściowo |
+| **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | ⬜ Nierozpoczęty |
+| **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem | 🟡 Częściowo |
+| **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | ⬜ Nierozpoczęty |
+| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | ⬜ Nierozpoczęty |
+| **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` | ⬜ Nierozpoczęty |
+| **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia | ⬜ Nierozpoczęty |
+| **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | ⬜ Nierozpoczęty |
+| **TBA-19** | Zwykłe komputery (amd64) | M6 | Standard działa też na stacjonarnych komputerach i laptopach | 🟡 Częściowo |
+| **TBA-20** | Grafika wektorowa | M6 | Ikony i czcionki ostre w każdej wielkości | 🟡 Częściowo |
+| **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | ⬜ Nierozpoczęty |
 
-Wszystkie etapy mają status **planowany**.
+Stan sprawdzony 5 grudnia 2026 (wersja 0.6.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
 
 ---
 
 ## TBA-0 — Klawiatura, touchpad i mysz
+
+**Stan:** 🟡 Częściowo. Klawiatura PS/2 i USB, mysz PS/2 i USB, kontrolery UHCI, OHCI, EHCI i xHCI działają. Touchpad Synaptics przewija dwoma palcami i przy krawędzi (`userland/libtouch`), ale nie był jeszcze sprawdzony na netbooku. Brakuje ALPS i Elantech.
 - `drv-ps2`: kontroler i8042, klawiatura (także klawisze `Fn` zgłaszane jako zwykłe kody) i touchpad. Najpierw zwykły tryb myszy PS/2, potem protokoły Synaptics, ALPS i Elantech: przewijanie dwoma palcami i stuknięcie jako klik.
 - `drv-usb`: kontrolery UHCI, OHCI i EHCI znalezione na PCI, z obsługą podłączania w trakcie pracy. Raporty HID dekoduje `delta_abi::hid`, wspólne z Deckiem.
 - Zdarzenia takie jak w Decku: `PointerPacket`, `PointerClick`, `PointerDrag`, `Scroll`, `Super`.
@@ -54,6 +59,8 @@ Wszystkie etapy mają status **planowany**.
 - **Gotowe, gdy:** na fizycznym netbooku działa wbudowana klawiatura i touchpad oraz mysz USB, a w QEMU przechodzą testy PS/2 i USB.
 
 ## TBA-1 — Boot logo, rozdzielczość i pulpit z oknami
+
+**Stan:** 🟡 Częściowo. Gotowe: logo startowe z postępem, własna rozdzielczość matrycy netbooka, Topbar, Dock z przypinaniem, Start, wiele okien, `Alt+Tab`, chowanie Docka i muzyka w tle (sprawdzone na netbooku). Brakuje przyciągania okien do krawędzi i wyboru rozdzielczości w Ustawieniach.
 - **Boot logo** z paskiem postępu zamiast logów; logi pod klawiszem `Esc`.
 - **Rozdzielczość:** natywny tryb matrycy (`1024×600`, `1280×800`, `1366×768`) wybierany przy starcie przez VBE lub GOP. Zmiana w Ustawieniach działa po restarcie, bo VBE i GOP są dostępne tylko podczas rozruchu. Zmiana na żywo wymaga sterownika karty graficznej (TBA-2).
 - **Pulpit:** Topbar (po lewej `★` i menu aktywnej aplikacji, po prawej zegar, bateria i sieć), duży zegar z datą i okno Start.
@@ -63,6 +70,8 @@ Wszystkie etapy mają status **planowany**.
 - **Gotowe, gdy:** trzy aplikacje działają w osobnych oknach, a muzyka gra w tle podczas przełączania.
 
 ## TBA-1.5 — Instalator na dysk
+
+**Stan:** ⬜ Nierozpoczęty.
 Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może sam zająć całego dysku, bo często jest tam Windows lub Linux.
 - Start z pendrive'a, płyty CD lub DVD w trybie live, a instalacja jako osobna aplikacja.
 - **Płyty CD i DVD:** obraz `.iso` (ISO 9660, El Torito) uruchamiany przez BIOS i UEFI, mieszczący się na płycie CD (700 MB). `drv-ata` obsługuje napędy IDE i SATA przez ATAPI. Po starcie system działa z pamięci, więc płytę można wyjąć.
@@ -74,6 +83,8 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 - **Gotowe, gdy:** instalacja obok innego systemu w QEMU pozostawia tamten system sprawny, a instalacja z płyty na dysk talerzowy działa na prawdziwym komputerze.
 
 ## TBA-2 — DWM i grafika GPU
+
+**Stan:** 🟡 Częściowo. Gotowe: kompozycja tylko zmienionych obszarów, własna rozdzielczość matrycy GMA, blitter (czeka na test na netbooku) oraz OpenGL ES 1.0 rysowany przez procesor (`userland/libgl`, strona 3D w Testach). Brakuje `drv-gma`, VSync, sprzętowego kursora i 3D na karcie graficznej.
 - **2.1 CPU:** kompozycja tylko zmienionych obszarów, animacje taktowane czasem (`libdelta_ui::anim` z Decka). SSE2 tam, gdzie procesor je ma.
 - **2.2 Tryb graficzny:** własna rozdzielczość matrycy jest gotowa (`hal/board-pc/src/gma.rs`, działa na netbooku). Zostaje `drv-gma` dla Intel GMA 950 i 3150, czyli układów z większości netbooków. Zmiana rozdzielczości na żywo, VSync i sprzętowy kursor.
 - **2.3 Akceleracja (na prośbę użytkownika):** blitter kopiuje gotowy obraz na ekran w takt odświeżania (`userland/libgma`, czeka na test na netbooku). Potem przesuwanie okien blitterem oraz mieszanie warstw i blur na potoku 3D.
@@ -81,6 +92,8 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 - **Gotowe, gdy:** przesuwanie okna nie rwie obrazu na Atomie N270, a brak sterownika GPU nie blokuje pulpitu.
 
 ## TBA-3 — Framework Neutron
+
+**Stan:** ⬜ Nierozpoczęty.
 - `libneutron.dylib`: cykl życia aplikacji, kontrolki, listy, okna dialogowe i menu w Topbarze.
 - Arkusze stylów podobne do CSS (`flex`, `grid`, `padding`, `border-radius`, `transition`).
 - Układ musi reagować na zmianę rozmiaru okna, czego Deck nie potrzebuje.
@@ -88,18 +101,24 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 - **Gotowe, gdy:** jedna aplikacja systemowa działa na Neutronie w oknie o zmiennym rozmiarze.
 
 ## TBA-4 — Użytkownicy i ekran logowania
+
+**Stan:** ⬜ Nierozpoczęty.
 - `uid` i `gid` procesów, przekazywane przez jądro w IPC, żeby serwery nie ufały deklaracjom klienta.
 - Konto `root` i konta użytkowników z katalogami `/user/home/<nazwa>/`.
 - Ekran logowania po boot logo oraz blokada po zamknięciu pokrywy i po wybudzeniu.
 - **Gotowe, gdy:** zwykły użytkownik nie może pisać do `/system` ani do cudzego katalogu.
 
 ## TBA-5 — Sandbox aplikacji
+
+**Stan:** ⬜ Nierozpoczęty.
 - Uprawnienia w `Info.plist` paczki `.hsapp`: pliki, dźwięk, sieć, USB, uruchamianie procesów.
 - Sprawdzanie w jądrze i w `vfsd`, pytanie o zgodę w oknie dialogowym.
 - Te same reguły obowiązują aplikacje ARM64 uruchamiane przez `compat-arm64`.
 - **Gotowe, gdy:** aplikacja testowa nie odczyta plików innej aplikacji, także po tłumaczeniu z ARM64.
 
 ## TBA-6 — Pamięć wymiany i oszczędzanie energii
+
+**Stan:** 🟡 Częściowo. Bateria działa na netbooku. Brakuje pamięci wymiany, uśpienia i zmiany taktowania procesora.
 W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, więc oszczędzamy inaczej.
 - **Pamięć wymiany:** przy braku RAM jądro zapisuje na dysk strony najdłużej nieużywane. Sterowniki, kompozytor i dźwięk zostają w RAM.
 - Zminimalizowane okna dostają niższy priorytet, ale nie są zatrzymywane.
@@ -109,6 +128,8 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Gotowe, gdy:** przy 256 MiB RAM można otworzyć więcej okien, niż mieści pamięć, a dźwięk się nie zacina.
 
 ## TBA-7 — Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland
+
+**Stan:** ⬜ Nierozpoczęty.
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.
 - BusyBox lub Toybox oraz Bash w Terminalu.
 - Warstwa podobna do SDL dla prostych gier i programów graficznych w oknie.
@@ -121,17 +142,23 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Gotowe, gdy:** skrypt Bash z potokami działa w Terminalu, a po jednym programie dla Waylanda i X11 działa w osobnym oknie jako `.hsapp`.
 
 ## TBA-8 — Receptury budowania
+
+**Stan:** ⬜ Nierozpoczęty. `./delta.sh` buduje już obrazy dla obu architektur, ale bez receptur dla aplikacji.
 - Jedno polecenie na macOS i Linuksie buduje jądro, aplikacje i obrazy `.iso` dla obu architektur.
 - Pliki `recipes/apps/*.toml` opisują źródło, łatki i pakowanie aplikacji.
 - **Gotowe, gdy:** czysty system zbuduje obraz i dwie aplikacje z receptur.
 
 ## TBA-9 — Guardian
+
+**Stan:** ⬜ Nierozpoczęty.
 - Podpisy Ed25519 dla sterowników `.dkex`, bibliotek i aplikacji, z trybem deweloperskim dla `root`.
 - Firewall z regułami dla każdej aplikacji.
 - Skaner plików z pendrive'ów i sumy kontrolne `/system`, z niskim priorytetem.
 - **Gotowe, gdy:** zmieniony `.dkex` nie zostanie załadowany.
 
 ## TBA-10 — SDK i zdalny debugger
+
+**Stan:** ⬜ Nierozpoczęty.
 - `delta-sdk` z szablonami aplikacji i pakowaniem `.hsapp`.
 - Wgrywanie, uruchamianie i logi przez Ethernet z komputera z macOS lub Linuksem.
 - Dostęp tylko po zalogowaniu hasłem administratora. Domyślnie wyłączony.
@@ -139,11 +166,15 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Gotowe, gdy:** połączenie bez hasła jest odrzucane, a z hasłem można uruchomić aplikację i zobaczyć jej logi.
 
 ## TBA-11 — Kod czytelny dla ludzi
+
+**Stan:** 🟡 Częściowo. Trwa przy każdej zmianie: krótkie moduły i komentarze. Brakuje mapy kodu i listy kroków debugowania.
 - Krótkie moduły, nazwane stałe, komentarze wyjaśniające nietypowe zachowanie sprzętu.
 - Mapa kodu od rozruchu do pulpitu i lista kroków debugowania.
 - **Gotowe, gdy:** nowa osoba prześledzi start systemu na podstawie samej dokumentacji.
 
 ## TBA-12 — Aktualizacje OTA
+
+**Stan:** ⬜ Nierozpoczęty.
 - Pobieranie z GitHub Releases, osobno dla `x86` i `x86_64`.
 - Weryfikacja podpisu przez Guardiana przed zapisem.
 - Dwa zestawy systemu na dysku. Po nieudanym starcie program rozruchowy wraca do poprzedniego.
@@ -151,12 +182,16 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Gotowe, gdy:** uszkodzona aktualizacja kończy się automatycznym powrotem do działającej wersji.
 
 ## TBA-13 — Kompozycje systemu
+
+**Stan:** 🟡 Częściowo. Są kolory akcentu i motywy dźwięków `.stheme`. Brakuje formatu `.hstheme`.
 - Format `.hstheme` i schematy kolorów zgodne z Deckiem, więc motywy można przenosić.
 - Dodatkowo na PC: wygląd ramek okien i tapety dla różnych proporcji ekranu.
 - Na słabszych komputerach motyw bez rozmycia i przezroczystości.
 - **Gotowe, gdy:** zmiana motywu od razu zmienia wszystkie otwarte okna i przetrwa restart.
 
 ## TBA-14 — Dokumentacja dla ludzi i agentów AI
+
+**Stan:** ⬜ Nierozpoczęty.
 Trzy poradniki w `docs/guides/`:
 - **Portowanie sterowników:** skąd wziąć opis sprzętu, jak przenieść sterownik z Linuksa do Ring 3, dostęp do portów, MMIO, DMA i przerwań, testy w QEMU i na prawdziwym komputerze.
 - **Tworzenie aplikacji:** od pustego katalogu do okna na pulpicie i paczki `.hsapp`.
@@ -172,6 +207,8 @@ Dodatkowe zasady:
 - **Gotowe, gdy:** nowa osoba i agent AI, korzystając tylko z poradników, przeniosą po jednym prostym sterowniku i jednej aplikacji.
 
 ## TBA-15 — Programy z Linuksa w oknach
+
+**Stan:** ⬜ Nierozpoczęty.
 Pomysł pochodzi z [xnulinux](https://github.com/AFK-surf/xnulinux), który uruchamia jądro macOS wewnątrz Linuksa jako moduł. Tutaj gospodarzem jest Delta Kernel, a gościem jądro Linuksa.
 
 - **Jądro Linuksa w Ring 3:** działa jako zwykły, odizolowany proces, a nie moduł w Ring 0. Awaria Linuksa nie zatrzymuje systemu. Podobnie działają L4Linux i User-Mode Linux.
@@ -185,6 +222,8 @@ Pomysł pochodzi z [xnulinux](https://github.com/AFK-surf/xnulinux), który uruc
 - **Gotowe, gdy:** niezmieniony program graficzny z Linuksa działa w oknie obok Terminala Hollow Star OS na `x86` i `x86_64`.
 
 ## TBA-16 — Programy z macOS w oknach
+
+**Stan:** ⬜ Nierozpoczęty.
 Ten sam mechanizm co w TBA-15, ale gościem jest XNU, czyli jądro macOS. To etap badawczy i może się nie udać.
 
 - **Kodu xnulinux nie da się użyć wprost:** działa tylko na ARM64, a jego wymagania to 16 GB RAM. Dla PC trzeba przygotować XNU w wersji `x86_64`.
@@ -195,6 +234,8 @@ Ten sam mechanizm co w TBA-15, ale gościem jest XNU, czyli jądro macOS. To eta
 - **Gotowe, gdy:** TextEdit z macOS działa w osobnym oknie na pulpicie Hollow Star OS.
 
 ## TBA-17 — Interaktywne widżety
+
+**Stan:** ⬜ Nierozpoczęty.
 Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, przewijanie i klawiaturę.
 - **Tworzenie:** widżet to paczka `.hsapp` z opisem wyglądu w Neutronie i krótkim kodem. SDK (TBA-10) daje szablon i podgląd na żywo, a poradniki (TBA-14) opisują tworzenie dla ludzi i agentów AI.
 - **Interakcja:** przyciski, przełączniki, suwaki, listy i pola tekstowe działają bez otwierania aplikacji.
@@ -204,6 +245,8 @@ Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, prz
 - **Gotowe, gdy:** użytkownik zrobi z szablonu własny widżet z przyciskiem, a ten działa na pulpicie także po restarcie.
 
 ## TBA-18 — Usługa instalatora `.hspkg`
+
+**Stan:** ⬜ Nierozpoczęty.
 Usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapisywać zainstalowane składniki systemu.
 - **Etap 1, sterowniki:** paczka zawiera sterownik `.dkex` dla `x86` i `x86_64` oraz listę obsługiwanych urządzeń PCI i USB. Instalator proponuje tylko sterowniki pasujące do komputera.
 - **Etap 2, dodatki:** kompozycje `.hstheme` (TBA-13), dźwięki `.stheme` i aplikacje `.hsapp`, także kilka naraz w jednej paczce.
@@ -216,17 +259,21 @@ Usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapi
 
 ## TBA-19 — Zwykłe komputery (amd64)
 
+**Stan:** 🟡 Częściowo. Gotowe: USB 3 i EHCI (w QEMU), start z UEFI i BIOS, dyski SATA, wiele procesorów, pendrive'y z MBR i GPT. Brakuje NVMe, pamięci powyżej 4 GiB, dużych ekranów i zapisu na pendrive.
+
 Standard ma działać też na zwykłych komputerach stacjonarnych i laptopach, nie tylko na netbookach.
 
 - **Gotowe:** USB 3 (xHCI) i EHCI (`drv-usb`, sprawdzone w QEMU), start z UEFI i BIOS, dyski SATA, wiele procesorów.
 - **EHCI do sprawdzenia:** komputer z Intel Core z lat 2010–2012. QEMU nie ma wolniejszych urządzeń za hubem EHCI.
-- **Pendrive'y (gotowe, sprawdzone w QEMU):** FAT32, DeltaFS i ext2 z tabelą MBR albo bez niej. Brakuje GPT, exFAT i NTFS.
-- **Dyski NVMe** i partycje GPT.
+- **Pendrive'y (gotowe, sprawdzone w QEMU):** FAT32, DeltaFS i ext2 z tabelą MBR albo bez niej. GPT działa od wersji 0.5.5. Brakuje exFAT i NTFS.
+- **Dyski NVMe.**
 - **Pamięć powyżej 4 GiB:** jądro używa teraz tylko pierwszych 4 GiB.
 - **Duże ekrany:** większe czcionki i ikony na ekranach 4K.
 - **Pendrive z zapisem:** teraz system z pendrive'a działa z pamięci i zapomina pliki.
 
 ## TBA-20 — Grafika wektorowa
+
+**Stan:** 🟡 Częściowo. Gotowe: `userland/libvector` i test ikon w Testach. Brakuje krzywych, ikon i czcionek w każdej wielkości oraz SVG.
 
 Ikony i czcionki są już zapisane jako kształty (`icons.txt`, `glyphs.txt`), ale zamieniają się w obrazki podczas budowania systemu. Działający system umie je tylko zmniejszać.
 
@@ -237,6 +284,8 @@ Ikony i czcionki są już zapisane jako kształty (`icons.txt`, `glyphs.txt`), a
 - **Gotowe, gdy:** ikona powiększona do 256 pikseli ma gładkie krawędzie, a przeciąganie okien na netbooku nie zwalnia.
 
 ## TBA-21 — Wi-Fi i sieć przewodowa
+
+**Stan:** ⬜ Nierozpoczęty.
 
 Na później. Netbook testowy (eMachines eM250) ma dwie karty:
 

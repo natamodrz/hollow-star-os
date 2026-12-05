@@ -71,7 +71,8 @@ impl Table {
 
 static TABLE: IrqSpinLock<Table> = IrqSpinLock::new(Table {
     processes: [const { Process::UNUSED }; MAX_PROCESSES],
-    last_pid: 0,
+    // Pid 1 is kept for `init`, as on Unix, although the drivers start before it.
+    last_pid: INIT_PID,
 });
 
 /// The process making a system call.
@@ -87,8 +88,27 @@ pub fn current() -> Current {
     Current { pid, thread, space }
 }
 
+/// The process id of `init`.
+pub const INIT_PID: u64 = 1;
+
 /// Starts a program. Only drivers get `devices`.
 pub fn spawn(
+    name: &[u8],
+    elf: &[u8],
+    parent: u64,
+    priority: Priority,
+    devices: DeviceList,
+) -> Result<u64, isize> {
+    spawn_as(None, name, elf, parent, priority, devices)
+}
+
+/// Like [`spawn`], with a fixed process id for `init`.
+pub fn spawn_init(elf: &[u8], priority: Priority) -> Result<u64, isize> {
+    spawn_as(Some(INIT_PID), b"init", elf, 0, priority, DeviceList::NONE)
+}
+
+fn spawn_as(
+    fixed: Option<u64>,
     name: &[u8],
     elf: &[u8],
     parent: u64,
@@ -113,8 +133,13 @@ pub fn spawn(
     });
     let started = loaded.and_then(|()| {
         let mut table = TABLE.lock();
-        let pid = table.last_pid + 1;
-        table.last_pid = pid;
+        let pid = match fixed {
+            Some(pid) => pid,
+            None => {
+                table.last_pid += 1;
+                table.last_pid
+            }
+        };
         let slot = table.get(0).ok_or(errno::ENOMEM)?;
         let user = sched::UserThread {
             pid,

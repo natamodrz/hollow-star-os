@@ -328,8 +328,8 @@ fn draw(canvas: &mut Canvas, tasks: &Tasks) {
         )
     } else {
         tr(
-            "[Up, Down] Choose   [Enter] End   [Right] Performance",
-            "[Góra, Dół] Wybór   [Enter] Zakończ   [Prawo] Wydajność",
+            "[Up, Down] Choose   [Enter] End",
+            "[Góra, Dół] Wybór   [Enter] Zakończ",
         )
     };
     canvas.text(&font::TEXT, MARGIN, button.y + 10, hint, MUTED);

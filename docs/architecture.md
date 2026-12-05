@@ -238,4 +238,4 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 ## Performance page of Tasks (0.7.20)
 - `apps/utilities/tasks` has two pages, Processes and Performance (`Left`/`Right` or the tabs). Performance shows the last 60 seconds of the processors (all process ticks), memory (`SysCaps`) and GPU, which here is the share of the programs that draw the screen (`display driver`, `desktop`), because no graphics chip draws by itself yet.
 - "Detach graph" (`Enter`) starts another Tasks through `MSG_DESKTOP_LAUNCH` with the text `Tasks:graph:cpu` (`memory`, `gpu`): the desktop now splits `Name:argument` for programs started without a `LAUNCH_*` kind. That Tasks opens one small window above the others with its own graph.
-
+- `init` has pid 1 (0.7.21): the kernel keeps that number for it (`proc::spawn_init`) and still starts it last, after the drivers and the desktop, which get pids from 2 on.

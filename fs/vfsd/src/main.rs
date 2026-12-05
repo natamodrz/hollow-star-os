@@ -11,10 +11,10 @@ use core::cell::RefCell;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    IpcMessage, MSG_VFS_ACK, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
-    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
-    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket, VfsPartitionStat, errno,
-    pack_msg, unpack_msg,
+    IpcMessage, MSG_VFS_ACK, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_MKDIR,
+    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
+    MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket,
+    VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_register, vm_allocate,
@@ -120,6 +120,9 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
                 .write_at(path, packet.offset, data)
                 .map_err(Error::errno)?;
         }
+        MSG_VFS_FORMAT => files
+            .format(path, packet.offset as u8, "DATA")
+            .map_err(Error::errno)?,
         MSG_VFS_MKDIR => files.make_dir(path).map_err(Error::errno)?,
         MSG_VFS_REMOVE => files.remove(path).map_err(Error::errno)?,
         MSG_VFS_RENAME => {

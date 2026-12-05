@@ -88,6 +88,9 @@ pub const MSG_VFS_CREATE: u64 = 0x382;
 /// Writes the `Shm` (`size` bytes) inside the file `path` from byte `offset` on, a multiple of
 /// 64 KiB. The file keeps its size. Standard edition.
 pub const MSG_VFS_WRITE_AT: u64 = 0x383;
+/// Makes an empty file system on the partition `path` (not `/system`, `/user` or `/boot`):
+/// `offset` is `PARTITION_FAT32` (`0x0C`) or `PARTITION_DELTAFS` (`0xDF`). Standard edition.
+pub const MSG_VFS_FORMAT: u64 = 0x384;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).

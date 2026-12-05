@@ -1,10 +1,10 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
-    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT,
-    MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno, pack_msg,
-    unpack_msg,
+    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
+    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
+    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat,
+    errno, pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -127,6 +127,11 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
 }
 
 /// Saves everything on a removable disk, so that it can be unplugged.
+/// Erases the partition `path` with a new file system of `kind` (`0x0C` FAT32, `0xDF` DeltaFS).
+pub fn format(path: &str, kind: u8) -> Result<()> {
+    request_at(MSG_VFS_FORMAT, path, kind.into(), None).map(drop)
+}
+
 pub fn eject(path: &str) -> Result<()> {
     request(MSG_VFS_EJECT, path, None).map(drop)
 }

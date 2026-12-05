@@ -15,7 +15,7 @@ use core::fmt::{self, Write};
 
 use delta_abi::VfsPartitionStat;
 
-use deltafs::{DeltaFs, ROLE_SYSTEM, ROLE_USER};
+use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
 use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
 use ext2::Ext2;
 use fat32::Fat32;
@@ -129,10 +129,11 @@ impl AnyFs {
     }
 
     /// Where the first file system of its kind appears. As on Deck, DeltaFS without a role is
-    /// `/system` first and `/user` second.
+    /// `/system` first and `/user` second. Data partitions have no usual name.
     fn usual_name(&self, has_system: bool) -> &'static str {
         match self {
             Self::Delta(fs) => match fs.role() {
+                ROLE_DATA => "",
                 ROLE_USER => "user",
                 ROLE_SYSTEM => "system",
                 _ if has_system => "user",
@@ -194,7 +195,7 @@ impl<D: Disk> Vfs<D> {
                 };
                 let taken = |name| vfs.mounts.iter().flatten().any(|m| m.name == name);
                 let usual = fs.usual_name(taken("system"));
-                let name = if taken(usual) {
+                let name = if usual.is_empty() || taken(usual) {
                     other_names.next().copied()
                 } else {
                     Some(usual)
@@ -277,6 +278,48 @@ impl<D: Disk> Vfs<D> {
         let mut mounts = self.mounts.iter().flatten();
         let mount = mounts.find(|m| m.name == name).ok_or(Error::NotFound)?;
         mount.disk.checked_sub(MAX_DISKS).ok_or(Error::ReadOnly)
+    }
+
+    /// Makes an empty file system of `kind` ([`PARTITION_FAT32`] or [`PARTITION_DELTAFS`]) on the
+    /// partition at `path`, which keeps its name. Not those that the system needs.
+    pub fn format(&mut self, path: &str, kind: u8, label: &str) -> Result<()> {
+        let name = path.trim_matches('/');
+        if matches!(name, "system" | "user" | "boot") {
+            return Err(Error::ReadOnly);
+        }
+        let mount = self.mounts.iter_mut().flatten().find(|m| m.name == name);
+        let mount = mount.ok_or(Error::NotFound)?;
+        let disk = self.disks[mount.disk].as_mut().ok_or(Error::Io)?;
+        // Its entry in the table says what it is, unless it is the whole disk.
+        let mut table = [0; SECTOR];
+        let entry = if mount.start == 0 {
+            None
+        } else {
+            disk.read(0, &mut table)?;
+            let place = (0..4).find(|i| {
+                let entry = &table[446 + i * 16..][..16];
+                u64::from(u32_at(entry, 8)) == mount.start
+            });
+            // On a GPT disk only FAT32 partitions are found again.
+            Some(place.ok_or(Error::ReadOnly)?)
+        };
+        let mut partition = Partition {
+            disk,
+            start: mount.start,
+            sectors: mount.sectors,
+        };
+        match kind {
+            PARTITION_FAT32 => Fat32::format(&mut partition, label)?,
+            PARTITION_DELTAFS => DeltaFs::format(&mut partition, ROLE_DATA, label)?,
+            _ => return Err(Error::BadName),
+        }
+        if let Some(i) = entry {
+            table[446 + i * 16 + 4] = kind;
+            partition.disk.write(0, &table)?;
+        }
+        partition.disk.flush()?;
+        mount.fs = AnyFs::mount(kind, &mut partition)?;
+        Ok(())
     }
 
     /// Runs `action` with the file system responsible for `path` and the path inside it.

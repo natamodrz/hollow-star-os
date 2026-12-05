@@ -4,7 +4,7 @@ use crate::deltafs::{self, DeltaFs, ROLE_SYSTEM, ROLE_USER, crc32};
 use crate::disk::{CACHE_BYTES, Cached, Disk, Error, Partition, Result, SECTOR, put};
 use crate::ext2::Ext2;
 use crate::fat32::Fat32;
-use crate::{Entry, FileSystem, Vfs};
+use crate::{Entry, FileSystem, PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions};
 
 /// Disk in memory. Sectors never written are zero.
 #[derive(Clone, Default)]
@@ -506,6 +506,50 @@ fn ext2_files() {
     assert_eq!(names(&mut fs, &mut disk, ""), ["file"]);
     assert!(content(&mut fs, &mut disk, "/file").unwrap() == data);
     assert_eq!(fs.write(&mut disk, "file", b""), Err(Error::ReadOnly));
+}
+
+#[test]
+fn formats_a_partition() {
+    let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
+    vfs.attach(0, partitioned());
+    assert_eq!(
+        vfs.format("/user", PARTITION_FAT32, "X"),
+        Err(Error::ReadOnly)
+    );
+    vfs.write("/usb1/old", b"old").unwrap();
+    // The FAT32 partition becomes DeltaFS, and stays so.
+    vfs.format("/usb1", PARTITION_DELTAFS, "DATA").unwrap();
+    let mut out = [0; 400];
+    assert_eq!(vfs.read("/usb1/old", 0, &mut out), Err(Error::NotFound));
+    vfs.write("/usb1/new", b"new").unwrap();
+    let disk = vfs.detach(0).unwrap();
+    let kinds = |mut disk: Ram| partitions(&mut disk).map(|p| p.map(|p| p.0));
+    vfs.attach(0, disk);
+    assert_eq!(vfs.read("/usb1/new", 0, &mut out), Ok(3));
+    // 10 MiB is too little for FAT32.
+    assert!(vfs.format("/usb2", PARTITION_FAT32, "X").is_err());
+    vfs.format("/usb3", PARTITION_DELTAFS, "DATA").unwrap();
+    let disk = vfs.detach(0).unwrap();
+    assert_eq!(kinds(disk)[..3], [Some(0xDF); 3]);
+    // A data partition on a fixed disk takes no name of the system.
+    let mut disk = partitioned();
+    let mut part = Partition {
+        disk: &mut disk,
+        start: 2048,
+        sectors: 70000,
+    };
+    DeltaFs::format(&mut part, deltafs::ROLE_DATA, "DATA").unwrap();
+    let mut table = [0; SECTOR];
+    disk.read(0, &mut table).unwrap();
+    table[446 + 4] = PARTITION_DELTAFS;
+    disk.write(0, &table).unwrap();
+    let mut vfs = Vfs::mount([Some(disk), None, None, None]);
+    let len = vfs.list("/", &mut out).unwrap();
+    let names: Vec<_> = str::from_utf8(&out[..len]).unwrap().lines().collect();
+    assert_eq!(
+        names[..3],
+        ["[DIR]  disk1/", "[DIR]  system/", "[DIR]  user/"]
+    );
 }
 
 #[test]

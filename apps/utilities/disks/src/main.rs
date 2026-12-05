@@ -48,7 +48,12 @@ struct Disks {
     count: usize,
     /// A mounted partition.
     selected: usize,
+    /// The file system chosen for the selected partition, while asking whether to erase it.
+    format: Option<u8>,
 }
+
+/// File systems that can be made, with the names shown.
+const SYSTEMS: [(u8, &str); 2] = [(PARTITION_FAT32, "FAT32"), (PARTITION_DELTAFS, "DeltaFS")];
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -64,6 +69,7 @@ fn delta_main() -> usize {
         mounts: [Mount::default(); MOST_MOUNTS],
         count: 0,
         selected: 0,
+        format: None,
     };
     find_disks(&mut disks.disks);
     loop {
@@ -71,7 +77,29 @@ fn delta_main() -> usize {
         draw(&mut window.canvas(), &disks);
         window.present();
         let count = disks.count.max(1);
-        match window.event(2000) {
+        let event = window.event(2000);
+        if let Some(kind) = disks.format {
+            disks.format = match event {
+                Some(Event::Key(KeyCode::Esc, _)) => None,
+                Some(Event::Key(KeyCode::Left | KeyCode::Right | KeyCode::Tab, _)) => {
+                    Some(SYSTEMS[usize::from(kind == SYSTEMS[0].0)].0)
+                }
+                Some(Event::Key(KeyCode::Enter, _)) => format(&mut window, &mut disks, kind),
+                Some(Event::Click { x, y, .. }) => {
+                    let [cancel, erase] = dialog_buttons();
+                    let picked = (0..SYSTEMS.len()).find(|i| system_button(*i).contains(x, y));
+                    match picked {
+                        Some(i) => Some(SYSTEMS[i].0),
+                        None if erase.contains(x, y) => format(&mut window, &mut disks, kind),
+                        None if cancel.contains(x, y) => None,
+                        None => Some(kind),
+                    }
+                }
+                _ => Some(kind),
+            };
+            continue;
+        }
+        match event {
             Some(Event::Key(KeyCode::Esc, _)) => return 0,
             Some(Event::Key(KeyCode::Down | KeyCode::Tab, _)) => {
                 disks.selected = (disks.selected + 1) % count;
@@ -83,6 +111,9 @@ fn delta_main() -> usize {
             Some(Event::Click { x, y, .. }) => {
                 if open_button().contains(x, y) {
                     open(&disks);
+                }
+                if format_button().contains(x, y) && can_format(&disks) {
+                    disks.format = Some(PARTITION_FAT32);
                 }
                 if let Some(i) = (0..disks.count).find(|i| mount_row(*i).contains(x, y)) {
                     disks.selected = i;
@@ -98,6 +129,34 @@ fn open(disks: &Disks) {
     if let Some(mount) = disks.mounts.get(disks.selected).filter(|_| disks.count > 0) {
         let _ = client::open_path(LAUNCH_FOLDER, &mount.path);
     }
+}
+
+/// The chosen partition, unless the system needs it.
+fn can_format(disks: &Disks) -> bool {
+    let mount = disks.mounts.get(disks.selected).filter(|_| disks.count > 0);
+    mount.is_some_and(|m| !matches!(m.path.trim_matches('/'), "system" | "user" | "boot"))
+}
+
+/// Erases the chosen partition. Asks no more afterwards.
+fn format(window: &mut Window, disks: &mut Disks, kind: u8) -> Option<u8> {
+    let path = disks.mounts[disks.selected].path;
+    let mut canvas = window.canvas();
+    let area = dialog_area();
+    canvas.rounded(area, 12, PANEL_ALT, 255);
+    canvas.outline(area, 12, ACCENT);
+    canvas.text_centered(
+        &font::BOLD,
+        area,
+        tr("Formatting...", "Formatowanie..."),
+        TEXT,
+    );
+    window.present();
+    if let Err(code) = fs::format(&path, kind) {
+        let _ = client::show_error(&path, code);
+    }
+    // The table may say something else now.
+    find_disks(&mut disks.disks);
+    None
 }
 
 /// Fixed disks of `svc.blk`, with their partition tables.
@@ -172,6 +231,66 @@ fn mount_row(i: usize) -> Rect {
 
 fn open_button() -> Rect {
     Rect::new(WIDTH - MARGIN - 130, HEIGHT - MARGIN - 32, 130, 32)
+}
+
+fn format_button() -> Rect {
+    let open = open_button();
+    Rect::new(open.x - 140, open.y, 130, open.h)
+}
+
+fn dialog_area() -> Rect {
+    Rect::new(MARGIN + 40, 90, WIDTH - 2 * MARGIN - 80, 230)
+}
+
+fn system_button(i: usize) -> Rect {
+    let area = dialog_area();
+    Rect::new(area.x + 20 + i as i32 * 150, area.y + 104, 140, 34)
+}
+
+/// Cancel, and Format.
+fn dialog_buttons() -> [Rect; 2] {
+    let area = dialog_area();
+    let y = area.y + area.h - 52;
+    [
+        Rect::new(area.x + area.w - 280, y, 120, 34),
+        Rect::new(area.x + area.w - 150, y, 130, 34),
+    ]
+}
+
+/// Asks whether to erase the chosen partition, and with which file system.
+fn draw_dialog(canvas: &mut Canvas, disks: &Disks, kind: u8) {
+    let area = dialog_area();
+    canvas.rounded(area, 12, PANEL, 255);
+    canvas.outline(area, 12, WARN_RED);
+    let mut title: Text<64> = Text::default();
+    let path = &*disks.mounts[disks.selected].path;
+    let _ = write!(title, "{} {path}?", tr("Format", "Sformatować"));
+    canvas.text(&font::BOLD, area.x + 20, area.y + 18, &title, TEXT);
+    let warning = tr(
+        "All files on it will be erased.",
+        "Wszystkie pliki na niej zostaną usunięte.",
+    );
+    canvas.text(&font::TEXT, area.x + 20, area.y + 44, warning, WARN_RED);
+    let hint = tr("File system:", "System plików:");
+    canvas.text(&font::TEXT, area.x + 20, area.y + 78, hint, MUTED);
+    for (i, (code, name)) in SYSTEMS.into_iter().enumerate() {
+        let button = system_button(i);
+        let chosen = code == kind;
+        canvas.rounded(button, 8, if chosen { PANEL_ALT } else { BG }, 255);
+        canvas.outline(button, 8, if chosen { ACCENT } else { BORDER });
+        canvas.text_centered(
+            &font::BOLD,
+            button,
+            name,
+            if chosen { ACCENT_AMBER } else { TEXT },
+        );
+    }
+    let [cancel, erase] = dialog_buttons();
+    canvas.rounded(cancel, 8, PANEL_ALT, 255);
+    canvas.outline(cancel, 8, BORDER);
+    canvas.text_centered(&font::BOLD, cancel, tr("Cancel", "Anuluj"), TEXT);
+    canvas.rounded(erase, 8, WARN_RED, 255);
+    canvas.text_centered(&font::BOLD, erase, tr("Format", "Formatuj"), TEXT);
 }
 
 fn draw(canvas: &mut Canvas, disks: &Disks) {
@@ -269,4 +388,18 @@ fn draw(canvas: &mut Canvas, disks: &Disks) {
     let button = open_button();
     canvas.rounded(button, 8, ACCENT, 255);
     canvas.text_centered(&font::BOLD, button, tr("Show files", "Pokaż pliki"), BG);
+    let button = format_button();
+    let usable = can_format(disks);
+    canvas.rounded(button, 8, PANEL_ALT, 255);
+    canvas.outline(button, 8, BORDER);
+    let label = tr("Format...", "Formatuj...");
+    canvas.text_centered(
+        &font::BOLD,
+        button,
+        label,
+        if usable { TEXT } else { MUTED },
+    );
+    if let Some(kind) = disks.format {
+        draw_dialog(canvas, disks, kind);
+    }
 }

@@ -13,6 +13,8 @@ const BITS_PER_BLOCK: u64 = BLOCK as u64 * 8;
 
 pub const ROLE_SYSTEM: u32 = 1;
 pub const ROLE_USER: u32 = 2;
+/// A partition for files that the system does not need (Standard only), formatted in `Disks`.
+pub const ROLE_DATA: u32 = 3;
 
 const MAGIC: &[u8; 8] = b"DELTAFS1";
 const SUPERBLOCK: usize = 148;

@@ -23,7 +23,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | :--- | :--- | :--- | :--- | :--- |
 | **TBA-0** | Klawiatura, touchpad i mysz | M6 | Wejście działa na prawdziwym netbooku bez podłączania czegokolwiek | 🟡 Częściowo |
 | **TBA-1** | Boot logo, rozdzielczość i pulpit z oknami | M6 | Pulpit PC z Topbarem, Dockiem, oknem Start i wieloma oknami | 🟡 Częściowo |
-| **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji | ⬜ Nierozpoczęty |
+| **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji | 🟡 Częściowo |
 | **TBA-2** | DWM i grafika GPU | TBA-1 | Płynna kompozycja okien, na początku na CPU, potem na Intel GMA | 🟡 Częściowo |
 | **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS | ⬜ Nierozpoczęty |
 | **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | ⬜ Nierozpoczęty |
@@ -72,7 +72,7 @@ Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w ca
 
 ## TBA-1.5 — Instalator na dysk
 
-**Stan:** ⬜ Nierozpoczęty.
+**Stan:** 🟡 Częściowo. Gotowe: obraz płyty `./delta.sh iso` (`tools/make_iso.py`: ISO 9660 z nazwami Rock Ridge, El Torito dla BIOS i UEFI 32/64-bit, 10 MiB). Startuje w QEMU na wszystkich czterech rodzajach firmware. Brakuje ATAPI, odczytu ISO 9660 w systemie i samego instalatora.
 Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może sam zająć całego dysku, bo często jest tam Windows lub Linux.
 - Start z pendrive'a, płyty CD lub DVD w trybie live, a instalacja jako osobna aplikacja.
 - **Płyty CD i DVD:** obraz `.iso` (ISO 9660, El Torito) uruchamiany przez BIOS i UEFI, mieszczący się na płycie CD (700 MB). `drv-ata` obsługuje napędy IDE i SATA przez ATAPI. Po starcie system działa z pamięci, więc płytę można wyjąć.

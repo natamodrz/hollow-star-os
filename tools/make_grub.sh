@@ -31,23 +31,26 @@ modules() {
   fi
 }
 
-MODULES=(part_msdos fat search search_fs_file configfile normal test echo cpuid gzio multiboot2 reboot all_video progress)
+MODULES=(part_msdos part_gpt fat iso9660 search search_fs_file configfile normal test echo cpuid gzio multiboot2 reboot all_video progress)
 
+# $1: platform of the modules, $2: format of the image, $3: package, $4: file.
 make_image() {
-  local platform="$1" package="$2" file="$3" folder
-  shift 3
+  local platform="$1" format="$2" package="$3" file="$4" folder
+  shift 4
   folder="$(modules "$platform" "$package")"
   if [ -z "$folder" ]; then
     echo "No GRUB modules for $platform, so $file is missing" >&2
     return
   fi
-  "$MKIMAGE" -O "$platform" -d "$folder" -p /hollow-star -c "$TOOLS/grub-early.cfg" -o "$OUT/$file" "${MODULES[@]}" "$@"
-  if [ "$platform" = "i386-pc" ]; then
+  "$MKIMAGE" -O "$format" -d "$folder" -p /hollow-star -c "$TOOLS/grub-early.cfg" -o "$OUT/$file" "${MODULES[@]}" "$@"
+  if [ "$format" = "i386-pc" ]; then
     cp "$folder/boot.img" "$OUT/boot.img"
   fi
   echo "Built $OUT/$file"
 }
 
-make_image i386-pc grub-pc-bin core.img biosdisk
-make_image x86_64-efi grub-efi-amd64-bin BOOTX64.EFI
-make_image i386-efi grub-efi-ia32-bin BOOTIA32.EFI
+make_image i386-pc i386-pc grub-pc-bin core.img biosdisk
+# For CDs and DVDs started by a BIOS.
+make_image i386-pc i386-pc-eltorito grub-pc-bin eltorito.img biosdisk
+make_image x86_64-efi x86_64-efi grub-efi-amd64-bin BOOTX64.EFI
+make_image i386-efi i386-efi grub-efi-ia32-bin BOOTIA32.EFI

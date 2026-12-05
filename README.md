@@ -99,6 +99,12 @@ The script lists the disks, asks which one to erase and writes the system to it.
 
 The first build needs `grub-mkimage` and the GRUB modules. Debian and Ubuntu: `apt install grub-common`.
 
+### Try it from a CD or DVD
+```bash
+./delta.sh iso
+```
+This makes `target/hollow-star-os.iso` for PCs with a BIOS or UEFI (32-bit and 64-bit). Burn it to a CD or DVD, or start it in QEMU with `-cdrom target/hollow-star-os.iso`. The system runs from memory, so the disc can be taken out.
+
 ### Open its disks on macOS and Linux
 ```bash
 mkdir disk

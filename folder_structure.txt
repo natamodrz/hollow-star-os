@@ -80,5 +80,6 @@ hollow-star-os/
     ├── make_netboot.sh       # Builds the boot loader files for starting from the network
     ├── netboot.py            # Lets computers start the system from the network (PXE)
     ├── arm64_test.py         # Small ARM64 program for the smoke test of M7
+    ├── make_iso.py           # Makes the CD/DVD image (ISO 9660, El Torito for BIOS and UEFI)
     ├── grub.cfg              # Boot menu of the USB stick and of the network
     └── grub-early.cfg        # Finds that menu

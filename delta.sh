@@ -222,33 +222,54 @@ make_disk() {
 }
 
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
+# Puts the kernels and the live disks of both architectures into `target/boot` and prints them as
+# `<file>=<path>`, with paths below `$1`.
+boot_files() {
+  local folder="$1" objcopy arch kernel
+  objcopy="$(find_objcopy)"
+  mkdir -p target/boot
+  for arch in x86 x86_64; do
+    kernel="target/kernel-$arch.elf"
+    [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
+    "$objcopy" --strip-all "$kernel" "target/boot/kernel-$arch.elf"
+    make_disk "$arch" "target/boot/live-$arch.img" --live >&2
+    gzip -9nf "target/boot/live-$arch.img"
+    echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
+    echo "target/boot/live-$arch.img.gz=$folder/live-$arch.img.gz"
+  done
+}
+
+# Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
 cmd_usb() {
-  local grub="target/grub" image="target/hollow-star-os-usb.img" host_target arch files=() objcopy
+  local grub="target/grub" image="target/hollow-star-os-usb.img" host_target arch files=()
   if [ ! -f "$grub/core.img" ]; then
     info "Building the boot loader..."
     tools/make_grub.sh "$grub"
   fi
   PROFILE=release ARCH=all cmd_build
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
-  objcopy="$(find_objcopy)"
-  for arch in x86 x86_64; do
-    local kernel="target/kernel-$arch.elf"
-    [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
-    "$objcopy" --strip-all "$kernel" "target/usb-kernel-$arch.elf"
-    make_disk "$arch" "target/live-$arch.img" --live
-    gzip -9nf "target/live-$arch.img"
-    files+=(
-      "target/usb-kernel-$arch.elf=/boot/hollow-star/kernel-$arch.elf"
-      "target/live-$arch.img.gz=/boot/hollow-star/live-$arch.img.gz"
-    )
-  done
+  while IFS= read -r line; do files+=("$line"); done < <(boot_files /boot/hollow-star)
   for arch in BOOTX64 BOOTIA32; do
     [ -f "$grub/$arch.EFI" ] && files+=("$grub/$arch.EFI=/boot/EFI/BOOT/$arch.EFI")
   done
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
     --usb "$grub" "$image" tools/grub.cfg=/boot/hollow-star/grub.cfg "${files[@]}"
-  rm -f target/usb-kernel-*.elf target/live-*.img.gz
+  rm -rf target/boot
   ok "Built $image. Write it to a USB stick with: python3 tools/flash_usb.py"
+}
+
+# Creates a CD or DVD image with both architectures, for PCs with a BIOS or UEFI.
+cmd_iso() {
+  local grub="target/grub" image="target/hollow-star-os.iso" files=()
+  if [ ! -f "$grub/eltorito.img" ]; then
+    info "Building the boot loader..."
+    tools/make_grub.sh "$grub"
+  fi
+  PROFILE=release ARCH=all cmd_build
+  while IFS= read -r line; do files+=("$line"); done < <(boot_files /hollow-star)
+  tools/make_iso.py "$image" "$grub" tools/grub.cfg=/hollow-star/grub.cfg "${files[@]}"
+  rm -rf target/boot
+  ok "Built $image. Burn it to a CD or DVD, or start it in QEMU with -cdrom."
 }
 
 # Boots with a disk on the controller "ide" or "ahci", types commands in the shell and waits until
@@ -506,13 +527,14 @@ case "${1:-}" in
   run)   cmd_run ;;
   gdb)   cmd_gdb ;;
   usb)   cmd_usb ;;
+  iso)   cmd_iso ;;
   netboot) cmd_netboot ;;
   put)   cmd_put "${@:2}" ;;
   mount) cmd_mount "${@:2}" ;;
   ci)    cmd_ci ;;
   clean) cmd_clean ;;
   *)
-    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|usb|netboot|gdb|ci|clean}"
+    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|usb|iso|netboot|gdb|ci|clean}"
     echo ""
     echo "Optional environment variables:"
     echo "  ARCH=all|x86|x86_64     Target architecture (default: all)"

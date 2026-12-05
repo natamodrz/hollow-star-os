@@ -105,6 +105,9 @@ The first build needs `grub-mkimage` and the GRUB modules. Debian and Ubuntu: `a
 ```
 This makes `target/hollow-star-os.iso` for PCs with a BIOS or UEFI (32-bit and 64-bit). Burn it to a CD or DVD, or start it in QEMU with `-cdrom target/hollow-star-os.iso`. The system runs from memory, so the disc can be taken out.
 
+### Install it on a hard disk or SSD
+Start the system from the USB stick, the disc or the network and double-click **Install** on the desktop. It puts Hollow Star OS into the free space of the disk, next to other systems, or on the whole disk. Partitions of other systems stay, and the start menu offers them. Try it on a copy of a disk image first; it has not been tested on a real computer yet.
+
 ### Open its disks on macOS and Linux
 ```bash
 mkdir disk

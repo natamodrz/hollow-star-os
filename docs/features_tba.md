@@ -76,7 +76,9 @@ Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w ca
 - obraz płyty `./delta.sh iso` (`tools/make_iso.py`: ISO 9660 z nazwami Rock Ridge, El Torito dla BIOS i UEFI 32/64-bit, 10 MiB), który startuje w QEMU na wszystkich czterech rodzajach firmware;
 - rdzeń instalatora `fs/src/install.rs`: wolne miejsce albo cały dysk (MBR), GRUB w pierwszym MiB własnego obszaru, więc działa też za partycją Windows XP od sektora 63, podpis dysku i inne partycje zostają, a GRUB dostaje wpis „Other system”. Na kopii obrazu (`mkdisk --install`) w QEMU startuje Hollow Star z dysku (BIOS i UEFI) i drugi system.
 
-Brakuje programu instalatora na pulpicie, ATAPI i odczytu ISO 9660 w systemie oraz instalacji obok systemu na dysku GPT.
+- program `apps/install` (ikona „Install” na pulpicie systemu z pendrive'a, płyty lub sieci, EN/PL): lista dysków stałych (bez dysku w pamięci i dysków z Hollow Star), wolne miejsce albo cały dysk, podsumowanie z partycjami, które zostają, drugie potwierdzenie i postęp. Kopiuje `/system` i `/user` (ustawienia i język zostają, Setup się nie powtarza), GRUB, jądro jednej architektury (`arch.cfg`) i pliki UEFI z `/system/install` dysku live. W QEMU (wersja 0.7.4): instalacja z płyty obok partycji FAT32 (64-bit) i na cały pusty dysk (32-bit), potem start z dysku przez BIOS i UEFI oraz start drugiego systemu z menu GRUB-a.
+
+Brakuje ATAPI i odczytu ISO 9660 w systemie, wyboru konkretnej partycji, instalacji obok systemu na dysku GPT, SMART i sprawdzenia na prawdziwym komputerze.
 Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może sam zająć całego dysku, bo często jest tam Windows lub Linux.
 - Start z pendrive'a, płyty CD lub DVD w trybie live, a instalacja jako osobna aplikacja.
 - **Płyty CD i DVD:** obraz `.iso` (ISO 9660, El Torito) uruchamiany przez BIOS i UEFI, mieszczący się na płycie CD (700 MB). `drv-ata` obsługuje napędy IDE i SATA przez ATAPI. Po starcie system działa z pamięci, więc płytę można wyjąć.

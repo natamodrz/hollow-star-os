@@ -149,6 +149,12 @@ Programs use `INT 0x80`. A negative result is an error code.
 
 The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `EFI/BOOT`. GRUB picks the kernel that fits the CPU.
 
+### Installing on a Disk (TBA-1.5)
+- The live disk (USB stick, `./delta.sh iso`, netboot) carries `Install.hsapp` on the desktop and, in `/system/install`, GRUB (`boot.img`, `core.img`, `BOOT*.EFI`), `grub.cfg` and the kernel of its architecture.
+- `apps/install` writes to fixed disks of `svc.blk` itself (not the RAM disk, not disks that already have DeltaFS). `vfs_core::install` places the system in the largest free space or on the whole disk (MBR): 1 MiB for GRUB's `core.img`, FAT32 `/boot` 64 MiB, DeltaFS `/system` 64 MiB, DeltaFS `/user` up to 1 GiB. The disk signature and the partitions of other systems stay; the table is written last.
+- `install::Files` writes to the new partitions by their place, never to a FAT32 partition of another system. `install::describe` adds `installed` (GRUB loads no live disk), `arch.cfg` (the kernel that fits the copied programs), `other.cfg` (chainloader entries) and `old-mbr.bin`.
+- Then `/system` and `/user` of the live system are copied, without the installer.
+
 ### 32-bit `x86` Syscall Note
 - All user-visible IPC packet structs use fixed-width `u64`/`u32`/`u16`/`u8`/`i32` fields with identical byte offsets on 32-bit `i686`, 64-bit `x86_64`, and 64-bit `aarch64`.
 - On 32-bit `x86`, 64-bit `shm_id` values are constrained to `1..=u32::MAX` (or paired in `(lo, hi)` registers) so Ring-3 native binaries and `compat-arm64` processes share `Shm` buffers seamlessly across both 32-bit and 64-bit kernels.

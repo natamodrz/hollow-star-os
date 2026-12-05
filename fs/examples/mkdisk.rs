@@ -24,9 +24,10 @@ const PARTITIONS: [Layout; 3] = [
     (PARTITION_DELTAFS, 65 * MIB, 64 * MIB),
     (PARTITION_DELTAFS, 129 * MIB, 127 * MIB),
 ];
+/// The system part also holds what the installer puts on a disk (GRUB and the kernel).
 const LIVE_PARTITIONS: [Layout; 2] = [
-    (PARTITION_DELTAFS, MIB, 11 * MIB),
-    (PARTITION_DELTAFS, 12 * MIB, 20 * MIB),
+    (PARTITION_DELTAFS, MIB, 24 * MIB),
+    (PARTITION_DELTAFS, 25 * MIB, 20 * MIB),
 ];
 const USB_PARTITIONS: [Layout; 1] = [(PARTITION_FAT32, MIB, 64 * MIB)];
 
@@ -87,7 +88,7 @@ fn main() {
         let sectors = file.metadata().expect("the image exists").len() / SECTOR as u64;
         let mut image = Image { file, sectors };
         if let Some(folder) = grub.filter(|_| installs) {
-            install_here(&mut image, &folder);
+            return install_here(&mut image, &folder, arguments);
         }
         return add_files(image, arguments);
     }
@@ -141,8 +142,8 @@ fn add_files(image: Image, arguments: impl Iterator<Item = String>) {
     }
 }
 
-/// Installs the system like the installer does, and keeps the first sector in the boot partition.
-fn install_here(image: &mut Image, folder: &str) {
+/// Installs the system like the installer does, with the files of the arguments.
+fn install_here(image: &mut Image, folder: &str, arguments: impl Iterator<Item = String>) {
     let read = |name: &str| fs::read(format!("{folder}/{name}")).expect(name);
     let found = install::survey(image).expect("the image is readable");
     let choice = match found.table {
@@ -156,22 +157,13 @@ fn install_here(image: &mut Image, folder: &str) {
         core_img: &core_img,
     };
     let old = install::install(image, &plan, &grub).expect("the system is installed");
-    let mut menu = String::new();
-    install::other_systems(&plan, &mut menu).expect("text");
-    let copy = Image {
-        file: image.file.try_clone().expect("the image stays open"),
-        sectors: image.sectors,
-    };
-    let mut files = Vfs::mount([Some(copy), None, None, None]);
-    files
-        .make_dir("/boot/hollow-star")
-        .expect("an empty boot partition");
-    files
-        .write("/boot/hollow-star/old-mbr.bin", &old)
-        .expect("space");
-    files
-        .write("/boot/hollow-star/other.cfg", menu.as_bytes())
-        .expect("space");
+    let mut files = install::Files::open(image, &plan).expect("new file systems");
+    install::describe(&mut files, &plan, &old, None).expect("space");
+    for argument in arguments {
+        let (source, target) = argument.split_once('=').expect("<file>=<path>");
+        let data = fs::read(source).expect("the file is readable");
+        files.write(target, &data).expect("the file fits");
+    }
 }
 
 /// Writes GRUB for BIOSes between the partition table and the first partition. Returns the first

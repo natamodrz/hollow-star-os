@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb vfsd hello-app selftest system files help notes settings setup install sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -221,6 +221,16 @@ make_disk() {
     ${sounds[@]+"${sounds[@]}"}
 }
 
+# The installer and what it puts on the disk, for a live disk of `$1` with the kernel `$2`.
+installer_files() {
+  local grub="target/grub" name
+  echo "$(program_dir "$1")/install=/user/desktop/Install.hsapp/exec"
+  echo "$2=/system/install/kernel.elf tools/grub.cfg=/system/install/grub.cfg"
+  for name in boot.img core.img BOOTX64.EFI BOOTIA32.EFI; do
+    [ -f "$grub/$name" ] && echo "$grub/$name=/system/install/$name"
+  done
+}
+
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
 # Puts the kernels and the live disks of both architectures into `target/boot` and prints them as
 # `<file>=<path>`, with paths below `$1`.
@@ -232,7 +242,8 @@ boot_files() {
     kernel="target/kernel-$arch.elf"
     [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
     "$objcopy" --strip-all "$kernel" "target/boot/kernel-$arch.elf"
-    make_disk "$arch" "target/boot/live-$arch.img" --live >&2
+    EXTRA_FILES="$(installer_files "$arch" "target/boot/kernel-$arch.elf")" \
+      make_disk "$arch" "target/boot/live-$arch.img" --live >&2
     gzip -9nf "target/boot/live-$arch.img"
     echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
     echo "target/boot/live-$arch.img.gz=$folder/live-$arch.img.gz"
@@ -411,7 +422,8 @@ cmd_netboot() {
     local kernel="target/kernel-$arch.elf"
     [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
     "$objcopy" --strip-all "$kernel" "$out/hollow-star/kernel-$arch.elf"
-    make_disk "$arch" "$out/hollow-star/live-$arch.img" --live
+    EXTRA_FILES="$(installer_files "$arch" "$out/hollow-star/kernel-$arch.elf")" \
+      make_disk "$arch" "$out/hollow-star/live-$arch.img" --live
     gzip -9nf "$out/hollow-star/live-$arch.img"
   done
   cp tools/grub.cfg "$out/hollow-star/grub.cfg"

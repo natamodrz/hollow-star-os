@@ -1,0 +1,16 @@
+[package]
+name = "install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Installs the system on a hard disk or SSD"
+
+[[bin]]
+name = "install"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }
+vfs-core = { path = "../../fs" }

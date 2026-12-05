@@ -552,9 +552,9 @@ mod install {
     use crate::disk::{Disk, Error, Partition, SECTOR, put};
     use crate::fat32::Fat32;
     use crate::install::{
-        Choice, Grub, LEAST_SECTORS, Table, install, other_systems, plan, survey,
+        Choice, Files, Grub, LEAST_SECTORS, Table, describe, install, other_systems, plan, survey,
     };
-    use crate::{PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions};
+    use crate::{FileSystem, PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions};
 
     fn grub() -> (Vec<u8>, Vec<u8>) {
         let mut boot = vec![0xB0; SECTOR];
@@ -585,6 +585,56 @@ mod install {
         let mut vfs = Vfs::mount([Some(&mut disk), None, None, None]);
         vfs.write("/boot/boot.ini", b"[boot loader]").unwrap();
         disk
+    }
+
+    /// The files go to the new partitions, not to the FAT32 partition of the other system.
+    #[test]
+    fn writes_files_next_to_another_fat32() {
+        let mut disk = with_other_system(1024);
+        let found = survey(&mut disk).unwrap();
+        let plan = plan(&found, Choice::FreeSpace).unwrap();
+        let (boot, core) = grub();
+        let grub = Grub {
+            boot_img: &boot,
+            core_img: &core,
+        };
+        let old = install(&mut disk, &plan, &grub).unwrap();
+        let mut files = Files::open(&mut disk, &plan).unwrap();
+        describe(&mut files, &plan, &old, Some("x86")).unwrap();
+        files
+            .write("/system/apps/A.hsapp/exec", b"program")
+            .unwrap();
+
+        let read = |disk: &mut Ram, (start, sectors), path| {
+            let mut partition = Partition {
+                disk,
+                start,
+                sectors,
+            };
+            let mut fs = Fat32::mount(&mut partition).unwrap();
+            let mut out = [0; 256];
+            let len = fs.read(&mut partition, path, 0, &mut out);
+            len.map(|len| out[..len].to_vec())
+        };
+        let config = read(&mut disk, plan.boot, "hollow-star/arch.cfg").unwrap();
+        assert_eq!(config, b"set arch=x86\nset one_arch=1\n");
+        assert!(
+            read(&mut disk, plan.boot, "hollow-star/installed")
+                .unwrap()
+                .is_empty()
+        );
+        let menu = read(&mut disk, plan.boot, "hollow-star/other.cfg").unwrap();
+        assert!(String::from_utf8(menu).unwrap().contains("msdos1"));
+        let windows = (63, 500 * 2048);
+        assert_eq!(
+            read(&mut disk, windows, "boot.ini").unwrap(),
+            b"[boot loader]"
+        );
+        assert!(read(&mut disk, windows, "hollow-star/installed").is_err());
+        let mut vfs = Vfs::mount([Some(&mut disk), None, None, None]);
+        let mut out = [0; 16];
+        let len = vfs.read("/system/apps/A.hsapp/exec", 0, &mut out).unwrap();
+        assert_eq!(&out[..len], b"program");
     }
 
     #[test]

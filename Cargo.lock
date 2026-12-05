@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "arm64-runner"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "compat-arm64",
  "delta-abi",
@@ -13,14 +13,14 @@ dependencies = [
 
 [[package]]
 name = "board-pc"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "hal-core",
 ]
 
 [[package]]
 name = "calculator"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "compat-arm64"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "delta-abi",
  "elf-core",
@@ -36,11 +36,11 @@ dependencies = [
 
 [[package]]
 name = "delta-abi"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "desktop"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -48,21 +48,21 @@ dependencies = [
 
 [[package]]
 name = "drv-ata"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-audio"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-fb"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libgma",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "drv-power"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libaml",
  "libdelta",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "drv-ps2"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libtouch",
@@ -86,21 +86,21 @@ dependencies = [
 
 [[package]]
 name = "drv-rtc"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-serial"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-usb"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -108,11 +108,11 @@ dependencies = [
 
 [[package]]
 name = "elf-core"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "files"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -120,18 +120,18 @@ dependencies = [
 
 [[package]]
 name = "hal-core"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "hello-app"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "help"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -139,14 +139,23 @@ dependencies = [
 
 [[package]]
 name = "init"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
+name = "install"
+version = "0.7.4"
+dependencies = [
+ "libdelta",
+ "libdelta-ui",
+ "vfs-core",
+]
+
+[[package]]
 name = "ipc-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "delta-abi",
  "sched-core",
@@ -154,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "board-pc",
  "delta-abi",
@@ -166,45 +175,45 @@ dependencies = [
 
 [[package]]
 name = "libaml"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "libdelta"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "libdelta-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "libgl"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "libgma"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "libmedia"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "libtouch"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "libvector"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "mines"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -212,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "notes"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -220,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "paint"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -230,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "player"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -239,21 +248,21 @@ dependencies = [
 
 [[package]]
 name = "sched-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "hal-core",
 ]
 
 [[package]]
 name = "selftest"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "settings"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -261,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -269,14 +278,14 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "sounds"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -284,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -292,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -300,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -310,14 +319,14 @@ dependencies = [
 
 [[package]]
 name = "vfs-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "vfsd"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libdelta",
  "vfs-core",

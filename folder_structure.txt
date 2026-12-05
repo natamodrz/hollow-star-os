@@ -63,6 +63,7 @@ hollow-star-os/
 │   ├── files/                # Icons on the desktop, file windows, messages and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── help/                 # Pages about the system and its programs
+│   ├── install/              # Installs the system on a hard disk or SSD (icon of the live system)
 │   ├── mines/                # Game: find the fields without mines
 │   ├── paint/                # Draws pictures, and opens and saves PNG files
 │   ├── notes/                # Text editor

@@ -8,7 +8,7 @@
 use crate::deltafs::{DeltaFs, ROLE_SYSTEM, ROLE_USER};
 use crate::disk::{Disk, Error, Partition, Result, SECTOR, put, u16_at, u32_at};
 use crate::fat32::Fat32;
-use crate::{PARTITION_DELTAFS, PARTITION_FAT32};
+use crate::{FileSystem, PARTITION_DELTAFS, PARTITION_FAT32};
 
 const MIB: u64 = 2048;
 /// Partitions start on whole MiB, which also suits 4 KiB sectors.
@@ -267,4 +267,122 @@ pub fn other_systems(plan: &Plan, out: &mut impl core::fmt::Write) -> core::fmt:
         )?;
     }
     Ok(())
+}
+
+/// The file systems of an installed system, by where they appear: `/boot`, `/system` and `/user`.
+/// Other partitions of the disk are not touched, even if they could be mounted.
+pub struct Files<'a> {
+    disk: &'a mut dyn Disk,
+    places: [(u64, u64); 3],
+    boot: Fat32,
+    system: DeltaFs,
+    user: DeltaFs,
+}
+
+impl<'a> Files<'a> {
+    pub fn open(disk: &'a mut dyn Disk, plan: &Plan) -> Result<Self> {
+        let places = [plan.boot, plan.system, plan.user];
+        fn part(disk: &mut dyn Disk, (start, sectors): (u64, u64)) -> Partition<'_> {
+            Partition {
+                disk,
+                start,
+                sectors,
+            }
+        }
+        let boot = Fat32::mount(&mut part(disk, places[0]))?;
+        let system = DeltaFs::mount(&mut part(disk, places[1]))?;
+        let user = DeltaFs::mount(&mut part(disk, places[2]))?;
+        Ok(Self {
+            disk,
+            places,
+            boot,
+            system,
+            user,
+        })
+    }
+
+    fn on<T>(
+        &mut self,
+        path: &str,
+        job: impl FnOnce(&mut dyn FileSystem, &mut dyn Disk, &str) -> Result<T>,
+    ) -> Result<T> {
+        let path = path.trim_start_matches('/');
+        let (top, rest) = path.split_once('/').unwrap_or((path, ""));
+        let (place, fs): (_, &mut dyn FileSystem) = match top {
+            "boot" => (self.places[0], &mut self.boot),
+            "system" => (self.places[1], &mut self.system),
+            "user" => (self.places[2], &mut self.user),
+            _ => return Err(Error::NotFound),
+        };
+        let mut partition = Partition {
+            disk: &mut *self.disk,
+            start: place.0,
+            sectors: place.1,
+        };
+        job(fs, &mut partition, rest)
+    }
+
+    /// Creates or replaces a file, and the directories above it.
+    pub fn write(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        for (end, _) in path.match_indices('/').skip(2) {
+            self.make_dir(&path[..end])?;
+        }
+        self.on(path, |fs, disk, path| fs.write(disk, path, data))
+    }
+
+    /// Creates a directory unless it exists.
+    pub fn make_dir(&mut self, path: &str) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.make_dir(disk, path))
+    }
+}
+
+/// Files that tell GRUB about the installed system: `installed` (no live disk), the kernel of
+/// `arch` alone (`x86` or `x86_64`, as the programs on the disk), the other systems and a copy of
+/// the old first sector.
+pub fn describe(
+    files: &mut Files<'_>,
+    plan: &Plan,
+    old: &[u8; SECTOR],
+    arch: Option<&str>,
+) -> Result<()> {
+    let mut text = [0; 1024];
+    let mut menu = Buffer {
+        bytes: &mut text,
+        len: 0,
+    };
+    other_systems(plan, &mut menu).map_err(|_| Error::NoSpace)?;
+    let len = menu.len;
+    files.write("/boot/hollow-star/installed", &[])?;
+    files.write("/boot/hollow-star/old-mbr.bin", old)?;
+    files.write("/boot/hollow-star/other.cfg", &text[..len])?;
+    if let Some(arch) = arch {
+        let mut text = [0; 64];
+        let mut config = Buffer {
+            bytes: &mut text,
+            len: 0,
+        };
+        let _ = core::fmt::Write::write_fmt(
+            &mut config,
+            format_args!("set arch={arch}\nset one_arch=1\n"),
+        );
+        let len = config.len;
+        files.write("/boot/hollow-star/arch.cfg", &text[..len])?;
+    }
+    Ok(())
+}
+
+struct Buffer<'a> {
+    bytes: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for Buffer<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let place = self.bytes.get_mut(self.len..self.len + text.len());
+        place
+            .ok_or(core::fmt::Error)?
+            .copy_from_slice(text.as_bytes());
+        self.len += text.len();
+        Ok(())
+    }
 }

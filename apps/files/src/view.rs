@@ -19,6 +19,7 @@ use libdelta_ui::{
 
 use crate::items::{self, DESKTOP, Item, Kind, Path, TRASH};
 use crate::places::{MAX_DISKS, Places};
+use crate::spots::Spots;
 
 const MAX_ITEMS: usize = 150;
 const CELL_WIDTH: i32 = 94;
@@ -54,6 +55,9 @@ enum Action {
     Info,
     Keep,
     DeleteAll,
+    Arrange,
+    Grid,
+    Free,
 }
 
 impl Action {
@@ -75,6 +79,9 @@ impl Action {
             Self::Info => tr("Information", "Informacje"),
             Self::Keep => tr("Keep", "Zostaw"),
             Self::DeleteAll => tr("Yes, delete forever", "Tak, usuń na zawsze"),
+            Self::Arrange => tr("Arrange icons", "Uporządkuj ikony"),
+            Self::Grid => tr("Align icons to the grid", "Wyrównuj ikony do siatki"),
+            Self::Free => tr("Place icons freely", "Układaj ikony swobodnie"),
         }
     }
 }
@@ -167,6 +174,8 @@ pub struct View {
     change: Rect,
     /// Of the wallpaper.
     pub movement: Movement,
+    /// Where the user has put desktop icons.
+    spots: Spots,
 }
 
 impl View {
@@ -203,6 +212,7 @@ impl View {
             time: None,
             change: Rect::new(0, 0, 0, 0),
             movement: Movement::NONE,
+            spots: Spots::load(),
         };
         view.start_movement();
         view.refresh();
@@ -394,13 +404,64 @@ impl View {
         } else if index + 1 == self.count {
             let y = self.screen.h - CELL_HEIGHT - 6;
             (self.screen.w - CELL_WIDTH - 8, y)
+        } else if let Some(place) = self.spot(index) {
+            place
         } else {
-            let rows =
-                ((self.screen.h - HOME_TOP - HOME_BOTTOM - self.dock_icon) / CELL_HEIGHT).max(1);
-            let (column, row) = (i / rows, i % rows);
-            (8 + column * CELL_WIDTH, HOME_TOP + row * CELL_HEIGHT)
+            // The next free cell of the columns, after the icons before it.
+            let before = (0..index).filter(|i| self.spot(*i).is_none()).count();
+            let mut free = (0..).map(|slot| self.slot(slot)).filter(|slot| {
+                !self.spots.any().any(|p| {
+                    Rect::new(p.0, p.1, CELL_WIDTH, CELL_HEIGHT)
+                        .grow(-8)
+                        .intersect(*slot)
+                        .w
+                        > 0
+                })
+            });
+            let slot = free.nth(before).unwrap_or(self.slot(0));
+            (slot.x, slot.y)
         };
         Rect::new(x, y, CELL_WIDTH, CELL_HEIGHT)
+    }
+
+    /// A cell of the columns on the desktop.
+    fn slot(&self, slot: i32) -> Rect {
+        let rows = ((self.screen.h - HOME_TOP - HOME_BOTTOM - self.dock_icon) / CELL_HEIGHT).max(1);
+        let (column, row) = (slot / rows, slot % rows);
+        Rect::new(
+            8 + column * CELL_WIDTH,
+            HOME_TOP + row * CELL_HEIGHT,
+            CELL_WIDTH,
+            CELL_HEIGHT,
+        )
+    }
+
+    /// Where the user has put an icon of the desktop.
+    fn spot(&self, index: usize) -> Option<(i32, i32)> {
+        let item = self.item(Some(index))?;
+        if matches!(item.kind, Kind::Computer | Kind::Disk | Kind::Trash) {
+            return None;
+        }
+        self.spots.get(&item.name)
+    }
+
+    /// Puts desktop icons where they were dropped. Several go below each other.
+    fn move_icons(&mut self, x: i32, y: i32, paths: &str) {
+        for (i, path) in paths.lines().enumerate() {
+            let name = path.rsplit_once('/').map_or(path, |p| p.1);
+            let mut place = (x - CELL_WIDTH / 2, y - 30 + i as i32 * CELL_HEIGHT);
+            if self.spots.grid {
+                let column = (place.0 - 8 + CELL_WIDTH / 2).div_euclid(CELL_WIDTH);
+                let row = (place.1 - HOME_TOP + CELL_HEIGHT / 2).div_euclid(CELL_HEIGHT);
+                place = (8 + column * CELL_WIDTH, HOME_TOP + row * CELL_HEIGHT);
+            }
+            let bottom = self.screen.h - HOME_BOTTOM - self.dock_icon - CELL_HEIGHT;
+            place.0 = place.0.clamp(0, self.screen.w - CELL_WIDTH);
+            place.1 = place.1.clamp(HOME_TOP, bottom.max(HOME_TOP));
+            self.spots.set(name, place);
+        }
+        self.spots.save();
+        self.change_all();
     }
 
     fn icon_area(&self, index: usize) -> Rect {
@@ -439,6 +500,10 @@ impl View {
             Some(_) => &[Open, Copy, Rename, ToTrash, Info],
             None if in_trash => &[EmptyTrash],
             None if &*self.dir == "/" => &[],
+            None if self.home && self.spots.grid => {
+                &[NewFolder, NewText, Paste, Arrange, Free, Info]
+            }
+            None if self.home => &[NewFolder, NewText, Paste, Arrange, Grid, Info],
             None => &[NewFolder, NewText, Paste, Info],
         }
     }
@@ -772,6 +837,11 @@ impl View {
         };
         let mut buffer = [0; CLIPBOARD_SIZE];
         let paths = client::dropped(path, &mut buffer);
+        // Icons of the desktop that were moved on it, onto no other icon.
+        let on_desktop = |path: &str| path.rsplit_once('/').is_some_and(|p| p.0 == DESKTOP);
+        if self.home && place.is_none() && target.is_none() && paths.lines().all(on_desktop) {
+            return self.move_icons(x, y, paths);
+        }
         let result = dir.and_then(|dir| {
             let moves = paths.lines().map(|path| {
                 let parent = path.rsplit_once('/').map_or("", |p| p.0);
@@ -851,6 +921,14 @@ impl View {
             }),
             // Only for several items.
             Action::Keep | Action::DeleteAll => return,
+            Action::Arrange | Action::Grid | Action::Free => {
+                match action {
+                    Action::Arrange => self.spots.clear(),
+                    _ => self.spots.grid = action == Action::Grid,
+                }
+                self.spots.save();
+                return self.change_all();
+            }
             Action::Pin => path.and_then(|path| self.places.pin(&path)),
             Action::Unpin => match self.pinned.take() {
                 Some(path) => self.places.unpin(&path),

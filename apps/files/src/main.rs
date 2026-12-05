@@ -6,6 +6,7 @@
 mod dialog;
 mod items;
 mod places;
+mod spots;
 mod view;
 
 use libdelta::delta_abi::LAUNCH_INFO;

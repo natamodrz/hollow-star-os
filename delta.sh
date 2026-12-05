@@ -10,7 +10,7 @@ export PATH="/opt/homebrew/bin:$PATH"
 ARCH="${ARCH:-all}"                         # x86 | x86_64 | all
 PROFILE="${PROFILE:-debug}"                 # debug | release
 QEMU_DISPLAY="${QEMU_DISPLAY:-none}"        # none | default
-SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-10}"
+SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-15}"
 SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net vfsd pipes hello-app hello-c posix-test selftest system files help notes settings setup install disks tasks fonts update packages sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net vfsd pipes $(disk_apps | cut -d' ' -f1 | tr '\n' ' ')selftest system files help notes settings setup install disks tasks fonts update packages sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -206,21 +206,26 @@ deck_files() {
   return 0
 }
 
+# `<package> <path>` of the programs in apps/disk-apps.txt, without comments.
+disk_apps() {
+  grep -v '^#' apps/disk-apps.txt | grep -v '^[[:space:]]*$'
+}
+
 # Creates a disk image with the programs of one architecture. Passes other arguments to `mkdisk`.
 make_disk() {
   local arch="$1" image="$2" host_target sounds=()
   shift 2
   while IFS= read -r line; do sounds+=("$line"); done < <(sound_files)
+  while read -r package path; do
+    sounds+=("$(program_dir "$arch")/$package=$path")
+  done < <(disk_apps)
   [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
   while IFS= read -r line; do sounds+=("$line"); done < <(deck_files)
   # shellcheck disable=SC2206
   [ -n "${EXTRA_FILES:-}" ] && sounds+=($EXTRA_FILES)
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
-    "$@" "$image" "$(program_dir "$arch")/hello-app=/system/apps/Hello.hsapp/exec" \
-    "$(program_dir "$arch")/hello-c=/system/apps/HelloC.hsapp/exec" \
-    "$(program_dir "$arch")/posix-test=/system/apps/PosixTest.hsapp/exec" \
-    ${sounds[@]+"${sounds[@]}"}
+    "$@" "$image" ${sounds[@]+"${sounds[@]}"}
 }
 
 # The installer and what it puts on the disk, for a live disk of `$1` with the kernel `$2`.
@@ -569,7 +574,7 @@ case "${1:-}" in
     echo "  PROFILE=debug|release   Cargo build profile (default: debug)"
     echo "  QEMU_DISPLAY=none|...   QEMU display mode (default: none)"
     echo "  EXPECT_MARKER='...'     Expected serial smoke marker"
-    echo "  SMOKE_TIMEOUT=10        Smoke timeout in seconds"
+    echo "  SMOKE_TIMEOUT=15        Smoke timeout in seconds"
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
     echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"

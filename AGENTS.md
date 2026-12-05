@@ -29,6 +29,13 @@
 - **Version:** `MAJOR.MILESTONE.PATCH`. The second number is the last completed milestone (M6 → `0.6.0`), and a new one sets `PATCH` to 0. Whenever a bug is fixed or a feature is added, increase `PATCH` by 1 (`0.6.1` → `0.6.2`) in `Cargo.toml` and `tools/deltafs/Cargo.toml`, in the same commit.
 - **Packaging & Releases:** Never create a `releases/` directory in Git. Keep test images under `target/` only. Publish official releases only via GitHub Releases (`gh release create`) when explicitly requested by the user. Keep `first-prompt.txt` ignored in `.gitignore`.
 
+## Guides & Helper Scripts for Agents
+Read the matching guide in `docs/guides/` before the task (each has a short "For AI agents" checklist):
+- New program, window or `.hspkg` package → `docs/guides/apps.md` (start with `tools/new-app.sh <Name> [--c]`).
+- C program from Linux/Unix with `libdelta-posix` → `docs/guides/porting-linux.md`.
+- New hardware or driver → `docs/guides/drivers.md` (licenses: never copy GPL-2.0-only code).
+- Before every commit run `tools/agent-check.sh` (`--full` also runs `./delta.sh ci`).
+
 ## Cross-Agent Ecosystem Memory & Constant Sync Rule (Mandatory)
 At the start of **EVERY** task (before writing code or changing ABI/UI/documentation):
 1. Automatically read global ecosystem memory in `/Users/nataniel/project/memory/`: `INDEX.md`, `CONVENTIONS.md`, `FEATURES_AND_UX.md` (and `PROJECT_PLUS.md` when touching ABI/DeltaFS/`.hsapp`/UI).

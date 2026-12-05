@@ -1,0 +1,7 @@
+# Programs that are files on the system disk instead of being built into the kernel.
+# One per line: <cargo package> <path on the disk>. delta.sh builds them and puts them on every
+# disk image; tools/new-app.sh adds lines here.
+hello-app /system/apps/Hello.hsapp/exec
+hello-c /system/apps/HelloC.hsapp/exec
+posix-test /system/apps/PosixTest.hsapp/exec
+hello-window /system/apps/HelloWindow.hsapp/exec

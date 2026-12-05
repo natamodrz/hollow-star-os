@@ -1,0 +1,15 @@
+[package]
+name = "hello-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The smallest program with a window; tools/new-app.sh copies it"
+
+[[bin]]
+name = "hello-window"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

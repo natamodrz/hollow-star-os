@@ -36,7 +36,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI | 🟡 Częściowo |
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | ⬜ Nierozpoczęty |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem | 🟡 Częściowo |
-| **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | ⬜ Nierozpoczęty |
+| **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | 🟡 Poradniki gotowe |
 | **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | ⬜ Nierozpoczęty |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` | ⬜ Nierozpoczęty |
 | **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia | ⬜ Nierozpoczęty |
@@ -204,7 +204,9 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 
 ## TBA-14 — Dokumentacja dla ludzi i agentów AI
 
-**Stan:** ⬜ Nierozpoczęty.
+**Stan:** 🟡 Poradniki i skrypty gotowe w 0.7.30, czeka na próbę nowej osoby i agenta.
+- **Zrobione (0.7.30):** `docs/guides/` (`apps.md`, `porting-linux.md`, `drivers.md`, `README.md`), przykład `apps/hello-window`, `tools/new-app.sh` (nowy program z przykładu), `tools/agent-check.sh` (sprawdzenie przed commitem), lista programów na dysku `apps/disk-apps.txt`, wskazówki w `AGENTS.md`.
+
 Trzy poradniki w `docs/guides/`:
 - **Portowanie sterowników:** skąd wziąć opis sprzętu, jak przenieść sterownik z Linuksa do Ring 3, dostęp do portów, MMIO, DMA i przerwań, testy w QEMU i na prawdziwym komputerze.
 - **Tworzenie aplikacji:** od pustego katalogu do okna na pulpicie i paczki `.hsapp`.

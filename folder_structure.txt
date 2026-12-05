@@ -15,7 +15,8 @@ hollow-star-os/
 │   ├── architecture.md       # Microkernel, memory/GDT/IDT, delta-abi, DeltaFS, and ARM64 .hsapp translation spec
 │   ├── scheduler.md          # BeOS-inspired SMP priority scheduler (1..=120, RT tier, IPC priority inheritance)
 │   ├── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
-│   └── features_tba.md       # Planned features TBA-0..21, adapted from Deck to PCs (Polish)
+│   ├── features_tba.md       # Planned features TBA-0..21, adapted from Deck to PCs (Polish)
+│   └── guides/               # For people and AI agents: apps.md, porting-linux.md, drivers.md
 ├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context, PMM, IRQ, threads, SMP, processes, system calls, Shm, boot self-test)
 │   ├── elf-core/             # ELF32/ELF64 program parser with host tests
 │   ├── ipc-core/             # Ports, capabilities, calls, services and IRQ lines with host tests
@@ -67,6 +68,8 @@ hollow-star-os/
 │   ├── files/                # Icons on the desktop, file windows, messages and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── hello-c/              # The first program in C (hello.c), built with libdelta-posix
+│   ├── hello-window/         # The smallest program with a window; template of tools/new-app.sh
+│   ├── disk-apps.txt         # Programs put on every system disk as /system/apps/<Name>.hsapp/exec
 │   ├── posix-test/           # Checks the POSIX layer in the smoke test (pipes, posix_spawn, folders)
 │   ├── help/                 # Pages about the system and its programs
 │   ├── install/              # Installs the system on a hard disk or SSD (icon of the live system)
@@ -90,6 +93,8 @@ hollow-star-os/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
+    ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c
+    ├── agent-check.sh        # Checks before a commit: fmt, SAFETY comments, version, forbidden files, tests
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
     ├── make_grub.sh          # Builds the boot loader files for the USB stick
     ├── make_netboot.sh       # Builds the boot loader files for starting from the network

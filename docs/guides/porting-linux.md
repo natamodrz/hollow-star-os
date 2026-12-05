@@ -1,0 +1,105 @@
+# Porting programs from Linux
+
+`userland/libdelta-posix` is a small C library over the Delta Kernel: enough of POSIX for command
+line programs. This guide builds a C program with it and lists what is still missing.
+
+## For people
+
+### 1. How a C program is built
+
+There is no separate compiler driver yet. A C program is a small Rust crate whose `build.rs`
+compiles the C files with clang:
+
+```text
+apps/hello-c/
+├── Cargo.toml     depends on libdelta-posix
+├── build.rs       build_support::compile_c(&["hello.c"])
+├── hello.c        an ordinary int main(int argc, char **argv)
+└── src/main.rs    #![no_std] #![no_main] extern crate libdelta_posix;
+```
+
+`compile_c` (in `userland/build_support.rs`) compiles the given files and the C parts of the
+library (`userland/libdelta-posix/src/c/*.c`) with
+`-ffreestanding -nostdlibinc -fPIE -mgeneral-regs-only -I userland/libdelta-posix/include`, for
+`x86_64-unknown-none-elf` or `i686-unknown-none-elf`, and links the objects into the program.
+`DELTA_CC` chooses another clang.
+
+`libdelta-posix` starts `main` with `argc`, `argv` and `envp` taken from the start page of the
+program, sets up `stdin`, `stdout`, `stderr` and the current folder, and calls `exit` with the
+result.
+
+### 2. Start
+
+```bash
+tools/new-app.sh WordCount --c
+```
+
+Then put the sources of the program into `apps/word-count/` and list every `.c` file in
+`build.rs`. Build with `./delta.sh build` and run it in the Terminal:
+`run /system/apps/WordCount.hsapp some arguments`.
+
+### 3. What works
+
+| Area | Functions |
+|------|-----------|
+| Memory | `malloc`, `calloc`, `realloc`, `free` |
+| Text | `string.h`, `ctype.h`, `strto*`, `qsort`, `rand`, `printf` family, `FILE` streams |
+| Files | `open`, `read`, `write`, `lseek`, `close`, `dup`, `dup2`, `fcntl`, `pipe`, `pipe2`, `unlink`, `mkdir`, `rmdir`, `rename`, `stat`, `fstat`, `access`, `opendir`/`readdir` |
+| Folders | `chdir`, `getcwd`, relative paths |
+| Programs | `posix_spawn`, `posix_spawnp` (with file actions), `waitpid`, `wait`, `getpid`, `exit`, `_exit`, `abort` |
+| Environment | `getenv`, `setenv`, `unsetenv`, `putenv`, `environ` |
+| Time | `time`, `clock_gettime`, `gettimeofday`, `sleep`, `usleep`, `nanosleep`, `gmtime`, `localtime`, `mktime`, `strftime` |
+| Signals | `signal`, `sigaction`, `raise`, `kill` within one program (`kill(pid, 0)` tells whether a program runs, other signals end it) |
+| Terminal | `isatty`, `tcgetattr`/`tcsetattr` (stored, not applied), `ioctl(TIOCGWINSZ)` = 80 x 24 |
+
+`posix_spawnp` looks in `PATH`, by default `/system/apps:/system/bin:/user/apps`, and also tries
+`<name>.hsapp`.
+
+### 4. What is missing, and what to do instead
+
+| Missing | Do this |
+|---------|---------|
+| `fork`, `vfork`, `execve` (return `ENOSYS`) | Use `posix_spawn`. Programs that only `fork` + `exec` change easily. |
+| Floating point (`float`, `double`, `math.h`) | Use integers or fixed point. |
+| `select`, `poll`, sockets, threads | Not available yet. |
+| Ctrl+C and other signals from the terminal | Not available yet. |
+| Raw terminal input (no line editing) | `termios` settings are stored but not applied. |
+| `system()` | Returns `ENOSYS`; use `posix_spawn`. |
+| Users and permissions | `getuid` and friends return 0. |
+
+### 5. Typical errors
+
+- **`unknown type name` / missing header:** the header is not in `libdelta-posix/include`. Add the
+  declaration there (and the function in `src/c/` or in Rust), or remove the use.
+- **`undefined symbol` at link time:** a function is declared but not written. `grep -rn name
+  userland/libdelta-posix` shows whether it exists.
+- **The program prints nothing:** it may have crashed; the serial log (`target/qemu-smoke-*.log`)
+  shows `CPU exception` with the address.
+- **Large static arrays:** fine, but the stack is small; move big local arrays to `static` or
+  `malloc`.
+
+## For AI agents
+
+**Goal:** a C program `<Name>` from existing sources, running in QEMU on both architectures.
+
+1. Read `AGENTS.md` and this file. Check the license of the sources: GPL-2.0-only code cannot be
+   added; GPL-2.0-or-later, GPL-3, LGPL, MIT, BSD and Apache-2.0 can, with the notices kept.
+   Large third-party sources (more than a few files) are not committed: download them into
+   `target/ports/<name>/` and commit only a recipe (`ports/<name>/build.sh`) and patches.
+2. `tools/new-app.sh <Name> --c`. List all `.c` files in `apps/<name>/build.rs`.
+3. Build x86_64 first:
+   `RUSTC_BOOTSTRAP=1 cargo build --release --target x86_64-unknown-none -Z build-std=core -Z build-std-features=compiler-builtins-mem -p <name>`.
+   Fix errors in this order: missing headers, missing functions (add them to `libdelta-posix` only
+   if they are general; with a host test when written in Rust), then program changes (replace
+   `fork`/`exec` with `posix_spawn`, floating point with integers).
+4. Then build both architectures with `./delta.sh build`.
+5. Prove it runs: add a line to the smoke test only for programs that print a stable result
+   (`delta.sh`, look for `PosixTest`). Otherwise test by hand in QEMU through the user.
+6. `cargo fmt --all`, update `folder_structure.txt` and `docs/architecture.md` (if
+   `libdelta-posix` grew), raise `PATCH`, then `tools/agent-check.sh --full`.
+
+**Forbidden:** floating point in C, `#include` of host headers (`/usr/include`), linking host
+libraries, committing downloaded sources.
+
+**Done when:** `./delta.sh ci` passes and the program gives the same output as on Linux for the
+same input.

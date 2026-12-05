@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""C compiler for Hollow Star OS programs, for Makefiles and configure scripts.
+
+  tools/delta-cc [clang options] files...          x86_64 (default)
+  DELTA_ARCH=x86 tools/delta-cc ...                32-bit x86
+
+It behaves like `cc`: with -c, -S or -E it only compiles; otherwise it also links a static
+program for /system/apps/<Name>.hsapp/exec with libc.a from tools/delta-sysroot.sh (built on first
+use). `-lm`, `-lpthread` and similar find empty libraries. There is no floating point: the
+programs are built with -mgeneral-regs-only, like the rest of the system.
+
+Environment: DELTA_ARCH (x86_64 or x86), DELTA_HOST_CC (clang to use), DELTA_CC_VERBOSE=1.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ARCH = os.environ.get("DELTA_ARCH", "x86_64")
+if ARCH in ("i686", "i386"):
+    ARCH = "x86"
+if ARCH not in ("x86", "x86_64"):
+    sys.exit("delta-cc: DELTA_ARCH must be x86 or x86_64")
+TARGET = (["--target=x86_64-unknown-none-elf", "-mno-red-zone"] if ARCH == "x86_64"
+          else ["--target=i686-unknown-none-elf", "-march=i686"])
+SYSROOT = os.path.join(ROOT, "target", "delta-sysroot", ARCH)
+FLAGS = ["-ffreestanding", "-nostdlibinc", "-fPIE", "-mgeneral-regs-only",
+         "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-ffunction-sections",
+         "-fdata-sections", "-D__hollow_star__", "-D__delta__"]
+SOURCE = (".c", ".s", ".S", ".i")
+
+
+def run(command):
+    if os.environ.get("DELTA_CC_VERBOSE"):
+        print(" ".join(command), file=sys.stderr)
+    return subprocess.call(command)
+
+
+def tool(name):
+    host = subprocess.check_output(["rustc", "-vV"], text=True)
+    host = next(l.split()[1] for l in host.splitlines() if l.startswith("host:"))
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    return os.path.join(sysroot, "lib", "rustlib", host, "bin", name)
+
+
+def ensure_sysroot():
+    if not os.path.exists(os.path.join(SYSROOT, "lib", "libc.a")):
+        script = os.path.join(ROOT, "tools", "delta-sysroot.sh")
+        if subprocess.call([script, ARCH], stdout=sys.stderr) != 0:
+            sys.exit("delta-cc: tools/delta-sysroot.sh failed")
+
+
+def main(args):
+    if not args:
+        sys.exit(__doc__)
+    if args in (["--version"], ["-v"]):
+        print(f"delta-cc for Hollow Star OS ({ARCH}), using:")
+        return run([os.environ.get("DELTA_HOST_CC", "clang"), "--version"])
+    if "-dumpmachine" in args:
+        print("x86_64-hollowstar-delta" if ARCH == "x86_64" else "i686-hollowstar-delta")
+        return 0
+    ensure_sysroot()
+    cc = [os.environ.get("DELTA_HOST_CC", "clang"), *TARGET, *FLAGS,
+          "-isystem", os.path.join(SYSROOT, "include")]
+    if any(a in ("-c", "-S", "-E", "-M", "-MM") for a in args):
+        return run(cc + args)
+
+    # Linking: compile the sources first, then link everything with lld.
+    output, objects, libraries, paths, link_flags, compile_flags = "a.out", [], [], [], [], []
+    temp = tempfile.mkdtemp(prefix="delta-cc-")
+    try:
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "-o":
+                output = args[i + 1]
+                i += 1
+            elif a.startswith("-l"):
+                libraries.append(a if len(a) > 2 else "-l" + args[i + 1])
+                i += 0 if len(a) > 2 else 1
+            elif a.startswith("-L"):
+                paths.append(a if len(a) > 2 else "-L" + args[i + 1])
+                i += 0 if len(a) > 2 else 1
+            elif a.startswith("-Wl,"):
+                link_flags += a[4:].split(",")
+            elif a in ("-static", "-pie", "-no-pie", "-rdynamic", "-s", "-pthread", "-shared"):
+                if a == "-shared":
+                    sys.exit("delta-cc: there are no shared libraries")
+            elif a.endswith((".o", ".a")):
+                objects.append(a)
+            elif a.endswith(SOURCE):
+                object_file = os.path.join(temp, f"{len(objects)}-{os.path.basename(a)}.o")
+                if run(cc + compile_flags + ["-c", a, "-o", object_file]) != 0:
+                    return 1
+                objects.append(object_file)
+            elif a in ("-x", "-include", "-I", "-D", "-U", "-isystem", "-MF", "-MT", "-MQ"):
+                compile_flags += [a, args[i + 1]]
+                i += 1
+            else:
+                compile_flags.append(a)
+            i += 1
+        link = [tool("rust-lld"), "-flavor", "gnu", "-static", "--gc-sections",
+                "-z", "max-page-size=0x1000", "-T", os.path.join(SYSROOT, "lib", "user.ld"),
+                "-o", output, *link_flags, *objects, *paths,
+                "-L", os.path.join(SYSROOT, "lib"), *libraries,
+                "--start-group", "-lc", "--end-group"]
+        return run(link)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

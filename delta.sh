@@ -109,6 +109,9 @@ build_one() {
     info "Building test programs for $arch: tests"
     cargo build --release "${flags[@]}" --package tests
   fi
+  info "Building C ports for $arch with tools/delta-cc..."
+  tools/delta-sysroot.sh "$arch" > /dev/null
+  DELTA_ARCH="$arch" tools/delta-cc -O2 -o "$PROGRAM_DIR/cc-hello" ports/cc-hello/hello.c
   info "Building kernel for $arch (profile=$PROFILE)..."
   cargo build --package kernel "${flags[@]}" ${profile[@]+"${profile[@]}"}
 
@@ -219,6 +222,7 @@ make_disk() {
   while read -r package path; do
     sounds+=("$(program_dir "$arch")/$package=$path")
   done < <(disk_apps)
+  sounds+=("$(program_dir "$arch")/cc-hello=/system/apps/CcHello.hsapp/exec")
   [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
   while IFS= read -r line; do sounds+=("$line"); done < <(deck_files)
   # shellcheck disable=SC2206
@@ -462,7 +466,8 @@ cmd_smoke() {
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two"
     # The same disk on the other controller still has the file.
-    smoke_one "$a" ahci "saved on IDE" "hello" "cat /user/smoke.txt"
+    smoke_one "$a" ahci "saved on IDE;built by delta-cc" "hello" "cat /user/smoke.txt" \
+      "run /system/apps/CcHello.hsapp"
     rm -f "target/smoke-$a.img" target/smoke-stick.img
   done
 }

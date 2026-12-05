@@ -1,0 +1,15 @@
+[package]
+name = "libc-delta"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "libdelta-posix as a static library (libc.a) for tools/delta-cc"
+
+[lib]
+name = "c_delta"
+crate-type = ["staticlib"]
+test = false
+bench = false
+
+[dependencies]
+libdelta-posix = { path = "../libdelta-posix" }

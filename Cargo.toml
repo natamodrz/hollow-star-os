@@ -43,6 +43,7 @@ members = [
     "apps/hello-window",
     "apps/posix-test",
     "userland/libdelta-posix",
+    "userland/libc-delta",
     "userland/pipes",
     "apps/help",
     "apps/notes",
@@ -61,7 +62,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.31"
+version = "0.7.32"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

@@ -28,6 +28,23 @@ library (`userland/libdelta-posix/src/c/*.c`) with
 program, sets up `stdin`, `stdout`, `stderr` and the current folder, and calls `exit` with the
 result.
 
+### 1b. Outside Cargo: `tools/delta-cc`
+
+Makefiles and configure scripts call `cc`. Give them `tools/delta-cc` instead:
+
+```bash
+tools/delta-cc -O2 -o target/hello ports/cc-hello/hello.c            # x86_64
+DELTA_ARCH=x86 tools/delta-cc -O2 -o target/hello32 ports/cc-hello/hello.c
+make CC="$PWD/tools/delta-cc" AR="$(rustc --print sysroot)/lib/rustlib/*/bin/llvm-ar"
+```
+
+It compiles like `cc` (`-c`, `-S`, `-E`) and links a static program with `libc.a` from
+`tools/delta-sysroot.sh` (the Rust and C parts of `libdelta-posix`), which it builds on first use
+into `target/delta-sysroot/<arch>/`. `-lm`, `-lpthread`, `-lrt`, `-lcrypt`, `-lutil` and `-ldl` find
+empty libraries. `ports/cc-hello` is built this way by `./delta.sh build` and runs in the smoke
+test. Ports of larger programs keep their recipe and patches in `ports/<name>/` and their sources
+in `target/ports/`.
+
 ### 2. Start
 
 ```bash

@@ -336,6 +336,12 @@ pub fn usb_controller(index: usize) -> Result<ControllerInfo> {
     controller(SyscallId::GetUsbMmioInfo, index)
 }
 
+/// Network card `index` of the network driver. Uses the same call as USB controllers, which
+/// answers for any device of the caller.
+pub fn net_controller(index: usize) -> Result<ControllerInfo> {
+    controller(SyscallId::GetUsbMmioInfo, index)
+}
+
 /// Table `index` with ACPI code. Only for drivers that run it.
 pub fn firmware_table(index: usize) -> Result<&'static [u8]> {
     /// The first two devices only have ports.

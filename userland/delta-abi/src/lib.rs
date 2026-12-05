@@ -144,6 +144,29 @@ pub const MSG_KBD_DIAG: u64 = 0x603;
 /// The USB driver of the Standard edition answers [`MSG_KBD_DIAG`] here, one line per controller
 /// (`controller UHCI 2`, with its ports) and device (`device 046d:c077 3 low`, with its class).
 pub const SVC_USB: &str = "svc.usb";
+/// Wired network (Standard edition, `drv-net`).
+pub const SVC_NET: &str = "svc.net";
+/// Asks `svc.net` about the network: the answer has [`NetStatus`].
+pub const MSG_NET_STATUS: u64 = 0x5A0;
+/// Downloads a file over HTTP. `data[0..8]` is the id of shared memory that holds
+/// `<URL>\n<path>`; the driver gives it back and writes the file to `<path>`. The answer has the
+/// number of bytes as `u64`, or an error in `flags`.
+pub const MSG_NET_FETCH: u64 = 0x5A1;
+
+/// The answer to [`MSG_NET_STATUS`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NetStatus {
+    pub mac: [u8; 6],
+    /// Whether a cable is connected.
+    pub link: u8,
+    /// [`NET_E1000`] and the others.
+    pub card: u8,
+    /// Address from DHCP, 0.0.0.0 while there is none.
+    pub address: [u8; 4],
+    pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+}
 /// A key of a USB keyboard (Standard edition): PS/2 code with bit 7 for extended keys, then whether
 /// it is pressed. Only accepted from the USB driver.
 pub const MSG_KBD_USB_KEY: u64 = 0x680;
@@ -628,6 +651,11 @@ pub const USB_EHCI: u32 = 5;
 pub const USB_XHCI: u32 = 6;
 /// Table with ACPI code.
 pub const FIRMWARE_TABLE: u32 = 7;
+/// Network cards (Standard edition): Intel PRO/1000, Realtek RTL8139 (`virt_base` is the first
+/// port) and Realtek RTL8101E/8168.
+pub const NET_E1000: u32 = 8;
+pub const NET_RTL8139: u32 = 9;
+pub const NET_RTL8169: u32 = 10;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]

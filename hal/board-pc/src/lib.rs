@@ -283,6 +283,10 @@ impl Board for PcBoard {
         pci::usb_controllers()
     }
 
+    fn network_controllers(&self) -> DeviceList {
+        pci::network_controllers()
+    }
+
     fn screen(&self) -> Option<Device> {
         let screen = self.boot_info.framebuffer.or_else(bochs::set_mode)?;
         Some(Device {

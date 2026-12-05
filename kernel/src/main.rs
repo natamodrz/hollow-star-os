@@ -34,6 +34,7 @@ use crate::sched::Priority;
 static DRV_SERIAL: &[u8] = include_bytes!(env!("PROGRAM_DRV_SERIAL"));
 static DRV_AUDIO: &[u8] = include_bytes!(env!("PROGRAM_DRV_AUDIO"));
 static DRV_USB: &[u8] = include_bytes!(env!("PROGRAM_DRV_USB"));
+static DRV_NET: &[u8] = include_bytes!(env!("PROGRAM_DRV_NET"));
 static DRV_ATA: &[u8] = include_bytes!(env!("PROGRAM_DRV_ATA"));
 static DRV_FB: &[u8] = include_bytes!(env!("PROGRAM_DRV_FB"));
 static DRV_PS2: &[u8] = include_bytes!(env!("PROGRAM_DRV_PS2"));
@@ -270,6 +271,10 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
         if usb != DeviceList::NONE {
             start("USB driver", DRV_USB, Priority::URGENT, usb);
         }
+    }
+    let network = active_board.network_controllers();
+    if network != DeviceList::NONE {
+        start("network driver", DRV_NET, Priority::NORMAL, network);
     }
     let firmware = active_board.firmware();
     if firmware != DeviceList::NONE && screen.is_some() {

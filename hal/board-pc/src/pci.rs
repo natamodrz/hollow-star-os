@@ -177,6 +177,61 @@ fn add_sound(device: &Function, found: &mut DeviceList) {
 }
 
 /// All USB controllers.
+/// Wired network cards with a driver.
+pub fn network_controllers() -> DeviceList {
+    const ETHERNET: u32 = 0x0200;
+    const REALTEK: u32 = 0x10EC;
+    let mut found = DeviceList::default();
+    find(|device| {
+        if device.read(CLASS) >> 16 != ETHERNET {
+            return false;
+        }
+        let id = device.read(0);
+        let (vendor, product) = (id & 0xFFFF, id >> 16);
+        // A memory BAR below 4 GiB.
+        let memory = |index: u8, bytes: usize| {
+            let low = device.bar(index);
+            let high = if low & 4 != 0 {
+                device.bar(index + 1)
+            } else {
+                0
+            };
+            (low & 1 == 0 && high == 0 && low & !0xF != 0).then(|| (u64::from(low & !0xF), bytes))
+        };
+        let mut ports = [PortRange::NONE; 2];
+        let (kind, memory) = match (vendor, product) {
+            (REALTEK, 0x8139) => {
+                ports[0] = PortRange::new(device.port_bar(0), 256);
+                device.command(USE_PORTS | BUS_MASTER, 0);
+                (DeviceKind::Rtl8139, None)
+            }
+            (REALTEK, 0x8136 | 0x8168 | 0x8169) => {
+                let Some(registers) = memory(2, 0x100).or_else(|| memory(1, 0x100)) else {
+                    return false;
+                };
+                device.command(USE_MEMORY | BUS_MASTER, 0);
+                (DeviceKind::Rtl8169, Some(registers))
+            }
+            (INTEL, 0x1000..=0x10FF | 0x1500..=0x15FF) => {
+                let Some(registers) = memory(0, 0x2_0000) else {
+                    return false;
+                };
+                device.command(USE_MEMORY | BUS_MASTER, 0);
+                (DeviceKind::E1000, Some(registers))
+            }
+            _ => return false,
+        };
+        found.add(Device {
+            kind,
+            ports,
+            memory,
+            irq: 0,
+        });
+        false
+    });
+    found
+}
+
 pub fn usb_controllers() -> DeviceList {
     let mut found = DeviceList::default();
     find(|device| {

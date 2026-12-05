@@ -91,6 +91,11 @@ pub enum DeviceKind {
     Clock,
     /// Table with code of the BIOS, or the ports that it uses.
     Firmware,
+    /// Network cards: Intel PRO/1000 (memory), Realtek RTL8139 (ports) and RTL8101E/8168
+    /// (memory).
+    E1000,
+    Rtl8139,
+    Rtl8169,
 }
 
 /// Consecutive I/O ports.
@@ -156,6 +161,8 @@ pub trait Board {
     fn sound_controllers(&self) -> DeviceList;
     /// Takes them over from the BIOS, which then no longer presents their keyboards as PS/2 ones.
     fn usb_controllers(&self) -> DeviceList;
+    /// Wired network cards.
+    fn network_controllers(&self) -> DeviceList;
     /// Switches to a graphics mode if needed and possible.
     fn screen(&self) -> Option<Device>;
     /// Graphics that can copy pictures to the screen.

@@ -222,3 +222,9 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 - The kernel holds the drivers and programs, so an update of an installed system replaces `/boot/hollow-star/kernel-<arch>.elf` and `grub.cfg`. `Update` (Start → Utilities) checks every digest (`vfs_core::sha256`), writes the new kernel as `kernel-<arch>.new.elf`, reads it back, keeps the old one as `kernel-<arch>.old.elf` and only then renames. Any failure before the last rename leaves the old system as it was.
 - The boot menu shows "Previous version of Hollow Star OS" while `kernel-<arch>.old.elf` exists. `/user` and `/system` stay untouched.
 - Updates over the network will use the same checks once there is a network driver (TBA).
+
+## Wired network (0.7.15)
+- `hal/board-pc/src/pci.rs` finds Intel PRO/1000 (`8086:10xx`, `15xx`), Realtek RTL8139 (`10ec:8139`, ports) and RTL8101E/8168 (`10ec:8136/8168/8169`). The kernel starts `drv-net` with them, which reaches its card with the same call as USB controllers (`NET_E1000 = 8`, `NET_RTL8139 = 9`, `NET_RTL8169 = 10`) and may allocate DMA pages.
+- `drv-net` polls the card (no interrupts) and keeps a small IPv4 stack in one thread: ARP, answers to ping, DHCP (again every 10 s without an address), DNS, one TCP connection at a time and HTTP/1.0 GET.
+- `svc.net`: `MSG_NET_STATUS = 0x5A0` answers `NetStatus` (MAC, link, card, address, gateway, DNS); `MSG_NET_FETCH = 0x5A1` downloads `<URL>\n<path>` from shared memory into a file.
+- `Update` uses it when no stick has a system: it downloads `version`, `sums`, `grub.cfg` and the kernel from the folder in `/user/config/update-url` (or `/boot/hollow-star/update-url`) to `/user/update`, then installs as from a stick.

@@ -10,8 +10,8 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::KeyCode;
-use libdelta::{Result, fs, println, reboot};
+use libdelta::delta_abi::{IpcMessage, KeyCode, MSG_NET_FETCH, SVC_NET};
+use libdelta::{Result, Shm, fs, port_call, println, reboot, service_lookup};
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
@@ -23,6 +23,11 @@ const WIDTH: i32 = 520;
 const HEIGHT: i32 = 300;
 const MARGIN: i32 = 20;
 const BOOT: &str = "/boot/hollow-star";
+/// Downloads go here before they are checked.
+const DOWNLOADS: &str = "/user/update";
+/// One line such as `http://192.168.0.2:8000/hollow-star`, a folder with the same files as
+/// `/hollow-star` on a stick.
+const ADDRESS_FILES: [&str; 2] = ["/user/config/update-url", "/boot/hollow-star/update-url"];
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Default)]
 struct Version(u32, u32, u32);
@@ -50,6 +55,8 @@ enum State {
     /// Running from the stick or the network, not from a disk.
     Live,
     NoStick,
+    /// No stick, but a network and an update address.
+    Online,
     Ready,
     Done,
     Failed(&'static str),
@@ -105,7 +112,39 @@ impl Update {
             self.source = source;
             self.offered = version;
             self.state = State::Ready;
+        } else if service_lookup(SVC_NET).is_ok() && address().is_some() {
+            self.state = State::Online;
         }
+    }
+
+    /// Downloads the files of the update and checks its version.
+    fn download(&mut self) -> core::result::Result<(), &'static str> {
+        let failed = tr(
+            "The update cannot be downloaded. Check the cable and the address.",
+            "Nie można pobrać aktualizacji. Sprawdź kabel i adres.",
+        );
+        let url = address().ok_or(failed)?;
+        let _ = fs::make_dir(DOWNLOADS);
+        let mut kernel: Text<32> = Text::default();
+        let _ = write!(kernel, "kernel-{}.elf", self.arch);
+        for name in ["version", "sums", "grub.cfg", &kernel] {
+            let mut request: Text<160> = Text::default();
+            let _ = write!(
+                request,
+                "{}/{name}\n{DOWNLOADS}/{name}",
+                url.trim_end_matches('/')
+            );
+            fetch(&request).map_err(|code| {
+                println!("[update] {name}: error {code}");
+                failed
+            })?;
+        }
+        let mut buffer = [0; 64];
+        let len = read_text(&path(&[DOWNLOADS, "/version"]), &mut buffer).unwrap_or(0);
+        let text = core::str::from_utf8(&buffer[..len]).unwrap_or("");
+        self.offered = Version::find(text).ok_or(failed)?;
+        self.source = Text::from(DOWNLOADS);
+        Ok(())
     }
 
     /// Checks every file, then replaces the kernel and keeps the old one.
@@ -167,6 +206,35 @@ impl Update {
     }
 }
 
+/// The address of the update folder, if the user has set one.
+fn address() -> Option<Text<128>> {
+    ADDRESS_FILES.iter().find_map(|file| {
+        let mut buffer = [0; 128];
+        let len = read_text(file, &mut buffer)?;
+        let line = core::str::from_utf8(&buffer[..len])
+            .ok()?
+            .lines()
+            .next()?
+            .trim();
+        line.starts_with("http://").then(|| Text::from(line))
+    })
+}
+
+/// Asks the network driver to download `<URL>\n<path>`.
+fn fetch(request: &str) -> Result<u64> {
+    let port = service_lookup(SVC_NET)?;
+    let mut shared = Shm::new(request.len() + 1)?;
+    shared[..request.len()].copy_from_slice(request.as_bytes());
+    shared[request.len()] = 0;
+    shared.allow(port)?;
+    let ask = IpcMessage::from_bytes(MSG_NET_FETCH, &(shared.id() as u64).to_le_bytes());
+    let reply = port_call(port, &ask)?;
+    if reply.flags != 0 {
+        return Err(-(reply.flags as isize));
+    }
+    Ok(reply.data[..8].try_into().map_or(0, u64::from_le_bytes))
+}
+
 fn path(parts: &[&str]) -> Text<96> {
     let mut text = Text::default();
     for part in parts {
@@ -221,6 +289,13 @@ fn run() -> Result<()> {
             continue;
         }
         match update.state {
+            State::Online => {
+                draw_busy(&mut window);
+                match update.download() {
+                    Ok(()) => update.state = State::Ready,
+                    Err(why) => update.state = State::Failed(why),
+                }
+            }
             State::Ready => {
                 draw_busy(&mut window);
                 update.state = match update.run() {
@@ -280,6 +355,14 @@ fn draw(window: &mut Window, update: &Update) {
             MUTED,
             tr("Close", "Zamknij"),
         ),
+        State::Online => (
+            tr(
+                "Plug in a USB stick with a newer Hollow Star OS, or look for one on the network.",
+                "Włóż pendrive z nowszym Hollow Star OS albo poszukaj go w sieci.",
+            ),
+            MUTED,
+            tr("Check online", "Sprawdź w sieci"),
+        ),
         State::Ready if update.offered > update.current => (
             tr(
                 "A newer system is on the stick. Your files stay as they are.",
@@ -311,7 +394,11 @@ fn draw(window: &mut Window, update: &Update) {
         let _ = write!(
             line,
             "{} ({}): {}",
-            tr("On the stick", "Na pendrivie"),
+            if update.source.starts_with(DOWNLOADS) {
+                tr("Downloaded", "Pobrano")
+            } else {
+                tr("On the stick", "Na pendrivie")
+            },
             &*update.source,
             &*update.offered.text()
         );

@@ -12,6 +12,7 @@ members = [
     "drivers/drv-ps2",
     "drivers/drv-audio",
     "drivers/drv-usb",
+    "drivers/drv-net",
     "drivers/drv-rtc",
     "drivers/drv-power",
     "drivers/drv-serial",
@@ -54,7 +55,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.14"
+version = "0.7.15"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

@@ -2,9 +2,9 @@
 
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
-    FIRMWARE_TABLE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, ProcessInfo, SERVICE_FOR_CHILDREN,
-    ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind,
-    UartMmioInfo, WAIT_NO_HANG, errno,
+    FIRMWARE_TABLE, NET_E1000, NET_RTL8139, NET_RTL8169, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    ProcessInfo, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
+    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, WAIT_NO_HANG, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -235,6 +235,7 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
             (AUDIO_AC97, mixer | controller << 16)
         }
         (DeviceKind::Uhci, _) => (USB_UHCI, device.ports[0].start.into()),
+        (DeviceKind::Rtl8139, _) => (NET_RTL8139, device.ports[0].start.into()),
         (kind, Some((phys, bytes))) => {
             let kind = match kind {
                 DeviceKind::Hda => AUDIO_HDA,
@@ -242,6 +243,8 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
                 DeviceKind::Ehci => USB_EHCI,
                 DeviceKind::Xhci => USB_XHCI,
                 DeviceKind::Firmware => FIRMWARE_TABLE,
+                DeviceKind::E1000 => NET_E1000,
+                DeviceKind::Rtl8169 => NET_RTL8169,
                 _ => return Err(errno::ENODEV),
             };
             (kind, proc::map_device(me, phys, bytes, Access::Device)?)

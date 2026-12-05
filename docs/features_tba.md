@@ -43,7 +43,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | ⬜ Nierozpoczęty |
 | **TBA-19** | Zwykłe komputery (amd64) | M6 | Standard działa też na stacjonarnych komputerach i laptopach | 🟡 Częściowo |
 | **TBA-20** | Grafika wektorowa | M6 | Ikony i czcionki ostre w każdej wielkości | 🟡 Częściowo |
-| **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | ⬜ Nierozpoczęty |
+| **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | 🟡 W toku |
 | **TBA-22** | Szybsze programy ARM64 | M7 | Programy z Decka działają płynnie, także z rozmyciem | ⬜ Nierozpoczęty |
 
 Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
@@ -161,6 +161,7 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - Podpisy Ed25519 dla sterowników `.dkex`, bibliotek i aplikacji, z trybem deweloperskim dla `root`.
 - Firewall z regułami dla każdej aplikacji.
 - Skaner plików z pendrive'ów i sumy kontrolne `/system`, z niskim priorytetem.
+- **Sprzętowy TPM (nie wymagany, ale zalecany):** jeśli komputer ma TPM 1.2 lub 2.0, Guardian zapisuje w nim pomiary jądra i sterowników (PCR) i trzyma klucze, np. do szyfrowania `/user`. Bez TPM wszystko działa tak samo, tylko bez tej ochrony; Ustawienia pokazują, czy TPM jest używany.
 - **Gotowe, gdy:** zmieniony `.dkex` nie zostanie załadowany.
 
 ## TBA-10 — SDK i zdalny debugger
@@ -292,9 +293,12 @@ Ikony i czcionki są już zapisane jako kształty (`icons.txt`, `glyphs.txt`), a
 
 ## TBA-21 — Wi-Fi i sieć przewodowa
 
-**Stan:** ⬜ Nierozpoczęty.
+**Stan:** 🟡 W toku (0.7.15).
 
-Na później. Netbook testowy (eMachines eM250) ma dwie karty:
+- **Gotowe:** `drv-net` z kartami Intel PRO/1000 (`e1000`, QEMU), Realtek RTL8139 oraz RTL8101E/8102E/8168 (ten ostatni bez testu na sprzęcie), z małym stosem IPv4: ARP, ping, DHCP, DNS, TCP i pobieranie HTTP. `Aktualizacja` pobiera przez nią system z adresu w `/user/config/update-url` i sprawdza SHA-256.
+- **Następne:** Atheros `1969:1062` z netbooka testowego, potem HTTPS (bez TLS aktualizacje sprawdza tylko SHA-256 z tego samego serwera; podpis Ed25519 przyjdzie z Guardianem).
+
+Netbook testowy (eMachines eM250) ma dwie karty:
 
 - **Ethernet** Atheros `1969:1062`: prostszy sterownik, więc od niego warto zacząć razem z TCP/IP (adres z DHCP, DNS).
 - **Wi-Fi** Broadcom `14e4:4315` (BCM4312): potrzebuje zamkniętego firmware, którego nie można dołączyć do systemu. Użytkownik musi dodać go sam. Do tego skanowanie sieci i WPA2.

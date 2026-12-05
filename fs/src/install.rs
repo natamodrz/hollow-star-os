@@ -174,7 +174,7 @@ pub fn plan(survey: &Survey, choice: Choice) -> Result<Plan> {
 }
 
 /// Writes GRUB, the partition table and empty file systems. Afterwards the files go to
-/// `/boot/hollow-star` and `/system`. Returns the old first sector, to keep as a copy.
+/// `/boot/hollow-star` (with an empty `installed`, so that GRUB loads no live disk) and `/system`. Returns the old first sector, to keep as a copy.
 pub fn install(disk: &mut dyn Disk, plan: &Plan, grub: &Grub<'_>) -> Result<[u8; SECTOR]> {
     let mut old = [0; SECTOR];
     disk.read(0, &mut old)?;

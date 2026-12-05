@@ -351,6 +351,26 @@ smoke_one() {
   fi
 }
 
+# Makes target/netboot, which tools/netboot.py offers to computers that start from the network.
+cmd_netboot() {
+  local out="target/netboot" arch objcopy address
+  PROFILE=release ARCH=all cmd_build
+  objcopy="$(find_objcopy)"
+  rm -rf "$out"
+  mkdir -p "$out/hollow-star"
+  for arch in x86 x86_64; do
+    local kernel="target/kernel-$arch.elf"
+    [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
+    "$objcopy" --strip-all "$kernel" "$out/hollow-star/kernel-$arch.elf"
+    make_disk "$arch" "$out/hollow-star/live-$arch.img" --live
+    gzip -9nf "$out/hollow-star/live-$arch.img"
+  done
+  cp tools/grub.cfg "$out/hollow-star/grub.cfg"
+  address="${NETBOOT_ADDRESS:-$(python3 -c 'import sys; sys.path.insert(0, "tools"); import netboot; print(netboot.own_address())')}"
+  tools/make_netboot.sh "$out" "$address"
+  ok "Built $out for $address. Offer it with: sudo tools/netboot.py $out"
+}
+
 cmd_smoke() {
   cmd_build
   for a in $(selected_arches); do
@@ -456,12 +476,13 @@ case "${1:-}" in
   run)   cmd_run ;;
   gdb)   cmd_gdb ;;
   usb)   cmd_usb ;;
+  netboot) cmd_netboot ;;
   put)   cmd_put "${@:2}" ;;
   mount) cmd_mount "${@:2}" ;;
   ci)    cmd_ci ;;
   clean) cmd_clean ;;
   *)
-    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|usb|gdb|ci|clean}"
+    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|usb|netboot|gdb|ci|clean}"
     echo ""
     echo "Optional environment variables:"
     echo "  ARCH=all|x86|x86_64     Target architecture (default: all)"
@@ -471,7 +492,8 @@ case "${1:-}" in
     echo "  SMOKE_TIMEOUT=10        Smoke timeout in seconds"
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
-    echo "  TESTS=1                 Puts test programs on the desktop (with run and usb)"
+    echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"
+    echo "  NETBOOT_ADDRESS=...     Address of the computer that runs tools/netboot.py"
     echo "  SMOKE_MEM=2048M         RAM in the smoke test"
     exit 1
     ;;

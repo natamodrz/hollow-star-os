@@ -20,6 +20,8 @@ const REFRESH_MS: u64 = 1500;
 /// Between two pictures of a moving wallpaper.
 const MOVE_MS: u64 = 80;
 const HIDDEN_MS: u64 = 1000;
+/// Longest time between two pictures of a moving wallpaper.
+const SLOWEST_MS: u64 = 400;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -74,6 +76,7 @@ fn delta_main() -> usize {
             view.refresh();
         }
         if view.movement.exists() && now >= next_move {
+            let started = uptime_ms();
             let changes = view.movement.step(now);
             let mut visible = false;
             for area in changes.into_iter().filter(|area| !area.is_empty()) {
@@ -82,8 +85,15 @@ fn delta_main() -> usize {
                 view.draw(&mut canvas);
                 visible |= window.present_part(area);
             }
-            // Rests while windows hide it.
-            next_move = now + if visible { MOVE_MS } else { HIDDEN_MS };
+            // Rests while windows hide it. On slow computers the dots move less often, so that
+            // they take at most a fifth of the time and windows stay smooth.
+            let spent = uptime_ms() - started;
+            next_move = now
+                + if visible {
+                    MOVE_MS.max(spent * 5).min(SLOWEST_MS)
+                } else {
+                    HIDDEN_MS
+                };
         }
         let changed = view.take_change();
         if !changed.is_empty() {

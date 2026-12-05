@@ -900,6 +900,8 @@ pub const POINTER_FLAG_PRESENT: u8 = 1 << 0;
 pub const POINTER_FLAG_ABSOLUTE: u8 = 1 << 1;
 /// [`PointerPacket::flags`]: this packet carries a fresh HID report (otherwise it is an idle status reply).
 pub const POINTER_FLAG_REPORT: u8 = 1 << 2;
+/// [`PointerPacket::flags`]: the movement comes from a touchpad (Standard only).
+pub const POINTER_FLAG_TOUCHPAD: u8 = 1 << 3;
 /// Normalized absolute coordinate range delivered by `svc.kbd` for absolute pointing devices.
 pub const POINTER_ABS_MAX: i32 = 0x7FFF;
 

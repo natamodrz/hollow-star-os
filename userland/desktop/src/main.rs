@@ -22,8 +22,9 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE,
     MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
     MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
-    SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno,
+    pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -33,6 +34,7 @@ use libdelta::{
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
+use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
 use queue::Event;
@@ -186,6 +188,8 @@ struct Desktop {
     start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
+    /// Of the mouse and of the touchpad.
+    motion: [Motion; 2],
     /// Animations.
     effects: bool,
     look: shell::Pointer,
@@ -246,6 +250,7 @@ fn serve() -> Result<()> {
         pins: Pins::new(""),
         start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
+        motion: [false, true].map(|pad| Motion::new("", pad)),
         effects: true,
         look: shell::Pointer::NORMAL,
         shown: None,
@@ -454,6 +459,7 @@ impl Desktop {
                 }
                 let settings = settings::load();
                 self.menu_key = settings::menu_key(&settings);
+                self.motion = [false, true].map(|pad| Motion::new(&settings, pad));
                 self.look = shell::Pointer::new(&settings);
                 let old_rooms = [false, true].map(|b| self.full_room(b));
                 self.pins = Pins::new(&settings);
@@ -1393,8 +1399,10 @@ impl Desktop {
     fn move_pointer(&mut self, report: &PointerPacket) {
         let screen = self.screen.area;
         let (old_x, old_y) = self.pointer.unwrap_or((screen.w / 2, screen.h / 2));
-        let x = (old_x + i32::from(report.x)).clamp(0, screen.w - 1);
-        let y = (old_y + i32::from(report.y)).clamp(0, screen.h - 1);
+        let touchpad = report.flags & POINTER_FLAG_TOUCHPAD != 0;
+        let (x, y) = self.motion[usize::from(touchpad)].step(report.x.into(), report.y.into());
+        let x = (old_x + x).clamp(0, screen.w - 1);
+        let y = (old_y + y).clamp(0, screen.h - 1);
         if self.pointer != Some((x, y)) {
             self.pointer = Some((x, y));
         }

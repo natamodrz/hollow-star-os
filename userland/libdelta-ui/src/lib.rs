@@ -17,6 +17,7 @@ pub mod fx;
 pub mod i18n;
 pub mod icons;
 pub mod menu;
+pub mod motion;
 pub mod pages;
 pub mod scroll;
 pub mod settings;

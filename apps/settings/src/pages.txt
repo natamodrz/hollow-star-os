@@ -21,6 +21,12 @@ dock_hide = When a window fills the screen|Gdy okno wypełnia ekran; 1 Hide the 
 icon = mouse
 cursor = Color|Kolor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy
 cursor_size = Size|Wielkość; 1 Normal|Zwykła; 2 Large|Duża; 3 Huge|Ogromna
+[Mouse|Mysz]
+icon = mouse
+mouse_speed = Mouse speed|Szybkość myszy; 25..300 % 100
+mouse_accel = Mouse acceleration|Przyspieszenie myszy; 1 On|Włączone; 2 Strong|Mocne; 0 Off|Wyłączone
+pad_speed = Touchpad speed|Szybkość touchpada; 25..300 % 100
+pad_accel = Touchpad acceleration|Przyspieszenie touchpada; 0 Normal|Zwykłe; 1 More|Większe; 2 Most|Największe
 [Keyboard|Klawiatura]
 icon = keyboard
 menu_key = F2 key|Klawisz F2; 1 ★ menu|Menu ★; 0 For programs|Dla programów

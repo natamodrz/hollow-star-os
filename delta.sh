@@ -242,6 +242,18 @@ installer_files() {
   done
 }
 
+# `<file>=<path>` of the ports named in `$PORTS` (for example `bash busybox`) for architecture
+# `$1`, built with `ports/<name>/build.sh` when missing. They go to `/user/apps/<name>`.
+port_files() {
+  local name binary
+  for name in ${PORTS:-}; do
+    binary="target/ports/$name-$1/$name"
+    [ -f "ports/$name/build.sh" ] || { err "No port named $name in ports/"; exit 1; }
+    [ -f "$binary" ] || "ports/$name/build.sh" "$1" >&2 || { err "Building $name for $1 failed"; exit 1; }
+    echo "$binary=/user/apps/$name"
+  done
+}
+
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
 # Puts the kernels and the live disks of both architectures into `target/boot` and prints them as
 # `<file>=<path>`, with paths below `$1`.
@@ -253,7 +265,7 @@ boot_files() {
     kernel="target/kernel-$arch.elf"
     [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
     "$objcopy" --strip-all "$kernel" "target/boot/kernel-$arch.elf"
-    EXTRA_FILES="$(installer_files "$arch" "target/boot/kernel-$arch.elf")" \
+    EXTRA_FILES="$(installer_files "$arch" "target/boot/kernel-$arch.elf") $(port_files "$arch")" \
       make_disk "$arch" "target/boot/live-$arch.img" --live >&2
     gzip -9nf "target/boot/live-$arch.img"
     echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
@@ -280,6 +292,7 @@ cmd_usb() {
     tools/make_grub.sh "$grub"
   fi
   PROFILE=release ARCH=all cmd_build
+  port_files x86 > /dev/null && port_files x86_64 > /dev/null
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
   while IFS= read -r line; do files+=("$line"); done < <(boot_files /boot/hollow-star)
   for arch in BOOTX64 BOOTIA32; do
@@ -299,6 +312,7 @@ cmd_iso() {
     tools/make_grub.sh "$grub"
   fi
   PROFILE=release ARCH=all cmd_build
+  port_files x86 > /dev/null && port_files x86_64 > /dev/null
   while IFS= read -r line; do files+=("$line"); done < <(boot_files /hollow-star)
   tools/make_iso.py "$image" "$grub" tools/grub.cfg=/hollow-star/grub.cfg "${files[@]}"
   rm -rf target/boot
@@ -606,6 +620,7 @@ case "${1:-}" in
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
     echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"
+    echo "  PORTS=\"bash busybox\"    Puts these ports (ports/<name>) into /user/apps on the live disks (usb, iso)"
     echo "  DECK=1                  Puts ARM64 programs of ../hollow-star-os-deck on test disks"
     echo "  NETBOOT_ADDRESS=...     Address of the computer that runs tools/netboot.py"
     echo "  SMOKE_MEM=2048M         RAM in the smoke test"

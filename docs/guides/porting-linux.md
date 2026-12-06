@@ -100,6 +100,9 @@ program cannot work when cross-compiling; give their answers as `bash_cv_...=` o
 variables before `configure`. Small source changes go into a `.patch` in `ports/<name>/`.
 Then `run /user/apps/bash script.sh`.
 
+To put ports on the USB stick or CD, name them: `PORTS="bash busybox" ./delta.sh usb`. They go
+to `/user/apps/<name>` on the live disks of both architectures and are built first if missing.
+
 ### 5. Typical errors
 
 - **`unknown type name` / missing header:** the header is not in `libdelta-posix/include`. Add the

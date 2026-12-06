@@ -66,7 +66,8 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Programs | `fork`, `vfork` (a full copy), `execve`, `execv`, `execvp`, `execl`, `execlp`, `execle`, `posix_spawn`, `posix_spawnp` (with file actions), `waitpid`, `wait`, `getpid`, `exit`, `_exit`, `abort` |
 | Environment | `getenv`, `setenv`, `unsetenv`, `putenv`, `environ` |
 | Time | `time`, `clock_gettime`, `gettimeofday`, `sleep`, `usleep`, `nanosleep`, `gmtime`, `localtime`, `mktime`, `strftime` |
-| Signals | `signal`, `sigaction`, `raise`, `kill` within one program (`kill(pid, 0)` tells whether a program runs, other signals end it) |
+| Signals | `signal`, `sigaction` (`SA_RESTART`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`), `sigprocmask`, `sigsuspend`, `pause`, `raise`, `kill`, `killpg` between programs; default actions end, stop or ignore as on Linux; `SIGCHLD` when a child ends or stops |
+| Process groups and jobs | `setpgid`, `getpgid`, `getpgrp`, `setsid` (no separate sessions), `tcsetpgrp`, `waitpid` with `WUNTRACED`, `WIFSIGNALED`, `WIFSTOPPED`; Ctrl+C, Ctrl+Z and Ctrl+\\ in the Terminal send `SIGINT`, `SIGTSTP`, `SIGQUIT` to the foreground group |
 | Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and the escape sequences of `TERMCAP` |
 
 `posix_spawnp` looks in `PATH`, by default `/system/apps:/system/bin:/user/apps`, and also tries
@@ -79,7 +80,8 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Shared memory after `fork` | The copy gets private memory only; `mmap(MAP_SHARED)` does not exist yet. |
 | Floating point (`float`, `double`, `math.h`) | Use integers or fixed point. |
 | `select`, `poll`, sockets, threads | Not available yet. |
-| Ctrl+C and other signals from the terminal | Not available yet. |
+| `SIGALRM` (`alarm`), `siginfo_t`, `SA_SIGINFO` | Not available yet. |
+| `waitpid` for one group (`0`, `-group`) | Waits for any child. |
 | `system()` | Returns `ENOSYS`; use `posix_spawn`. |
 | Users and permissions | `getuid` and friends return 0. |
 

@@ -258,6 +258,13 @@ impl Ipc {
         Ok(self.push(port, me, msg, wake))
     }
 
+    /// Ends a call whose request never got into the queue: its caller stopped waiting for room.
+    pub fn cancel_call(&mut self, call: CallId, me: ThreadId) {
+        self.calls[call.0].state = CallState::Unused;
+        self.calls[call.0].caller = None;
+        self.senders[me.slot()] = None;
+    }
+
     /// Takes the answer. `None`: there is none yet. `EIO`: the server will never answer.
     pub fn take_reply(&mut self, call: CallId) -> Result<Option<IpcMessage>, isize> {
         let call = &mut self.calls[call.0];

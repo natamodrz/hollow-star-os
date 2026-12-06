@@ -432,6 +432,27 @@ pub enum SyscallId {
     /// call it, and only for a device that no running driver has. The driver finds the device
     /// with `GetUsbMmioInfo` index 0, kind [`PCI_DEVICE`].
     SpawnDriver = 102,
+    /// Signals (Standard edition): `arg0` = code that runs handlers, `arg1` = mask of caught
+    /// signals, `arg2` = mask of ignored ones (bit `n` = signal `n`, see [`signal`]). The kernel
+    /// starts `arg0` with the signal number and a [`signal::Frame`] address (`rdi`, `rsi` on
+    /// `x86_64`; `eax`, `edx` on `x86`), on the program's stack, with the signal blocked.
+    SignalSetup = 103,
+    /// Sends signal `arg1` (Standard edition) to process `arg0`, or to process group `-arg0`.
+    /// Signal 0 only checks. Allowed to the process itself, its descendants and its ancestors.
+    SignalSend = 104,
+    /// Returns from a signal handler (Standard edition): `arg0` = its [`signal::Frame`].
+    SignalReturn = 105,
+    /// Moves process `arg0` (`0` = the caller, or one of its children) into group `arg1`
+    /// (`0` = its own pid) (Standard edition).
+    SetProcessGroup = 106,
+    /// Process group of `arg0` (`0` = the caller) (Standard edition).
+    GetProcessGroup = 107,
+    /// Changes the blocked signals (Standard edition): `arg0` = [`signal::BLOCK`],
+    /// [`signal::UNBLOCK`] or [`signal::SET_MASK`], `arg1` = mask. Returns the previous mask.
+    SignalMask = 108,
+    /// Blocks signals `arg0` until one of the others comes, then restores the mask after its
+    /// handler (Standard edition, `sigsuspend`). Returns `EINTR`.
+    SignalWait = 109,
 }
 
 impl SyscallId {
@@ -481,6 +502,13 @@ impl SyscallId {
             100 => Some(Self::KernelLog),
             101 => Some(Self::PciDevices),
             102 => Some(Self::SpawnDriver),
+            103 => Some(Self::SignalSetup),
+            104 => Some(Self::SignalSend),
+            105 => Some(Self::SignalReturn),
+            106 => Some(Self::SetProcessGroup),
+            107 => Some(Self::GetProcessGroup),
+            108 => Some(Self::SignalMask),
+            109 => Some(Self::SignalWait),
             _ => None,
         }
     }
@@ -510,8 +538,12 @@ pub mod errno {
     pub const ENODEV: isize = -19;
     pub const EINVAL: isize = -22;
     pub const ENOSYS: isize = -38;
-    /// The program was ended while it waited.
+    /// The program was ended, or a signal came, while it waited.
     pub const EINTR: isize = -4;
+    /// No such process or process group (Standard edition).
+    pub const ESRCH: isize = -3;
+    /// No child to wait for (Standard edition).
+    pub const ECHILD: isize = -10;
 }
 
 /// One running program, for the task manager (Standard edition).
@@ -1257,6 +1289,65 @@ pub const SERVICE_FOR_CHILDREN: usize = 1;
 /// [`SyscallId::WaitPid`] flag (second argument, Standard edition): returns `EAGAIN` instead of
 /// waiting for a running child, and `EPERM` for another running process.
 pub const WAIT_NO_HANG: usize = 1;
+/// [`SyscallId::WaitPid`] flag (Standard edition): also tells about a child that a signal has
+/// stopped, with exit code [`signal::STOPPED`]` | signal`, once per stop.
+pub const WAIT_UNTRACED: usize = 2;
+/// [`SyscallId::WaitPid`] with process `0` (Standard edition) waits for any child and writes its
+/// pid to the address in the third argument.
+pub const WAIT_ANY: usize = 0;
+
+/// Signals between programs (Standard edition), numbered as on Linux.
+pub mod signal {
+    pub const HUP: u32 = 1;
+    pub const INT: u32 = 2;
+    pub const QUIT: u32 = 3;
+    pub const KILL: u32 = 9;
+    pub const SEGV: u32 = 11;
+    pub const PIPE: u32 = 13;
+    pub const ALRM: u32 = 14;
+    pub const TERM: u32 = 15;
+    pub const CHLD: u32 = 17;
+    pub const CONT: u32 = 18;
+    pub const STOP: u32 = 19;
+    pub const TSTP: u32 = 20;
+    pub const TTIN: u32 = 21;
+    pub const TTOU: u32 = 22;
+    pub const URG: u32 = 23;
+    pub const WINCH: u32 = 28;
+    /// Signals are `1..COUNT`.
+    pub const COUNT: u32 = 32;
+
+    /// `SignalMask` operations, as `SIG_BLOCK`, `SIG_UNBLOCK` and `SIG_SETMASK`.
+    pub const BLOCK: usize = 0;
+    pub const UNBLOCK: usize = 1;
+    pub const SET_MASK: usize = 2;
+
+    /// Exit code of a process that signal `n` ended: `SIGNALED | n`.
+    pub const SIGNALED: usize = 0x4000_0000;
+    /// Exit code that `WaitPid` with `WAIT_UNTRACED` gives for a stopped child: `STOPPED | n`.
+    pub const STOPPED: usize = 0x2000_0000;
+
+    /// Mask bit of signal `n`.
+    pub const fn bit(n: u32) -> u32 {
+        1 << n
+    }
+
+    /// Registers of the program when a signal came, which `SignalReturn` restores. On `x86_64`
+    /// the general registers, `rip`, `cs`, `rflags`, `rsp` and `ss` in the order of the kernel's
+    /// trap frame; on `x86` `ds`, the `pusha` registers, vector, error code, `eip`, `cs`,
+    /// `eflags`, `esp`, `ss`. Programs only pass its address back.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Frame {
+        #[cfg(target_arch = "x86_64")]
+        pub registers: [u64; 22],
+        #[cfg(not(target_arch = "x86_64"))]
+        pub registers: [u32; 16],
+        /// Blocked signals before the handler.
+        pub mask: u32,
+        pub _pad: u32,
+    }
+}
 
 /// VFS request/reply payload packed into [`IpcMessage::data`] for `svc.vfs`.
 #[repr(C, align(8))]

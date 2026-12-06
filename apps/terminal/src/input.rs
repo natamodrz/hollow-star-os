@@ -116,16 +116,19 @@ impl Input {
         changed
     }
 
-    /// Ctrl+C or another key that makes a signal: what is typed goes away, and a waiting
-    /// reader learns that a signal came. Returns whether the picture changed.
+    /// Ctrl+C or another key that makes a signal: what is typed goes away, `shown` appears, and
+    /// a waiting reader learns that a signal came. Returns whether the picture changed.
     pub fn interrupt(&mut self, shown: &[u8], screen: &mut Screen) -> bool {
         self.typed.len = 0;
         self.line.len = 0;
         self.ready.len = 0;
-        let line_reader = self.last_flags & UART_READ_LINE != 0;
-        if self.last_flags & UART_READ_ECHO != 0 {
+        // Programs that read keys themselves (readline) show it on their own. Otherwise it is
+        // shown also while a program runs that reads nothing, as `ECHOCTL` does.
+        let raw = |flags: u32| flags & NEW_READER != 0 && flags & UART_READ_LINE == 0;
+        if !self.reader.is_some_and(|r| raw(r.flags)) {
             screen.write(shown);
-            if line_reader {
+            // The built-in shell does not start a new line itself.
+            if self.last_flags & NEW_READER == 0 {
                 screen.write(b"\n");
             }
         }

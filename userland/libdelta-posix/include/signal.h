@@ -41,16 +41,20 @@ typedef int sig_atomic_t;
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
+#define SA_NOCLDSTOP 1
+#define SA_NOCLDWAIT 2
 #define SA_RESTART 0x10000000
+#define SA_NODEFER 0x40000000
+#define SA_RESETHAND 0x80000000
 struct sigaction {
     sighandler_t sa_handler;
     sigset_t sa_mask;
     int sa_flags;
 };
-/* Only raise() and kill() of the program itself call handlers yet. */
 sighandler_t signal(int number, sighandler_t handler);
 int raise(int number);
 int kill(pid_t pid, int number);
+int killpg(pid_t group, int number);
 int sigaction(int number, const struct sigaction *new, struct sigaction *old);
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);

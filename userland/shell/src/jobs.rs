@@ -1,6 +1,6 @@
 //! Programs running in the background.
 
-use libdelta::delta_abi::errno;
+use libdelta::delta_abi::{errno, signal};
 use libdelta::{Result, println, try_wait_pid, wait_pid};
 
 const MAX_JOBS: usize = 8;
@@ -30,7 +30,11 @@ impl Jobs {
             if background {
                 println!("Too many background programs, waiting for this one");
             }
-            println!("Exit code {}", wait_pid(pid)?);
+            let code = wait_pid(pid)?;
+            match code & signal::SIGNALED {
+                0 => println!("Exit code {code}"),
+                _ => println!("Ended by signal {}", code & 0xFF),
+            }
             return Ok(());
         };
         let name = &name[..name.floor_char_boundary(MAX_NAME)];

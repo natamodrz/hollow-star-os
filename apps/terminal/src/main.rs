@@ -10,7 +10,7 @@ mod screen;
 use input::{ERASE, Input};
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_FOREGROUND, MSG_UART_READ,
-    MSG_UART_SIZE, MSG_UART_WRITE, SVC_UART, UART_ANSWER_EDITED, errno,
+    MSG_UART_SIZE, MSG_UART_WRITE, ProcessInfo, SVC_UART, UART_ANSWER_EDITED, errno, signal,
 };
 use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, service_register_for_children, spawn_elf,
@@ -32,10 +32,11 @@ fn delta_main() -> usize {
     run().map_or(1, |()| 0)
 }
 
-/// Process group that gets the signals of Ctrl+C and Ctrl+Z (`tcsetpgrp`), `0` = none yet.
 struct Terminal {
     input: Input,
+    /// Process group that gets the signals of Ctrl+C and Ctrl+Z (`tcsetpgrp`), `0` = none yet.
     foreground: i64,
+    shell: usize,
 }
 
 fn run() -> Result<()> {
@@ -54,12 +55,15 @@ fn run() -> Result<()> {
         true => start_chosen_shell().or_else(|_| spawn_elf("shell", SHELL))?,
         false => spawn_elf("shell", SHELL)?,
     };
+    // The shell and what it starts are a group of their own, apart from the desktop.
+    let _ = libdelta::set_process_group(shell, 0);
 
     let screen = Screen::new()?;
     resize(screen, window.canvas().width(), window.canvas().height());
     let mut terminal = Terminal {
         input: Input::new(),
         foreground: 0,
+        shell,
     };
     if !program.is_empty() {
         for byte in "run ".bytes().chain(program.bytes()).chain(*b"\r") {
@@ -237,8 +241,52 @@ fn signal_key(letter: u8, screen: &mut Screen, terminal: &mut Terminal) -> bool 
     if !terminal.input.signals() {
         return terminal.input.type_bytes(&[letter & 0x1F], screen);
     }
+    let number = match letter {
+        b'c' => signal::INT,
+        b'z' => signal::TSTP,
+        _ => signal::QUIT,
+    };
+    // The signal first, so that a reader that learns about it finds its handler has run.
+    send_foreground(terminal, number, true);
     let shown = [b'^', letter.to_ascii_uppercase()];
     terminal.input.interrupt(&shown, screen)
+}
+
+/// Sends a signal to the foreground group. A shell that does not set one (the built-in one)
+/// does not get it; the programs that it started do.
+fn send_foreground(terminal: &Terminal, number: u32, or_children: bool) {
+    let group = terminal.foreground;
+    if group > 0 && libdelta::send_signal(-(group as isize), number).is_ok() {
+        return;
+    }
+    if !or_children {
+        return;
+    }
+    let mut list = [ProcessInfo::default(); 64];
+    let count = libdelta::processes(&mut list).unwrap_or(0);
+    let list = &list[..count];
+    let mut family = [0; 64];
+    family[0] = terminal.shell;
+    let mut len = 1;
+    // Children, grandchildren and so on of the shell.
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for process in list {
+            let (pid, parent) = (process.pid as usize, process.parent as usize);
+            if len < family.len()
+                && family[..len].contains(&parent)
+                && !family[..len].contains(&pid)
+            {
+                family[len] = pid;
+                len += 1;
+                grew = true;
+            }
+        }
+    }
+    for pid in &family[1..len] {
+        let _ = libdelta::send_signal(*pid as isize, number);
+    }
 }
 
 /// Returns whether the picture changed.
@@ -278,6 +326,7 @@ fn react(event: Event, screen: &mut Screen, terminal: &mut Terminal) -> bool {
         }
         Event::Resize { width, height } => {
             resize(screen, width, height);
+            send_foreground(terminal, signal::WINCH, false);
             return true;
         }
         Event::Settings => return true,

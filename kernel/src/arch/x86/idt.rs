@@ -102,11 +102,16 @@ extern "C" fn rust_irq_handler_x86(frame: &mut TrapFrame32) {
             frame.eax = crate::proc::fork(state) as u32;
             return;
         }
-        let args = [frame.ebx, frame.ecx, frame.edx, frame.edi].map(|r| r as usize);
-        frame.eax = crate::syscall::dispatch(frame.eax as usize, args) as u32;
+        if frame.eax as usize == delta_abi::SyscallId::SignalReturn as usize {
+            super::signal::restore(frame);
+        } else {
+            let args = [frame.ebx, frame.ecx, frame.edx, frame.edi].map(|r| r as usize);
+            frame.eax = crate::syscall::dispatch(frame.eax as usize, args) as u32;
+        }
     } else {
         crate::irq::handle_vector(frame.vector as u8);
     }
+    super::signal::deliver(frame);
 }
 
 unsafe extern "C" {

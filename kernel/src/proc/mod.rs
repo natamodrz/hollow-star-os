@@ -7,7 +7,7 @@ use core::ops::Range;
 use delta_abi::elf_machine::EM_AARCH64;
 use delta_abi::{
     ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, START_INFO, START_INFO_MAX,
-    SpawnRequest, errno, vm_prot,
+    SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig, vm_prot,
 };
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr};
@@ -44,6 +44,8 @@ struct Process {
     pid: u64,
     /// `0` = nobody waits for the exit code.
     parent: u64,
+    /// Process group, which gets the signals of the terminal together.
+    group: u64,
     thread: Option<ThreadId>,
     exit_code: Option<usize>,
     devices: DeviceList,
@@ -56,6 +58,7 @@ impl Process {
     const UNUSED: Self = Self {
         pid: 0,
         parent: 0,
+        group: 0,
         thread: None,
         exit_code: None,
         devices: DeviceList::NONE,
@@ -144,6 +147,7 @@ fn spawn_as(
             &mut table,
             pid,
             parent,
+            false,
             space,
             priority,
             devices,
@@ -169,6 +173,7 @@ fn start_process(
     table: &mut Table,
     pid: u64,
     parent: u64,
+    keep_handlers: bool,
     space: Space,
     priority: Priority,
     devices: DeviceList,
@@ -176,11 +181,25 @@ fn start_process(
     start: fn(usize),
     arg: usize,
 ) -> Result<u64, isize> {
+    // A new process belongs to the group of its parent and does what it does on signals.
+    let (group, signals) = match table.get(parent) {
+        Some(p) => (
+            p.group,
+            p.thread
+                .map_or(sched::signal::Inherited::NONE, sched::signal::inherited),
+        ),
+        None => (pid, sched::signal::Inherited::NONE),
+    };
+    let signals = match keep_handlers {
+        true => signals,
+        false => signals.without_handlers(),
+    };
     let slot = table.get(0).ok_or(errno::ENOMEM)?;
     let user = sched::UserThread {
         pid,
         space,
         devices,
+        signals,
     };
     let thread = sched::spawn_user(priority, user, start, arg).ok_or(errno::ENOMEM)?;
     let mut short = [0; PROCESS_NAME];
@@ -189,6 +208,7 @@ fn start_process(
     *slot = Process {
         pid,
         parent,
+        group,
         thread: Some(thread),
         exit_code: None,
         devices,
@@ -451,6 +471,7 @@ pub fn fork(state: arch::UserState) -> isize {
             &mut table,
             pid,
             me.pid,
+            true,
             space,
             Priority::NORMAL,
             devices,
@@ -510,6 +531,7 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
     }
     ipc::release(me.pid);
     shm::release(me);
+    sched::signal::forget_handlers();
     sched::switch_space(space);
     // SAFETY: the only thread of this process just moved to the new space.
     unsafe { me.space.destroy() };
@@ -546,32 +568,69 @@ pub fn exit(code: usize) -> ! {
         table.get(parent).and_then(|p| p.thread)
     };
     if let Some(parent) = parent {
+        sched::signal::raise(parent, sig::CHLD);
         sched::wake(parent);
     }
     sched::exit()
 }
 
-/// Returns the exit code of a child of the caller. Waits for it unless `no_hang` is set, which also
-/// tells with `EPERM` that another process is running.
-pub fn wait(me: Current, pid: u64, no_hang: bool) -> Result<usize, isize> {
+/// Tells the parent of `me` that it stopped (`SIGCHLD`, and a waiting `wait` returns).
+pub fn tell_parent(me: Current) {
+    let parent = {
+        let mut table = TABLE.lock();
+        let parent = table.get(me.pid).map_or(0, |p| p.parent);
+        table
+            .get(parent)
+            .filter(|_| parent != 0)
+            .and_then(|p| p.thread)
+    };
+    if let Some(parent) = parent {
+        sched::signal::raise(parent, sig::CHLD);
+        sched::wake(parent);
+    }
+}
+
+/// Returns the exit code of a child of the caller, and its pid. `pid` 0 is any child. `flags`:
+/// [`WAIT_NO_HANG`] does not wait (and tells with `EPERM` that another process is running),
+/// [`WAIT_UNTRACED`] also reports stopped children.
+pub fn wait(me: Current, pid: u64, flags: usize) -> Result<(u64, usize), isize> {
+    let no_hang = flags & WAIT_NO_HANG != 0;
+    let untraced = flags & WAIT_UNTRACED != 0;
     loop {
         {
             let mut table = TABLE.lock();
-            let process = table.get(pid).filter(|_| pid != 0).ok_or(errno::ENOENT)?;
-            let child = match process {
-                process if process.parent == me.pid => process,
-                process if no_hang && process.exit_code.is_none() => return Err(errno::EPERM),
-                _ => return Err(errno::ENOENT),
-            };
-            if let Some(code) = child.exit_code {
-                *child = Process::UNUSED;
-                return Ok(code);
+            if pid != 0 {
+                let process = table.get(pid).ok_or(errno::ENOENT)?;
+                match process {
+                    process if process.parent == me.pid => {}
+                    process if no_hang && process.exit_code.is_none() => return Err(errno::EPERM),
+                    _ => return Err(errno::ENOENT),
+                }
+            }
+            let mut children = table
+                .processes
+                .iter_mut()
+                .filter(|p| p.pid != 0 && p.parent == me.pid && (pid == 0 || p.pid == pid))
+                .peekable();
+            if children.peek().is_none() {
+                return Err(errno::ECHILD);
+            }
+            for child in children {
+                if let Some(code) = child.exit_code {
+                    let found = child.pid;
+                    *child = Process::UNUSED;
+                    return Ok((found, code));
+                }
+                let stop = child.thread.filter(|_| untraced);
+                if let Some(n) = stop.and_then(sched::signal::report_stop) {
+                    return Ok((child.pid, sig::STOPPED | n as usize));
+                }
             }
         }
         if no_hang {
             return Err(errno::EAGAIN);
         }
-        if sched::doomed() {
+        if crate::signal::interrupted() {
             return Err(errno::EINTR);
         }
         sched::block();
@@ -640,6 +699,92 @@ pub fn kill(me: Current, pid: u64) -> Result<(), isize> {
     let thread = process.thread.ok_or(errno::ENOENT)?;
     sched::kill(thread);
     Ok(())
+}
+
+/// Whether `me` may send signals to `target`: itself, its descendants and its ancestors, but not
+/// parts of the system.
+fn may_signal(table: &mut Table, me: u64, target: u64) -> bool {
+    if target == me {
+        return true;
+    }
+    if system_pids(table).contains(&target) {
+        return false;
+    }
+    let line = |table: &mut Table, from: u64, to: u64| {
+        let mut current = from;
+        for _ in 0..MAX_PROCESSES {
+            current = table.get(current).map_or(0, |p| p.parent);
+            if current == 0 {
+                return false;
+            }
+            if current == to {
+                return true;
+            }
+        }
+        false
+    };
+    line(table, target, me) || line(table, me, target)
+}
+
+/// Sends signal `n` (0 only checks) to process `target`, or to group `-target`.
+pub fn signal(me: Current, target: isize, n: u32) -> Result<(), isize> {
+    let mut table = TABLE.lock();
+    let (group, pid) = match target {
+        0 => (table.get(me.pid).map_or(0, |p| p.group), 0),
+        t if t < 0 => (t.unsigned_abs() as u64, 0),
+        t => (0, t as u64),
+    };
+    let mut threads = [None; MAX_PROCESSES];
+    let (mut found, mut allowed) = (false, false);
+    for i in 0..MAX_PROCESSES {
+        let p = &table.processes[i];
+        let member = p.pid != 0 && p.exit_code.is_none();
+        if !member || (pid != 0 && p.pid != pid) || (group != 0 && p.group != group) {
+            continue;
+        }
+        found = true;
+        let target = p.pid;
+        let thread = p.thread;
+        if may_signal(&mut table, me.pid, target) {
+            allowed = true;
+            threads[i] = thread;
+        }
+    }
+    drop(table);
+    if !found {
+        return Err(errno::ESRCH);
+    }
+    if !allowed {
+        return Err(errno::EPERM);
+    }
+    if n != 0 {
+        threads
+            .into_iter()
+            .flatten()
+            .for_each(|t| sched::signal::raise(t, n));
+    }
+    Ok(())
+}
+
+/// Moves process `pid` (`0` = the caller, or one of its children) into `group` (`0` = its pid).
+pub fn set_group(me: Current, pid: u64, group: u64) -> Result<(), isize> {
+    let pid = if pid == 0 { me.pid } else { pid };
+    let group = if group == 0 { pid } else { group };
+    let mut table = TABLE.lock();
+    let process = table.get(pid).ok_or(errno::ESRCH)?;
+    if pid != me.pid && process.parent != me.pid {
+        return Err(errno::ESRCH);
+    }
+    process.group = group;
+    Ok(())
+}
+
+/// Process group of `pid` (`0` = the caller).
+pub fn group(me: Current, pid: u64) -> Result<u64, isize> {
+    let pid = if pid == 0 { me.pid } else { pid };
+    let mut table = TABLE.lock();
+    let process = table.get(pid).filter(|p| p.exit_code.is_none());
+    process.map(|p| p.group).ok_or(errno::ESRCH)
 }
 
 /// Parent, grandparent and so on, as far as they still run. `0` marks the end.

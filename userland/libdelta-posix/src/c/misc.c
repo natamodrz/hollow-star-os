@@ -13,32 +13,11 @@ int sigfillset(sigset_t *set) { *set = ~0UL; return 0; }
 int sigaddset(sigset_t *set, int n) { *set |= 1UL << n; return 0; }
 int sigdelset(sigset_t *set, int n) { *set &= ~(1UL << n); return 0; }
 int sigismember(const sigset_t *set, int n) { return (*set >> n) & 1; }
-int sigprocmask(int how, const sigset_t *set, sigset_t *old) {
-    (void)how;
-    (void)set;
-    if (old) *old = 0;
-    return 0;
-}
-
-int sigaction(int n, const struct sigaction *new, struct sigaction *old) {
-    sighandler_t before = new ? signal(n, new->sa_handler) : signal(n, SIG_DFL);
-    if (!new) signal(n, before);
-    if (before == SIG_ERR) return -1;
-    if (old) {
-        memset(old, 0, sizeof *old);
-        old->sa_handler = before;
-    }
-    return 0;
-}
-
 uid_t getuid(void) { return 0; }
 uid_t geteuid(void) { return 0; }
 gid_t getgid(void) { return 0; }
 gid_t getegid(void) { return 0; }
 pid_t getppid(void) { return 1; }
-pid_t getpgrp(void) { return getpid(); }
-pid_t setsid(void) { return getpid(); }
-int setpgid(pid_t pid, pid_t group) { (void)pid; (void)group; return 0; }
 mode_t umask(mode_t mask) { (void)mask; return 022; }
 
 int gethostname(char *name, size_t size) {
@@ -67,7 +46,7 @@ int system(const char *command) {
 }
 
 /* The terminal edits whole lines and shows what is typed; programs may only ask. */
-static struct termios settings = {ICRNL, OPOST | ONLCR, CS8 | CREAD, ISIG | ICANON | ECHO | ECHOE,
+static struct termios settings = {ICRNL, OPOST | ONLCR, CS8 | CREAD, ISIG | ICANON | ECHO | ECHOE | ECHOCTL,
                                   {3, 28, 127, 21, 4, 0, 1, 0}, B38400, B38400};
 
 /* For `src/terminal.rs`. */

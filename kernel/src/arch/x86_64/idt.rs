@@ -107,11 +107,16 @@ extern "C" fn rust_irq_handler_x64(frame: &mut TrapFrame64) {
             frame.rax = crate::proc::fork(super::context::UserState(copy)) as u64;
             return;
         }
-        let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10].map(|r| r as usize);
-        frame.rax = crate::syscall::dispatch(frame.rax as usize, args) as u64;
+        if frame.rax as usize == delta_abi::SyscallId::SignalReturn as usize {
+            super::signal::restore(frame);
+        } else {
+            let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10].map(|r| r as usize);
+            frame.rax = crate::syscall::dispatch(frame.rax as usize, args) as u64;
+        }
     } else {
         crate::irq::handle_vector(frame.vector as u8);
     }
+    super::signal::deliver(frame);
 }
 
 unsafe extern "C" {

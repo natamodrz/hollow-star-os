@@ -412,13 +412,6 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms) {
     return ready;
 }
 
-int sigsuspend(const sigset_t *mask) {
-    (void)mask;
-    usleep(10000);
-    errno = EINTR;
-    return -1;
-}
-
 int getrlimit(int resource, struct rlimit *limit) {
     rlim_t value = resource == RLIMIT_NOFILE ? 64 : RLIM_INFINITY;
     limit->rlim_cur = limit->rlim_max = value;

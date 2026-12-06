@@ -172,6 +172,51 @@ int main(int argc, char **argv) {
     waitpid(again, &status, 0);
     check(again > 0 && WEXITSTATUS(status) == 9, "fork and execl");
 
+    /* Signals between programs: a handler in another process, blocking, groups, stop and
+     * continue, and the end of a program by a signal. */
+    signal(SIGCHLD, on_signal);
+    caught = 0;
+    sigset_t block, old;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &block, &old);
+    signal(SIGUSR2, on_signal);
+    raise(SIGUSR2);
+    int blocked = caught == 0;
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    check(blocked && caught == SIGUSR2, "sigprocmask holds a signal until unblocked");
+
+    pid_t sleeper = fork();
+    if (sleeper == 0) {
+        setpgid(0, 0);
+        for (;;) pause();
+    }
+    setpgid(sleeper, sleeper);
+    check(getpgid(sleeper) == sleeper && getpgrp() != sleeper, "process groups");
+    kill(sleeper, SIGSTOP);
+    check(waitpid(sleeper, &status, WUNTRACED) == sleeper && WIFSTOPPED(status) &&
+              WSTOPSIG(status) == SIGSTOP,
+          "SIGSTOP stops a child");
+    kill(sleeper, SIGCONT);
+    caught = 0;
+    killpg(sleeper, SIGTERM);
+    check(waitpid(sleeper, &status, 0) == sleeper && WIFSIGNALED(status) &&
+              WTERMSIG(status) == SIGTERM,
+          "SIGTERM to a group ends the child");
+    check(caught == SIGCHLD, "SIGCHLD");
+
+    pid_t catcher = fork();
+    if (catcher == 0) {
+        caught = 0;
+        signal(SIGUSR1, on_signal);
+        while (!caught) pause();
+        _exit(caught == SIGUSR1 ? 4 : 5);
+    }
+    usleep(20000);
+    kill(catcher, SIGUSR1);
+    check(waitpid(catcher, &status, 0) == catcher && WIFEXITED(status) && WEXITSTATUS(status) == 4,
+          "a handler in another program");
+
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;
 }

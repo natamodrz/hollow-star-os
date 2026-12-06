@@ -4,15 +4,14 @@ use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_E1000, NET_RTL8139, NET_RTL8169, PCI_DEVICE, POWER_CMD_REBOOT,
     POWER_CMD_SHUTDOWN, PciDeviceInfo, ProcessInfo, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo,
-    SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo,
-    WAIT_NO_HANG, errno,
+    SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
 use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
-use crate::{board, extensions, hardware, ipc, irq, log, sched, shm, smp};
+use crate::{board, extensions, hardware, ipc, irq, log, sched, shm, signal, smp};
 
 /// Runs system call `id` and returns its result or a negative error code.
 pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
@@ -54,7 +53,7 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             let request = user::read_value(me.space, a)?;
             proc::exec(me, request).map(|never| match never {})
         }
-        SyscallId::WaitPid => proc::wait(me, a as u64, b == WAIT_NO_HANG),
+        SyscallId::WaitPid => wait(me, a as u64, b, c),
         SyscallId::GetSysCaps => user::write_value(me.space, a, &system_info()).map(done),
         SyscallId::PowerControl => match a {
             POWER_CMD_REBOOT => board::reboot(),
@@ -130,6 +129,20 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::ProcessList => process_list(me, a, b),
         SyscallId::ProcessKill => proc::kill(me, a as u64).map(done),
         SyscallId::PciDevices => pci_devices(me, a, b),
+        SyscallId::SignalSetup => {
+            let [caught, ignored, restart] = [b, c, d].map(|mask| mask as u32);
+            sched::signal::setup(a, caught, ignored, restart);
+            Ok(0)
+        }
+        SyscallId::SignalSend => signal::send(me, a as isize, b),
+        // The architecture code sends `SignalReturn` to its own handler with the registers.
+        SyscallId::SignalReturn => Err(errno::ENOSYS),
+        SyscallId::SetProcessGroup => proc::set_group(me, a as u64, b as u64).map(done),
+        SyscallId::GetProcessGroup => proc::group(me, a as u64).map(|group| group as usize),
+        SyscallId::SignalMask => sched::signal::change_mask(a, b as u32)
+            .map(|old| old as usize)
+            .ok_or(errno::EINVAL),
+        SyscallId::SignalWait => signal::wait(a as u32),
         SyscallId::SpawnDriver => {
             let request = user::read_value(me.space, a)?;
             extensions::spawn_driver(me, request, b).map(|pid| pid as usize)
@@ -327,4 +340,13 @@ fn disk_controller(me: Current, index: usize) -> Result<SdMmioInfo, isize> {
         irq_num,
         kind,
     })
+}
+
+/// `WaitPid`: the exit code of a child; with pid `0` (any child) its pid goes to `pid_out`.
+fn wait(me: Current, pid: u64, flags: usize, pid_out: usize) -> Result<usize, isize> {
+    let (found, code) = proc::wait(me, pid, flags)?;
+    if pid == 0 && pid_out != 0 {
+        user::write_value(me.space, pid_out, &(found as usize))?;
+    }
+    Ok(code)
 }

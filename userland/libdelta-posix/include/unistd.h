@@ -35,6 +35,8 @@ char *ttyname(int fd);
 pid_t getpid(void);
 pid_t getppid(void);
 pid_t getpgrp(void);
+pid_t getpgid(pid_t pid);
+int pause(void);
 pid_t setsid(void);
 int setpgid(pid_t pid, pid_t group);
 pid_t tcgetpgrp(int fd);

@@ -12,6 +12,8 @@ use crate::mem::{phys_to_virt, pmm};
 use crate::sync::IrqSpinLock;
 use crate::{arch, irq, smp};
 
+pub mod signal;
+
 /// Kernel stack of each thread. Debug builds need about 23 KiB for `fork` on `x86_64`; there is
 /// no guard page below it, so [`STACK_GUARD`] catches an overflow at the next switch.
 const STACK_PAGES: usize = 8;
@@ -38,6 +40,7 @@ struct Extra {
     ticks: AtomicU64,
     /// Another program has ended it; it exits at its next chance.
     doomed: AtomicBool,
+    signals: signal::State,
 }
 
 static EXTRA: [Extra; MAX_THREADS] = [const {
@@ -48,6 +51,7 @@ static EXTRA: [Extra; MAX_THREADS] = [const {
         ports: [const { AtomicU32::new(0) }; NO_PORTS.len()],
         ticks: AtomicU64::new(0),
         doomed: AtomicBool::new(false),
+        signals: signal::State::new(),
     }
 }; MAX_THREADS];
 
@@ -56,6 +60,8 @@ pub struct UserThread {
     pub pid: u64,
     pub space: Space,
     pub devices: DeviceList,
+    /// What happens on signals, from the parent.
+    pub signals: signal::Inherited,
 }
 
 /// When a sleeping thread must wake, by thread slot.
@@ -332,9 +338,10 @@ pub extern "C" fn thread_main(entry: fn(usize), arg: usize) -> ! {
 
 fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize), arg: usize) {
     let extra = &EXTRA[id.slot()];
-    let (pid, space, devices) = user.map_or((0, 0, DeviceList::NONE), |u| {
-        (u.pid, u.space.as_raw(), u.devices)
-    });
+    let (pid, space, devices, signals) = user
+        .map_or((0, 0, DeviceList::NONE, signal::Inherited::NONE), |u| {
+            (u.pid, u.space.as_raw(), u.devices, u.signals)
+        });
     let mut ranges = devices.iter().flat_map(|d| d.ports);
     for packed in &extra.ports {
         let range = ranges.next().unwrap_or(PortRange::NONE);
@@ -348,6 +355,7 @@ fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize
     extra.space.store(space, Ordering::Relaxed);
     extra.ticks.store(0, Ordering::Relaxed);
     extra.doomed.store(false, Ordering::Relaxed);
+    extra.signals.start(signals);
     // SAFETY: `stack` is a fresh page-aligned allocation owned by this thread.
     let sp = unsafe { arch::prepare_stack(stack + STACK_PAGES * PAGE_SIZE, entry, arg) };
     SAVED_SP[id.slot()].store(sp, Ordering::Relaxed);

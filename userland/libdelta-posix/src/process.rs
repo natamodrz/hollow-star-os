@@ -4,8 +4,10 @@
 use core::ffi::{CStr, c_char, c_int, c_long, c_void};
 use core::fmt::{self, Write};
 
-use libdelta::delta_abi::{START_INFO_MAX, errno as code};
-use libdelta::{Shm, fs, spawn_elf_with, try_wait_pid, uptime_ms, wait_pid};
+use libdelta::delta_abi::{
+    START_INFO_MAX, SyscallId, WAIT_NO_HANG, WAIT_UNTRACED, errno as code, signal,
+};
+use libdelta::{Shm, fs, spawn_elf_with, uptime_ms};
 
 use crate::files::{self, Fd, MOST};
 use crate::info::{self, Timespec};
@@ -239,6 +241,7 @@ fn remember(pid: usize) {
 }
 
 const WNOHANG: c_int = 1;
+const WUNTRACED: c_int = 2;
 const EAGAIN: isize = -11;
 const ECHILD: isize = -10;
 
@@ -248,8 +251,15 @@ fn ended(pid: usize, exit: usize, status: *mut c_int) -> c_int {
         *child = 0;
     }
     if !status.is_null() {
+        let value = if exit & signal::SIGNALED != 0 {
+            exit & 0x7F
+        } else if exit & signal::STOPPED != 0 {
+            (exit & 0xFF) << 8 | 0x7F
+        } else {
+            (exit & 0xFF) << 8
+        };
         // SAFETY: the caller passes room for the status.
-        unsafe { status.write(((exit & 0xFF) << 8) as c_int) };
+        unsafe { status.write(value as c_int) };
     }
     pid as c_int
 }
@@ -258,44 +268,23 @@ fn ended(pid: usize, exit: usize, status: *mut c_int) -> c_int {
 /// `status` is null or has room for a number.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int {
-    let hang = options & WNOHANG == 0;
-    if pid > 0 {
-        let pid = pid as usize;
-        let result = if hang {
-            wait_pid(pid)
-        } else {
-            try_wait_pid(pid)
-        };
-        return match result {
-            Ok(exit) => ended(pid, exit, status),
-            Err(EAGAIN) => 0,
-            Err(error) => fail(error),
-        };
+    let mut flags = 0;
+    if options & WNOHANG != 0 {
+        flags |= WAIT_NO_HANG;
     }
-    // Any child: they are asked in turn.
-    loop {
-        let mut running = false;
-        for child in *children() {
-            if child == 0 {
-                continue;
-            }
-            match try_wait_pid(child) {
-                Ok(exit) => return ended(child, exit, status),
-                Err(EAGAIN) => running = true,
-                Err(_) => {
-                    for place in children().iter_mut().filter(|c| **c == child) {
-                        *place = 0;
-                    }
-                }
-            }
-        }
-        if !running {
-            return fail(ECHILD);
-        }
-        if !hang {
-            return 0;
-        }
-        libdelta::sleep(5);
+    if options & WUNTRACED != 0 {
+        flags |= WAIT_UNTRACED;
+    }
+    // Groups are not told apart: 0 and -group wait for any child, as -1 does.
+    let target = pid.max(0) as usize;
+    let mut found = 0usize;
+    let args = [target, flags, &raw mut found as usize, 0];
+    // SAFETY: the kernel writes one number to `found`.
+    match unsafe { libdelta::syscall(SyscallId::WaitPid, args) } {
+        Ok(exit) => ended(if pid > 0 { pid as usize } else { found }, exit, status),
+        Err(EAGAIN) => 0,
+        Err(code::ENOENT | code::EPERM) => fail(ECHILD),
+        Err(error) => fail(error),
     }
 }
 
@@ -362,68 +351,6 @@ pub unsafe extern "C" fn execve(
     files::pipe_ends().for_each(|(id, write)| pipe::share(id, write));
     start.pipes().for_each(|(id, write)| pipe::close(id, write));
     fail(error)
-}
-
-const SIGNALS: usize = 32;
-const SIG_DFL: usize = 0;
-const SIG_IGN: usize = 1;
-static HANDLERS: Global<[usize; SIGNALS]> = Global::new([SIG_DFL; SIGNALS]);
-
-/// Remembers what to do on a signal. Only [`raise`] and `kill` of itself send them yet.
-#[unsafe(no_mangle)]
-pub extern "C" fn signal(number: c_int, handler: usize) -> usize {
-    let Some(place) = usize::try_from(number)
-        .ok()
-        .filter(|n| (1..SIGNALS).contains(n))
-    else {
-        fail(code::EINVAL);
-        return usize::MAX;
-    };
-    // SAFETY: one thread; the reference ends here.
-    let handlers = unsafe { HANDLERS.get() };
-    core::mem::replace(&mut handlers[place], handler)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn raise(number: c_int) -> c_int {
-    let Some(place) = usize::try_from(number)
-        .ok()
-        .filter(|n| (1..SIGNALS).contains(n))
-    else {
-        return fail(code::EINVAL);
-    };
-    // SAFETY: one thread; the value is copied out.
-    match unsafe { HANDLERS.get() }[place] {
-        SIG_IGN => 0,
-        SIG_DFL => crate::exit(128 + number),
-        handler => {
-            // SAFETY: C gave this address as a `void (*)(int)`.
-            let handler: extern "C" fn(c_int) = unsafe { core::mem::transmute(handler) };
-            handler(number);
-            0
-        }
-    }
-}
-
-/// Signal 0 asks whether the program runs; any other ends it.
-#[unsafe(no_mangle)]
-pub extern "C" fn kill(pid: c_int, number: c_int) -> c_int {
-    if pid <= 0 {
-        return fail(code::EINVAL);
-    }
-    if pid as usize == libdelta::getpid() {
-        return raise(number);
-    }
-    if number == 0 {
-        let mut list = [libdelta::delta_abi::ProcessInfo::default(); 64];
-        let count = libdelta::processes(&mut list).unwrap_or(0);
-        let found = list[..count].iter().any(|p| p.pid as usize == pid as usize);
-        return if found { 0 } else { fail(-3) };
-    }
-    match libdelta::end_process(pid as usize) {
-        Ok(_) => 0,
-        Err(error) => fail(error),
-    }
 }
 
 /// Seconds since 1970 from the clock of the PC, or since the start without one.

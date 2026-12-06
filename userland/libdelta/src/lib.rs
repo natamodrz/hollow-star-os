@@ -170,6 +170,24 @@ pub fn end_process(pid: usize) -> Result<usize> {
     call(SyscallId::ProcessKill, [pid, 0, 0, 0])
 }
 
+/// Sends signal `number` (Standard edition) to process `target`, or to process group `-target`.
+pub fn send_signal(target: isize, number: u32) -> Result<usize> {
+    call(
+        SyscallId::SignalSend,
+        [target as usize, number as usize, 0, 0],
+    )
+}
+
+/// Moves process `pid` (`0` = this one, or a child) into process group `group` (`0` = its pid).
+pub fn set_process_group(pid: usize, group: usize) -> Result<usize> {
+    call(SyscallId::SetProcessGroup, [pid, group, 0, 0])
+}
+
+/// Process group of `pid` (`0` = this process).
+pub fn process_group(pid: usize) -> Result<usize> {
+    call(SyscallId::GetProcessGroup, [pid, 0, 0, 0])
+}
+
 /// Waits for a child process and returns its exit code.
 pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])

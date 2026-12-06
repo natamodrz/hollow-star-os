@@ -6,6 +6,7 @@ pub mod context;
 pub mod gdt;
 pub mod idt;
 pub mod mmu;
+pub mod signal;
 
 use core::arch::asm;
 

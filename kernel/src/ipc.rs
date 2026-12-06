@@ -37,7 +37,7 @@ pub fn receive(me: Current, port: usize, timeout_ms: usize) -> Result<IpcMessage
         if irq::timer_ticks() >= deadline {
             return Err(errno::EAGAIN);
         }
-        if sched::doomed() {
+        if crate::signal::interrupted() {
             return Err(errno::EINTR);
         }
         sched::block_until(deadline);
@@ -53,8 +53,20 @@ pub fn call(me: Current, port: usize, msg: IpcMessage) -> Result<IpcMessage, isi
         sched::boost_priority(server, priority);
         call
     };
-    blocking(|ipc| ipc.send_call(me.pid, me.thread, port, call, msg, &mut sched::wake))?;
-    blocking(|ipc| ipc.take_reply(call))
+    let sent = blocking(|ipc| ipc.send_call(me.pid, me.thread, port, call, msg, &mut sched::wake));
+    if let Err(code) = sent {
+        // Other errors have ended the call already.
+        if code == errno::EINTR {
+            IPC.lock().cancel_call(call, me.thread);
+        }
+        return Err(code);
+    }
+    let answer = blocking(|ipc| ipc.take_reply(call));
+    if matches!(answer, Err(errno::EINTR)) {
+        // A signal came: the answer, when it comes, goes away.
+        IPC.lock().abandon(me.thread);
+    }
+    answer
 }
 
 pub fn reply(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
@@ -127,7 +139,7 @@ fn blocking<R>(
         if let Some(result) = operation(&mut IPC.lock())? {
             return Ok(result);
         }
-        if sched::doomed() {
+        if crate::signal::interrupted() {
             return Err(errno::EINTR);
         }
         sched::block();

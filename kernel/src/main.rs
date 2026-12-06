@@ -17,6 +17,7 @@ mod proc;
 mod sched;
 mod selftest;
 mod shm;
+mod signal;
 mod smp;
 mod sync;
 mod syscall;

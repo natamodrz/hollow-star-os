@@ -48,7 +48,7 @@ export DELTA_ARCH="$ARCH"
 (
   cd "$work"
   # Answers that configure cannot find out by running programs.
-  ac_cv_func_strtod=yes bash_cv_job_control_missing=missing bash_cv_sys_named_pipes=missing \
+  ac_cv_func_strtod=yes bash_cv_job_control_missing=present bash_cv_sys_named_pipes=missing \
   bash_cv_getcwd_malloc=yes bash_cv_func_sigsetjmp=present bash_cv_printf_a_format=no \
   bash_cv_wcwidth_broken=no bash_cv_func_strcoll_broken=no bash_cv_must_reinstall_sighandlers=no \
   bash_cv_func_ctype_nonascii=no bash_cv_dup2_broken=no bash_cv_opendir_not_robust=no \
@@ -56,7 +56,7 @@ export DELTA_ARCH="$ARCH"
   bash_cv_termcap_lib=gnutermcap \
   ./configure --host="$host" --build="$(sh support/config.guess)" \
     CFLAGS="-O2 -fcommon" CC="$OLDPWD/tools/delta-cc" AR="$llvm/llvm-ar" RANLIB=true CC_FOR_BUILD="${HOSTCC:-clang}" \
-    --without-bash-malloc --disable-nls --disable-job-control \
+    --without-bash-malloc --disable-nls \
     --disable-net-redirections --without-curses --enable-static-link > configure.log 2>&1 ||
     { tail -30 configure.log >&2; exit 1; }
   make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" bash > build.log 2>&1 ||

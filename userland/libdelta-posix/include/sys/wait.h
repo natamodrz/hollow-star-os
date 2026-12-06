@@ -4,8 +4,8 @@
 #define WNOHANG 1
 #define WEXITSTATUS(s) (((s) >> 8) & 0xff)
 #define WIFEXITED(s) (((s) & 0x7f) == 0)
-#define WIFSIGNALED(s) 0
-#define WTERMSIG(s) 0
+#define WTERMSIG(s) ((s) & 0x7f)
+#define WIFSIGNALED(s) (WTERMSIG(s) != 0 && WTERMSIG(s) != 0x7f)
 pid_t waitpid(pid_t pid, int *status, int options);
 pid_t wait(int *status);
 #ifndef WCOREDUMP
@@ -17,7 +17,7 @@ pid_t wait(int *status);
 #ifndef WCONTINUED
 #define WCONTINUED 8
 #endif
-#define WIFSTOPPED(s) 0
-#define WSTOPSIG(s) 0
+#define WIFSTOPPED(s) (((s) & 0xff) == 0x7f)
+#define WSTOPSIG(s) (((s) >> 8) & 0xff)
 #define WIFCONTINUED(s) 0
 #endif

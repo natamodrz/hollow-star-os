@@ -89,4 +89,6 @@ int getpagesize(void);
 char *getlogin(void);
 int sethostname(const char *name, size_t length);
 long pathconf(const char *path, int name);
+#define _POSIX_VERSION 200809L
+int getgroups(int size, gid_t list[]);
 #endif

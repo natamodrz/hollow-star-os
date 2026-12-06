@@ -43,4 +43,7 @@ void *bsearch(const void *key, const void *items, size_t count, size_t size, int
 long random(void);
 void srandom(unsigned int seed);
 int atexit(void (*handler)(void));
+/* Every character is one byte. */
+#define MB_CUR_MAX 1
+char *mktemp(char *pattern);
 #endif

@@ -127,17 +127,32 @@ pub extern "C" fn chdir(name: *const c_char) -> c_int {
     }
 }
 
+/// With a null `out` the text goes into new memory from `malloc` (as in glibc), of `size` bytes
+/// or as many as needed when `size` is 0.
+///
 /// # Safety
-/// `out` has room for `size` bytes.
+/// `out` is null or has room for `size` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn getcwd(out: *mut c_char, size: usize) -> *mut c_char {
+pub unsafe extern "C" fn getcwd(mut out: *mut c_char, size: usize) -> *mut c_char {
     let current = path::current();
     let bytes = current.bytes_with_zero();
+    let size = if out.is_null() && size == 0 {
+        bytes.len()
+    } else {
+        size
+    };
+    if out.is_null() && size >= bytes.len() {
+        out = crate::memory::malloc(size).cast();
+        if out.is_null() {
+            fail(-12);
+            return null_mut();
+        }
+    }
     if out.is_null() || size < bytes.len() {
         fail(-34);
         return null_mut();
     }
-    // SAFETY: the caller passes room for `size` bytes, which is enough.
+    // SAFETY: `out` has room for `size` bytes (the caller's or just allocated), which is enough.
     unsafe { out.copy_from(bytes.as_ptr().cast(), bytes.len()) };
     out
 }

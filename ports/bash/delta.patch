@@ -1,0 +1,83 @@
+--- a/builtins/printf.def
++++ b/builtins/printf.def
+@@ -213,6 +213,7 @@
+ static intmax_t getintmax PARAMS((void));
+ static uintmax_t getuintmax PARAMS((void));
+ 
++#if !defined (__delta__) /* Hollow Star OS: no floating point */
+ #if defined (HAVE_LONG_DOUBLE) && HAVE_DECL_STRTOLD && !defined(STRTOLD_BROKEN)
+ typedef long double floatmax_t;
+ #  define USE_LONG_DOUBLE 1
+@@ -226,6 +227,9 @@
+ #endif
+ static double getdouble PARAMS((void));
+ static floatmax_t getfloatmax PARAMS((void));
++#else
++#  define USE_LONG_DOUBLE 0
++#endif
+ 
+ static intmax_t asciicode PARAMS((void));
+ 
+@@ -691,6 +695,7 @@
+ 		break;
+ 	      }
+ 
++#if !defined (__delta__) /* Hollow Star OS: no floating point */
+ 	    case 'e':
+ 	    case 'E':
+ 	    case 'f':
+@@ -723,6 +728,7 @@
+ 
+ 		break;
+ 	      }
++#endif
+ 
+ 	    /* We don't output unrecognized format characters; we print an
+ 	       error message and return a failure exit status. */
+@@ -1270,6 +1276,7 @@
+   return (ret);
+ }
+ 
++#if !defined (__delta__) /* Hollow Star OS: no floating point */
+ static double
+ getdouble ()
+ {
+@@ -1327,6 +1334,7 @@
+   garglist = garglist->next;
+   return (ret);
+ }
++#endif
+ 
+ /* NO check is needed for garglist here. */
+ static intmax_t
+--- a/lib/sh/netopen.c
++++ b/lib/sh/netopen.c
+@@ -340,6 +340,9 @@
+ 
+ #else /* !HAVE_NETWORK */
+ 
++#include "bashintl.h"
++#include "error.h"
++
+ int
+ netopen (path)
+      char *path;
+--- a/y.tab.c
++++ b/y.tab.c
+@@ -122,6 +122,7 @@
+ #  include "jobs.h"
+ #else
+ extern int cleanup_dead_jobs PARAMS((void));
++extern int count_all_jobs PARAMS((void));
+ #endif /* JOB_CONTROL */
+ 
+ #if defined (ALIAS)
+@@ -4964,7 +4965,7 @@
+ 	     read_token_word() will perform, since we're extending the index */
+ 	  RESIZE_MALLOCED_BUFFER (shell_input_line, shell_input_line_index, 2, shell_input_line_size, 16);
+           shell_input_line[++shell_input_line_index] = '\0';	/* XXX */
+-#else
++#elif defined (HANDLE_MULTIBYTE)
+ 	  shell_input_line_property[shell_input_line_index - 1] = 1;
+ #endif
+ 	}

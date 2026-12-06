@@ -5,4 +5,8 @@
 int strcasecmp(const char *a, const char *b);
 int strncasecmp(const char *a, const char *b, size_t count);
 int ffs(int value);
+void bcopy(const void *from, void *to, size_t count);
+void bzero(void *to, size_t count);
+char *index(const char *text, int c);
+char *rindex(const char *text, int c);
 #endif

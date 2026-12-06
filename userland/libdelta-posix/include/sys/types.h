@@ -22,4 +22,9 @@ typedef int id_t;
 typedef int key_t;
 typedef unsigned long fsblkcnt_t;
 typedef unsigned long fsfilcnt_t;
+/* BSD names. */
+typedef unsigned char u_char;
+typedef unsigned short u_short;
+typedef unsigned int u_int;
+typedef unsigned long u_long;
 #endif

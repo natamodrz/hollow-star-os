@@ -13,6 +13,8 @@
 #include <grp.h>
 #include <libgen.h>
 #include <poll.h>
+#include <sys/select.h>
+#include <strings.h>
 #include <pwd.h>
 #include <sched.h>
 #include <setjmp.h>
@@ -749,4 +751,38 @@ int strverscmp(const char *a, const char *b) {
         return strverscmp(x + lx, y + ly);
     }
     return (unsigned char)*a - (unsigned char)*b;
+}
+
+/* For Bash. */
+
+char *mktemp(char *pattern) {
+    int fd = mkstemp(pattern);
+    if (fd < 0) {
+        pattern[0] = 0;
+        return pattern;
+    }
+    close(fd);
+    unlink(pattern);
+    return pattern;
+}
+
+void bcopy(const void *from, void *to, size_t count) { memmove(to, from, count); }
+void bzero(void *to, size_t count) { memset(to, 0, count); }
+char *index(const char *text, int c) { return strchr(text, c); }
+char *rindex(const char *text, int c) { return strrchr(text, c); }
+
+int select(int count, fd_set *read, fd_set *write, fd_set *error, struct timeval *timeout) {
+    (void)timeout;
+    int ready = 0;
+    for (int fd = 0; fd < count && fd < FD_SETSIZE; fd++) {
+        if (read && FD_ISSET(fd, read)) ready++;
+        if (write && FD_ISSET(fd, write)) ready++;
+    }
+    if (error) FD_ZERO(error);
+    return ready;
+}
+
+unsigned int alarm(unsigned int seconds) {
+    (void)seconds;
+    return 0;
 }

@@ -91,6 +91,15 @@ the applets in `ports/busybox/applets.txt` and builds `target/ports/BusyBox-x86_
 installs `/user/apps/busybox`. Start it with `run /user/apps/busybox sh script.sh` or
 `run /user/apps/busybox ls /user`. Applets that need floating point (`seq`, `awk`, `dc`) are off.
 
+### 4c. Example: Bash (a program with `configure`)
+
+`ports/bash/build.sh x86_64 --pack` shows how to port a program that uses autoconf: run
+`./configure --host=x86_64-pc-elf` (or `i686-pc-elf`) with `CC=tools/delta-cc`, `RANLIB=true`
+and `CC_FOR_BUILD=clang` for helper programs that run on the Mac. Checks that need to run a
+program cannot work when cross-compiling; give their answers as `bash_cv_...=` or `ac_cv_...=`
+variables before `configure`. Small source changes go into a `.patch` in `ports/<name>/`.
+Then `run /user/apps/bash script.sh`.
+
 ### 5. Typical errors
 
 - **`unknown type name` / missing header:** the header is not in `libdelta-posix/include`. Add the

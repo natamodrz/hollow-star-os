@@ -125,6 +125,11 @@ impl Keyboard {
             (0x50, true) => KeyCode::Down,
             (0x4B, true) => KeyCode::Left,
             (0x4D, true) => KeyCode::Right,
+            (0x47, true) => KeyCode::Home,
+            (0x4F, true) => KeyCode::End,
+            (0x53, true) => KeyCode::Delete,
+            (0x49, true) => KeyCode::PageUp,
+            (0x51, true) => KeyCode::PageDown,
             (0x35, true) => return self.send(KeyCode::Char, b'/'),
             (0x47..0x54, false) => {
                 return self.send(KeyCode::Char, NUMBER_PAD[usize::from(code - 0x47)]);
@@ -157,6 +162,8 @@ impl Keyboard {
                 b'x' => KeyCode::CtrlX,
                 b'y' => KeyCode::CtrlY,
                 b'z' => KeyCode::CtrlZ,
+                // Terminals need the others too (Ctrl+D, Ctrl+U, ...).
+                b'a'..=b'z' | b'\\' => return self.send(KeyCode::Ctrl, plain),
                 _ => return,
             };
             return self.send(key, 0);

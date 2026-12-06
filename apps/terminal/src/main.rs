@@ -4,11 +4,13 @@
 //! Window with a text shell. All programs that the shell starts use this window as their console,
 //! because the terminal offers them its own `svc.uart`.
 
+mod input;
 mod screen;
 
+use input::{ERASE, Input};
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_READ, MSG_UART_WRITE, SVC_UART,
-    UART_READ_WAIT,
+    CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_FOREGROUND, MSG_UART_READ,
+    MSG_UART_SIZE, MSG_UART_WRITE, SVC_UART, UART_ANSWER_EDITED, errno,
 };
 use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, service_register_for_children, spawn_elf,
@@ -30,33 +32,10 @@ fn delta_main() -> usize {
     run().map_or(1, |()| 0)
 }
 
-/// Typed characters that no program has read yet.
-struct Input {
-    bytes: [u8; 1024],
-    len: usize,
-    reader: Option<IpcMessage>,
-}
-
-impl Input {
-    fn push(&mut self, byte: u8) {
-        if self.len < self.bytes.len() {
-            self.bytes[self.len] = byte;
-            self.len += 1;
-        }
-        if let Some(reader) = self.reader.take() {
-            self.answer(&reader);
-        }
-    }
-
-    fn answer(&mut self, request: &IpcMessage) {
-        let count = self.len.min(1);
-        let _ = port_reply(
-            request,
-            &IpcMessage::from_bytes(MSG_UART_ACK, &self.bytes[..count]),
-        );
-        self.bytes.copy_within(count.., 0);
-        self.len -= count;
-    }
+/// Process group that gets the signals of Ctrl+C and Ctrl+Z (`tcsetpgrp`), `0` = none yet.
+struct Terminal {
+    input: Input,
+    foreground: i64,
 }
 
 fn run() -> Result<()> {
@@ -69,19 +48,22 @@ fn run() -> Result<()> {
             .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
             .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0');
     });
-    let shell = spawn_elf("shell", SHELL)?;
+    let program = Window::argument()?;
+    // A program to run is typed into the built-in shell, which knows `run`.
+    let shell = match program.is_empty() {
+        true => start_chosen_shell().or_else(|_| spawn_elf("shell", SHELL))?,
+        false => spawn_elf("shell", SHELL)?,
+    };
 
     let screen = Screen::new()?;
     resize(screen, window.canvas().width(), window.canvas().height());
-    let mut input = Input {
-        bytes: [0; 1024],
-        len: 0,
-        reader: None,
+    let mut terminal = Terminal {
+        input: Input::new(),
+        foreground: 0,
     };
-    let program = Window::argument()?;
     if !program.is_empty() {
         for byte in "run ".bytes().chain(program.bytes()).chain(*b"\r") {
-            input.push(byte);
+            terminal.input.type_bytes(&[byte], screen);
         }
     }
     let mut bar = ScrollBar::default();
@@ -89,7 +71,7 @@ fn run() -> Result<()> {
     let mut last_look = 0;
     loop {
         if let Ok(msg) = port_recv_timeout(port, 1) {
-            changed |= serve(&msg, screen, &mut input);
+            changed |= serve(&msg, screen, &mut terminal);
         }
         let now = uptime_ms();
         if now == last_look {
@@ -107,7 +89,7 @@ fn run() -> Result<()> {
                 screen.scroll(view.first - first);
                 changed = true;
             } else {
-                changed |= react(event, screen, &mut input);
+                changed |= react(event, screen, &mut terminal);
             }
         }
         if changed {
@@ -125,13 +107,60 @@ fn run() -> Result<()> {
     }
 }
 
+/// Variables of shells started from disk. `TERMCAP` describes what [`Screen`] understands.
+const ENVIRONMENT: [&str; 6] = [
+    "HOME=/user",
+    "PWD=/user",
+    "PATH=/user/bin:/user/apps",
+    "TERM=hollow",
+    "TERMCAP=hollow|Hollow Star terminal:am:bs:co#80:li#25:le=^H:nd=\\E[C:up=\\E[A:\
+     do=^J:ce=\\E[K:cd=\\E[J:cl=\\E[H\\E[J:cm=\\E[%i%d;%dH:ho=\\E[H:\
+     ku=\\E[A:kd=\\E[B:kr=\\E[C:kl=\\E[D:kh=\\E[H:@7=\\E[F:kD=\\E[3~:",
+    "LANG=C",
+];
+
+/// Starts the shell chosen in Settings (`shell=<path> [words]`), if it is not the built-in one.
+fn start_chosen_shell() -> Result<usize> {
+    let settings = libdelta_ui::settings::load();
+    let command = libdelta_ui::settings::get(&settings, "shell").unwrap_or("star");
+    let mut words = command.split_whitespace();
+    let path = words.next().filter(|path| *path != "star");
+    let path = path.ok_or(errno::ENOENT)?;
+    let program = libdelta::fs::read(path)?;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // Arguments, an empty one, variables, an empty one (see `START_INFO`).
+    let mut info = [0; 1024];
+    let mut len = 0;
+    let shell = ["SHELL=", path];
+    let parts = core::iter::once([path, ""])
+        .chain(words.map(|word| [word, ""]))
+        .chain([["", ""]])
+        .chain(ENVIRONMENT.iter().map(|variable| [*variable, ""]))
+        .chain([shell, ["", ""]]);
+    for [first, second] in parts {
+        for text in [first, second] {
+            let place = info.get_mut(len..len + text.len());
+            place.ok_or(errno::EINVAL)?.copy_from_slice(text.as_bytes());
+            len += text.len();
+        }
+        *info.get_mut(len).ok_or(errno::EINVAL)? = 0;
+        len += 1;
+    }
+    libdelta::spawn_elf_with(name, &program, &info[..len])
+}
+
 fn resize(screen: &mut Screen, width: i32, height: i32) {
     let margins = 2 * MARGIN as i32;
     screen.resize(width - margins, height - margins);
 }
 
 /// Answers a program. Returns whether the picture changed.
-fn serve(msg: &IpcMessage, screen: &mut Screen, input: &mut Input) -> bool {
+fn serve(msg: &IpcMessage, screen: &mut Screen, terminal: &mut Terminal) -> bool {
+    let answer = |data: &[u8]| {
+        let mut reply = IpcMessage::from_bytes(MSG_UART_ACK, data);
+        reply.flags = UART_ANSWER_EDITED;
+        let _ = port_reply(msg, &reply);
+    };
     match msg.tag {
         MSG_UART_WRITE => {
             screen.write(msg.payload());
@@ -140,35 +169,97 @@ fn serve(msg: &IpcMessage, screen: &mut Screen, input: &mut Input) -> bool {
             let _ = port_reply(msg, &reply);
             true
         }
-        MSG_UART_READ if msg.flags & UART_READ_WAIT != 0 && input.len == 0 => {
-            // Only one program can wait. The previous one gets an empty answer.
-            if let Some(previous) = input.reader.replace(*msg) {
-                let _ = port_reply(&previous, &IpcMessage::new(MSG_UART_ACK));
+        MSG_UART_READ => terminal.input.request(msg, screen),
+        MSG_UART_SIZE => {
+            let [columns, rows] = screen.size().map(|n| n as u16);
+            let mut size = [0; 4];
+            size[..2].copy_from_slice(&columns.to_le_bytes());
+            size[2..].copy_from_slice(&rows.to_le_bytes());
+            answer(&size);
+            false
+        }
+        MSG_UART_FOREGROUND => {
+            if msg.flags == 1 {
+                let mut group = [0; 8];
+                group.copy_from_slice(&msg.data[..8]);
+                terminal.foreground = i64::from_le_bytes(group);
             }
+            answer(&terminal.foreground.to_le_bytes());
             false
         }
         _ => {
-            input.answer(msg);
+            let _ = port_reply(msg, &IpcMessage::new(MSG_UART_ACK));
             false
         }
     }
 }
 
+/// Bytes that a key without a character types, as on a VT100.
+fn key_bytes(key: KeyCode, ch: char) -> Option<&'static [u8]> {
+    const CONTROL: [u8; 32] = {
+        let mut all = [0; 32];
+        let mut i = 0;
+        while i < 32 {
+            all[i] = i as u8;
+            i += 1;
+        }
+        all
+    };
+    let control = |letter: u8| &CONTROL[usize::from(letter & 0x1F)..][..1];
+    Some(match key {
+        KeyCode::Enter => b"\r",
+        KeyCode::Backspace => &[ERASE],
+        KeyCode::Tab => b"\t",
+        KeyCode::Esc => b"\x1b",
+        KeyCode::Up => b"\x1b[A",
+        KeyCode::Down => b"\x1b[B",
+        KeyCode::Right => b"\x1b[C",
+        KeyCode::Left => b"\x1b[D",
+        KeyCode::Home => b"\x1b[H",
+        KeyCode::End => b"\x1b[F",
+        KeyCode::Delete => b"\x1b[3~",
+        KeyCode::PageUp => b"\x1b[5~",
+        KeyCode::PageDown => b"\x1b[6~",
+        KeyCode::Ctrl if ch.is_ascii() => control(ch as u8),
+        KeyCode::CtrlA => control(b'a'),
+        KeyCode::CtrlF => control(b'f'),
+        KeyCode::CtrlN => control(b'n'),
+        KeyCode::CtrlS => control(b's'),
+        KeyCode::CtrlX => control(b'x'),
+        KeyCode::CtrlY => control(b'y'),
+        _ => return None,
+    })
+}
+
+/// Ctrl+C, Ctrl+Z or Ctrl+\: a signal for the programs in the foreground, or a character for a
+/// program that reads keys itself.
+fn signal_key(letter: u8, screen: &mut Screen, terminal: &mut Terminal) -> bool {
+    if !terminal.input.signals() {
+        return terminal.input.type_bytes(&[letter & 0x1F], screen);
+    }
+    let shown = [b'^', letter.to_ascii_uppercase()];
+    terminal.input.interrupt(&shown, screen)
+}
+
 /// Returns whether the picture changed.
-fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
+fn react(event: Event, screen: &mut Screen, terminal: &mut Terminal) -> bool {
     match event {
         Event::Key(KeyCode::Char, ch) => {
             let mut bytes = [0; 4];
             let character = ch.encode_utf8(&mut bytes);
-            character.bytes().for_each(|byte| input.push(byte));
+            return terminal.input.type_bytes(character.as_bytes(), screen);
         }
+        // Copies the selected text; without one it stops the program in the foreground.
         Event::Key(KeyCode::CtrlC, _) => {
             let mut buffer = [0; CLIPBOARD_SIZE];
             let text = screen.selected_text(&mut buffer);
-            if !text.is_empty() {
-                let _ = client::copy(text);
+            if text.is_empty() {
+                return signal_key(b'c', screen, terminal);
             }
+            let _ = client::copy(text);
         }
+        Event::Key(KeyCode::CtrlZ, _) => return signal_key(b'z', screen, terminal),
+        Event::Key(KeyCode::Ctrl, '\\') => return signal_key(b'\\', screen, terminal),
         Event::Click { x, y, buttons: 1 } | Event::Drag { x, y, buttons: 1 } => {
             let margin = MARGIN as i32;
             let start = matches!(event, Event::Click { .. });
@@ -177,8 +268,12 @@ fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
         }
         Event::Key(KeyCode::CtrlV, _) => {
             if let Ok(text) = client::paste(&mut [0; CLIPBOARD_SIZE]) {
-                let enter = |byte| if byte == b'\n' { b'\r' } else { byte };
-                text.bytes().for_each(|byte| input.push(enter(byte)));
+                let mut changed = false;
+                for byte in text.bytes() {
+                    let byte = if byte == b'\n' { b'\r' } else { byte };
+                    changed |= terminal.input.type_bytes(&[byte], screen);
+                }
+                return changed;
             }
         }
         Event::Resize { width, height } => {
@@ -186,9 +281,11 @@ fn react(event: Event, screen: &mut Screen, input: &mut Input) -> bool {
             return true;
         }
         Event::Settings => return true,
-        Event::Key(KeyCode::Enter, _) => input.push(b'\r'),
-        Event::Key(KeyCode::Backspace, _) => input.push(8),
-        Event::Drop { path, .. } => path.bytes().for_each(|byte| input.push(byte)),
+        Event::Key(key, ch) if key_bytes(key, ch).is_some() => {
+            let bytes = key_bytes(key, ch).unwrap_or_default();
+            return terminal.input.type_bytes(bytes, screen);
+        }
+        Event::Drop { path, .. } => return terminal.input.type_bytes(path.as_bytes(), screen),
         Event::Scroll(steps) => {
             screen.scroll(i32::from(steps) * 3);
             return true;

@@ -5,10 +5,11 @@
 #
 # The sources are downloaded once to target/ports/downloads (checked with SHA-256) and built in
 # target/ports/bash-<arch>/. The program is target/ports/bash-<arch>/bash and goes to
-# /user/apps/bash. With --pack it is also packed as target/ports/Bash-<arch>.hspkg.
+# /user/apps/bash, with /user/apps/bash.bashrc, which every interactive Bash reads first (PATH,
+# prompt, BusyBox commands). With --pack it is also packed as target/ports/Bash-<arch>.hspkg.
 #
-# Left out for now: readline and history (the terminal has no raw mode yet), job control (no
-# signals between programs), network redirections and floating point in `printf` (the patch).
+# Readline uses the bundled termcap with the `TERMCAP` variable that the Terminal sets. Left out
+# for now: job control, network redirections and floating point in `printf` (the patch).
 #
 # Bash is GPL-3.0-or-later, like the system. Its sources are never committed here, only this
 # recipe and the patches.
@@ -52,21 +53,25 @@ export DELTA_ARCH="$ARCH"
   bash_cv_wcwidth_broken=no bash_cv_func_strcoll_broken=no bash_cv_must_reinstall_sighandlers=no \
   bash_cv_func_ctype_nonascii=no bash_cv_dup2_broken=no bash_cv_opendir_not_robust=no \
   bash_cv_ulimit_maxfds=yes bash_cv_getenv_redef=yes bash_cv_unusable_rtsigs=no \
+  bash_cv_termcap_lib=gnutermcap \
   ./configure --host="$host" --build="$(sh support/config.guess)" \
-    CC="$OLDPWD/tools/delta-cc" AR="$llvm/llvm-ar" RANLIB=true CC_FOR_BUILD="${HOSTCC:-clang}" \
-    --without-bash-malloc --disable-nls --disable-readline --disable-history \
-    --disable-bang-history --disable-job-control --disable-progcomp \
+    CFLAGS="-O2 -fcommon" CC="$OLDPWD/tools/delta-cc" AR="$llvm/llvm-ar" RANLIB=true CC_FOR_BUILD="${HOSTCC:-clang}" \
+    --without-bash-malloc --disable-nls --disable-job-control \
     --disable-net-redirections --without-curses --enable-static-link > configure.log 2>&1 ||
     { tail -30 configure.log >&2; exit 1; }
   make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" bash > build.log 2>&1 ||
     { grep -E "error:|undefined symbol|\*\*\*" build.log | head -30 >&2; exit 1; }
 )
 echo "Built $work/bash ($(wc -c < "$work/bash" | tr -d ' ') bytes)"
+cp ports/bash/bash.bashrc "$work/bash.bashrc"
+# What goes where, for --pack and `PORTS=bash ./delta.sh usb`.
+printf '%s\n' "$work/bash=$INSTALL" "$work/bash.bashrc=$INSTALL.bashrc" > "$work/install.txt"
 
 if [ "$PACK" = "--pack" ]; then
   manifest="$work/manifest.txt"
   printf 'name=bash-%s\nversion=%s\narch=%s\nauthor=Free Software Foundation (GPL-3.0-or-later)\n' \
     "$ARCH" "$VERSION" "$ARCH" > "$manifest"
   printf 'description=GNU Bash, the Bourne Again SHell: bash script.sh, bash -c ...\n' >> "$manifest"
-  python3 tools/hspkg.py pack "target/ports/Bash-$ARCH.hspkg" "$manifest" "$work/bash=$INSTALL"
+  # shellcheck disable=SC2046
+  python3 tools/hspkg.py pack "target/ports/Bash-$ARCH.hspkg" "$manifest" $(cat "$work/install.txt")
 fi

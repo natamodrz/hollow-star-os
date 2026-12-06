@@ -3,7 +3,7 @@
 typedef unsigned int tcflag_t;
 typedef unsigned char cc_t;
 typedef unsigned int speed_t;
-#define NCCS 8
+#define NCCS 32
 struct termios {
     tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;
     cc_t c_cc[NCCS];
@@ -42,6 +42,13 @@ int cfsetospeed(struct termios *settings, speed_t speed);
 #define VSTART 8
 #define VSTOP 9
 #define VSUSP 10
+#define VEOL 11
+#define VREPRINT 12
+#define VDISCARD 13
+#define VWERASE 14
+#define VLNEXT 15
+#define VEOL2 16
+#define VSTATUS 17
 #define IGNBRK 0000001
 #define BRKINT 0000002
 #define IGNPAR 0000004

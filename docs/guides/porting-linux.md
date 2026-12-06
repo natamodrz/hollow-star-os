@@ -67,7 +67,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Environment | `getenv`, `setenv`, `unsetenv`, `putenv`, `environ` |
 | Time | `time`, `clock_gettime`, `gettimeofday`, `sleep`, `usleep`, `nanosleep`, `gmtime`, `localtime`, `mktime`, `strftime` |
 | Signals | `signal`, `sigaction`, `raise`, `kill` within one program (`kill(pid, 0)` tells whether a program runs, other signals end it) |
-| Terminal | `isatty`, `tcgetattr`/`tcsetattr` (stored, not applied), `ioctl(TIOCGWINSZ)` = 80 x 24 |
+| Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and the escape sequences of `TERMCAP` |
 
 `posix_spawnp` looks in `PATH`, by default `/system/apps:/system/bin:/user/apps`, and also tries
 `<name>.hsapp`.
@@ -80,7 +80,6 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Floating point (`float`, `double`, `math.h`) | Use integers or fixed point. |
 | `select`, `poll`, sockets, threads | Not available yet. |
 | Ctrl+C and other signals from the terminal | Not available yet. |
-| Raw terminal input (no line editing) | `termios` settings are stored but not applied. |
 | `system()` | Returns `ENOSYS`; use `posix_spawn`. |
 | Users and permissions | `getuid` and friends return 0. |
 
@@ -98,7 +97,9 @@ installs `/user/apps/busybox`. Start it with `run /user/apps/busybox sh script.s
 and `CC_FOR_BUILD=clang` for helper programs that run on the Mac. Checks that need to run a
 program cannot work when cross-compiling; give their answers as `bash_cv_...=` or `ac_cv_...=`
 variables before `configure`. Small source changes go into a `.patch` in `ports/<name>/`.
-Then `run /user/apps/bash script.sh`.
+Then `run /user/apps/bash script.sh`, or choose Bash in Settings → Terminal → Shell, and every
+new Terminal window starts it, with readline (arrows, history, Tab) and
+`/user/apps/bash.bashrc`, which makes the BusyBox applets commands.
 
 To put ports on the USB stick or CD, name them: `PORTS="bash busybox" ./delta.sh usb`. They go
 to `/user/apps/<name>` on the live disks of both architectures and are built first if missing.

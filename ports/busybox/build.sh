@@ -53,11 +53,17 @@ sed -i.bak "s|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH=\"$INSTALL\"
 make_busybox -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" busybox > "$work/build.log" 2>&1 ||
   { tail -30 "$work/build.log" >&2; exit 1; }
 echo "Built $work/busybox ($(wc -c < "$work/busybox" | tr -d ' ') bytes)"
+# The names of the commands, one per line, for Bash (ports/bash/bash.bashrc).
+make_busybox busybox.links > /dev/null
+sed 's|.*/||' "$work/busybox.links" | sort -u > "$work/busybox.applets"
+# What goes where, for --pack and `PORTS=busybox ./delta.sh usb`.
+printf '%s\n' "$work/busybox=$INSTALL" "$work/busybox.applets=$INSTALL.applets" > "$work/install.txt"
 
 if [ "$PACK" = "--pack" ]; then
   manifest="$work/manifest.txt"
   printf 'name=busybox-%s\nversion=%s\narch=%s\nauthor=BusyBox authors (GPL-2.0-only)\n' \
     "$ARCH" "$VERSION" "$ARCH" > "$manifest"
   printf 'description=Unix commands and the ash shell: busybox sh, busybox ls, ...\n' >> "$manifest"
-  python3 tools/hspkg.py pack "target/ports/BusyBox-$ARCH.hspkg" "$manifest" "$work/busybox=$INSTALL"
+  # shellcheck disable=SC2046
+  python3 tools/hspkg.py pack "target/ports/BusyBox-$ARCH.hspkg" "$manifest" $(cat "$work/install.txt")
 fi

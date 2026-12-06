@@ -2,7 +2,6 @@
 #define _SIGNAL_H
 #include <sys/types.h>
 typedef void (*sighandler_t)(int);
-typedef unsigned long sigset_t;
 typedef int sig_atomic_t;
 #define SIG_DFL ((sighandler_t)0)
 #define SIG_IGN ((sighandler_t)1)

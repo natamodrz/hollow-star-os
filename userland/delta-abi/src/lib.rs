@@ -50,6 +50,33 @@ pub const UART_READ_WAIT: u32 = 1;
 /// IPC tag asking `drv-serial` for its last output (Standard edition): `data[0..8]` is the offset
 /// as `u64`. The answer has up to [`IPC_MAX_DATA`] bytes, none at the end.
 pub const MSG_UART_LOG: u64 = 4;
+/// IPC tag asking a terminal for its size (Standard edition). The answer has
+/// [`UART_ANSWER_EDITED`] in `flags` and `data[0..4]` = columns and rows as `u16`; a service
+/// without this answers with empty `flags`.
+pub const MSG_UART_SIZE: u64 = 5;
+/// IPC tag that sets (`flags` = 1, `data[0..8]` = group as `i64`) or asks for (`flags` = 0) the
+/// process group in the foreground of a terminal, which gets the signals of Ctrl+C and Ctrl+Z
+/// (`tcsetpgrp`, Standard edition). The answer carries the group in `data[0..8]` and
+/// [`UART_ANSWER_EDITED`] in `flags`.
+pub const MSG_UART_FOREGROUND: u64 = 6;
+/// `flags` value for [`MSG_UART_READ`]: the terminal edits a whole line (Backspace, Ctrl+U, Ctrl+W)
+/// and answers when it ends (Enter) or at Ctrl+D (`ICANON`, Standard edition).
+pub const UART_READ_LINE: u32 = 2;
+/// `flags` value for [`MSG_UART_READ`]: the terminal shows the typed characters (`ECHO`).
+pub const UART_READ_ECHO: u32 = 4;
+/// `flags` value for [`MSG_UART_READ`]: the reader understands keys as escape sequences (an arrow
+/// up is `ESC [ A`). Without it they are left out, for the built-in shell.
+pub const UART_READ_KEYS: u32 = 8;
+/// `flags` value for [`MSG_UART_READ`]: Ctrl+C, Ctrl+Z and Ctrl+\ are characters, not signals
+/// (`ISIG` off).
+pub const UART_READ_NO_SIGNALS: u32 = 16;
+/// `flags` of an answer to [`MSG_UART_READ`]: the terminal did what `UART_READ_LINE` and
+/// `UART_READ_ECHO` asked. Services that do not know them answer without it.
+pub const UART_ANSWER_EDITED: u32 = 1;
+/// `flags` of an answer to [`MSG_UART_READ`]: the input ended (Ctrl+D on an empty line).
+pub const UART_ANSWER_END: u32 = 2;
+/// `flags` of an answer to [`MSG_UART_READ`]: a signal stopped the read (`EINTR`).
+pub const UART_ANSWER_INTERRUPTED: u32 = 4;
 
 /// Kernel-injected IRQ forwarding notification delivered to a bound driver port.
 pub const MSG_IRQ_NOTIFY: u64 = 0x100;
@@ -838,6 +865,19 @@ pub enum KeyCode {
     CtrlZ = 67,
     /// Redo. Standard edition.
     CtrlY = 68,
+    /// Ctrl with a letter that has no code of its own (`ch` = the letter, `b'a'..=b'z'`), for
+    /// terminals. Standard edition.
+    Ctrl = 69,
+    /// Standard edition.
+    Home = 70,
+    /// Standard edition.
+    End = 71,
+    /// The Delete key. Standard edition.
+    Delete = 72,
+    /// Standard edition.
+    PageUp = 73,
+    /// Standard edition.
+    PageDown = 74,
 }
 
 /// [`DesktopPacket::arg`] in the answer to `MSG_DESKTOP_PRESENT` if a window hides the changed part
@@ -882,6 +922,12 @@ impl KeyCode {
             66 => Self::Resize,
             67 => Self::CtrlZ,
             68 => Self::CtrlY,
+            69 => Self::Ctrl,
+            70 => Self::Home,
+            71 => Self::End,
+            72 => Self::Delete,
+            73 => Self::PageUp,
+            74 => Self::PageDown,
             _ => Self::None,
         }
     }

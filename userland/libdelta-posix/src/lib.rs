@@ -14,6 +14,7 @@ mod memory;
 mod path;
 mod pipe;
 mod process;
+mod terminal;
 
 use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;

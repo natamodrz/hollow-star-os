@@ -27,4 +27,6 @@ typedef unsigned char u_char;
 typedef unsigned short u_short;
 typedef unsigned int u_int;
 typedef unsigned long u_long;
+/* Here as well as in <signal.h>, as on Linux, where <sys/select.h> brings it. */
+typedef unsigned long sigset_t;
 #endif

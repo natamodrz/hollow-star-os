@@ -50,6 +50,30 @@
  
  /* NO check is needed for garglist here. */
  static intmax_t
+--- a/config-top.h
++++ b/config-top.h
+@@ -61,6 +61,9 @@
+ /* #define DONT_REPORT_BROKEN_PIPE_WRITE_ERRORS */
+ 
+ /* The default value of the PATH variable. */
++#if defined (__delta__) && !defined (DEFAULT_PATH_VALUE)
++#  define DEFAULT_PATH_VALUE "/user/bin:/user/apps:."
++#endif
+ #ifndef DEFAULT_PATH_VALUE
+ #define DEFAULT_PATH_VALUE \
+   "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:."
+@@ -97,7 +100,11 @@
+ #define DEFAULT_BASHRC "~/.bashrc"
+ 
+ /* System-wide .bashrc file for interactive shells. */
++#if defined (__delta__)
++#  define SYS_BASHRC "/user/apps/bash.bashrc"
++#else
+ /* #define SYS_BASHRC "/etc/bash.bashrc" */
++#endif
+ 
+ /* System-wide .bash_logout for login shells. */
+ /* #define SYS_BASH_LOGOUT "/etc/bash.bash_logout" */
 --- a/lib/sh/netopen.c
 +++ b/lib/sh/netopen.c
 @@ -340,6 +340,9 @@
@@ -62,6 +86,19 @@
  int
  netopen (path)
       char *path;
+--- a/lib/termcap/tparam.c
++++ b/lib/termcap/tparam.c
+@@ -56,6 +56,10 @@
+ 
+ #include "ltcap.h"
+ 
++#if defined (__delta__)
++#  include <unistd.h>
++#endif
++
+ #ifndef NULL
+ #define NULL (char *) 0
+ #endif
 --- a/y.tab.c
 +++ b/y.tab.c
 @@ -122,6 +122,7 @@

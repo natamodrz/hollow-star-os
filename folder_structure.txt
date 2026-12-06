@@ -42,7 +42,7 @@ hollow-star-os/
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and files, print!/println!
-│   ├── libdelta-posix/       # C library (stdio, stdlib, files, pipes, fork/exec, posix_spawn, folders, time, signals) and C headers
+│   ├── libdelta-posix/       # C library (stdio, stdlib, files, pipes, fork/exec, posix_spawn, folders, time, signals, terminal.rs: termios over svc.uart) and C headers
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc
 │   ├── pipes/                # Pipe server (svc.pipe) for programs in C
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
@@ -66,7 +66,7 @@ hollow-star-os/
 │   ├── runner/               # arm64-runner: the Ring-3 program the kernel starts for EM_AARCH64
 │   └── tests/                # Comparison with a real ARM64 processor, Deck hello, speed
 ├── ports/                    # Recipes and patches of Unix programs built with tools/delta-cc (sources in target/ports)
-│   ├── bash/                 # GNU Bash 5.2: build.sh (download, check, configure, --pack) and delta.patch
+│   ├── bash/                 # GNU Bash 5.2: build.sh (download, check, configure, --pack), delta.patch, bash.bashrc
 │   ├── busybox/              # BusyBox 1.37: build.sh (download, check, build, --pack) and applets.txt
 │   └── cc-hello/             # The smallest one, run by the smoke test
 ├── apps/
@@ -88,7 +88,7 @@ hollow-star-os/
 │   ├── setup/                # First start: language and first steps
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
-│   ├── terminal/             # Window with a shell
+│   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)
 │   ├── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
 │   └── utilities/            # Start → Utilities
 │       ├── disks/            # Disks with their partitions, and how full they are

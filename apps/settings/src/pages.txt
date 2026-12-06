@@ -40,6 +40,10 @@ vol = Volume|Głośność; 0..100 % 80
 icon = player
 needs = svc.audio
 test = Click to listen|Kliknij, żeby posłuchać; startup Start|Uruchomienie; shutdown Switching off|Wyłączanie; error Error|Błąd; default Notice|Powiadomienie; exclamation Exclamation|Ostrzeżenie; asterisk Asterisk|Informacja; question Question|Pytanie; menu Menu|Menu; command Menu entry|Wybór z menu; open Open|Otwarcie okna; close Close|Zamknięcie okna; minimize Minimize|Minimalizacja; maximize Maximize|Maksymalizacja; restore Restore|Przywrócenie; folder Folder|Folder; trash Trash|Kosz; connect Device in|Podłączenie; disconnect Device out|Odłączenie
+[Terminal|Terminal]
+icon = terminal
+group = programs
+shell = Shell|Powłoka
 [Notes|Notatki]
 icon = notes
 group = programs

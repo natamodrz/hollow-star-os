@@ -39,8 +39,6 @@ pid_t getppid(void) { return 1; }
 pid_t getpgrp(void) { return getpid(); }
 pid_t setsid(void) { return getpid(); }
 int setpgid(pid_t pid, pid_t group) { (void)pid; (void)group; return 0; }
-pid_t tcgetpgrp(int fd) { (void)fd; return getpid(); }
-int tcsetpgrp(int fd, pid_t group) { (void)fd; (void)group; return 0; }
 mode_t umask(mode_t mask) { (void)mask; return 022; }
 
 int gethostname(char *name, size_t size) {
@@ -72,6 +70,14 @@ int system(const char *command) {
 static struct termios settings = {ICRNL, OPOST | ONLCR, CS8 | CREAD, ISIG | ICANON | ECHO | ECHOE,
                                   {3, 28, 127, 21, 4, 0, 1, 0}, B38400, B38400};
 
+/* For `src/terminal.rs`. */
+void __delta_tty_flags(unsigned *local, unsigned *input) {
+    *local = settings.c_lflag;
+    *input = settings.c_iflag;
+}
+
+void __delta_tty_size(unsigned short *columns, unsigned short *rows);
+
 int tcgetattr(int fd, struct termios *out) {
     if (!isatty(fd)) return -1;
     *out = settings;
@@ -84,6 +90,19 @@ int tcsetattr(int fd, int when, const struct termios *new) {
     settings = *new;
     return 0;
 }
+
+/* The terminal writes at once and has no flow control. */
+int tcflow(int fd, int action) {
+    (void)action;
+    return isatty(fd) ? 0 : -1;
+}
+
+int tcflush(int fd, int queue) {
+    (void)queue;
+    return isatty(fd) ? 0 : -1;
+}
+
+int tcdrain(int fd) { return isatty(fd) ? 0 : -1; }
 
 void cfmakeraw(struct termios *t) {
     t->c_iflag &= ~(unsigned)(ICRNL | IXON);
@@ -104,6 +123,7 @@ int ioctl(int fd, unsigned long request, ...) {
     if (!isatty(fd)) return -1;
     if (request == TIOCGWINSZ && out) {
         struct winsize size = {24, 80, 0, 0};
+        __delta_tty_size(&size.ws_col, &size.ws_row);
         memcpy(out, &size, sizeof size);
         return 0;
     }

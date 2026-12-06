@@ -286,7 +286,7 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
     // SAFETY: the caller passes room for `count` bytes.
     let out = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), count) };
     match get(fd) {
-        Some(Fd::Terminal) => read_terminal(out) as isize,
+        Some(Fd::Terminal) => crate::terminal::read(out),
         Some(Fd::Pipe { id, write: false }) if count > 0 => match pipe::read(id, out) {
             Ok(len) => len as isize,
             Err(error) => fail(error) as isize,
@@ -312,24 +312,6 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
         }
         _ => fail(EBADF) as isize,
     }
-}
-
-/// A line at most, as a terminal gives it.
-fn read_terminal(out: &mut [u8]) -> usize {
-    flush_out();
-    let mut len = 0;
-    while len < out.len() {
-        let Ok(byte) = libdelta::read_char() else {
-            break;
-        };
-        let byte = if byte == b'\r' { b'\n' } else { byte };
-        out[len] = byte;
-        len += 1;
-        if byte == b'\n' {
-            break;
-        }
-    }
-    len
 }
 
 #[unsafe(no_mangle)]

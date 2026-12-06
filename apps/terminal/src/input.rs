@@ -1,0 +1,283 @@
+//! What is typed, until programs read it. Like the line discipline of Unix terminals: for readers
+//! that ask for it (`UART_READ_LINE`), the terminal edits a whole line and shows what is typed;
+//! others get the keys as they come. Keys without characters (arrows, Home, Delete, ...) are
+//! VT100 escape sequences, which the built-in shell does not get.
+
+use libdelta::delta_abi::{
+    IPC_MAX_DATA, IpcMessage, MSG_UART_ACK, UART_ANSWER_EDITED, UART_ANSWER_END,
+    UART_ANSWER_INTERRUPTED, UART_READ_ECHO, UART_READ_KEYS, UART_READ_LINE, UART_READ_NO_SIGNALS,
+    UART_READ_WAIT,
+};
+use libdelta::port_reply;
+
+use crate::screen::Screen;
+
+const SIZE: usize = 1024;
+/// What Backspace types, as on Linux.
+pub const ERASE: u8 = 0x7F;
+const ESCAPE: u8 = 0x1B;
+const END: u8 = 0x04;
+const KILL_LINE: u8 = 0x15;
+const KILL_WORD: u8 = 0x17;
+/// Flags of readers that know more than one character per answer.
+const NEW_READER: u32 = UART_READ_LINE | UART_READ_ECHO | UART_READ_KEYS | UART_READ_NO_SIGNALS;
+
+struct Buffer {
+    bytes: [u8; SIZE],
+    len: usize,
+}
+
+impl Buffer {
+    const EMPTY: Self = Self {
+        bytes: [0; SIZE],
+        len: 0,
+    };
+
+    fn push(&mut self, byte: u8) {
+        if self.len < SIZE {
+            self.bytes[self.len] = byte;
+            self.len += 1;
+        }
+    }
+
+    fn first(&self) -> Option<u8> {
+        self.bytes[..self.len].first().copied()
+    }
+
+    fn remove(&mut self, count: usize) {
+        let count = count.min(self.len);
+        self.bytes.copy_within(count..self.len, 0);
+        self.len -= count;
+    }
+
+    /// Length of the escape sequence at the start, at least 1.
+    fn sequence(&self) -> usize {
+        let bytes = &self.bytes[..self.len];
+        if bytes.get(1) != Some(&b'[') {
+            return bytes.len().min(2);
+        }
+        let end = bytes[2..].iter().position(|b| (0x40..=0x7E).contains(b));
+        end.map_or(bytes.len(), |end| end + 3)
+    }
+}
+
+/// How editing a line went.
+enum Edited {
+    Waiting,
+    Line,
+    End,
+}
+
+pub struct Input {
+    /// Keys that no reader has taken yet.
+    typed: Buffer,
+    /// The line being edited.
+    line: Buffer,
+    /// Finished lines, which readers get in parts of at most [`IPC_MAX_DATA`] bytes.
+    ready: Buffer,
+    reader: Option<IpcMessage>,
+    /// What the last reader wanted.
+    last_flags: u32,
+}
+
+impl Input {
+    pub fn new() -> Self {
+        Self {
+            typed: Buffer::EMPTY,
+            line: Buffer::EMPTY,
+            ready: Buffer::EMPTY,
+            reader: None,
+            last_flags: 0,
+        }
+    }
+
+    /// Whether Ctrl+C, Ctrl+Z and Ctrl+\ make signals: not for readers that turned `ISIG` off.
+    pub fn signals(&self) -> bool {
+        self.last_flags & UART_READ_NO_SIGNALS == 0
+    }
+
+    /// Adds typed bytes. Returns whether the picture changed.
+    pub fn type_bytes(&mut self, bytes: &[u8], screen: &mut Screen) -> bool {
+        bytes.iter().for_each(|byte| self.typed.push(*byte));
+        self.serve(screen)
+    }
+
+    /// A program wants to read. Returns whether the picture changed.
+    pub fn request(&mut self, msg: &IpcMessage, screen: &mut Screen) -> bool {
+        // Only one program can wait. The previous one gets an empty answer.
+        if let Some(previous) = self.reader.replace(*msg) {
+            Self::answer(&previous, &[], 0);
+        }
+        self.last_flags = msg.flags;
+        let changed = self.serve(screen);
+        if let Some(reader) = self.reader.take_if(|r| r.flags & UART_READ_WAIT == 0) {
+            Self::answer(&reader, &[], Self::edited(reader.flags));
+        }
+        changed
+    }
+
+    /// Ctrl+C or another key that makes a signal: what is typed goes away, and a waiting
+    /// reader learns that a signal came. Returns whether the picture changed.
+    pub fn interrupt(&mut self, shown: &[u8], screen: &mut Screen) -> bool {
+        self.typed.len = 0;
+        self.line.len = 0;
+        self.ready.len = 0;
+        let line_reader = self.last_flags & UART_READ_LINE != 0;
+        if self.last_flags & UART_READ_ECHO != 0 {
+            screen.write(shown);
+            if line_reader {
+                screen.write(b"\n");
+            }
+        }
+        if let Some(reader) = self.reader.take_if(|r| r.flags & NEW_READER != 0) {
+            Self::answer(&reader, &[], UART_ANSWER_EDITED | UART_ANSWER_INTERRUPTED);
+        }
+        true
+    }
+
+    fn edited(flags: u32) -> u32 {
+        if flags & NEW_READER != 0 {
+            UART_ANSWER_EDITED
+        } else {
+            0
+        }
+    }
+
+    fn answer(request: &IpcMessage, bytes: &[u8], flags: u32) {
+        let mut reply = IpcMessage::from_bytes(MSG_UART_ACK, bytes);
+        reply.flags = flags;
+        let _ = port_reply(request, &reply);
+    }
+
+    /// Answers the waiting reader if its input is there. Returns whether the picture changed.
+    fn serve(&mut self, screen: &mut Screen) -> bool {
+        let Some(reader) = self.reader else {
+            return false;
+        };
+        let flags = reader.flags;
+        let echo = flags & UART_READ_ECHO != 0;
+        if flags & UART_READ_LINE != 0 {
+            let mut changed = false;
+            if self.ready.len == 0 {
+                let (edited, shown) = self.edit(echo, screen);
+                changed = shown;
+                match edited {
+                    Edited::Waiting => return changed,
+                    Edited::End => {
+                        self.reader = None;
+                        Self::answer(&reader, &[], UART_ANSWER_EDITED | UART_ANSWER_END);
+                        return changed;
+                    }
+                    Edited::Line => {}
+                }
+            }
+            let count = self.ready.len.min(IPC_MAX_DATA);
+            self.reader = None;
+            Self::answer(&reader, &self.ready.bytes[..count], UART_ANSWER_EDITED);
+            self.ready.remove(count);
+            return changed;
+        }
+        let new = flags & NEW_READER != 0;
+        let keys = flags & UART_READ_KEYS != 0;
+        let most = if new { IPC_MAX_DATA } else { 1 };
+        let mut out = [0; IPC_MAX_DATA];
+        let mut count = 0;
+        while count < most
+            && let Some(byte) = self.typed.first()
+        {
+            if byte == ESCAPE && !keys {
+                self.typed.remove(self.typed.sequence());
+                continue;
+            }
+            // The built-in shell knows Backspace as 8.
+            out[count] = if byte == ERASE && !new { 8 } else { byte };
+            count += 1;
+            self.typed.remove(1);
+        }
+        if count == 0 {
+            return false;
+        }
+        if echo {
+            screen.write(&out[..count]);
+        }
+        self.reader = None;
+        Self::answer(&reader, &out[..count], Self::edited(flags));
+        echo
+    }
+
+    /// Edits the line with the typed keys. Returns how far it got and whether something was shown.
+    fn edit(&mut self, echo: bool, screen: &mut Screen) -> (Edited, bool) {
+        let mut shown = false;
+        let mut show = |screen: &mut Screen, bytes: &[u8]| {
+            if echo {
+                screen.write(bytes);
+                shown = true;
+            }
+        };
+        while let Some(byte) = self.typed.first() {
+            if byte == ESCAPE {
+                // Arrows and other keys do not edit the line.
+                self.typed.remove(self.typed.sequence());
+                continue;
+            }
+            self.typed.remove(1);
+            match byte {
+                b'\r' | b'\n' => {
+                    show(screen, b"\n");
+                    self.line.push(b'\n');
+                    self.finish_line();
+                    return (Edited::Line, shown);
+                }
+                END if self.line.len == 0 => return (Edited::End, shown),
+                END => {
+                    self.finish_line();
+                    return (Edited::Line, shown);
+                }
+                ERASE | 8 => {
+                    if self.erase_character() {
+                        show(screen, b"\x08 \x08");
+                    }
+                }
+                KILL_LINE => {
+                    while self.erase_character() {
+                        show(screen, b"\x08 \x08");
+                    }
+                }
+                KILL_WORD => {
+                    let last = |line: &Buffer| line.bytes[..line.len].last().copied();
+                    while last(&self.line) == Some(b' ') && self.erase_character() {
+                        show(screen, b"\x08 \x08");
+                    }
+                    while last(&self.line).is_some_and(|b| b != b' ') && self.erase_character() {
+                        show(screen, b"\x08 \x08");
+                    }
+                }
+                byte if byte < 0x20 && byte != b'\t' => {}
+                byte => {
+                    self.line.push(byte);
+                    show(screen, &[byte]);
+                }
+            }
+        }
+        (Edited::Waiting, shown)
+    }
+
+    /// Removes the last character (with all its bytes) of the line being edited.
+    fn erase_character(&mut self) -> bool {
+        if self.line.len == 0 {
+            return false;
+        }
+        self.line.len -= 1;
+        while self.line.len > 0 && self.line.bytes[self.line.len] & 0xC0 == 0x80 {
+            self.line.len -= 1;
+        }
+        true
+    }
+
+    fn finish_line(&mut self) {
+        for i in 0..self.line.len {
+            self.ready.push(self.line.bytes[i]);
+        }
+        self.line.len = 0;
+    }
+}

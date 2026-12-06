@@ -145,7 +145,8 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Zrobione w 0.7.31:** prawdziwe `fork` (kopia prywatnej pamięci) i `exec` (ten sam numer procesu) w jądrze oraz rodzina `exec*` w `libdelta-posix`.
 - **Zrobione w 0.7.38:** BusyBox 1.37 jako port (`ports/busybox/build.sh <arch> --pack` → `BusyBox-<arch>.hspkg`, `/user/apps/busybox`): `ash` ze skryptami, potokami i funkcjami, coreutils, `grep`, `sed`, `find`. Bash jest następny.
 - **Zrobione w 0.7.39:** GNU Bash 5.2.37 jako port (`ports/bash/build.sh <arch> --pack` → `Bash-<arch>.hspkg`, `/user/apps/bash`): tablice, tablice asocjacyjne, `[[ =~ ]]`, funkcje, podpowłoki, potoki między programami. Na razie bez readline, historii i kontroli zadań (czekają na tryb surowy terminala i sygnały między programami).
-- **Brakuje jeszcze:** sygnały od innych programów i Ctrl+C, odczyt znak po znaku z terminala (tryb surowy), liczby zmiennoprzecinkowe w C, `select`/`poll`, gniazda, wątki.
+- **Zrobione w 0.7.41:** wybór powłoki w Ustawieniach (Terminal → Powłoka: `star>`, Bash, BusyBox ash). Terminal ma tryb surowy i edycję linii (`termios`), klawisze VT100 i rozmiar okna, więc Bash działa z readline, historią i Tab. `bash.bashrc` udostępnia polecenia BusyBox bez przedrostka `busybox`.
+- **Brakuje jeszcze:** sygnały od innych programów i Ctrl+C (kontrola zadań), liczby zmiennoprzecinkowe w C, `select`/`poll`, gniazda, wątki.
 - **Etap 3:** Toybox lub BusyBox, potem Bash (pobranie źródeł za zgodą użytkownika).
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.
 - BusyBox lub Toybox oraz Bash w Terminalu.

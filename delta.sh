@@ -243,14 +243,14 @@ installer_files() {
 }
 
 # `<file>=<path>` of the ports named in `$PORTS` (for example `bash busybox`) for architecture
-# `$1`, built with `ports/<name>/build.sh` when missing. They go to `/user/apps/<name>`.
+# `$1`, as their recipe lists them in `install.txt`. Missing ones are built first.
 port_files() {
-  local name binary
+  local name list
   for name in ${PORTS:-}; do
-    binary="target/ports/$name-$1/$name"
+    list="target/ports/$name-$1/install.txt"
     [ -f "ports/$name/build.sh" ] || { err "No port named $name in ports/"; exit 1; }
-    [ -f "$binary" ] || "ports/$name/build.sh" "$1" >&2 || { err "Building $name for $1 failed"; exit 1; }
-    echo "$binary=/user/apps/$name"
+    [ -f "$list" ] || "ports/$name/build.sh" "$1" >&2 || { err "Building $name for $1 failed"; exit 1; }
+    cat "$list"
   done
 }
 

@@ -1,4 +1,5 @@
-//! Lines of text, with the older ones above.
+//! Lines of text, with the older ones above. Programs move the cursor and erase with a few
+//! VT100 escape sequences, which `TERMCAP` in `main.rs` lists.
 
 use core::ops::Range;
 use libdelta::{Result, vm_allocate};
@@ -33,6 +34,30 @@ pub struct Screen {
     partial_len: usize,
     /// Where selecting started and where it is now, see [`Screen::position`].
     selection: [usize; 2],
+    /// How many lines the cursor is above the current one.
+    up: usize,
+    escape: Escape,
+}
+
+/// Part of an escape sequence read so far.
+#[derive(Clone, Copy, Default)]
+enum Escape {
+    #[default]
+    None,
+    /// After `ESC`.
+    Started,
+    /// After `ESC [`: numbers separated by `;`.
+    Control { numbers: [u16; 4], count: usize },
+}
+
+impl Escape {
+    /// Number `i` of a control sequence, or `default` if it was left out or is 0.
+    fn number(numbers: &[u16; 4], count: usize, i: usize, default: usize) -> usize {
+        match numbers[i] {
+            n if i >= count || n == 0 => default,
+            n => usize::from(n),
+        }
+    }
 }
 
 impl Screen {
@@ -41,6 +66,11 @@ impl Screen {
         let memory = vm_allocate(size_of::<Self>().div_ceil(PAGE_SIZE))?;
         // SAFETY: nobody else uses the new pages, and all fields may be zero.
         Ok(unsafe { &mut *memory.cast::<Self>() })
+    }
+
+    /// Columns and rows that can be seen.
+    pub fn size(&self) -> [usize; 2] {
+        self.size
     }
 
     /// Uses a picture of this size, without its margin.
@@ -73,23 +103,123 @@ impl Screen {
     }
 
     fn put(&mut self, character: char) {
-        match character {
-            '\r' => self.column = 0,
-            '\n' => self.next_line(),
-            '\x08' => self.column = self.column.saturating_sub(1),
-            character if character.is_control() => {}
-            character => {
+        match (self.escape, character) {
+            (Escape::Started, '[') => {
+                self.escape = Escape::Control {
+                    numbers: [0; 4],
+                    count: 0,
+                };
+            }
+            // Other sequences of two characters are not needed.
+            (Escape::Started, _) => self.escape = Escape::None,
+            (Escape::Control { mut numbers, count }, '0'..='9') => {
+                let i = count.min(numbers.len() - 1);
+                let digit = character as u16 - u16::from(b'0');
+                numbers[i] = numbers[i].saturating_mul(10).saturating_add(digit);
+                self.escape = Escape::Control {
+                    numbers,
+                    count: count.max(1),
+                };
+            }
+            (Escape::Control { numbers, count }, ';') => {
+                self.escape = Escape::Control {
+                    numbers,
+                    count: (count.max(1) + 1).min(numbers.len()),
+                };
+            }
+            // Private sequences such as `ESC [ ? 2004 h`.
+            (Escape::Control { .. }, '?' | '>' | '=') => {}
+            (Escape::Control { numbers, count }, _) => {
+                self.escape = Escape::None;
+                self.control(character, &numbers, count);
+            }
+            (Escape::None, '\x1b') => self.escape = Escape::Started,
+            (Escape::None, '\r') => self.column = 0,
+            (Escape::None, '\n') => self.next_line(),
+            (Escape::None, '\x08') => self.column = self.column.saturating_sub(1),
+            (Escape::None, '\t') => self.column = ((self.column / 8 + 1) * 8).min(self.size[0] - 1),
+            (Escape::None, character) if character.is_control() => {}
+            (Escape::None, character) => {
                 if self.column >= self.size[0] {
                     self.next_line();
                 }
-                self.lines[self.current][self.column] = character;
+                let column = self.column;
+                self.cursor_line()[column] = character;
                 self.column += 1;
             }
         }
     }
 
+    /// The line `above` lines above the current one.
+    fn line(&mut self, above: usize) -> &mut [char; COLUMNS] {
+        &mut self.lines[(self.current + LINES - above) % LINES]
+    }
+
+    fn cursor_line(&mut self) -> &mut [char; COLUMNS] {
+        self.line(self.up)
+    }
+
+    /// The end of a control sequence `ESC [ numbers character`.
+    fn control(&mut self, character: char, numbers: &[u16; 4], count: usize) {
+        let number = |i, default| Escape::number(numbers, count, i, default);
+        let last_column = self.size[0] - 1;
+        match character {
+            'A' => self.up = (self.up + number(0, 1)).min(self.finished),
+            'B' => self.up = self.up.saturating_sub(number(0, 1)),
+            'C' => self.column = (self.column + number(0, 1)).min(last_column),
+            'D' => self.column = self.column.min(last_column).saturating_sub(number(0, 1)),
+            'G' => self.column = (number(0, 1) - 1).min(last_column),
+            'H' | 'f' => {
+                // Rows count from the top of the visible part. A row below the last line
+                // there is so far gets new lines first.
+                let row = (number(0, 1) - 1).min(self.size[1] - 1);
+                while row > self.finished.min(self.size[1] - 1) {
+                    self.up = 0;
+                    self.next_line();
+                }
+                self.up = self.finished.min(self.size[1] - 1) - row;
+                self.column = (number(1, 1) - 1).min(last_column);
+            }
+            'K' => {
+                let column = self.column.min(COLUMNS);
+                let line = self.cursor_line();
+                match number(0, 0) {
+                    0 => line[column..].fill('\0'),
+                    1 => line[..(column + 1).min(COLUMNS)].fill(' '),
+                    _ => line.fill('\0'),
+                }
+            }
+            'J' => {
+                let rows = match number(0, 0) {
+                    0 => {
+                        let column = self.column.min(COLUMNS);
+                        self.cursor_line()[column..].fill('\0');
+                        0..self.up
+                    }
+                    _ => 0..self.size[1].min(self.finished + 1),
+                };
+                for above in rows {
+                    self.line(above).fill('\0');
+                }
+            }
+            'P' => {
+                let (column, count) = (self.column.min(COLUMNS), number(0, 1));
+                let line = self.cursor_line();
+                let end = (column + count).min(COLUMNS);
+                line.copy_within(end.., column);
+                line[COLUMNS - (end - column)..].fill('\0');
+            }
+            // Colors and modes (`m`, `h`, `l`) are not shown yet.
+            _ => {}
+        }
+    }
+
     fn next_line(&mut self) {
         self.column = 0;
+        if self.up > 0 {
+            self.up -= 1;
+            return;
+        }
         self.current = (self.current + 1) % LINES;
         self.finished = (self.finished + 1).min(LINES - 1);
         self.lines[self.current].fill('\0');
@@ -193,7 +323,7 @@ impl Screen {
                     put(canvas, place(column), y, *character, TEXT);
                 }
             }
-            if above == 0 && self.column < self.size[0] {
+            if above == self.up && self.column < self.size[0] {
                 let cursor = place(self.column);
                 let (w, h) = (CHARACTER_WIDTH as i32, LINE_HEIGHT as i32);
                 canvas.fill(Rect::new(cursor, y, w, h - 1), ACCENT);

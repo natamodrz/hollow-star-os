@@ -47,7 +47,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 ### M3 — SMP & BeOS Scheduler (`x86` + `x86_64`) *(Completed)*
 - **Scope:**
   - `kernel/sched-core`: scheduling policy without `unsafe`, locks or hardware, covered by host tests. `kernel/src/sched` performs the context switches it decides on.
-  - Kernel threads with 16 KiB stacks, priorities `1..=120`, time slices, Real-Time tier, CPU affinity, blocking without lost wakeups, and priority inheritance (`boost_priority`), which M4 uses for IPC.
+  - Kernel threads with 32 KiB stacks (16 KiB until 0.7.37; a guard word at the bottom stops the system at the next switch if a thread went past it), priorities `1..=120`, time slices, Real-Time tier, CPU affinity, blocking without lost wakeups, and priority inheritance (`boost_priority`), which M4 uses for IPC.
   - CPU list from ACPI `MADT` (`hal/board-pc/src/acpi.rs`), Local APIC driver (`lapic.rs`), one TSS per CPU, and an AP start-up path shared by both architectures (`kernel/src/arch/ap_boot.rs`).
   - PCs without a Local APIC run on one CPU, driven by the PIT.
 - **Acceptance:** `./delta.sh ci` boots 4 CPUs and 1 CPU on both architectures. The boot self-test (`kernel/src/selftest.rs`) checks preemption, wakeups between CPUs and priority inheritance (`Milestone M3 OK`).

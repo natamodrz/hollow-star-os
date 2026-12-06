@@ -93,17 +93,7 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             ipc::lookup(me, read_name(me, a, b, &mut name)?)
         }
 
-        SyscallId::GetUartMmioInfo => {
-            let devices = proc::devices(me.pid);
-            let mut serial = devices.iter().filter(|d| d.kind == DeviceKind::Serial);
-            let device = serial.next().ok_or(errno::EPERM)?;
-            let info = UartMmioInfo {
-                virt_base: device.ports[0].start.into(),
-                kind: UartKind::Ns16550IoPort as u32,
-                irq_num: device.irq.into(),
-            };
-            user::write_value(me.space, a, &info).map(done)
-        }
+        SyscallId::GetUartMmioInfo => uart(me, a).map(done),
         SyscallId::GetSdMmioInfo => {
             let info = disk_controller(me, b)?;
             user::write_value(me.space, a, &info).map(done)
@@ -134,35 +124,12 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::VmAllocate => proc::vm_allocate(me, a),
         SyscallId::VmProtect => proc::vm_protect(me, a, b, c).map(done),
 
-        SyscallId::MapFirmware => {
-            let devices = proc::devices(me.pid);
-            let allowed = devices
-                .iter()
-                .any(|device| device.kind == DeviceKind::Firmware);
-            if !allowed || !board::is_firmware(a as u64, b) {
-                return Err(errno::EPERM);
-            }
-            proc::map_device(me, a as u64, b, Access::Device)
-        }
+        SyscallId::MapFirmware => map_firmware(me, a, b),
         SyscallId::GetHardwareText => hardware::read(me, a, b, c),
         SyscallId::KernelLog => log::read(me, a, b, c),
-        SyscallId::ProcessList => {
-            let mut all = [ProcessInfo::default(); 32];
-            let count = proc::list(&mut all).min(b);
-            for (i, info) in all[..count].iter().enumerate() {
-                user::write_value(me.space, a + i * size_of::<ProcessInfo>(), info)?;
-            }
-            Ok(count)
-        }
+        SyscallId::ProcessList => process_list(me, a, b),
         SyscallId::ProcessKill => proc::kill(me, a as u64).map(done),
-        SyscallId::PciDevices => {
-            let mut all = [PciDeviceInfo::default(); hal_core::OTHER_DEVICES];
-            let count = extensions::list(&mut all).min(b);
-            for (i, info) in all[..count].iter().enumerate() {
-                user::write_value(me.space, a + i * size_of::<PciDeviceInfo>(), info)?;
-            }
-            Ok(count)
-        }
+        SyscallId::PciDevices => pci_devices(me, a, b),
         SyscallId::SpawnDriver => {
             let request = user::read_value(me.space, a)?;
             extensions::spawn_driver(me, request, b).map(|pid| pid as usize)
@@ -185,6 +152,54 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         | SyscallId::MapGpuMem
         | SyscallId::GpuShmPhys => Err(errno::EPERM),
     }
+}
+
+// The calls below have large local values. They are separate functions, kept out of `run`, so
+// that their memory is on the kernel stack only while they run, and not under every system call.
+
+#[inline(never)]
+fn uart(me: Current, to: usize) -> Result<(), isize> {
+    let devices = proc::devices(me.pid);
+    let mut serial = devices.iter().filter(|d| d.kind == DeviceKind::Serial);
+    let device = serial.next().ok_or(errno::EPERM)?;
+    let info = UartMmioInfo {
+        virt_base: device.ports[0].start.into(),
+        kind: UartKind::Ns16550IoPort as u32,
+        irq_num: device.irq.into(),
+    };
+    user::write_value(me.space, to, &info)
+}
+
+#[inline(never)]
+fn map_firmware(me: Current, phys: usize, bytes: usize) -> Result<usize, isize> {
+    let devices = proc::devices(me.pid);
+    let allowed = devices
+        .iter()
+        .any(|device| device.kind == DeviceKind::Firmware);
+    if !allowed || !board::is_firmware(phys as u64, bytes) {
+        return Err(errno::EPERM);
+    }
+    proc::map_device(me, phys as u64, bytes, Access::Device)
+}
+
+#[inline(never)]
+fn process_list(me: Current, to: usize, most: usize) -> Result<usize, isize> {
+    let mut all = [ProcessInfo::default(); 32];
+    let count = proc::list(&mut all).min(most);
+    for (i, info) in all[..count].iter().enumerate() {
+        user::write_value(me.space, to + i * size_of::<ProcessInfo>(), info)?;
+    }
+    Ok(count)
+}
+
+#[inline(never)]
+fn pci_devices(me: Current, to: usize, most: usize) -> Result<usize, isize> {
+    let mut all = [PciDeviceInfo::default(); hal_core::OTHER_DEVICES];
+    let count = extensions::list(&mut all).min(most);
+    for (i, info) in all[..count].iter().enumerate() {
+        user::write_value(me.space, to + i * size_of::<PciDeviceInfo>(), info)?;
+    }
+    Ok(count)
 }
 
 /// Tells the program where a shared region is, or undoes the mapping.

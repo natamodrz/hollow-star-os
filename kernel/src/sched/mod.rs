@@ -12,7 +12,12 @@ use crate::mem::{phys_to_virt, pmm};
 use crate::sync::IrqSpinLock;
 use crate::{arch, irq, smp};
 
-const STACK_PAGES: usize = 4;
+/// Kernel stack of each thread. Debug builds need about 23 KiB for `fork` on `x86_64`; there is
+/// no guard page below it, so [`STACK_GUARD`] catches an overflow at the next switch.
+const STACK_PAGES: usize = 8;
+/// Lowest word of every kernel stack. A thread that changed it went past its stack and has
+/// damaged the memory below it.
+const STACK_GUARD: usize = 0x57AC_C0DE;
 
 static SCHED: IrqSpinLock<Scheduler> = IrqSpinLock::new(Scheduler::new());
 /// Stack pointers of switched-out threads. Kept outside `SCHED` because `switch_context` writes
@@ -292,6 +297,7 @@ fn activate(switch: Switch) {
         to.stack_top.load(Ordering::Relaxed),
         &ports,
     );
+    check_guard(switch.from);
     let space = to.space.load(Ordering::Relaxed);
     if space != from.space.load(Ordering::Relaxed) {
         let space = match space {
@@ -349,7 +355,28 @@ fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize
 
 /// Returns the lowest address of a new kernel stack.
 fn alloc_stack() -> Option<usize> {
-    pmm::alloc_contiguous(STACK_PAGES).map(|phys| phys_to_virt(phys.as_usize()))
+    let stack = phys_to_virt(pmm::alloc_contiguous(STACK_PAGES)?.as_usize());
+    // SAFETY: the stack was just allocated and nothing else uses it.
+    unsafe { (stack as *mut usize).write(STACK_GUARD) };
+    Some(stack)
+}
+
+/// Stops the system if the thread in `slot`, which is leaving its CPU, went past its stack:
+/// what lies below it is damaged, and going on would fail somewhere else later.
+fn check_guard(slot: usize) {
+    let top = EXTRA[slot].stack_top.load(Ordering::Relaxed);
+    if top == 0 {
+        return; // the boot code and secondary CPUs keep their own stacks
+    }
+    let lowest = top - STACK_PAGES * PAGE_SIZE;
+    // SAFETY: the thread's stack stays allocated until it exits and `finish_switch` frees it,
+    // which happens only after this switch.
+    let guard = unsafe { (lowest as *const usize).read_volatile() };
+    assert!(
+        guard == STACK_GUARD,
+        "kernel stack of thread {slot} overflowed (pid {})",
+        EXTRA[slot].pid.load(Ordering::Relaxed)
+    );
 }
 
 fn free_stack(stack: usize) {

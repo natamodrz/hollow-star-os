@@ -498,7 +498,7 @@ cmd_smoke() {
     make_disk "$a" target/smoke-stick.img --live
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
     # A program in C writes a file and reads it back (TBA-7).
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two"
     # The same disk on the other controller still has the file.

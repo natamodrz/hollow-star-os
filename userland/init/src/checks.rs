@@ -4,7 +4,7 @@
 use libdelta::delta_abi::{IpcMessage, errno};
 use libdelta::{
     port_call, port_create, port_recv, port_reply, println, service_lookup, service_register,
-    shm_allow_port, shm_create, shm_unmap, spawn_elf, sys_caps, wait_pid, yield_now,
+    shm_allow_port, shm_create, shm_unmap, spawn_elf, sys_caps, uptime_ms, wait_pid, yield_now,
 };
 
 include!("../../selftest/src/jobs.rs");
@@ -45,11 +45,18 @@ pub fn run() {
         check(port, JOB_EXIT, OK);
     }
 
-    // Kernel stacks are freed shortly after the exit code arrives.
-    while free_memory() < before {
+    // Kernel stacks are freed shortly after the exit code arrives. Drivers that run meanwhile
+    // may also take memory, so this does not wait forever (seen on CDs started with a BIOS).
+    let start = uptime_ms();
+    while free_memory() < before && uptime_ms() - start < 3000 {
         yield_now();
     }
-    println!("[init]   Isolation, IPC, shared memory and cleanup OK");
+    match before.saturating_sub(free_memory()) / 1024 {
+        0 => println!("[init]   Isolation, IPC, shared memory and cleanup OK"),
+        kib => println!(
+            "[init]   Isolation, IPC and shared memory OK; {kib} KiB in use since the checks"
+        ),
+    }
 }
 
 /// 32-bit paging has no such protection, and old PCs may lack it or have it disabled in the BIOS.

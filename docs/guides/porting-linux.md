@@ -84,6 +84,13 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | `system()` | Returns `ENOSYS`; use `posix_spawn`. |
 | Users and permissions | `getuid` and friends return 0. |
 
+### 4b. Example: BusyBox
+
+`ports/busybox/build.sh x86_64 --pack` downloads BusyBox 1.37.0 (checked by SHA-256), turns on
+the applets in `ports/busybox/applets.txt` and builds `target/ports/BusyBox-x86_64.hspkg`, which
+installs `/user/apps/busybox`. Start it with `run /user/apps/busybox sh script.sh` or
+`run /user/apps/busybox ls /user`. Applets that need floating point (`seq`, `awk`, `dc`) are off.
+
 ### 5. Typical errors
 
 - **`unknown type name` / missing header:** the header is not in `libdelta-posix/include`. Add the

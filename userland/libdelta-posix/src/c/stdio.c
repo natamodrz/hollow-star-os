@@ -339,3 +339,82 @@ void perror(const char *what) {
     if (what && *what) fprintf(stderr, "%s: ", what);
     fprintf(stderr, "%s\n", strerror(errno));
 }
+
+void clearerr(FILE *file) {
+    file->error = 0;
+    file->eof = 0;
+}
+
+FILE *fdopen(int fd, const char *mode) {
+    (void)mode;
+    if (fd < 0) {
+        errno = EBADF;
+        return NULL;
+    }
+    FILE *file = malloc(sizeof(FILE));
+    if (!file) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    *file = (FILE){fd, 0, 0, EOF};
+    return file;
+}
+
+FILE *freopen(const char *path, const char *mode, FILE *file) {
+    FILE *opened = fopen(path, mode);
+    if (!opened) return NULL;
+    int fd = opened->fd;
+    free(opened);
+    if (dup2(fd, file->fd) < 0) {
+        close(fd);
+        return NULL;
+    }
+    close(fd);
+    clearerr(file);
+    file->unget = EOF;
+    return file;
+}
+
+int fseeko(FILE *file, off_t offset, int whence) {
+    if (lseek(file->fd, offset, whence) < 0) return -1;
+    file->eof = 0;
+    file->unget = EOF;
+    return 0;
+}
+
+off_t ftello(FILE *file) { return lseek(file->fd, 0, SEEK_CUR); }
+
+ssize_t getdelim(char **line, size_t *size, int delimiter, FILE *file) {
+    size_t length = 0;
+    int c;
+    if (!*line || *size == 0) {
+        *size = 128;
+        *line = malloc(*size);
+        if (!*line) return -1;
+    }
+    while ((c = fgetc(file)) != EOF) {
+        if (length + 2 > *size) {
+            char *more = realloc(*line, *size * 2);
+            if (!more) return -1;
+            *line = more;
+            *size *= 2;
+        }
+        (*line)[length++] = (char)c;
+        if (c == delimiter) break;
+    }
+    (*line)[length] = 0;
+    return length ? (ssize_t)length : -1;
+}
+
+ssize_t getline(char **line, size_t *size, FILE *file) { return getdelim(line, size, '\n', file); }
+
+int setvbuf(FILE *file, char *buffer, int mode, size_t size) {
+    (void)file;
+    (void)buffer;
+    (void)mode;
+    (void)size;
+    return 0;
+}
+
+void setbuf(FILE *file, char *buffer) { (void)file; (void)buffer; }
+void setlinebuf(FILE *file) { (void)file; }

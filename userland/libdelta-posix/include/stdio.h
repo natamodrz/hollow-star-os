@@ -5,6 +5,9 @@
 #include <sys/types.h>
 #define EOF (-1)
 #define BUFSIZ 1024
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
@@ -42,4 +45,34 @@ int fileno(FILE *file);
 void perror(const char *what);
 int remove(const char *path);
 int rename(const char *from, const char *to);
+#define getc_unlocked getc
+#define getchar_unlocked getchar
+#define putc_unlocked putc
+#define putchar_unlocked putchar
+#define fgets_unlocked fgets
+#define fputs_unlocked fputs
+#define fileno_unlocked fileno
+#define ferror_unlocked ferror
+#define feof_unlocked feof
+#define fflush_unlocked fflush
+#define fwrite_unlocked fwrite
+#define fread_unlocked fread
+#define clearerr_unlocked clearerr
+int sscanf(const char *text, const char *format, ...);
+int vsscanf(const char *text, const char *format, va_list args);
+int dprintf(int fd, const char *format, ...);
+int vdprintf(int fd, const char *format, va_list args);
+int asprintf(char **out, const char *format, ...);
+int vasprintf(char **out, const char *format, va_list args);
+FILE *fdopen(int fd, const char *mode);
+FILE *freopen(const char *path, const char *mode, FILE *file);
+int fseeko(FILE *file, off_t offset, int whence);
+off_t ftello(FILE *file);
+ssize_t getline(char **line, size_t *size, FILE *file);
+ssize_t getdelim(char **line, size_t *size, int delimiter, FILE *file);
+void clearerr(FILE *file);
+int setvbuf(FILE *file, char *buffer, int mode, size_t size);
+void setbuf(FILE *file, char *buffer);
+void setlinebuf(FILE *file);
+FILE *tmpfile(void);
 #endif

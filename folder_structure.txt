@@ -66,6 +66,7 @@ hollow-star-os/
 │   ├── runner/               # arm64-runner: the Ring-3 program the kernel starts for EM_AARCH64
 │   └── tests/                # Comparison with a real ARM64 processor, Deck hello, speed
 ├── ports/                    # Recipes and patches of Unix programs built with tools/delta-cc (sources in target/ports)
+│   ├── busybox/              # BusyBox 1.37: build.sh (download, check, build, --pack) and applets.txt
 │   └── cc-hello/             # The smallest one, run by the smoke test
 ├── apps/
 │   ├── calculator/           # Calculator with exact decimals

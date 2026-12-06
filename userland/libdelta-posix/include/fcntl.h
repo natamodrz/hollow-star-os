@@ -21,4 +21,19 @@
 int open(const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int command, ...);
+#define O_NOCTTY 0400
+#define O_NOFOLLOW 0400000
+#define O_SYNC 04010000
+#define O_NDELAY O_NONBLOCK
+#define O_ACCMODE 3
+#define AT_FDCWD (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR 0x200
+#define F_GETLK 5
+#define F_SETLK 6
+#define F_SETLKW 7
+int open(const char *path, int flags, ...);
+int openat(int dirfd, const char *path, int flags, ...);
+int creat(const char *path, mode_t mode);
+int fcntl(int fd, int command, ...);
 #endif

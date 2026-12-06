@@ -39,10 +39,18 @@ fn start_info() -> &'static [u8] {
     // SAFETY: the kernel maps this read-only page in every program.
     let page = unsafe { core::slice::from_raw_parts(START_INFO as *const u8, 4096) };
     let len = u32::from_le_bytes([page[4], page[5], page[6], page[7]]) as usize;
-    if &page[..4] == b"ARGS" && len <= 4096 - 8 {
-        &page[8..8 + len]
-    } else {
-        &[]
+    if &page[..4] != b"ARGS" || len > 4096 - 8 {
+        return &[];
+    }
+    // C programs may change their arguments (POSIX), so they get a writable copy.
+    let copy = memory::malloc(len.max(1)).cast::<u8>();
+    if copy.is_null() {
+        return &page[8..8 + len];
+    }
+    // SAFETY: `copy` has `len` bytes that nothing else uses and that are never freed.
+    unsafe {
+        core::ptr::copy_nonoverlapping(page.as_ptr().add(8), copy, len);
+        core::slice::from_raw_parts(copy, len)
     }
 }
 
@@ -107,7 +115,14 @@ fn delta_main() -> usize {
     finish(code)
 }
 
+unsafe extern "C" {
+    /// `src/c/unix.c`: runs what `atexit` registered.
+    fn __delta_run_atexit();
+}
+
 fn finish(code: c_int) -> usize {
+    // SAFETY: a C function without arguments that only calls the registered handlers.
+    unsafe { __delta_run_atexit() };
     files::flush_all();
     files::close_pipes();
     code as u8 as usize

@@ -4,7 +4,8 @@
   tools/delta-cc [clang options] files...          x86_64 (default)
   DELTA_ARCH=x86 tools/delta-cc ...                32-bit x86
 
-It behaves like `cc`: with -c, -S or -E it only compiles; otherwise it also links a static
+It behaves like `cc`: with -c, -S or -E it only compiles; with -r it joins objects into one;
+otherwise it also links a static
 program for /system/apps/<Name>.hsapp/exec with libc.a from tools/delta-sysroot.sh (built on first
 use). `-lm`, `-lpthread` and similar find empty libraries. There is no floating point: the
 programs are built with -mgeneral-regs-only, like the rest of the system.
@@ -70,6 +71,8 @@ def main(args):
 
     # Linking: compile the sources first, then link everything with lld.
     output, objects, libraries, paths, link_flags, compile_flags = "a.out", [], [], [], [], []
+    # -r joins objects into one (BusyBox does this for each folder); -nostdlib leaves out libc.a.
+    partial, no_libc = "-r" in args, any(a in ("-nostdlib", "-nodefaultlibs") for a in args)
     temp = tempfile.mkdtemp(prefix="delta-cc-")
     try:
         i = 0
@@ -86,6 +89,8 @@ def main(args):
                 i += 0 if len(a) > 2 else 1
             elif a.startswith("-Wl,"):
                 link_flags += a[4:].split(",")
+            elif a in ("-r", "-nostdlib", "-nodefaultlibs", "-nostartfiles"):
+                pass
             elif a in ("-static", "-pie", "-no-pie", "-rdynamic", "-s", "-pthread", "-shared"):
                 if a == "-shared":
                     sys.exit("delta-cc: there are no shared libraries")
@@ -102,11 +107,15 @@ def main(args):
             else:
                 compile_flags.append(a)
             i += 1
+        if partial:
+            return run([tool("rust-lld"), "-flavor", "gnu", "-r", "-o", output, *link_flags,
+                        *objects])
         link = [tool("rust-lld"), "-flavor", "gnu", "-static", "--gc-sections",
                 "-z", "max-page-size=0x1000", "-T", os.path.join(SYSROOT, "lib", "user.ld"),
                 "-o", output, *link_flags, *objects, *paths,
-                "-L", os.path.join(SYSROOT, "lib"), *libraries,
-                "--start-group", "-lc", "--end-group"]
+                "-L", os.path.join(SYSROOT, "lib"), *libraries]
+        if not no_libc:
+            link += ["--start-group", "-lc", "--end-group"]
         return run(link)
     finally:
         shutil.rmtree(temp, ignore_errors=True)

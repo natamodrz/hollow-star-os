@@ -26,6 +26,18 @@ typedef int sig_atomic_t;
 #define SIGTTIN 21
 #define SIGTTOU 22
 #define SIGWINCH 28
+#define SIGTRAP 5
+#define SIGBUS 7
+#define SIGFPE 8
+#define SIGURG 23
+#define SIGXCPU 24
+#define SIGXFSZ 25
+#define SIGVTALRM 26
+#define SIGPROF 27
+#define SIGIO 29
+#define SIGPOLL SIGIO
+#define SIGPWR 30
+#define SIGSYS 31
 #define NSIG 32
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
@@ -47,4 +59,5 @@ int sigaddset(sigset_t *set, int number);
 int sigdelset(sigset_t *set, int number);
 int sigismember(const sigset_t *set, int number);
 int sigprocmask(int how, const sigset_t *set, sigset_t *old);
+int sigsuspend(const sigset_t *mask);
 #endif

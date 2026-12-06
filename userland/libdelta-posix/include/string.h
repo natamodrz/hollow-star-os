@@ -23,4 +23,22 @@ size_t strspn(const char *s, const char *accept);
 size_t strcspn(const char *s, const char *reject);
 char *strtok(char *s, const char *separators);
 char *strerror(int code);
+char *stpcpy(char *to, const char *from);
+char *stpncpy(char *to, const char *from, size_t count);
+void *mempcpy(void *to, const void *from, size_t count);
+void *memrchr(const void *data, int c, size_t count);
+void *memmem(const void *data, size_t size, const void *part, size_t part_size);
+char *strchrnul(const char *s, int c);
+char *strsep(char **s, const char *separators);
+char *strpbrk(const char *s, const char *accept);
+char *strcasestr(const char *s, const char *part);
+char *strtok_r(char *s, const char *separators, char **state);
+char *strsignal(int signal);
+size_t strlcpy(char *to, const char *from, size_t size);
+size_t strlcat(char *to, const char *from, size_t size);
+int strcasecmp(const char *a, const char *b);
+int strncasecmp(const char *a, const char *b, size_t count);
+int strcoll(const char *a, const char *b);
+int strverscmp(const char *a, const char *b);
+#include <strings.h>
 #endif

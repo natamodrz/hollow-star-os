@@ -23,4 +23,8 @@ struct tm *localtime(const time_t *when);
 struct tm *localtime_r(const time_t *when, struct tm *out);
 time_t mktime(struct tm *tm);
 size_t strftime(char *out, size_t size, const char *format, const struct tm *tm);
+char *asctime(const struct tm *time);
+char *asctime_r(const struct tm *time, char *out);
+char *ctime(const time_t *when);
+char *ctime_r(const time_t *when, char *out);
 #endif

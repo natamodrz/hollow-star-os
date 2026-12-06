@@ -27,4 +27,20 @@ long labs(long x);
 int rand(void);
 void srand(unsigned int seed);
 void qsort(void *items, size_t count, size_t size, int (*compare)(const void *, const void *));
+#ifndef alloca
+#define alloca(size) __builtin_alloca(size)
+#endif
+int clearenv(void);
+int mkstemp(char *pattern);
+char *mkdtemp(char *pattern);
+char *realpath(const char *path, char *out);
+unsigned long strtoul(const char *s, char **end, int base);
+unsigned long long strtoull(const char *s, char **end, int base);
+double strtod(const char *s, char **end);
+long long atoll(const char *s);
+long long llabs(long long x);
+void *bsearch(const void *key, const void *items, size_t count, size_t size, int (*compare)(const void *, const void *));
+long random(void);
+void srandom(unsigned int seed);
+int atexit(void (*handler)(void));
 #endif

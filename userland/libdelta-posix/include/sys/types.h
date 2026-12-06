@@ -13,4 +13,13 @@ typedef int64_t time_t;
 typedef long clock_t;
 typedef int64_t ino_t;
 typedef int64_t dev_t;
+typedef unsigned int nlink_t;
+typedef int64_t blkcnt_t;
+typedef long blksize_t;
+typedef long suseconds_t;
+typedef unsigned int useconds_t;
+typedef int id_t;
+typedef int key_t;
+typedef unsigned long fsblkcnt_t;
+typedef unsigned long fsfilcnt_t;
 #endif

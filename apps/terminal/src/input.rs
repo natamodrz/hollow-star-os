@@ -102,16 +102,21 @@ impl Input {
         self.serve(screen)
     }
 
+    /// A program changed its terminal settings (`MSG_UART_MODE`).
+    pub fn set_mode(&mut self, flags: u32) {
+        self.last_flags = flags;
+    }
+
     /// A program wants to read. Returns whether the picture changed.
     pub fn request(&mut self, msg: &IpcMessage, screen: &mut Screen) -> bool {
         // Only one program can wait. The previous one gets an empty answer.
         if let Some(previous) = self.reader.replace(*msg) {
-            Self::answer(&previous, &[], 0);
+            let _ = Self::answer(&previous, &[], 0);
         }
         self.last_flags = msg.flags;
         let changed = self.serve(screen);
         if let Some(reader) = self.reader.take_if(|r| r.flags & UART_READ_WAIT == 0) {
-            Self::answer(&reader, &[], Self::edited(reader.flags));
+            let _ = Self::answer(&reader, &[], Self::edited(reader.flags));
         }
         changed
     }
@@ -133,7 +138,7 @@ impl Input {
             }
         }
         if let Some(reader) = self.reader.take_if(|r| r.flags & NEW_READER != 0) {
-            Self::answer(&reader, &[], UART_ANSWER_EDITED | UART_ANSWER_INTERRUPTED);
+            let _ = Self::answer(&reader, &[], UART_ANSWER_EDITED | UART_ANSWER_INTERRUPTED);
         }
         true
     }
@@ -146,10 +151,12 @@ impl Input {
         }
     }
 
-    fn answer(request: &IpcMessage, bytes: &[u8], flags: u32) {
+    /// Returns whether the reader took the answer: one that a signal ended no longer waits, and
+    /// what it would have got stays for the next one.
+    fn answer(request: &IpcMessage, bytes: &[u8], flags: u32) -> bool {
         let mut reply = IpcMessage::from_bytes(MSG_UART_ACK, bytes);
         reply.flags = flags;
-        let _ = port_reply(request, &reply);
+        port_reply(request, &reply).is_ok()
     }
 
     /// Answers the waiting reader if its input is there. Returns whether the picture changed.
@@ -168,7 +175,7 @@ impl Input {
                     Edited::Waiting => return changed,
                     Edited::End => {
                         self.reader = None;
-                        Self::answer(&reader, &[], UART_ANSWER_EDITED | UART_ANSWER_END);
+                        let _ = Self::answer(&reader, &[], UART_ANSWER_EDITED | UART_ANSWER_END);
                         return changed;
                     }
                     Edited::Line => {}
@@ -176,13 +183,21 @@ impl Input {
             }
             let count = self.ready.len.min(IPC_MAX_DATA);
             self.reader = None;
-            Self::answer(&reader, &self.ready.bytes[..count], UART_ANSWER_EDITED);
-            self.ready.remove(count);
+            if Self::answer(&reader, &self.ready.bytes[..count], UART_ANSWER_EDITED) {
+                self.ready.remove(count);
+            }
             return changed;
         }
+        // A line begun for a reader of lines goes to this one, which reads keys (Bash after a
+        // program that read lines), as when `ICANON` is turned off.
+        self.give_back_line();
         let new = flags & NEW_READER != 0;
         let keys = flags & UART_READ_KEYS != 0;
         let most = if new { IPC_MAX_DATA } else { 1 };
+        let saved = Buffer {
+            bytes: self.typed.bytes,
+            len: self.typed.len,
+        };
         let mut out = [0; IPC_MAX_DATA];
         let mut count = 0;
         while count < most
@@ -200,11 +215,14 @@ impl Input {
         if count == 0 {
             return false;
         }
+        self.reader = None;
+        if !Self::answer(&reader, &out[..count], Self::edited(flags)) {
+            self.typed = saved;
+            return false;
+        }
         if echo {
             screen.write(&out[..count]);
         }
-        self.reader = None;
-        Self::answer(&reader, &out[..count], Self::edited(flags));
         echo
     }
 
@@ -263,6 +281,20 @@ impl Input {
             }
         }
         (Edited::Waiting, shown)
+    }
+
+    /// Puts finished lines and the line being edited before the typed keys.
+    fn give_back_line(&mut self) {
+        if self.ready.len + self.line.len == 0 {
+            return;
+        }
+        let mut all = Buffer::EMPTY;
+        for buffer in [&self.ready, &self.line, &self.typed] {
+            buffer.bytes[..buffer.len].iter().for_each(|b| all.push(*b));
+        }
+        self.typed = all;
+        self.ready.len = 0;
+        self.line.len = 0;
     }
 
     /// Removes the last character (with all its bytes) of the line being edited.

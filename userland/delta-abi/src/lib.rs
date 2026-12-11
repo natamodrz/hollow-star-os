@@ -60,6 +60,11 @@ pub const MSG_UART_SIZE: u64 = 5;
 /// (`tcsetpgrp`, Standard edition). The answer carries the group in `data[0..8]` and
 /// [`UART_ANSWER_EDITED`] in `flags`.
 pub const MSG_UART_FOREGROUND: u64 = 6;
+/// IPC tag (Standard edition): the terminal settings of a program changed (`tcsetattr`).
+/// `flags` as for [`MSG_UART_READ`] without [`UART_READ_WAIT`]; nothing is read. The terminal
+/// learns at once whether Ctrl+C makes a signal (`ISIG`), not only at the next read: BusyBox ash
+/// turns `ISIG` off while it edits a line and on again before it runs the command.
+pub const MSG_UART_MODE: u64 = 7;
 /// `flags` value for [`MSG_UART_READ`]: the terminal edits a whole line (Backspace, Ctrl+U, Ctrl+W)
 /// and answers when it ends (Enter) or at Ctrl+D (`ICANON`, Standard edition).
 pub const UART_READ_LINE: u32 = 2;
@@ -482,6 +487,8 @@ pub enum SyscallId {
     PortSend = 11,
     PortRecv = 12,
     PortCall = 13,
+    /// Answers a call. `EPIPE` (Standard edition) when the caller no longer waits: a signal or
+    /// its end let go of the call, and the answer goes nowhere.
     PortReply = 14,
     ServiceRegister = 20,
     ServiceLookup = 21,
@@ -554,6 +561,10 @@ pub enum SyscallId {
     /// Blocks signals `arg0` until one of the others comes, then restores the mask after its
     /// handler (Standard edition, `sigsuspend`). Returns `EINTR`.
     SignalWait = 109,
+    /// Timer of `SIGALRM` (Standard edition, `alarm`, `setitimer`): the signal comes after
+    /// `arg0` ms and then every `arg1` ms (`0` = once); `arg0 = 0` stops it. With `arg2 = 1` only
+    /// asks. Returns the ms that were left of the previous timer. 10 ms steps.
+    SignalAlarm = 110,
 }
 
 impl SyscallId {
@@ -610,6 +621,7 @@ impl SyscallId {
             107 => Some(Self::GetProcessGroup),
             108 => Some(Self::SignalMask),
             109 => Some(Self::SignalWait),
+            110 => Some(Self::SignalAlarm),
             _ => None,
         }
     }

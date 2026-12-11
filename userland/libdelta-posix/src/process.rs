@@ -461,31 +461,50 @@ pub unsafe extern "C" fn gettimeofday(out: *mut Timespec, _zone: *mut c_void) ->
     0
 }
 
+/// Ends early when a signal is caught (`SIGALRM`, Ctrl+C in a shell that waits): returns the
+/// seconds that were left.
 #[unsafe(no_mangle)]
 pub extern "C" fn sleep(seconds: u32) -> u32 {
     files::flush_out();
-    libdelta::sleep(seconds as usize * 1000);
-    0
+    libdelta::sleep_or_signal(seconds as usize * 1000).div_ceil(1000) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn usleep(micro: u32) -> c_int {
     files::flush_out();
-    libdelta::sleep((micro as usize).div_ceil(1000));
-    0
+    match libdelta::sleep_or_signal((micro as usize).div_ceil(1000)) {
+        0 => 0,
+        _ => fail(code::EINTR),
+    }
 }
 
 /// # Safety
-/// `wanted` points to a `struct timespec`.
+/// `wanted` points to a `struct timespec`, `left` is null or can be written.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nanosleep(wanted: *const Timespec, _left: *mut Timespec) -> c_int {
+pub unsafe extern "C" fn nanosleep(wanted: *const Timespec, left: *mut Timespec) -> c_int {
     if wanted.is_null() {
         return fail(code::EINVAL);
     }
     // SAFETY: the caller passes a `struct timespec`.
     let wanted = unsafe { &*wanted };
+    if wanted.tv_sec < 0 || !(0..1_000_000_000).contains(&wanted.tv_nsec) {
+        return fail(code::EINVAL);
+    }
     files::flush_out();
     let ms = wanted.tv_sec as usize * 1000 + (wanted.tv_nsec as usize).div_ceil(1_000_000);
-    libdelta::sleep(ms);
-    0
+    match libdelta::sleep_or_signal(ms) {
+        0 => 0,
+        rest => {
+            if !left.is_null() {
+                // SAFETY: the caller passes a writable `struct timespec`.
+                unsafe {
+                    left.write(Timespec {
+                        tv_sec: (rest / 1000) as i64,
+                        tv_nsec: (rest % 1000 * 1_000_000) as c_long,
+                    })
+                };
+            }
+            fail(code::EINTR)
+        }
+    }
 }

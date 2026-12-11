@@ -147,7 +147,10 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Zrobione w 0.7.39:** GNU Bash 5.2.37 jako port (`ports/bash/build.sh <arch> --pack` → `Bash-<arch>.hspkg`, `/user/apps/bash`): tablice, tablice asocjacyjne, `[[ =~ ]]`, funkcje, podpowłoki, potoki między programami. Na razie bez readline, historii i kontroli zadań (czekają na tryb surowy terminala i sygnały między programami).
 - **Zrobione w 0.7.41:** wybór powłoki w Ustawieniach (Terminal → Powłoka: `star>`, Bash, BusyBox ash). Terminal ma tryb surowy i edycję linii (`termios`), klawisze VT100 i rozmiar okna, więc Bash działa z readline, historią i Tab. `bash.bashrc` udostępnia polecenia BusyBox bez przedrostka `busybox`.
 - **Zrobione w 0.7.42:** sygnały między programami (`kill`, `sigaction`, maski, `sigsuspend`, zatrzymanie i wznowienie), grupy procesów i kontrola zadań: Ctrl+C, Ctrl+Z i Ctrl+\\ w Terminalu, a w Bashu `jobs`, `fg`, `bg`, `&`, `kill %1`.
-- **Brakuje jeszcze:** `alarm`/`SIGALRM`, liczby zmiennoprzecinkowe w C, `select`/`poll`, gniazda, wątki.
+- **Zrobione w 0.7.45:** gniazda BSD, `poll` i `select`.
+- **Zrobione w 0.7.49:** wpisywany tekst jest widoczny w Bashu i ash (bug 7): `fflush` naprawdę wypisuje, `poll`/`select` pytają terminal o wpisane klawisze, `O_NONBLOCK` na terminalu.
+- **Zrobione w 0.7.50 (lista życzeń, punkt 2):** `alarm`, `ualarm`, `setitimer`/`getitimer` (`ITIMER_REAL`, co 10 ms) i `SIGALRM` z jądra; `sleep`, `usleep`, `nanosleep`, `poll` i `select` kończą się po obsłużonym sygnale (`EINTR`, pozostały czas), więc Ctrl+C przerywa `sleep` w ash, a `read -t` w Bashu działa. Terminal od razu wie o zmianie `ISIG` (`tcsetattr`), a znaki dla programu przerwanego sygnałem nie giną.
+- **Brakuje jeszcze:** liczby zmiennoprzecinkowe w C, wątki, `ITIMER_VIRTUAL`/`ITIMER_PROF`.
 - **Etap 3:** Toybox lub BusyBox, potem Bash (pobranie źródeł za zgodą użytkownika).
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.
 - BusyBox lub Toybox oraz Bash w Terminalu.

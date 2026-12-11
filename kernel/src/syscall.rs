@@ -143,6 +143,7 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             .map(|old| old as usize)
             .ok_or(errno::EINVAL),
         SyscallId::SignalWait => signal::wait(a as u32),
+        SyscallId::SignalAlarm => Ok(sched::signal_timer(a, b, c == 1)),
         SyscallId::SpawnDriver => {
             let request = user::read_value(me.space, a)?;
             extensions::spawn_driver(me, request, b).map(|pid| pid as usize)

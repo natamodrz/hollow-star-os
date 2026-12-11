@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
+#include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -49,6 +50,17 @@ static int copied = 1;
 
 static int volatile caught;
 static void on_signal(int number) { caught = number; }
+static int volatile rings;
+static void on_alarm(int number) {
+    (void)number;
+    rings++;
+}
+
+static long ms_since(const struct timespec *start) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
 
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
@@ -238,6 +250,46 @@ int main(int argc, char **argv) {
     check(fcntl(0, F_SETFL, flags | O_NONBLOCK) == 0 && (fcntl(0, F_GETFL) & O_NONBLOCK) &&
               fcntl(0, F_SETFL, flags) == 0 && !(fcntl(0, F_GETFL) & O_NONBLOCK),
           "O_NONBLOCK of the terminal");
+
+    /* SIGALRM: alarm, setitimer, and sleeps that a caught signal ends (wishlist 2). */
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    signal(SIGALRM, on_alarm);
+    rings = 0;
+    alarm(1);
+    unsigned left = alarm(1);
+    while (!rings) pause();
+    check(left == 1 && rings == 1 && ms_since(&start) >= 900 && ms_since(&start) < 1500,
+          "alarm and pause");
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    rings = 0;
+    ualarm(100000, 0);
+    unsigned rest = sleep(3);
+    check(rings == 1 && rest >= 2 && ms_since(&start) < 1000, "SIGALRM ends sleep");
+    struct itimerval every = {{0, 50000}, {0, 50000}}, seen;
+    rings = 0;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    setitimer(ITIMER_REAL, &every, NULL);
+    while (rings < 4) pause();
+    getitimer(ITIMER_REAL, &seen);
+    struct itimerval off = {{0, 0}, {0, 0}};
+    setitimer(ITIMER_REAL, &off, NULL);
+    long took = ms_since(&start);
+    usleep(150000);
+    check(rings == 4 && took >= 150 && took < 600 && seen.it_interval.tv_usec == 50000,
+          "setitimer repeats and stops");
+    struct timespec nap = {2, 0}, nap_left = {0, 0};
+    ualarm(50000, 0);
+    check(nanosleep(&nap, &nap_left) == -1 && errno == EINTR && nap_left.tv_sec >= 1,
+          "nanosleep ends with EINTR");
+    pid_t timed = fork();
+    if (timed == 0) {
+        signal(SIGALRM, SIG_DFL);
+        ualarm(50000, 0);
+        for (;;) pause();
+    }
+    check(waitpid(timed, &status, 0) == timed && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM,
+          "SIGALRM ends a program without a handler");
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;

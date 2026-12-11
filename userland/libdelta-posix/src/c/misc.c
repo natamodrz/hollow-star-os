@@ -63,10 +63,13 @@ int tcgetattr(int fd, struct termios *out) {
     return 0;
 }
 
+void __delta_tty_mode(void);
+
 int tcsetattr(int fd, int when, const struct termios *new) {
     (void)when;
     if (!isatty(fd)) return -1;
     settings = *new;
+    __delta_tty_mode();
     return 0;
 }
 

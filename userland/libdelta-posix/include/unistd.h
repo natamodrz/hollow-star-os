@@ -64,6 +64,7 @@ extern char *optarg;
 extern int optind, opterr, optopt;
 int getopt(int argc, char *const argv[], const char *options);
 unsigned int alarm(unsigned int seconds);
+unsigned int ualarm(unsigned int micros, unsigned int interval);
 int chown(const char *path, uid_t user, gid_t group);
 int fchown(int fd, uid_t user, gid_t group);
 int lchown(const char *path, uid_t user, gid_t group);

@@ -755,7 +755,3 @@ void bzero(void *to, size_t count) { memset(to, 0, count); }
 char *index(const char *text, int c) { return strchr(text, c); }
 char *rindex(const char *text, int c) { return strrchr(text, c); }
 
-unsigned int alarm(unsigned int seconds) {
-    (void)seconds;
-    return 0;
-}

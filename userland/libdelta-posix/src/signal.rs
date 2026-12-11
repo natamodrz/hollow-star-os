@@ -79,8 +79,18 @@ global_asm!(
     back = const SyscallId::SignalReturn as usize,
 );
 
+/// How many handlers have run: `poll` and `select` end with `EINTR` when it changes.
+static HANDLED: Global<usize> = Global::new(0);
+
+pub fn handled() -> usize {
+    // SAFETY: programs in C have one thread; handlers only add.
+    unsafe { core::ptr::read_volatile(HANDLED.get()) }
+}
+
 /// Runs the handler of signal `number`; the kernel has blocked the signal meanwhile.
 extern "C" fn __delta_signal_dispatch(number: c_int) {
+    // SAFETY: as in `handled`.
+    unsafe { *HANDLED.get() += 1 };
     let Some(action) = actions().get(number as usize).copied() else {
         return;
     };
@@ -277,4 +287,109 @@ pub extern "C" fn setsid() -> c_int {
         0 => libdelta::getpid() as c_int,
         error => error,
     }
+}
+
+// Timers of `SIGALRM` (`SignalAlarm`, 10 ms steps).
+
+/// `struct timeval` of `include/sys/time.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Timeval {
+    seconds: i64,
+    /// `long`, as wide as a pointer on both targets.
+    micros: isize,
+}
+
+/// `struct itimerval` of `include/sys/time.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Itimerval {
+    interval: Timeval,
+    value: Timeval,
+}
+
+const ITIMER_REAL: c_int = 0;
+
+/// The interval of the running timer, which the kernel does not give back.
+static INTERVAL: Global<usize> = Global::new(0);
+
+/// Starts the timer (`first_ms = 0` stops it) and returns the ms left of the old one.
+fn alarm_ms(first_ms: usize, every_ms: usize) -> usize {
+    // SAFETY: programs in C have one thread.
+    unsafe { *INTERVAL.get() = if first_ms > 0 { every_ms } else { 0 } };
+    syscall(SyscallId::SignalAlarm, [first_ms, every_ms, 0, 0]).unwrap_or(0)
+}
+
+fn to_ms(time: &Timeval) -> usize {
+    (time.seconds.max(0) as usize)
+        .saturating_mul(1000)
+        .saturating_add((time.micros.max(0) as usize).div_ceil(1000))
+}
+
+fn from_ms(ms: usize) -> Timeval {
+    Timeval {
+        seconds: (ms / 1000) as i64,
+        micros: (ms % 1000 * 1000) as isize,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn alarm(seconds: u32) -> u32 {
+    alarm_ms(seconds as usize * 1000, 0).div_ceil(1000) as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ualarm(micros: u32, interval: u32) -> u32 {
+    let ms = |us: u32| (us as usize).div_ceil(1000);
+    (alarm_ms(ms(micros), ms(interval)) * 1000) as u32
+}
+
+/// # Safety
+/// `old` is null or can be written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getitimer(which: c_int, old: *mut Itimerval) -> c_int {
+    if which != ITIMER_REAL || old.is_null() {
+        return fail(code::EINVAL);
+    }
+    let left = syscall(SyscallId::SignalAlarm, [0, 0, 1, 0]).unwrap_or(0);
+    // SAFETY: programs in C have one thread; the caller passes a writable value.
+    unsafe {
+        let every = if left > 0 { *INTERVAL.get() } else { 0 };
+        old.write(Itimerval {
+            interval: from_ms(every),
+            value: from_ms(left),
+        });
+    }
+    0
+}
+
+/// Only `ITIMER_REAL`; the others have no clock of the time a program runs.
+///
+/// # Safety
+/// `new` can be read, `old` is null or can be written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn setitimer(
+    which: c_int,
+    new: *const Itimerval,
+    old: *mut Itimerval,
+) -> c_int {
+    if which != ITIMER_REAL || new.is_null() {
+        return fail(code::EINVAL);
+    }
+    // SAFETY: as above.
+    let every_before = unsafe { *INTERVAL.get() };
+    // SAFETY: the caller passes a readable value.
+    let new = unsafe { new.read() };
+    let left = alarm_ms(to_ms(&new.value), to_ms(&new.interval));
+    if !old.is_null() {
+        let every = if left > 0 { every_before } else { 0 };
+        // SAFETY: the caller passes a writable value.
+        unsafe {
+            old.write(Itimerval {
+                interval: from_ms(every),
+                value: from_ms(left),
+            })
+        };
+    }
+    0
 }

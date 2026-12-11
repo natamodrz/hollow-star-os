@@ -25,6 +25,16 @@ pub fn waiting() -> bool {
 /// call must end with `EINTR`. Signals with `SA_RESTART` do not end it; their handler runs when
 /// the call is done.
 pub fn interrupted() -> bool {
+    interrupted_by(sched::signal::interrupting)
+}
+
+/// Like [`interrupted`], for waits with a time limit (`sleep`, `nanosleep`), which every signal
+/// ends, `SA_RESTART` or not, as in POSIX.
+pub fn interrupted_timed() -> bool {
+    interrupted_by(sched::signal::deliverable)
+}
+
+fn interrupted_by(signals: fn() -> u32) -> bool {
     loop {
         if sched::doomed() {
             return true;
@@ -33,7 +43,7 @@ pub fn interrupted() -> bool {
             stop(n, continues);
             continue;
         }
-        return sched::signal::interrupting() != 0;
+        return signals() != 0;
     }
 }
 

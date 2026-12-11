@@ -579,6 +579,8 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
     };
     // What waits for the screen goes there before waiting, as on a real terminal.
     files::flush_out();
+    // A handler that runs meanwhile ends the wait (`EINTR`), as on other systems.
+    let handled = crate::signal::handled();
     let end = (timeout_ms >= 0).then(|| uptime_ms() + timeout_ms as u64);
     loop {
         let mut other = 0;
@@ -610,6 +612,9 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
             }
         }
         let left = end.map(|end| end.saturating_sub(uptime_ms()));
+        if other == 0 && crate::signal::handled() != handled {
+            return fail(code::EINTR);
+        }
         if sockets == 0 && typing && other == 0 && left.is_none() {
             // Only the terminal to watch, without a time limit: no need to ask again and again.
             crate::terminal::wait_input();

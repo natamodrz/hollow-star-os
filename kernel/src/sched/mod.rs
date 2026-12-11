@@ -68,6 +68,28 @@ pub struct UserThread {
 static ALARMS: IrqSpinLock<[Option<(u64, ThreadId)>; MAX_THREADS]> =
     IrqSpinLock::new([None; MAX_THREADS]);
 
+/// `SIGALRM` timers by thread slot: next tick, ticks between signals (`0` = once).
+static SIGNAL_TIMERS: IrqSpinLock<[Option<(u64, u64, ThreadId)>; MAX_THREADS]> =
+    IrqSpinLock::new([None; MAX_THREADS]);
+
+/// `SignalAlarm` of the calling thread: `SIGALRM` after `first_ms`, then every `every_ms`
+/// (`first_ms = 0` stops it; `only_ask` changes nothing). Returns the ms left of the old timer.
+pub fn signal_timer(first_ms: usize, every_ms: usize, only_ask: bool) -> usize {
+    let me = current();
+    let now = irq::timer_ticks();
+    let hz = u64::from(irq::TIMER_HZ);
+    let ticks = |ms: usize| (ms as u64 * hz).div_ceil(1000);
+    let mut timers = SIGNAL_TIMERS.lock();
+    let slot = &mut timers[me.slot()];
+    let left = slot.map_or(0, |(tick, _, _)| {
+        (tick.saturating_sub(now) * 1000 / hz).max(1)
+    });
+    if !only_ask {
+        *slot = (first_ms > 0).then(|| (now + ticks(first_ms).max(1), ticks(every_ms), me));
+    }
+    left as usize
+}
+
 /// Turns the boot code into a thread and gives CPU 0 its idle thread. The boot thread only starts
 /// and waits for others, so it has the lowest priority and cannot starve them.
 pub fn init_boot_cpu() {
@@ -197,6 +219,14 @@ pub fn ring_alarms(now: u64) {
     for alarm in ALARMS.lock().iter_mut() {
         if let Some((_, thread)) = alarm.take_if(|(tick, _)| *tick <= now) {
             wake(thread);
+        }
+    }
+    for timer in SIGNAL_TIMERS.lock().iter_mut() {
+        if let Some((tick, every, thread)) = *timer
+            && tick <= now
+        {
+            *timer = (every > 0).then_some((now + every, every, thread));
+            signal::raise(thread, delta_abi::signal::ALRM);
         }
     }
 }
@@ -356,6 +386,8 @@ fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize
     extra.ticks.store(0, Ordering::Relaxed);
     extra.doomed.store(false, Ordering::Relaxed);
     extra.signals.start(signals);
+    // A timer of the thread that had this slot before does not ring here.
+    SIGNAL_TIMERS.lock()[id.slot()] = None;
     // SAFETY: `stack` is a fresh page-aligned allocation owned by this thread.
     let sp = unsafe { arch::prepare_stack(stack + STACK_PAGES * PAGE_SIZE, entry, arg) };
     SAVED_SP[id.slot()].store(sp, Ordering::Relaxed);

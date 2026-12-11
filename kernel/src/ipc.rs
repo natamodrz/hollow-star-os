@@ -37,7 +37,7 @@ pub fn receive(me: Current, port: usize, timeout_ms: usize) -> Result<IpcMessage
         if irq::timer_ticks() >= deadline {
             return Err(errno::EAGAIN);
         }
-        if crate::signal::interrupted() {
+        if crate::signal::interrupted_timed() {
             return Err(errno::EINTR);
         }
         sched::block_until(deadline);
@@ -69,18 +69,22 @@ pub fn call(me: Current, port: usize, msg: IpcMessage) -> Result<IpcMessage, isi
     answer
 }
 
+/// `EPIPE` when the caller no longer waits (a signal or its end let go of the call).
 pub fn reply(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
-    {
+    let result = {
         let mut ipc = IPC.lock();
-        ipc.reply(me.pid, port, msg, &mut sched::wake)?;
-        // Keep only the priority of callers that still wait.
-        sched::restore_priority(me.thread);
-        if let Some(priority) = ipc.inherited_priority(me.thread) {
-            sched::boost_priority(me.thread, priority);
+        let result = ipc.reply(me.pid, port, msg, &mut sched::wake);
+        if matches!(result, Ok(()) | Err(errno::EPIPE)) {
+            // Keep only the priority of callers that still wait.
+            sched::restore_priority(me.thread);
+            if let Some(priority) = ipc.inherited_priority(me.thread) {
+                sched::boost_priority(me.thread, priority);
+            }
         }
-    }
+        result
+    };
     sched::preempt();
-    Ok(())
+    result
 }
 
 /// Publishes a port, either for everybody or only `for_children` of the caller.

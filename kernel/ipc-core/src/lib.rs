@@ -292,9 +292,12 @@ impl Ipc {
         self.caps[cap].pid = 0;
         msg.sender_pid = pid;
         msg.reply_port = 0;
+        // A signal or the end of the caller let go of the call: the server keeps what it would
+        // have sent (the Terminal keeps typed keys for the next reader).
+        let gone = self.calls[call].caller.is_none();
         self.calls[call].reply = msg;
         self.finish_call(call, CallState::Answered, wake);
-        Ok(())
+        if gone { Err(errno::EPIPE) } else { Ok(()) }
     }
 
     /// Highest priority among threads that wait for an answer from `server`.

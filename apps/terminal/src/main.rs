@@ -9,8 +9,9 @@ mod screen;
 
 use input::{ERASE, Input};
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_FOREGROUND, MSG_UART_READ,
-    MSG_UART_SIZE, MSG_UART_WRITE, ProcessInfo, SVC_UART, UART_ANSWER_EDITED, errno, signal,
+    CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_FOREGROUND, MSG_UART_MODE,
+    MSG_UART_READ, MSG_UART_SIZE, MSG_UART_WRITE, ProcessInfo, SVC_UART, UART_ANSWER_EDITED, errno,
+    signal,
 };
 use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, service_register_for_children, spawn_elf,
@@ -174,6 +175,11 @@ fn serve(msg: &IpcMessage, screen: &mut Screen, terminal: &mut Terminal) -> bool
             true
         }
         MSG_UART_READ => terminal.input.request(msg, screen),
+        MSG_UART_MODE => {
+            terminal.input.set_mode(msg.flags);
+            answer(&[]);
+            false
+        }
         MSG_UART_SIZE => {
             let [columns, rows] = screen.size().map(|n| n as u16);
             let mut size = [0; 4];

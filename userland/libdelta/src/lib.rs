@@ -258,15 +258,39 @@ pub fn port_recv_timeout(port: usize, ms: usize) -> Result<IpcMessage> {
 
 /// Waits about `ms` milliseconds.
 pub fn sleep(ms: usize) {
-    /// Port that never gets messages, plus one.
+    let end = uptime_ms() + ms as u64;
+    // A signal (Standard edition) ends the wait early; go on until the time is over.
+    while sleep_or_signal(end.saturating_sub(uptime_ms()) as usize) > 0 {}
+}
+
+/// Waits about `ms` milliseconds or until a signal comes (Standard edition). Returns the ms that
+/// were left, `0` after the whole time.
+pub fn sleep_or_signal(ms: usize) -> usize {
+    /// Port that never gets messages, plus one, and the process that owns it (a copy made by
+    /// `fork` needs its own).
     static PORT: AtomicUsize = AtomicUsize::new(0);
-    if PORT.load(Ordering::Relaxed) == 0 {
+    static OWNER: AtomicUsize = AtomicUsize::new(0);
+    if ms == 0 {
+        return 0;
+    }
+    let me = getpid();
+    if PORT.load(Ordering::Relaxed) == 0 || OWNER.load(Ordering::Relaxed) != me {
         let port = port_create(1).map_or(0, |port| port + 1);
         PORT.store(port, Ordering::Relaxed);
+        OWNER.store(me, Ordering::Relaxed);
     }
+    let start = uptime_ms();
     match PORT.load(Ordering::Relaxed) {
-        0 => yield_now(),
-        port => drop(port_recv_timeout(port - 1, ms.max(1))),
+        0 => {
+            yield_now();
+            0
+        }
+        port => match port_recv_timeout(port - 1, ms.max(1)) {
+            Err(delta_abi::errno::EINTR) => {
+                (ms as u64).saturating_sub(uptime_ms() - start).max(1) as usize
+            }
+            _ => 0,
+        },
     }
 }
 

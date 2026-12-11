@@ -5,9 +5,9 @@
 use core::ffi::c_int;
 
 use libdelta::delta_abi::{
-    IPC_MAX_DATA, IpcMessage, MSG_UART_FOREGROUND, MSG_UART_READ, MSG_UART_SIZE, SVC_UART,
-    UART_ANSWER_EDITED, UART_ANSWER_END, UART_ANSWER_INTERRUPTED, UART_READ_ECHO, UART_READ_KEYS,
-    UART_READ_LINE, UART_READ_NO_SIGNALS, UART_READ_WAIT,
+    IPC_MAX_DATA, IpcMessage, MSG_UART_FOREGROUND, MSG_UART_MODE, MSG_UART_READ, MSG_UART_SIZE,
+    SVC_UART, UART_ANSWER_EDITED, UART_ANSWER_END, UART_ANSWER_INTERRUPTED, UART_READ_ECHO,
+    UART_READ_KEYS, UART_READ_LINE, UART_READ_NO_SIGNALS, UART_READ_WAIT,
 };
 use libdelta::{port_call, service_lookup};
 
@@ -99,7 +99,8 @@ fn fetch(wait: bool) -> Result<Answer, isize> {
     let mut request = IpcMessage::new(MSG_UART_READ);
     request.flags = flags;
     let reply = service_lookup(SVC_UART).and_then(|port| port_call(port, &request));
-    let reply = reply.map_err(|_| EIO)?;
+    // A signal ends the wait with `EINTR`; other errors mean that the terminal is gone.
+    let reply = reply.map_err(|error| if error == EINTR { EINTR } else { EIO })?;
     if reply.flags & UART_ANSWER_INTERRUPTED != 0 {
         return Ok(Answer::Interrupted);
     }
@@ -133,6 +134,8 @@ pub fn input_ready() -> bool {
         return true;
     }
     match fetch(false) {
+        // A handler ran: `poll` ends with `EINTR`.
+        Err(EINTR) => false,
         Ok(Answer::Bytes) | Err(_) => true,
         Ok(Answer::Empty) => false,
         Ok(Answer::End) => {
@@ -158,6 +161,18 @@ pub fn wait_input() {
         Ok(Answer::End) => *pending = Pending::End,
         Ok(Answer::Interrupted) => *pending = Pending::Interrupted,
         Ok(Answer::Bytes | Answer::Empty) | Err(_) => {}
+    }
+}
+
+/// For `tcsetattr` (`src/c/misc.c`): tells the terminal the new settings (`MSG_UART_MODE`), so
+/// that Ctrl+C makes a signal as soon as `ISIG` is on again.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_tty_mode() {
+    // Every time: another program on the terminal may have changed the mode meanwhile.
+    let mut request = IpcMessage::new(MSG_UART_MODE);
+    request.flags = read_flags().0 & !UART_READ_WAIT;
+    if let Ok(port) = service_lookup(SVC_UART) {
+        let _ = port_call(port, &request);
     }
 }
 

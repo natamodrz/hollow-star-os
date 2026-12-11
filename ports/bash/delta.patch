@@ -57,7 +57,7 @@
  
  /* The default value of the PATH variable. */
 +#if defined (__delta__) && !defined (DEFAULT_PATH_VALUE)
-+#  define DEFAULT_PATH_VALUE "/user/bin:/user/apps:."
++#  define DEFAULT_PATH_VALUE "/system/bin:/user/bin:."
 +#endif
  #ifndef DEFAULT_PATH_VALUE
  #define DEFAULT_PATH_VALUE \
@@ -67,7 +67,7 @@
  
  /* System-wide .bashrc file for interactive shells. */
 +#if defined (__delta__)
-+#  define SYS_BASHRC "/user/apps/bash.bashrc"
++#  define SYS_BASHRC "/system/etc/bash.bashrc"
 +#else
  /* #define SYS_BASHRC "/etc/bash.bashrc" */
 +#endif

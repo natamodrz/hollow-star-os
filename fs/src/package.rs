@@ -15,7 +15,8 @@
 //! file=<size> <sha256> <path>   one line per file, in the order of the contents
 //! ```
 //!
-//! Files may only go below [`PLACES`], so a package changes the system only by adding drivers. `tools/hspkg.py`
+//! Files may only go below [`PLACES`], so a package changes the system only by adding drivers and
+//! programs for the command line (`/system/bin`, with their settings in `/system/etc`). `tools/hspkg.py`
 //! makes packages; the Packages program installs them and keeps the manifest in [`RECORDS`].
 
 use crate::sha256;
@@ -23,11 +24,13 @@ use crate::sha256;
 pub const MAGIC: &[u8; 8] = b"HSPKG\0\x01\0";
 /// Folders that packages may fill. Drivers ([`EXTENSIONS`]) get the hardware, so the Packages
 /// program asks twice before it installs one.
-pub const PLACES: [&str; 4] = [
+pub const PLACES: [&str; 6] = [
     "/user/apps/",
     "/user/sounds/",
     "/user/Fonts/",
     "/system/Library/Extensions/",
+    "/system/bin/",
+    "/system/etc/",
 ];
 /// Drivers from disk: `<Name>.dkex/Info` and `<Name>.dkex/exec`, started by `init`.
 pub const EXTENSIONS: &str = "/system/Library/Extensions/";
@@ -344,6 +347,10 @@ mod tests {
         assert!(allowed("/user/apps/hello/data.txt"));
         assert!(allowed("/user/Fonts/My Font.ttf"));
         assert!(allowed("/system/Library/Extensions/Edu.dkex/exec"));
+        assert!(allowed("/system/bin/bash"));
+        assert!(allowed("/system/etc/bash.bashrc"));
+        assert!(!allowed("/system/bin/../apps/Evil"));
+        assert!(!allowed("/system/binary/x"));
         assert!(!allowed("/system/Library/Extensions/../apps/Evil"));
         assert!(!allowed("/system/apps/Evil.hsapp/exec"));
         assert!(!allowed("/user/apps/"));

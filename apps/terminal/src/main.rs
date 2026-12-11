@@ -1,8 +1,9 @@
 #![no_std]
 #![no_main]
 
-//! Window with a text shell. All programs that the shell starts use this window as their console,
-//! because the terminal offers them its own `svc.uart`.
+//! Window with Bash (`/system/bin/bash`). All programs that the shell starts use this window as
+//! their console, because the terminal offers them its own `svc.uart`. The built-in `star>` shell
+//! is left only on the serial port, as a console for emergencies and tests.
 
 mod input;
 mod screen;
@@ -14,7 +15,7 @@ use libdelta::delta_abi::{
     signal,
 };
 use libdelta::{
-    Result, port_create, port_recv_timeout, port_reply, service_register_for_children, spawn_elf,
+    Result, port_create, port_recv_timeout, port_reply, service_register_for_children,
     try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{self, Event, Pointer, Window};
@@ -26,7 +27,8 @@ const MARGIN: usize = 8;
 const COLUMNS: usize = 80;
 const ROWS: usize = 25;
 
-static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
+/// The shell of every Terminal.
+const BASH: &str = "/system/bin/bash";
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -37,6 +39,7 @@ struct Terminal {
     input: Input,
     /// Process group that gets the signals of Ctrl+C and Ctrl+Z (`tcsetpgrp`), `0` = none yet.
     foreground: i64,
+    /// `0` = Bash could not start.
     shell: usize,
 }
 
@@ -51,13 +54,12 @@ fn run() -> Result<()> {
             .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0');
     });
     let program = Window::argument()?;
-    // A program to run is typed into the built-in shell, which knows `run`.
-    let shell = match program.is_empty() {
-        true => start_chosen_shell().or_else(|_| spawn_elf("shell", SHELL))?,
-        false => spawn_elf("shell", SHELL)?,
-    };
+    let started = start_bash(&program);
+    let shell = *started.as_ref().unwrap_or(&0);
     // The shell and what it starts are a group of their own, apart from the desktop.
-    let _ = libdelta::set_process_group(shell, 0);
+    if shell != 0 {
+        let _ = libdelta::set_process_group(shell, 0);
+    }
 
     let screen = Screen::new()?;
     resize(screen, window.canvas().width(), window.canvas().height());
@@ -66,10 +68,14 @@ fn run() -> Result<()> {
         foreground: 0,
         shell,
     };
-    if !program.is_empty() {
-        for byte in "run ".bytes().chain(program.bytes()).chain(*b"\r") {
-            terminal.input.type_bytes(&[byte], screen);
-        }
+    if let Err(code) = started {
+        let text = tr(
+            "Bash cannot start from /system/bin/bash",
+            "Bash nie może wystartować z /system/bin/bash",
+        );
+        let mut line = libdelta_ui::Text::<128>::default();
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("{text} (error {code}).\n"));
+        screen.write(line.as_bytes());
     }
     let mut bar = ScrollBar::default();
     let mut changed = true;
@@ -106,7 +112,7 @@ fn run() -> Result<()> {
                 .draw(canvas, bar.held());
             window.present();
         }
-        if try_wait_pid(shell).is_ok() {
+        if shell != 0 && try_wait_pid(shell).is_ok() {
             return Ok(());
         }
     }
@@ -116,7 +122,7 @@ fn run() -> Result<()> {
 const ENVIRONMENT: [&str; 6] = [
     "HOME=/user",
     "PWD=/user",
-    "PATH=/user/bin:/user/apps",
+    "PATH=/system/bin:/user/bin",
     "TERM=hollow",
     "TERMCAP=hollow|Hollow Star terminal:am:bs:co#80:li#25:le=^H:nd=\\E[C:up=\\E[A:\
      do=^J:ce=\\E[K:cd=\\E[J:cl=\\E[H\\E[J:cm=\\E[%i%d;%dH:ho=\\E[H:\
@@ -126,34 +132,30 @@ const ENVIRONMENT: [&str; 6] = [
     "LANG=C",
 ];
 
-/// Starts the shell chosen in Settings (`shell=<path> [words]`), if it is not the built-in one.
-fn start_chosen_shell() -> Result<usize> {
-    let settings = libdelta_ui::settings::load();
-    let command = libdelta_ui::settings::get(&settings, "shell").unwrap_or("star");
-    let mut words = command.split_whitespace();
-    let path = words.next().filter(|path| *path != "star");
-    let path = path.ok_or(errno::ENOENT)?;
-    let program = libdelta::fs::read(path)?;
-    let name = path.rsplit('/').next().unwrap_or(path);
+/// Starts Bash. With `program` (a file opened in Files), Bash runs it first and then stays.
+fn start_bash(program: &str) -> Result<usize> {
+    let file = libdelta::fs::read(BASH)?;
+    let first: &[&str] = match program.is_empty() {
+        true => &[BASH],
+        // `$0` keeps spaces in the path.
+        false => &[BASH, "-c", "\"$0\"; exec /system/bin/bash", program],
+    };
     // Arguments, an empty one, variables, an empty one (see `START_INFO`).
     let mut info = [0; 1024];
     let mut len = 0;
-    let shell = ["SHELL=", path];
-    let parts = core::iter::once([path, ""])
-        .chain(words.map(|word| [word, ""]))
-        .chain([["", ""]])
-        .chain(ENVIRONMENT.iter().map(|variable| [*variable, ""]))
-        .chain([shell, ["", ""]]);
-    for [first, second] in parts {
-        for text in [first, second] {
-            let place = info.get_mut(len..len + text.len());
-            place.ok_or(errno::EINVAL)?.copy_from_slice(text.as_bytes());
-            len += text.len();
-        }
+    let parts = first
+        .iter()
+        .chain([&""])
+        .chain(ENVIRONMENT.iter())
+        .chain([&"SHELL=/system/bin/bash", &""]);
+    for text in parts {
+        let place = info.get_mut(len..len + text.len());
+        place.ok_or(errno::EINVAL)?.copy_from_slice(text.as_bytes());
+        len += text.len();
         *info.get_mut(len).ok_or(errno::EINVAL)? = 0;
         len += 1;
     }
-    libdelta::spawn_elf_with(name, &program, &info[..len])
+    libdelta::spawn_elf_with("bash", &file, &info[..len])
 }
 
 fn resize(screen: &mut Screen, width: i32, height: i32) {

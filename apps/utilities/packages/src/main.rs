@@ -4,7 +4,8 @@
 //! Packages: installs a package (`.hspkg`) that Files opens, and lists and removes installed ones.
 //!
 //! Everything is checked before the first file is written: the manifest, the processor, the
-//! places of the files (only below `/user/apps`, `/user/sounds` and `/user/Fonts`) and the SHA-256
+//! places of the files (only those of `vfs_core::package::PLACES`: programs, sounds, fonts,
+//! drivers, and commands in `/system/bin`) and the SHA-256
 //! digest of each file. The manifest of an installed package stays in `/user/packages`, so that
 //! removing it takes away exactly its files.
 
@@ -338,8 +339,8 @@ fn draw_install(window: &mut Window, package: Option<&Package>, state: State) {
     let (message, color, action) = match state {
         State::Ready => (
             tr(
-                "Programs go to /user/apps, sounds to /user/sounds and fonts to /user/Fonts. The system stays as it is.",
-                "Programy trafią do /user/apps, dźwięki do /user/sounds, a czcionki do /user/Fonts. System się nie zmieni.",
+                "Programs go to /user/apps, commands to /system/bin, sounds to /user/sounds and fonts to /user/Fonts.",
+                "Programy trafią do /user/apps, polecenia do /system/bin, dźwięki do /user/sounds, a czcionki do /user/Fonts.",
             ),
             MUTED,
             tr("Install", "Zainstaluj"),
@@ -363,8 +364,8 @@ fn draw_install(window: &mut Window, package: Option<&Package>, state: State) {
         ),
         State::Done => (
             tr(
-                "Installed. Programs are in /user/apps. To remove it, use Settings > General > Packages.",
-                "Zainstalowano. Programy są w /user/apps. Usuniesz ją w Ustawienia > Ogólne > Paczki.",
+                "Installed. Programs are in /user/apps, commands in /system/bin. To remove it, use Settings > General > Packages.",
+                "Zainstalowano. Programy są w /user/apps, polecenia w /system/bin. Usuniesz ją w Ustawienia > Ogólne > Paczki.",
             ),
             OK_GREEN,
             tr("Close", "Zamknij"),

@@ -54,3 +54,11 @@ Right click|Prawy przycisk = Take a color from the picture|Weź kolor z obrazka
 Ctrl+Z, Ctrl+Y = Undo, redo|Cofnij, ponów
 Ctrl+S = Save|Zapisz
 Ctrl+N = New picture|Nowy obrazek
+[Terminal|Terminal]
+icon = terminal
+group = programs
+Bash = The shell of every Terminal|Powłoka każdego Terminala
+ls, cat, grep, ... = Commands of BusyBox|Polecenia BusyBox
+/system/bin = Programs for the command line, also installed ones|Programy wiersza poleceń, także zainstalowane
+Ctrl + C, Ctrl + Z = Stop or pause a program|Przerwij lub wstrzymaj program
+Ctrl + D = End of input or of the shell|Koniec danych lub powłoki

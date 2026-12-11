@@ -26,7 +26,7 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
   - **Desktop Visual System:** Lightened deep-slate theme (`#131926` / `#1B2336`) accented with **Golden Yellow (`#F4B41A`)** and **Amber (`#FFD166`)**, concave-arc sharp-tip Hollow Star branding alongside clean convex-rounded / sharp `90°` window silhouettes (no inward corner bites), integer **frosted glass blur**, and smooth fixed-point **animations**.
   - **Bilingual UI:** **English (`EN`)** default + **Polish (`PL`)** localization everywhere.
   - **Typography:** Original GPL-3-safe **Calibri**-styled proportional humanist sans font + smooth **monospace** terminal font.
-  - **Core Flows:** Mandatory **`1st Setup`** wizard, **`Help`** program, multi-window desktop compositor (`svc.desktop` with taskbar/dock + animated frosted `Alt+Tab` window switcher), graphical `Terminal.hsapp` (plus dual `svc.uart` + `svc.kbd` interactive shell), `Markdown Notes`, `File Explorer`, `Sys Info`, background RT `Media Player`, `Calculator`, `Games`, and `Settings` (automatically hiding Wi-Fi/BT controls when no wireless chipset/driver is present).
+  - **Core Flows:** Mandatory **`1st Setup`** wizard, **`Help`** program, multi-window desktop compositor (`svc.desktop` with taskbar/dock + animated frosted `Alt+Tab` window switcher), graphical `Terminal.hsapp` running **GNU Bash** with BusyBox commands from `/system/bin` (the built-in `star>` shell stays on the serial port only), `Markdown Notes`, `File Explorer`, `Sys Info`, background RT `Media Player`, `Calculator`, `Games`, and `Settings` (automatically hiding Wi-Fi/BT controls when no wireless chipset/driver is present).
 
 ---
 
@@ -82,7 +82,7 @@ ARCH=x86_64 ./delta.sh smoke
 # Run host unit tests (scheduler, IPC, ELF loader, file systems, ABI and others)
 ./delta.sh unit
 
-# Interactive QEMU session with the Hollow Star shell; type 'help' (Ctrl+A then X to exit in terminal mode, or QEMU_DISPLAY=default for VGA window)
+# Interactive QEMU session with the serial star> shell (the Terminal window runs Bash); type 'help' (Ctrl+A then X to exit in terminal mode, or QEMU_DISPLAY=default for VGA window)
 # Files are kept in target/disk-<arch>.img; delete it to start with an empty disk
 ARCH=x86 ./delta.sh run
 ARCH=x86_64 ./delta.sh run

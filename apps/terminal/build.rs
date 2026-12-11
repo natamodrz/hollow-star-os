@@ -3,5 +3,4 @@ mod build_support;
 
 fn main() {
     build_support::link_program();
-    build_support::embed(&["shell"]);
 }

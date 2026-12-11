@@ -83,7 +83,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Threads | Not available yet. |
 | IPv6, `SOCK_RAW`, `socketpair`, Unix sockets, socket options | `AF_INET6` and `AF_UNIX` fail with `EAFNOSUPPORT`, `SOCK_RAW` with `EPERM` (ping programs then use `SOCK_DGRAM` + `IPPROTO_ICMP`); `setsockopt` is accepted and ignored. Use pipes between programs. |
 | Reverse DNS (`gethostbyaddr`, names in `getnameinfo`) | Returns no name; show the numbers. |
-| `SIGALRM` (`alarm`), `siginfo_t`, `SA_SIGINFO` | Not available yet. |
+| `siginfo_t`, `SA_SIGINFO`, `ITIMER_VIRTUAL`/`ITIMER_PROF` | Not available yet (`alarm` and `setitimer(ITIMER_REAL)` work). |
 | `waitpid` for one group (`0`, `-group`) | Waits for any child. |
 | `system()` | Returns `ENOSYS`; use `posix_spawn`. |
 | Users and permissions | `getuid` and friends return 0. |
@@ -92,8 +92,9 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 
 `ports/busybox/build.sh x86_64 --pack` downloads BusyBox 1.37.0 (checked by SHA-256), turns on
 the applets in `ports/busybox/applets.txt` and builds `target/ports/BusyBox-x86_64.hspkg`, which
-installs `/user/apps/busybox`. Start it with `run /user/apps/busybox sh script.sh` or
-`run /user/apps/busybox ls /user`. Applets that need floating point (`seq`, `awk`, `dc`) are off.
+installs `/system/bin/busybox`. Every disk of the system has it, and Bash runs its applets as
+commands (`ls`, `grep`, ...); `busybox sh` is ash. Applets that need floating point (`seq`,
+`awk`, `dc`) are off.
 
 ### 4c. Example: Bash (a program with `configure`)
 
@@ -102,12 +103,14 @@ installs `/user/apps/busybox`. Start it with `run /user/apps/busybox sh script.s
 and `CC_FOR_BUILD=clang` for helper programs that run on the Mac. Checks that need to run a
 program cannot work when cross-compiling; give their answers as `bash_cv_...=` or `ac_cv_...=`
 variables before `configure`. Small source changes go into a `.patch` in `ports/<name>/`.
-Then `run /user/apps/bash script.sh`, or choose Bash in Settings → Terminal → Shell, and every
-new Terminal window starts it, with readline (arrows, history, Tab) and
-`/user/apps/bash.bashrc`, which makes the BusyBox applets commands.
+Bash is the shell of every Terminal window (`/system/bin/bash`), with readline (arrows, history,
+Tab) and `/system/etc/bash.bashrc`, which sets `PATH=/system/bin:/user/bin` and makes the
+BusyBox applets commands. The built-in `star>` shell is only on the serial port.
 
-To put ports on the USB stick or CD, name them: `PORTS="bash busybox" ./delta.sh usb`. They go
-to `/user/apps/<name>` on the live disks of both architectures and are built first if missing.
+`./delta.sh` puts Bash and BusyBox (`SYSTEM_PORTS`) on every disk it makes, and builds them again
+when their recipe or the C library changed. More ports go on the disks with
+`PORTS="<name> ..." ./delta.sh usb`. A program for the command line belongs in `/system/bin`
+(its settings in `/system/etc`): that is where `.hspkg` packages may install it.
 
 ### 5. Typical errors
 

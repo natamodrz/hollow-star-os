@@ -5,8 +5,8 @@
 #
 # The sources are downloaded once to target/ports/downloads (checked with SHA-256) and built in
 # target/ports/busybox-<arch>/. The program is target/ports/busybox-<arch>/busybox; it goes to
-# /user/apps/busybox, where the shell `busybox sh` finds its other commands. With --pack it is
-# also packed as target/ports/BusyBox-<arch>.hspkg.
+# /system/bin/busybox (on every disk), where the shell `busybox sh` finds its other commands.
+# With --pack it is also packed as target/ports/BusyBox-<arch>.hspkg.
 #
 # BusyBox is GPL-2.0-only. It may link the C library because that is LGPL-2.1-or-later; its
 # sources are never committed here, only this recipe and applets.txt.
@@ -17,7 +17,7 @@ PACK="${2:-}"
 VERSION=1.37.0
 SHA256=3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4
 URL="https://busybox.net/downloads/busybox-$VERSION.tar.bz2"
-INSTALL=/user/apps/busybox
+INSTALL=/system/bin/busybox
 
 archive="target/ports/downloads/busybox-$VERSION.tar.bz2"
 mkdir -p target/ports/downloads

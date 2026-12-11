@@ -5,8 +5,9 @@
 #
 # The sources are downloaded once to target/ports/downloads (checked with SHA-256) and built in
 # target/ports/bash-<arch>/. The program is target/ports/bash-<arch>/bash and goes to
-# /user/apps/bash, with /user/apps/bash.bashrc, which every interactive Bash reads first (PATH,
-# prompt, BusyBox commands). With --pack it is also packed as target/ports/Bash-<arch>.hspkg.
+# /system/bin/bash, with /system/etc/bash.bashrc, which every interactive Bash reads first (PATH,
+# prompt, BusyBox commands). Every disk of the system has it: Bash is the shell of the Terminal.
+# With --pack it is also packed as target/ports/Bash-<arch>.hspkg.
 #
 # Readline uses the bundled termcap with the `TERMCAP` variable that the Terminal sets. Left out
 # for now: job control, network redirections and floating point in `printf` (the patch).
@@ -20,7 +21,7 @@ PACK="${2:-}"
 VERSION=5.2.37
 SHA256=9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff
 URL="https://ftp.gnu.org/gnu/bash/bash-$VERSION.tar.gz"
-INSTALL=/user/apps/bash
+INSTALL=/system/bin/bash
 
 archive="target/ports/downloads/bash-$VERSION.tar.gz"
 mkdir -p target/ports/downloads
@@ -65,7 +66,7 @@ export DELTA_ARCH="$ARCH"
 echo "Built $work/bash ($(wc -c < "$work/bash" | tr -d ' ') bytes)"
 cp ports/bash/bash.bashrc "$work/bash.bashrc"
 # What goes where, for --pack and `PORTS=bash ./delta.sh usb`.
-printf '%s\n' "$work/bash=$INSTALL" "$work/bash.bashrc=$INSTALL.bashrc" > "$work/install.txt"
+printf '%s\n' "$work/bash=$INSTALL" "$work/bash.bashrc=/system/etc/bash.bashrc" > "$work/install.txt"
 
 if [ "$PACK" = "--pack" ]; then
   manifest="$work/manifest.txt"

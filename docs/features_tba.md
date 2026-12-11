@@ -152,6 +152,7 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Zrobione w 0.7.45:** gniazda BSD, `poll` i `select`.
 - **Zrobione w 0.7.49:** wpisywany tekst jest widoczny w Bashu i ash (bug 7): `fflush` naprawdę wypisuje, `poll`/`select` pytają terminal o wpisane klawisze, `O_NONBLOCK` na terminalu.
 - **Zrobione w 0.7.50 (lista życzeń, punkt 2):** `alarm`, `ualarm`, `setitimer`/`getitimer` (`ITIMER_REAL`, co 10 ms) i `SIGALRM` z jądra; `sleep`, `usleep`, `nanosleep`, `poll` i `select` kończą się po obsłużonym sygnale (`EINTR`, pozostały czas), więc Ctrl+C przerywa `sleep` w ash, a `read -t` w Bashu działa. Terminal od razu wie o zmianie `ISIG` (`tcsetattr`), a znaki dla programu przerwanego sygnałem nie giną.
+- **Zrobione w 0.7.55 (lista życzeń, punkty 4 i 33):** Bash i BusyBox są na każdym dysku systemu w `/system/bin` (ustawienia Basha w `/system/etc/bash.bashrc`), Terminal uruchamia zawsze Basha, a wybór powłoki zniknął z Ustawień. `star>` zostaje tylko na porcie szeregowym jako konsola awaryjna i do testów. Paczki `.hspkg` mogą instalować programy wiersza poleceń do `/system/bin` (i ich ustawienia do `/system/etc`); `PATH=/system/bin:/user/bin`.
 - **Brakuje jeszcze:** liczby zmiennoprzecinkowe w C, wątki, `ITIMER_VIRTUAL`/`ITIMER_PROF`.
 - **Etap 3:** Toybox lub BusyBox, potem Bash (pobranie źródeł za zgodą użytkownika).
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.

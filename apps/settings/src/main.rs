@@ -33,11 +33,6 @@ const MAX_ROWS: usize = 6;
 const MAX_CHOICES: usize = Sound::ALL.len();
 const KNOB: i32 = 18;
 const DIGITS: [&str; 6] = ["0", "1", "2", "3", "4", "5"];
-/// Shells for the Terminal, shown when they are installed: command and name.
-const SHELLS: [(&str, &str); 2] = [
-    ("/user/apps/bash", "Bash"),
-    ("/user/apps/busybox sh", "BusyBox ash"),
-];
 
 /// One thing that can be changed.
 #[derive(Clone, Copy)]
@@ -104,15 +99,6 @@ impl<'a> Row<'a> {
                     row.add(name, if tones { tr("Tones", "Tony") } else { name });
                 }
                 row.add("off", tr("Off", "Wyłączone"));
-            }
-            "shell" => {
-                row.add("star", tr("Hollow Star (star>)", "Hollow Star (star>)"));
-                for (command, name) in SHELLS {
-                    let path = command.split(' ').next().unwrap_or(command);
-                    if libdelta::fs::stat(path).is_ok() {
-                        row.add(command, name);
-                    }
-                }
             }
             _ => {
                 for choice in choices.split(';') {

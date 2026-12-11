@@ -224,6 +224,9 @@ make_disk() {
   done < <(disk_apps)
   sounds+=("$(program_dir "$arch")/cc-hello=/system/apps/CcHello.hsapp/exec")
   [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
+  # Built here, where a failure stops the script.
+  port_files "$arch" > /dev/null
+  while IFS= read -r line; do sounds+=("$line"); done < <(port_files "$arch")
   while IFS= read -r line; do sounds+=("$line"); done < <(deck_files)
   # shellcheck disable=SC2206
   [ -n "${EXTRA_FILES:-}" ] && sounds+=($EXTRA_FILES)
@@ -242,14 +245,24 @@ installer_files() {
   done
 }
 
-# `<file>=<path>` of the ports named in `$PORTS` (for example `bash busybox`) for architecture
-# `$1`, as their recipe lists them in `install.txt`. Missing ones are built first.
+# Ports on every disk: Bash is the shell of the Terminal, BusyBox gives the usual commands. Both go
+# to /system/bin.
+SYSTEM_PORTS="bash busybox"
+
+# `<file>=<path>` of the ports in `$SYSTEM_PORTS` and those named in `$PORTS` for architecture
+# `$1`, as their recipe lists them in `install.txt`. Missing ones, and those older than their
+# recipe or the C library, are built first.
 port_files() {
   local name list
-  for name in ${PORTS:-}; do
+  # shellcheck disable=SC2086
+  for name in $(printf '%s\n' $SYSTEM_PORTS ${PORTS:-} | awk '!seen[$0]++'); do
     list="target/ports/$name-$1/install.txt"
     [ -f "ports/$name/build.sh" ] || { err "No port named $name in ports/"; exit 1; }
-    [ -f "$list" ] || "ports/$name/build.sh" "$1" >&2 || { err "Building $name for $1 failed"; exit 1; }
+    if [ ! -f "$list" ] || [ -n "$(find "ports/$name" userland/libdelta-posix userland/libdelta \
+      userland/delta-abi userland/libc-delta -type f -newer "$list" | head -1)" ]; then
+      info "Building the port $name for $1..." >&2
+      "ports/$name/build.sh" "$1" >&2 || { err "Building $name for $1 failed"; exit 1; }
+    fi
     cat "$list"
   done
 }
@@ -265,7 +278,7 @@ boot_files() {
     kernel="target/kernel-$arch.elf"
     [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
     "$objcopy" --strip-all "$kernel" "target/boot/kernel-$arch.elf"
-    EXTRA_FILES="$(installer_files "$arch" "target/boot/kernel-$arch.elf") $(port_files "$arch")" \
+    EXTRA_FILES="$(installer_files "$arch" "target/boot/kernel-$arch.elf")" \
       make_disk "$arch" "target/boot/live-$arch.img" --live >&2
     gzip -9nf "target/boot/live-$arch.img"
     echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
@@ -519,11 +532,11 @@ cmd_smoke() {
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
     # A program in C writes a file and reads it back (TBA-7).
     # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \
       "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp" \
-      "cat /cd/Disc note.txt"
+      "cat /cd/Disc note.txt" "run /system/bin/bash --version"
     # The same disk on the other controller still has the file.
     smoke_one "$a" ahci "saved on IDE;built by delta-cc;Read from the CD" "hello" "cat /user/smoke.txt" \
       "run /system/apps/CcHello.hsapp" "cat /cd/Disc note.txt"
@@ -644,7 +657,7 @@ case "${1:-}" in
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
     echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"
-    echo "  PORTS=\"bash busybox\"    Puts these ports (ports/<name>) into /user/apps on the live disks (usb, iso)"
+    echo "  PORTS=\"<names>\"         Puts more ports (ports/<name>) on the disks; Bash and BusyBox are always in /system/bin"
     echo "  DECK=1                  Puts ARM64 programs of ../hollow-star-os-deck on test disks"
     echo "  NETBOOT_ADDRESS=...     Address of the computer that runs tools/netboot.py"
     echo "  SMOKE_MEM=2048M         RAM in the smoke test"

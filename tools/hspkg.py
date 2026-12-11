@@ -7,8 +7,9 @@
 
 The manifest has `key=value` lines: name, version, author, arch (any, x86, x86_64), description,
 and any number of `needs=` and `permissions=`. `pack` adds a `file=<size> <sha256> <path>` line
-for each file. Paths must be below /user/apps/, /user/sounds/, /user/Fonts/ or
-/system/Library/Extensions/ (drivers: <Name>.dkex/Info and <Name>.dkex/exec). The format is
+for each file. Paths must be below /user/apps/, /user/sounds/, /user/Fonts/,
+/system/Library/Extensions/ (drivers: <Name>.dkex/Info and <Name>.dkex/exec), /system/bin/
+(programs for the command line) or /system/etc/ (their settings). The format is
 described in fs/src/package.rs.
 """
 
@@ -18,7 +19,8 @@ import struct
 import sys
 
 MAGIC = b"HSPKG\0\x01\0"
-PLACES = ("/user/apps/", "/user/sounds/", "/user/Fonts/", "/system/Library/Extensions/")
+PLACES = ("/user/apps/", "/user/sounds/", "/user/Fonts/", "/system/Library/Extensions/",
+          "/system/bin/", "/system/etc/")
 NAME = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,39}$")
 
 

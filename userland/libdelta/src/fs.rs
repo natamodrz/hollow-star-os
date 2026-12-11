@@ -1,10 +1,10 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
-    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
-    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat,
-    errno, pack_msg, unpack_msg,
+    MSG_VFS_ACCOUNT, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
+    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
+    MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket,
+    VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -141,6 +141,21 @@ pub fn log_in(name: &str, password: &str) -> Result<()> {
         }
     };
     request(MSG_VFS_LOGIN, name, memory.as_ref()).map(drop)
+}
+
+/// Changes the account `name` (see `MSG_VFS_ACCOUNT`): `change` is the number of the change with
+/// its flags, `secret` the passwords.
+pub fn change_account(name: &str, change: u64, secret: &[u8]) -> Result<()> {
+    let memory = match secret.len() {
+        0 => None,
+        len => {
+            let mut memory = Shm::new(len)?;
+            memory.truncate(len);
+            memory.copy_from_slice(secret);
+            Some(memory)
+        }
+    };
+    request_at(MSG_VFS_ACCOUNT, name, change, memory.as_ref()).map(drop)
 }
 
 /// Logs out: `/user` shows all folders again.

@@ -128,6 +128,12 @@ pub const MSG_VFS_FORMAT: u64 = 0x384;
 /// password). Then `/user` is the folder of the account. An empty `path` logs out. `EACCES` for a
 /// wrong password. Standard edition.
 pub const MSG_VFS_LOGIN: u64 = 0x385;
+/// Changes the account `path` for the account that is logged in: `offset` has the change in its
+/// low byte (1 add, 2 remove, 3 password, 4 kind) and bit 8 for an administrator; the `Shm` has
+/// the password, or the old and the new one separated by a zero byte. `EPERM` when only an
+/// administrator may do it, `EACCES` for a wrong old password, `EBUSY` for the last administrator
+/// or the own account. Standard edition.
+pub const MSG_VFS_ACCOUNT: u64 = 0x386;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).

@@ -1,10 +1,11 @@
 //! The first account, which gets the files that were in `/user` before.
 
-use libdelta::{Result, fs, uptime_ms};
+use libdelta::{Result, fs};
+use libdelta_ui::accounts::{self as people, Change};
 use vfs_core::accounts;
 
 /// Makes the account `name` for an administrator, moves the files of the user into its folder,
-/// and logs in.
+/// and logs in. The file server makes the folder with the settings chosen so far.
 pub fn create(name: &str, password: &str) -> Result<()> {
     let old = fs::read(accounts::FILE).ok();
     let old = old
@@ -12,20 +13,11 @@ pub fn create(name: &str, password: &str) -> Result<()> {
         .and_then(|t| core::str::from_utf8(t).ok())
         .unwrap_or("");
     let first = accounts::all(old).next().is_none();
-    let line = accounts::line(name, true, password, seed());
-    let mut file = [0; 4096];
-    let len = accounts::change(old, name, Some(&line), &mut file);
-    fs::write(accounts::FILE, &file[..len])?;
-
-    let mut folder = Path::new("/user/");
-    folder.push(name);
-    if fs::stat(folder.as_str()).is_err() {
-        fs::make_dir(folder.as_str())?;
-    }
+    let admin = true;
+    people::change(name, Change::Add { admin, password })?;
     if first {
         move_files(name, old)?;
     }
-    copy_settings(name)?;
     fs::log_in(name, password)
 }
 
@@ -53,34 +45,6 @@ fn move_files(name: &str, accounts_text: &str) -> Result<()> {
     Ok(())
 }
 
-/// The account starts with the settings that were chosen so far.
-fn copy_settings(name: &str) -> Result<()> {
-    let mut folder = Path::new("/user/");
-    folder.push(name);
-    folder.push("/config");
-    if fs::stat(folder.as_str()).is_err() {
-        fs::make_dir(folder.as_str())?;
-    }
-    let Ok(list) = fs::list("/user/config") else {
-        return Ok(());
-    };
-    let list = core::str::from_utf8(&list).unwrap_or("");
-    for line in list.lines().filter(|line| line.starts_with("[FILE]")) {
-        let Some(file) = entry_name(line) else {
-            continue;
-        };
-        let mut from = Path::new("/user/config/");
-        from.push(file);
-        let mut to = folder;
-        to.push("/");
-        to.push(file);
-        if fs::stat(to.as_str()).is_err() {
-            fs::write(to.as_str(), &fs::read(from.as_str())?)?;
-        }
-    }
-    Ok(())
-}
-
 /// Name in a line of a folder list: `[DIR]  name/` or `[FILE] name (12 B)`.
 fn entry_name(line: &str) -> Option<&str> {
     if let Some(name) = line.strip_prefix("[DIR]  ") {
@@ -88,18 +52,6 @@ fn entry_name(line: &str) -> Option<&str> {
     }
     let name = line.strip_prefix("[FILE] ")?;
     Some(name.rsplit_once(" (").map_or(name, |(name, _)| name))
-}
-
-/// Differs every time: the time since the start and the counter of the processor.
-fn seed() -> u64 {
-    #[cfg(target_arch = "x86")]
-    use core::arch::x86::_rdtsc;
-    #[cfg(target_arch = "x86_64")]
-    use core::arch::x86_64::_rdtsc;
-    // SAFETY: reading the time stamp counter has no effect on memory; every supported processor
-    // has the instruction.
-    let counter = unsafe { _rdtsc() };
-    counter ^ uptime_ms().rotate_left(32)
 }
 
 /// A path of at most 64 bytes, as the file server takes them.

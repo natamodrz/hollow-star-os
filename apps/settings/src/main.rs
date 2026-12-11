@@ -4,6 +4,8 @@
 //! Changes the settings of the user. Every change is visible and saved at once. Programs can add
 //! pages (see `libdelta_ui::pages`).
 
+mod accounts;
+
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
@@ -322,8 +324,54 @@ fn delta_main() -> usize {
     let mut tested = 0;
     // Last volume given to the driver.
     let mut sent_volume = None;
+    // The page with the accounts, while it is shown.
+    let mut people: Option<accounts::Page> = None;
     loop {
         bar.height = window.canvas().height();
+        if pages::same(bar.page(), accounts::TITLE) {
+            let page = people.get_or_insert_with(accounts::Page::new);
+            let (width, height) = (window.canvas().width(), window.canvas().height());
+            let area = Rect::new(
+                LEFT,
+                TOP,
+                (width - LEFT - 24).min(WIDEST),
+                height - TOP - 44,
+            );
+            {
+                let mut canvas = window.canvas();
+                canvas.fill(canvas.clip(), BG);
+                bar.draw(&mut canvas, list_bar.held());
+                canvas.text(&font::TITLE, LEFT, 18, pages::local(bar.page()), TEXT);
+                page.draw(&mut canvas, area);
+                let (hint, color) = page.hint();
+                let hint = font::TEXT.shorten(hint, width - LEFT - 12);
+                canvas.text(&font::TEXT, LEFT, height - 28, &hint, color);
+            }
+            window.present();
+            let event = window.event_over(1000, |x, y| {
+                Pointer::hand(bar.hit(x, y).is_some() || page.clickable(area, x, y))
+            });
+            let Some(event) = event else { continue };
+            if let Some(first) = list_bar.react(&event, &bar.view()) {
+                bar.scrolled = first;
+                continue;
+            }
+            let mut next = bar.selected;
+            match event {
+                Event::Key(KeyCode::Tab, _) if !page.typing() => next = (next + 1) % bar.count(),
+                Event::Key(KeyCode::Esc, _) if !page.typing() => return 0,
+                Event::Click { x, y, .. } if bar.hit(x, y).is_some() => {
+                    next = bar.hit(x, y).unwrap_or(next)
+                }
+                event => page.handle(event, area),
+            }
+            if next != bar.selected {
+                (bar.selected, active, saved, scrolled) = (next, 0, true, 0);
+                bar.follow();
+                people = None;
+            }
+            continue;
+        }
         // The disk would be too slow for every movement.
         let (width, height) = (window.canvas().width(), window.canvas().height());
         let view = page_view(&bar, width, height, scrolled);

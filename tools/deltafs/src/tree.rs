@@ -37,7 +37,7 @@ impl From<disk::Error> for Error {
             disk::Error::NotEmpty => ENOTEMPTY,
             disk::Error::NoSpace => ENOSPC,
             disk::Error::BadName => EINVAL,
-            disk::Error::ReadOnly | disk::Error::Denied => EACCES,
+            disk::Error::ReadOnly | disk::Error::Denied | disk::Error::Refused(_) => EACCES,
             disk::Error::Exists => EEXIST,
         }
     }

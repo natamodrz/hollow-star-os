@@ -11,16 +11,17 @@ use core::cell::RefCell;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    IpcMessage, MSG_VFS_ACK, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN,
-    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
-    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS,
-    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    IpcMessage, MSG_VFS_ACCOUNT, MSG_VFS_ACK, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
+    MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
+    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK,
+    SVC_VFS, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_register, uptime_ms, vm_allocate,
     wait_for_service,
 };
 use usb::Usb;
+use vfs_core::accounts::Change;
 use vfs_core::disk::{CACHE_BYTES, Cached, Error};
 use vfs_core::{MAX_DISKS, Vfs};
 
@@ -98,6 +99,18 @@ fn check_discs(files: &mut Files) {
     }
 }
 
+/// Differs every time, for the salt of passwords: the counter of the processor and the time.
+fn seed() -> u64 {
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::_rdtsc;
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::_rdtsc;
+    // SAFETY: reading the time stamp counter has no effect on memory; every supported processor
+    // has the instruction.
+    let counter = unsafe { _rdtsc() };
+    counter ^ uptime_ms().rotate_left(32)
+}
+
 fn cache_memory() -> Result<&'static mut [u8]> {
     let start = vm_allocate(CACHE_BYTES.div_ceil(PAGE))?;
     // SAFETY: fresh zeroed memory of at least this size, used nowhere else and never freed.
@@ -155,6 +168,16 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
             let password = password.get(..size).ok_or(errno::EINVAL)?;
             let password = core::str::from_utf8(password).map_err(|_| errno::EINVAL)?;
             files.log_in(path, password).map_err(Error::errno)?;
+        }
+        MSG_VFS_ACCOUNT => {
+            let memory = if size > 0 { Some(memory()?) } else { None };
+            let secret = memory.as_deref().unwrap_or(&[]);
+            let secret = secret.get(..size).ok_or(errno::EINVAL)?;
+            let secret = core::str::from_utf8(secret).map_err(|_| errno::EINVAL)?;
+            let change = Change::read(packet.offset, secret).ok_or(errno::EINVAL)?;
+            files
+                .change_account(path, change, seed())
+                .map_err(Error::errno)?;
         }
         MSG_VFS_MKDIR => files.make_dir(path).map_err(Error::errno)?,
         MSG_VFS_REMOVE => files.remove(path).map_err(Error::errno)?,

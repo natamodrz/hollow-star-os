@@ -20,6 +20,13 @@ icon = keyboard
 Right Alt + letter|Prawy Alt + litera = Type a Polish letter|Wpisz polską literę
 Ctrl + C, X, V = Copy, cut, paste|Kopiuj, wytnij, wklej
 Ctrl + A = Select all|Zaznacz wszystko
+[Accounts|Konta]
+icon = account
+Settings, Accounts|Ustawienia, Konta = Add accounts, change passwords|Dodawaj konta, zmieniaj hasła
+Administrator = Adds and removes accounts, may change the system|Dodaje i usuwa konta, może zmieniać system
+User|Użytkownik = Own files and settings only|Tylko własne pliki i ustawienia
+Removed account|Usunięte konto = Its files go to your Trash|Jego pliki trafiają do Twojego Kosza
+★ menu, Log out|Menu ★, Wyloguj = Back to the login screen|Powrót do ekranu logowania
 [Files|Pliki]
 icon = files
 group = programs

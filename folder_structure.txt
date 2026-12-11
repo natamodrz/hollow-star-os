@@ -60,7 +60,7 @@ hollow-star-os/
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
-│   └── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing and the window client
+│   └── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts)
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
 │   ├── src/image.rs          # Places the program in memory
@@ -87,7 +87,7 @@ hollow-star-os/
 │   ├── paint/                # Draws pictures, and opens and saves PNG files
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player
-│   ├── settings/             # Pages with the settings of the system and its programs
+│   ├── settings/             # Pages with the settings of the system and its programs (accounts.rs: the Accounts page)
 │   ├── setup/                # First start: language, the first account and first steps
 │   ├── login/                # Login screen: accounts, password, Restart and Switch off
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)

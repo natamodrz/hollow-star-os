@@ -3,6 +3,8 @@ icon = settings
 open = First start|Pierwsze uruchomienie; Setup Show the first steps|Pokaż pierwsze kroki
 open = Computer|Komputer; System About this computer|O tym komputerze
 open = Packages|Paczki; Packages Programs and add-ons you installed|Zainstalowane programy i dodatki
+[Accounts|Konta]
+icon = account
 [Language|Język]
 icon = language
 lang = Language|Język; en English|English; pl Polski|Polski

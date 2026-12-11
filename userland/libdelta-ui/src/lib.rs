@@ -9,6 +9,7 @@
 //!   rounded (or crisp 90°) desktop window/card containers without inward corner bites
 //! - Fast integer frosted glass **blur** and fixed-point **easing animations**
 
+pub mod accounts;
 mod canvas;
 #[cfg(target_os = "none")]
 pub mod client;

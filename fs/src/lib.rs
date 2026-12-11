@@ -18,7 +18,7 @@ use core::fmt::{self, Write};
 
 use delta_abi::VfsPartitionStat;
 
-use accounts::{Names, Session};
+use accounts::{Change, Names, Session};
 
 use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
 use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
@@ -561,7 +561,101 @@ impl<D: Disk> Vfs<D> {
         if source != target {
             return Err(Error::ReadOnly);
         }
+        // In `/user` the target is in the folder of the account too.
+        let mut buffer = [0; 128];
+        let to = match target {
+            "user" => accounts::place(self.session.as_ref(), &self.names, to, &mut buffer),
+            _ => to,
+        };
+        let mut copy = [0; 128];
+        let len = to.len().min(copy.len());
+        copy[..len].copy_from_slice(&to.as_bytes()[..len]);
+        let to = str::from_utf8(&copy[..len]).map_err(|_| Error::BadName)?;
         self.on(from, |fs, disk, path| fs.rename(disk, path, to))
+    }
+
+    /// Makes `change` to the account `name` for the one logged in, with its folder: a new account
+    /// gets `config` with the settings of the one who made it and an empty `desktop`; the folder
+    /// of a removed one goes to `/user/trash` of the one who removed it.
+    pub fn change_account(&mut self, name: &str, change: Change, seed: u64) -> Result<()> {
+        let mut text = [0; 4096];
+        let len = match self.read(accounts::FILE, 0, &mut text) {
+            Err(Error::NotFound) => 0,
+            other => other?,
+        };
+        let old = str::from_utf8(&text[..len.min(text.len())]).map_err(|_| Error::Damaged)?;
+        let mut new = [0; 4096];
+        let len = accounts::apply(old, self.session.as_ref(), name, change, seed, &mut new)
+            .map_err(Error::Refused)?;
+        let mut folder = Path::default();
+        let _ = write!(folder, "/user/{name}");
+        if change == Change::Remove {
+            let mut trash = Path::default();
+            let _ = write!(trash, "/user/trash");
+            if self.stat(trash.as_str()).is_err() {
+                self.make_dir(trash.as_str())?;
+            }
+            // A folder of the same name may already be in the Trash.
+            for number in 0..100 {
+                let mut place = trash;
+                match number {
+                    0 => write!(place, "/{name}"),
+                    _ => write!(place, "/{name}-{number}"),
+                }
+                .map_err(|_| Error::BadName)?;
+                if self.stat(place.as_str()).is_err() {
+                    if self.stat(folder.as_str()).is_ok() {
+                        self.rename(folder.as_str(), place.as_str())?;
+                    }
+                    break;
+                }
+            }
+        }
+        self.write(accounts::FILE, &new[..len])?;
+        self.read_accounts();
+        if let Change::Add { .. } = change {
+            for part in ["", "/config", "/desktop"] {
+                let mut path = folder;
+                let _ = write!(path, "{part}");
+                if self.stat(path.as_str()).is_err() {
+                    self.make_dir(path.as_str())?;
+                }
+            }
+            self.copy_settings(name)?;
+        }
+        Ok(())
+    }
+
+    /// Copies the files of `/user/config` of the one logged in into the new account `name`.
+    fn copy_settings(&mut self, name: &str) -> Result<()> {
+        let mut list = [0; 2048];
+        let len = self.list("/user/config", &mut list).unwrap_or(0);
+        let list = str::from_utf8(&list[..len]).unwrap_or("");
+        for entry in list.lines() {
+            let Some(file) = entry.strip_prefix("[FILE] ") else {
+                continue;
+            };
+            let file = file.rsplit_once(" (").map_or(file, |(file, _)| file);
+            let (mut from, mut to) = (Path::default(), Path::default());
+            let _ = write!(from, "/user/config/{file}");
+            let _ = write!(to, "/user/{name}/config/{file}");
+            if self.stat(to.as_str()).is_ok() {
+                continue;
+            }
+            let size = self.stat(from.as_str())?.size;
+            self.create(to.as_str(), size)?;
+            let mut chunk = [0; 2048];
+            let mut offset = 0;
+            while offset < size {
+                let len = self.read(from.as_str(), offset, &mut chunk)?;
+                if len == 0 {
+                    break;
+                }
+                self.write_at(to.as_str(), offset, &chunk[..len])?;
+                offset += len as u64;
+            }
+        }
+        Ok(())
     }
 
     fn each_mount(
@@ -757,6 +851,38 @@ impl Write for Text<'_> {
             }
             self.total += 1;
         }
+        Ok(())
+    }
+}
+
+/// A path of at most 128 bytes, written with `write!`. Too long paths fail.
+#[derive(Clone, Copy)]
+struct Path {
+    bytes: [u8; 128],
+    len: usize,
+}
+
+impl Default for Path {
+    fn default() -> Self {
+        Self {
+            bytes: [0; 128],
+            len: 0,
+        }
+    }
+}
+
+impl Path {
+    fn as_str(&self) -> &str {
+        str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl Write for Path {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.len + text.len();
+        let place = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
+        place.copy_from_slice(text.as_bytes());
+        self.len = end;
         Ok(())
     }
 }

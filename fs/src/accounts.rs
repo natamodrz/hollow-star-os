@@ -288,3 +288,207 @@ pub fn place<'a>(
     }
     core::str::from_utf8(&buffer[..len]).unwrap_or(rest)
 }
+
+/// A change of the accounts that a program asks the file server for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Change<'a> {
+    /// A new account. The first one of all must be an administrator.
+    Add { admin: bool, password: &'a str },
+    /// Removes the account. Its folder goes to the Trash of the one who removes it.
+    Remove,
+    /// A new password. The account itself must give the old one; an administrator may set the
+    /// password of others without it.
+    Password { old: &'a str, new: &'a str },
+    /// Makes the account an administrator or a plain user.
+    Kind { admin: bool },
+}
+
+/// Numbers of the changes in `MSG_VFS_ACCOUNT` (low byte of `offset`).
+pub const ADD: u64 = 1;
+pub const REMOVE: u64 = 2;
+pub const PASSWORD: u64 = 3;
+pub const KIND: u64 = 4;
+/// Bit of `offset` in `MSG_VFS_ACCOUNT`: the account is an administrator.
+pub const ADMIN: u64 = 1 << 8;
+
+impl<'a> Change<'a> {
+    /// Reads a request: `offset` has the number and [`ADMIN`], `secret` the password, or the old
+    /// and the new one separated by a zero byte.
+    pub fn read(offset: u64, secret: &'a str) -> Option<Self> {
+        let admin = offset & ADMIN != 0;
+        Some(match offset & 0xFF {
+            ADD => Self::Add {
+                admin,
+                password: secret,
+            },
+            REMOVE => Self::Remove,
+            PASSWORD => {
+                let (old, new) = secret.split_once('\0').unwrap_or(("", secret));
+                Self::Password { old, new }
+            }
+            KIND => Self::Kind { admin },
+            _ => return None,
+        })
+    }
+
+    /// The opposite of [`Change::read`]: `offset`, and the secret written into `out`.
+    pub fn write(&self, out: &mut [u8]) -> (u64, usize) {
+        let mut len = 0;
+        let mut put = |bytes: &[u8]| {
+            let end = (len + bytes.len()).min(out.len());
+            out[len..end].copy_from_slice(&bytes[..end - len]);
+            len = end;
+        };
+        let offset = match *self {
+            Self::Add { admin, password } => {
+                put(password.as_bytes());
+                ADD | if admin { ADMIN } else { 0 }
+            }
+            Self::Remove => REMOVE,
+            Self::Password { old, new } => {
+                put(old.as_bytes());
+                put(b"\0");
+                put(new.as_bytes());
+                PASSWORD
+            }
+            Self::Kind { admin } => KIND | if admin { ADMIN } else { 0 },
+        };
+        (offset, len)
+    }
+}
+
+/// Why a change was refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    /// Only administrators may do it.
+    NotAllowed,
+    /// The old password was wrong.
+    WrongPassword,
+    Exists,
+    NotFound,
+    BadName,
+    TooLong,
+    /// The last administrator must stay one.
+    LastAdmin,
+    /// Nobody removes their own account or changes its kind.
+    Yourself,
+    /// There are [`MAX`] accounts.
+    Full,
+}
+
+impl Refusal {
+    /// Error code for programs.
+    pub const fn errno(self) -> isize {
+        match self {
+            Self::NotAllowed => -1,
+            Self::WrongPassword => -13,
+            Self::Exists => -17,
+            Self::NotFound => -2,
+            Self::BadName | Self::TooLong => -22,
+            Self::LastAdmin | Self::Yourself => -16,
+            Self::Full => -28,
+        }
+    }
+}
+
+/// The file with `change` made to the account `name` by the one logged in as `session` (`None`
+/// before anybody logged in). Returns the length of the new file in `out`.
+pub fn apply(
+    text: &str,
+    session: Option<&Session>,
+    name: &str,
+    change: Change,
+    seed: u64,
+    out: &mut [u8],
+) -> Result<usize, Refusal> {
+    let found = find(text, name);
+    let admins = all(text).filter(|account| account.admin).count();
+    let empty = all(text).next().is_none();
+    // Before the first account, anyone may make it, as an administrator.
+    let first = empty && matches!(change, Change::Add { admin: true, .. });
+    let admin = first || session.is_some_and(|s| s.admin && find(text, s.name()).is_some());
+    let yourself = session.is_some_and(|s| s.name() == name);
+    let new = match change {
+        Change::Add {
+            admin: kind,
+            password,
+        } => {
+            if !admin {
+                return Err(Refusal::NotAllowed);
+            }
+            if !valid_name(name) {
+                return Err(Refusal::BadName);
+            }
+            if found.is_some() {
+                return Err(Refusal::Exists);
+            }
+            if all(text).count() >= MAX {
+                return Err(Refusal::Full);
+            }
+            if password.len() > PASSWORD_MAX {
+                return Err(Refusal::TooLong);
+            }
+            Some(line(name, kind, password, seed))
+        }
+        Change::Remove => {
+            let account = found.ok_or(Refusal::NotFound)?;
+            if !admin {
+                return Err(Refusal::NotAllowed);
+            }
+            if yourself {
+                return Err(Refusal::Yourself);
+            }
+            if account.admin && admins <= 1 {
+                return Err(Refusal::LastAdmin);
+            }
+            None
+        }
+        Change::Password { old, new } => {
+            let account = found.ok_or(Refusal::NotFound)?;
+            if new.len() > PASSWORD_MAX {
+                return Err(Refusal::TooLong);
+            }
+            if yourself {
+                if !account.check(old) {
+                    return Err(Refusal::WrongPassword);
+                }
+            } else if !admin {
+                return Err(Refusal::NotAllowed);
+            }
+            Some(line(name, account.admin, new, seed))
+        }
+        Change::Kind { admin: kind } => {
+            let account = found.ok_or(Refusal::NotFound)?;
+            if !admin {
+                return Err(Refusal::NotAllowed);
+            }
+            if yourself {
+                return Err(Refusal::Yourself);
+            }
+            if account.admin && !kind && admins <= 1 {
+                return Err(Refusal::LastAdmin);
+            }
+            if account.admin == kind {
+                return Ok(change_same(text, out));
+            }
+            // The password stays: only the kind in the line changes.
+            let mut new = Line::default();
+            new.push(name.as_bytes());
+            new.push(if kind { b":admin:" } else { b":user:" });
+            if account.has_password() {
+                new.push(account.salt.as_bytes());
+                new.push(b":");
+                new.push(account.hash.as_bytes());
+            }
+            Some(new)
+        }
+    };
+    Ok(self::change(text, name, new.as_ref(), out))
+}
+
+/// The file unchanged.
+fn change_same(text: &str, out: &mut [u8]) -> usize {
+    let len = text.len().min(out.len());
+    out[..len].copy_from_slice(&text.as_bytes()[..len]);
+    len
+}

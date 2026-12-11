@@ -418,6 +418,82 @@ fn user_is_the_folder_of_the_account_that_logged_in() {
 }
 
 #[test]
+fn accounts_are_added_and_removed_with_their_folders() {
+    use crate::accounts::{Change, Refusal};
+    let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
+    vfs.make_dir("/user/config").unwrap();
+    vfs.write("/user/config/os.cfg", b"lang=pl\n").unwrap();
+    let add = |admin, password| Change::Add { admin, password };
+    // Nobody is logged in: only the first administrator can be made.
+    assert_eq!(
+        vfs.change_account("ola", add(false, ""), 1),
+        Err(Error::Refused(Refusal::NotAllowed))
+    );
+    vfs.change_account("ola", add(true, "pies"), 1).unwrap();
+    assert_eq!(
+        vfs.change_account("jan", add(false, ""), 2),
+        Err(Error::Refused(Refusal::NotAllowed))
+    );
+    let mut out = [0; 400];
+    assert_eq!(vfs.read("/user/ola/config/os.cfg", 0, &mut out), Ok(8));
+    assert!(vfs.stat("/user/ola/desktop").unwrap().is_dir);
+
+    vfs.log_in("ola", "pies").unwrap();
+    vfs.write("/user/config/os.cfg", b"lang=en\nvol=30\n")
+        .unwrap();
+    vfs.change_account("jan", add(false, ""), 2).unwrap();
+    assert_eq!(
+        vfs.change_account("jan", add(false, ""), 3),
+        Err(Error::Refused(Refusal::Exists))
+    );
+    assert_eq!(
+        vfs.change_account("Bad", add(false, ""), 3),
+        Err(Error::Refused(Refusal::BadName))
+    );
+    // The new account starts with the settings of the one who made it.
+    let len = vfs.read("/user/jan/config/os.cfg", 0, &mut out).unwrap();
+    assert_eq!(&out[..len], b"lang=en\nvol=30\n");
+    vfs.write("/user/jan/desktop/note.txt", b"hi").unwrap();
+
+    // Moving inside the own folder stays inside it.
+    vfs.write("/user/a.txt", b"a").unwrap();
+    vfs.rename("/user/a.txt", "/user/desktop/a.txt").unwrap();
+    assert!(vfs.stat("/user/ola/desktop/a.txt").is_ok());
+
+    assert_eq!(
+        vfs.change_account("ola", Change::Remove, 4),
+        Err(Error::Refused(Refusal::Yourself))
+    );
+    assert_eq!(
+        vfs.change_account("ola", Change::Kind { admin: false }, 4),
+        Err(Error::Refused(Refusal::Yourself))
+    );
+    vfs.change_account("jan", Change::Kind { admin: true }, 4)
+        .unwrap();
+    vfs.change_account("jan", Change::Remove, 5).unwrap();
+    assert_eq!(vfs.stat("/user/jan"), Err(Error::NotFound));
+    assert!(vfs.stat("/user/trash/jan/desktop/note.txt").is_ok());
+    assert!(vfs.stat("/user/ola/trash/jan/config/os.cfg").is_ok());
+
+    // A second account of the same name goes to the Trash beside the first.
+    vfs.change_account("jan", add(false, "x"), 6).unwrap();
+    vfs.change_account("jan", Change::Remove, 7).unwrap();
+    assert!(vfs.stat("/user/trash/jan-1").is_ok());
+
+    // Passwords: the own one only with the old one.
+    let password = |old, new| Change::Password { old, new };
+    assert_eq!(
+        vfs.change_account("ola", password("kot", "mysz"), 8),
+        Err(Error::Refused(Refusal::WrongPassword))
+    );
+    vfs.change_account("ola", password("pies", "mysz"), 8)
+        .unwrap();
+    vfs.log_in("", "").unwrap();
+    assert_eq!(vfs.log_in("ola", "pies"), Err(Error::Denied));
+    vfs.log_in("ola", "mysz").unwrap();
+}
+
+#[test]
 fn cache_returns_what_was_written() {
     let mut memory = vec![0; CACHE_BYTES];
     let mut disk = Cached::new(Ram::new(1), &mut memory);
@@ -1236,6 +1312,95 @@ mod accounts_tests {
             accounts::all(&file).map(|a| a.name).collect::<Vec<_>>(),
             ["jan"]
         );
+    }
+
+    #[test]
+    fn only_administrators_change_others() {
+        use accounts::{Change, Refusal, apply};
+        let mut out = [0; 1024];
+        let mut file = String::new();
+        let mut run = |file: &mut String, me: Option<(&str, bool)>, name, change| {
+            let session = me.and_then(|(n, a)| Session::new(n, a));
+            let len = apply(file, session.as_ref(), name, change, 5, &mut out)?;
+            *file = String::from_utf8(out[..len].to_vec()).unwrap();
+            Ok::<(), Refusal>(())
+        };
+        let add = |admin, password| Change::Add { admin, password };
+        run(&mut file, None, "ola", add(true, "a")).unwrap();
+        let ola = Some(("ola", true));
+        run(&mut file, ola, "jan", add(false, "b")).unwrap();
+        let jan = Some(("jan", false));
+        assert_eq!(
+            run(&mut file, jan, "ewa", add(false, "")),
+            Err(Refusal::NotAllowed)
+        );
+        assert_eq!(
+            run(&mut file, jan, "ola", Change::Remove),
+            Err(Refusal::NotAllowed)
+        );
+        assert_eq!(
+            run(
+                &mut file,
+                jan,
+                "ola",
+                Change::Password { old: "", new: "x" }
+            ),
+            Err(Refusal::NotAllowed)
+        );
+        run(
+            &mut file,
+            jan,
+            "jan",
+            Change::Password { old: "b", new: "c" },
+        )
+        .unwrap();
+        assert!(accounts::find(&file, "jan").unwrap().check("c"));
+        // An administrator sets a forgotten password without the old one.
+        run(
+            &mut file,
+            ola,
+            "jan",
+            Change::Password { old: "", new: "d" },
+        )
+        .unwrap();
+        assert!(accounts::find(&file, "jan").unwrap().check("d"));
+        // The kind changes, the password stays.
+        run(&mut file, ola, "jan", Change::Kind { admin: true }).unwrap();
+        let account = accounts::find(&file, "jan").unwrap();
+        assert!(account.admin && account.check("d"));
+        run(
+            &mut file,
+            Some(("jan", true)),
+            "ola",
+            Change::Kind { admin: false },
+        )
+        .unwrap();
+        assert_eq!(
+            run(
+                &mut file,
+                Some(("ola", false)),
+                "jan",
+                Change::Kind { admin: false }
+            ),
+            Err(Refusal::NotAllowed)
+        );
+        // An administrator that no longer exists in the file has no rights.
+        assert_eq!(
+            run(&mut file, Some(("ewa", true)), "ola", Change::Remove),
+            Err(Refusal::NotAllowed)
+        );
+        // Requests survive the trip to the file server.
+        for change in [
+            add(true, "p"),
+            Change::Remove,
+            Change::Password { old: "a", new: "b" },
+            Change::Kind { admin: false },
+        ] {
+            let mut secret = [0; 64];
+            let (offset, len) = change.write(&mut secret);
+            let secret = core::str::from_utf8(&secret[..len]).unwrap();
+            assert_eq!(Change::read(offset, secret), Some(change));
+        }
     }
 
     #[test]

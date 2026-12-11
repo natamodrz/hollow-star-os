@@ -19,6 +19,8 @@ pub enum Error {
     Exists,
     /// Wrong password.
     Denied,
+    /// A change of the accounts that is not allowed.
+    Refused(crate::accounts::Refusal),
 }
 
 impl Error {
@@ -34,6 +36,7 @@ impl Error {
             Self::ReadOnly => -30,
             Self::NotEmpty => -39,
             Self::Denied => -13,
+            Self::Refused(refusal) => refusal.errno(),
         }
     }
 }

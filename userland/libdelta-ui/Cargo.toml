@@ -5,5 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Desktop UI theme, arc-sharp logo geometry, frosted blur, and fixed-point animations for Hollow Star OS"
 
+[dependencies]
+delta-abi = { path = "../delta-abi" }
+vfs-core = { path = "../../fs" }
+
 [target.'cfg(target_os = "none")'.dependencies]
 libdelta = { path = "../libdelta" }

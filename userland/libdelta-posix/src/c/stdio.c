@@ -211,8 +211,12 @@ int fclose(FILE *file) {
     return result ? EOF : 0;
 }
 
+void __delta_flush_terminal(void);
+
 int fflush(FILE *file) {
+    // Files are written at once; only the terminal keeps a short buffer.
     (void)file;
+    __delta_flush_terminal();
     return 0;
 }
 

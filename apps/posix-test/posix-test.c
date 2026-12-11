@@ -4,11 +4,13 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -216,6 +218,26 @@ int main(int argc, char **argv) {
     kill(catcher, SIGUSR1);
     check(waitpid(catcher, &status, 0) == catcher && WIFEXITED(status) && WEXITSTATUS(status) == 4,
           "a handler in another program");
+
+    /* The terminal in poll, select and O_NONBLOCK (readline asks this way whether more keys
+     * wait). Input is not read: the next command may already be typed. */
+    struct timespec before, after;
+    clock_gettime(CLOCK_MONOTONIC, &before);
+    struct pollfd watch[2] = {{.fd = 0, .events = POLLIN}, {.fd = 1, .events = POLLOUT}};
+    int polled = poll(watch, 2, 0);
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(0, &readable);
+    struct timeval none = {0, 0};
+    int selected = select(1, &readable, NULL, NULL, &none);
+    clock_gettime(CLOCK_MONOTONIC, &after);
+    long waited = (after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000;
+    check(polled >= 1 && watch[1].revents == POLLOUT && selected >= 0 && waited < 500,
+          "poll and select of the terminal");
+    int flags = fcntl(0, F_GETFL);
+    check(fcntl(0, F_SETFL, flags | O_NONBLOCK) == 0 && (fcntl(0, F_GETFL) & O_NONBLOCK) &&
+              fcntl(0, F_SETFL, flags) == 0 && !(fcntl(0, F_GETFL) & O_NONBLOCK),
+          "O_NONBLOCK of the terminal");
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;

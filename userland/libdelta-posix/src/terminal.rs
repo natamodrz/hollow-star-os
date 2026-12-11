@@ -26,6 +26,7 @@ const ECHO: u32 = 0o10;
 const ICRNL: u32 = 0o400;
 const EINTR: isize = -4;
 const EIO: isize = -5;
+const EAGAIN: isize = -11;
 
 /// Bytes of the last answer that the program has not read yet.
 static LEFT: Global<([u8; IPC_MAX_DATA], usize, usize)> = Global::new(([0; IPC_MAX_DATA], 0, 0));
@@ -48,40 +49,145 @@ fn read_flags() -> (u32, bool) {
     (flags, input & ICRNL != 0)
 }
 
+/// What the terminal answered last without being read yet: nothing special, the end of input
+/// or a signal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Nothing,
+    End,
+    Interrupted,
+}
+
+static PENDING: Global<Pending> = Global::new(Pending::Nothing);
+
+/// Whether the bytes in `LEFT` come from a service that does not edit lines while the program
+/// reads lines.
+static UNEDITED: Global<bool> = Global::new(false);
+
+/// `O_NONBLOCK` of the terminal: `read` returns `EAGAIN` instead of waiting (readline looks for
+/// more typed keys this way).
+static NONBLOCK: Global<bool> = Global::new(false);
+
+/// For `fcntl(F_SETFL)` and `fcntl(F_GETFL)` of the terminal.
+pub fn nonblocking(set: Option<bool>) -> bool {
+    // SAFETY: programs in C have one thread.
+    let nonblock = unsafe { NONBLOCK.get() };
+    if let Some(set) = set {
+        *nonblock = set;
+    }
+    *nonblock
+}
+
+/// What one request to the terminal brought.
+enum Answer {
+    /// Bytes, now in `LEFT` (`UNEDITED` tells where they come from).
+    Bytes,
+    End,
+    Interrupted,
+    /// Nothing typed yet (or another reader took the place of this one).
+    Empty,
+}
+
+/// Asks the terminal for input and keeps it in `LEFT`. Without `wait`, it answers at once.
+fn fetch(wait: bool) -> Result<Answer, isize> {
+    // SAFETY: programs in C have one thread.
+    let left = unsafe { LEFT.get() };
+    let (mut flags, carriage) = read_flags();
+    if !wait {
+        flags &= !UART_READ_WAIT;
+    }
+    let mut request = IpcMessage::new(MSG_UART_READ);
+    request.flags = flags;
+    let reply = service_lookup(SVC_UART).and_then(|port| port_call(port, &request));
+    let reply = reply.map_err(|_| EIO)?;
+    if reply.flags & UART_ANSWER_INTERRUPTED != 0 {
+        return Ok(Answer::Interrupted);
+    }
+    if reply.flags & UART_ANSWER_END != 0 {
+        return Ok(Answer::End);
+    }
+    let data = reply.payload();
+    if data.is_empty() {
+        return Ok(Answer::Empty);
+    }
+    left.0[..data.len()].copy_from_slice(data);
+    (left.1, left.2) = (0, data.len());
+    if carriage {
+        left.0[..data.len()]
+            .iter_mut()
+            .filter(|b| **b == b'\r')
+            .for_each(|b| *b = b'\n');
+    }
+    // SAFETY: programs in C have one thread.
+    unsafe {
+        *UNEDITED.get() = reply.flags & UART_ANSWER_EDITED == 0 && flags & UART_READ_LINE != 0;
+    }
+    Ok(Answer::Bytes)
+}
+
+/// For `poll` and `select`: whether `read` would return at once. Typed bytes wait in `LEFT`.
+pub fn input_ready() -> bool {
+    // SAFETY: programs in C have one thread.
+    let (left, pending) = unsafe { (LEFT.get(), PENDING.get()) };
+    if left.1 < left.2 || *pending != Pending::Nothing {
+        return true;
+    }
+    match fetch(false) {
+        Ok(Answer::Bytes) | Err(_) => true,
+        Ok(Answer::Empty) => false,
+        Ok(Answer::End) => {
+            *pending = Pending::End;
+            true
+        }
+        Ok(Answer::Interrupted) => {
+            *pending = Pending::Interrupted;
+            true
+        }
+    }
+}
+
+/// For `poll` and `select` without a time limit when only the terminal is watched: waits until
+/// something is typed (kept like in `input_ready`).
+pub fn wait_input() {
+    // SAFETY: programs in C have one thread.
+    let (left, pending) = unsafe { (LEFT.get(), PENDING.get()) };
+    if left.1 < left.2 || *pending != Pending::Nothing {
+        return;
+    }
+    match fetch(true) {
+        Ok(Answer::End) => *pending = Pending::End,
+        Ok(Answer::Interrupted) => *pending = Pending::Interrupted,
+        Ok(Answer::Bytes | Answer::Empty) | Err(_) => {}
+    }
+}
+
 /// `read` from the terminal: a line at most in line mode, else what was typed. `0` = end of
 /// input, `-1` with `errno` = a signal came or the terminal is gone.
 pub fn read(out: &mut [u8]) -> isize {
     crate::files::flush_out();
     // SAFETY: programs in C have one thread.
-    let left = unsafe { LEFT.get() };
+    let (left, pending, unedited) = unsafe { (LEFT.get(), PENDING.get(), UNEDITED.get()) };
+    // Without waiting, ask first: what comes is kept in `LEFT` or `PENDING`.
+    if left.1 == left.2 && *pending == Pending::Nothing && nonblocking(None) && !input_ready() {
+        return fail(EAGAIN) as isize;
+    }
+    match core::mem::replace(pending, Pending::Nothing) {
+        Pending::End => return 0,
+        Pending::Interrupted => return fail(EINTR) as isize,
+        Pending::Nothing => {}
+    }
     if left.1 == left.2 {
-        let (flags, carriage) = read_flags();
-        let mut request = IpcMessage::new(MSG_UART_READ);
-        request.flags = flags;
-        let reply = service_lookup(SVC_UART).and_then(|port| port_call(port, &request));
-        let Ok(reply) = reply else {
-            return fail(EIO) as isize;
-        };
-        if reply.flags & UART_ANSWER_INTERRUPTED != 0 {
-            return fail(EINTR) as isize;
+        match fetch(true) {
+            Err(error) => return fail(error) as isize,
+            Ok(Answer::Interrupted) => return fail(EINTR) as isize,
+            Ok(Answer::End | Answer::Empty) => return 0,
+            Ok(Answer::Bytes) => {}
         }
-        if reply.flags & UART_ANSWER_END != 0 {
-            return 0;
-        }
-        let data = reply.payload();
-        left.0[..data.len()].copy_from_slice(data);
-        (left.1, left.2) = (0, data.len());
-        if carriage {
-            left.0[..data.len()]
-                .iter_mut()
-                .filter(|b| **b == b'\r')
-                .for_each(|b| *b = b'\n');
-        }
-        // A service that does not edit lines gives one character at a time: collect them up to
-        // the end of the line, as before.
-        if reply.flags & UART_ANSWER_EDITED == 0 && flags & UART_READ_LINE != 0 {
-            return read_unedited(out, left);
-        }
+    }
+    // A service that does not edit lines gives one character at a time: collect them up to the
+    // end of the line, as before.
+    if *unedited {
+        return read_unedited(out, left);
     }
     let count = (left.2 - left.1).min(out.len());
     out[..count].copy_from_slice(&left.0[left.1..left.1 + count]);

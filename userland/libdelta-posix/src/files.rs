@@ -119,8 +119,17 @@ fn show(bytes: &[u8]) {
 pub fn flush_out() {
     // SAFETY: see `table`.
     let out = unsafe { OUT.get() };
-    show(&out.bytes[..out.len]);
-    out.len = 0;
+    if out.len > 0 {
+        show(&out.bytes[..out.len]);
+        out.len = 0;
+    }
+}
+
+/// For `fflush` (`src/c/stdio.c`): what was written to the terminal goes on the screen now.
+/// Programs such as readline write a line in parts and then wait for keys in `select`.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_flush_terminal() {
+    flush_out();
 }
 
 fn to_screen(bytes: &[u8]) {
@@ -496,9 +505,13 @@ pub extern "C" fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int {
         }
         F_GETFL => match what {
             Fd::Socket { nonblock: true, .. } => O_RDWR | O_NONBLOCK,
+            Fd::Terminal if crate::terminal::nonblocking(None) => O_RDWR | O_NONBLOCK,
             _ => O_RDWR,
         },
         F_SETFL => {
+            if let Fd::Terminal = what {
+                crate::terminal::nonblocking(Some(arg & O_NONBLOCK != 0));
+            }
             if let Fd::Socket { id, .. } = what {
                 let nonblock = arg & O_NONBLOCK != 0;
                 // Every descriptor of this socket, as they share the open file.

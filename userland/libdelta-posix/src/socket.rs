@@ -562,8 +562,10 @@ pub struct Pollfd {
     revents: i16,
 }
 
-/// Waits until a descriptor is ready, at most `timeout_ms` (negative: no limit). Files, pipes and
-/// the terminal count as always ready; sockets are asked from `svc.net`.
+/// Waits until a descriptor is ready, at most `timeout_ms` (negative: no limit). Files and pipes
+/// count as always ready; the terminal is asked whether something was typed (readline gathers
+/// keys while it believes that more are there, and shows nothing meanwhile); sockets are asked
+/// from `svc.net`.
 ///
 /// # Safety
 /// `fds` holds `count` entries.
@@ -575,50 +577,75 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
         // SAFETY: the caller passes `count` entries.
         unsafe { slice::from_raw_parts_mut(fds, count) }
     };
-    let mut other = 0;
-    let mut sockets = 0;
-    for entry in fds.iter_mut() {
-        entry.revents = 0;
-        if entry.fd < 0 {
-            continue;
-        }
-        match files::get(entry.fd) {
-            Some(Fd::Socket { .. }) => sockets += 1,
-            Some(_) => {
-                entry.revents = entry.events & (POLLIN | POLLOUT);
-                other += c_int::from(entry.revents != 0);
-            }
-            None => {
-                entry.revents = POLLNVAL;
-                other += 1;
-            }
-        }
-    }
-    if sockets == 0 {
-        if other == 0 && timeout_ms != 0 {
-            // Nothing to wait for but time.
-            sleep(timeout_ms.max(0) as usize);
-        }
-        return other;
-    }
+    // What waits for the screen goes there before waiting, as on a real terminal.
+    files::flush_out();
     let end = (timeout_ms >= 0).then(|| uptime_ms() + timeout_ms as u64);
     loop {
+        let mut other = 0;
+        let mut sockets = 0;
+        // Whether the terminal is asked for input that has not come yet.
+        let mut typing = false;
+        for entry in fds.iter_mut() {
+            entry.revents = 0;
+            if entry.fd < 0 {
+                continue;
+            }
+            match files::get(entry.fd) {
+                Some(Fd::Socket { .. }) => sockets += 1,
+                Some(Fd::Terminal) => {
+                    let wanted = entry.events & POLLIN != 0;
+                    let input = wanted && crate::terminal::input_ready();
+                    typing |= wanted && !input;
+                    entry.revents = entry.events & POLLOUT | if input { POLLIN } else { 0 };
+                    other += c_int::from(entry.revents != 0);
+                }
+                Some(_) => {
+                    entry.revents = entry.events & (POLLIN | POLLOUT);
+                    other += c_int::from(entry.revents != 0);
+                }
+                None => {
+                    entry.revents = POLLNVAL;
+                    other += 1;
+                }
+            }
+        }
         let left = end.map(|end| end.saturating_sub(uptime_ms()));
-        // With other descriptors ready, or more sockets than one request holds, only look.
+        if sockets == 0 && typing && other == 0 && left.is_none() {
+            // Only the terminal to watch, without a time limit: no need to ask again and again.
+            crate::terminal::wait_input();
+            continue;
+        }
+        if sockets == 0 && !typing {
+            if other == 0 && timeout_ms != 0 {
+                // Nothing to wait for but time.
+                sleep(left.unwrap_or(0) as usize);
+            }
+            return other;
+        }
+        // With other descriptors ready, the terminal to watch, or more sockets than one request
+        // holds, only look.
         let single = fds
             .iter()
             .filter(|e| matches!(files::get(e.fd), Some(Fd::Socket { .. })))
             .count()
             <= libdelta::delta_abi::NET_POLL_MOST;
-        let wait = if other > 0 || !single { Some(0) } else { left };
-        let ready = match ask_sockets(fds, wait) {
-            Ok(ready) => ready,
-            Err(error) => return fail(error),
+        let ready = if sockets == 0 {
+            0
+        } else {
+            let wait = if other > 0 || !single || typing {
+                Some(0)
+            } else {
+                left
+            };
+            match ask_sockets(fds, wait) {
+                Ok(ready) => ready,
+                Err(error) => return fail(error),
+            }
         };
         if ready + other > 0 || left == Some(0) {
             return ready + other;
         }
-        if !single {
+        if !single || typing {
             sleep(10);
         }
     }

@@ -18,13 +18,13 @@ use libdelta::delta_abi::{
     DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
     KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE,
     LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING,
-    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_KBD_POINTER,
-    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
-    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno,
-    pack_msg, pointer_btn, unpack_msg,
+    MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
+    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD,
+    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD,
+    SVC_SOUNDS, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -189,6 +189,8 @@ struct Desktop {
     start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
+    /// Volume before the mute key, which the key brings back.
+    unmuted: i32,
     /// Of the mouse and of the touchpad.
     motion: [Motion; 2],
     /// Animations.
@@ -251,6 +253,7 @@ fn serve() -> Result<()> {
         pins: Pins::new(""),
         start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
+        unmuted: 50,
         motion: [false, true].map(|pad| Motion::new("", pad)),
         effects: true,
         look: shell::Pointer::NORMAL,
@@ -303,6 +306,22 @@ fn serve() -> Result<()> {
             }
         }
     }
+}
+
+/// `number` in decimal digits, written into `buffer`.
+fn format_number(number: u32, buffer: &mut [u8; 4]) -> &str {
+    let mut len = 0;
+    let mut rest = number.min(9999);
+    loop {
+        buffer[len] = b'0' + (rest % 10) as u8;
+        len += 1;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    buffer[..len].reverse();
+    core::str::from_utf8(&buffer[..len]).unwrap_or("0")
 }
 
 fn sounds_play() -> bool {
@@ -951,6 +970,39 @@ impl Desktop {
         })
     }
 
+    /// A volume key: 10% steps, mute and back. Saved like the slider in Settings.
+    fn volume_key(&mut self, which: u8) {
+        let old = settings::load();
+        let volume = settings::get(&old, "vol").and_then(|v| v.parse::<i32>().ok());
+        let volume = volume.unwrap_or(50).clamp(0, 100);
+        let new = match which {
+            VOLUME_MUTE if volume > 0 => {
+                self.unmuted = volume;
+                0
+            }
+            VOLUME_MUTE => self.unmuted,
+            VOLUME_DOWN => (volume - 10).max(0),
+            VOLUME_UP => (volume + 10).min(100),
+            _ => return,
+        };
+        let mut request = AudioPacket::EMPTY;
+        request.volume = new as u8;
+        if let Ok(audio) = service_lookup(SVC_AUDIO) {
+            let _ = port_call(audio, &pack_msg(MSG_AUDIO_SET_VOL, &request));
+        }
+        let mut text = [0u8; 4];
+        let text = format_number(new as u32, &mut text);
+        if let Err(code) = settings::save(&settings::set(&old, "vol", text)) {
+            println!("[screen] The volume was not saved: error {code}");
+        }
+        if let Ok(port) = service_lookup(SVC_SOUNDS) {
+            let _ = port_send(port, &IpcMessage::new(MSG_SOUND_SETTINGS));
+        }
+        for window in self.windows.iter_mut().flatten() {
+            window.send(Event::key(KeyCode::Settings, 0));
+        }
+    }
+
     /// Keeps a program in the dock, or not any more.
     fn pin(&mut self, app: usize) {
         self.pins.toggle(app);
@@ -1288,6 +1340,9 @@ impl Desktop {
     }
 
     fn key(&mut self, key: KeyCode, ch: u8) {
+        if key == KeyCode::Volume {
+            return self.volume_key(ch);
+        }
         if self.setup {
             if let Some(window) = self.focused() {
                 window.send(Event::key(key, ch));

@@ -120,7 +120,9 @@ const ENVIRONMENT: [&str; 6] = [
     "TERM=hollow",
     "TERMCAP=hollow|Hollow Star terminal:am:bs:co#80:li#25:le=^H:nd=\\E[C:up=\\E[A:\
      do=^J:ce=\\E[K:cd=\\E[J:cl=\\E[H\\E[J:cm=\\E[%i%d;%dH:ho=\\E[H:\
-     ku=\\E[A:kd=\\E[B:kr=\\E[C:kl=\\E[D:kh=\\E[H:@7=\\E[F:kD=\\E[3~:",
+     ku=\\E[A:kd=\\E[B:kr=\\E[C:kl=\\E[D:kh=\\E[H:@7=\\E[F:kD=\\E[3~:kP=\\E[5~:kN=\\E[6~:\
+     k1=\\EOP:k2=\\EOQ:k3=\\EOR:k4=\\EOS:k5=\\E[15~:k6=\\E[17~:k7=\\E[18~:k8=\\E[19~:\
+     k9=\\E[20~:k;=\\E[21~:F1=\\E[23~:F2=\\E[24~:",
     "LANG=C",
 ];
 
@@ -230,6 +232,21 @@ fn key_bytes(key: KeyCode, ch: char) -> Option<&'static [u8]> {
         KeyCode::Delete => b"\x1b[3~",
         KeyCode::PageUp => b"\x1b[5~",
         KeyCode::PageDown => b"\x1b[6~",
+        KeyCode::F1 => b"\x1bOP",
+        KeyCode::F2 => b"\x1bOQ",
+        KeyCode::Function => match ch as u32 {
+            3 => b"\x1bOR",
+            4 => b"\x1bOS",
+            5 => b"\x1b[15~",
+            6 => b"\x1b[17~",
+            7 => b"\x1b[18~",
+            8 => b"\x1b[19~",
+            9 => b"\x1b[20~",
+            10 => b"\x1b[21~",
+            11 => b"\x1b[23~",
+            12 => b"\x1b[24~",
+            _ => return None,
+        },
         KeyCode::Ctrl if ch.is_ascii() => control(ch as u8),
         KeyCode::CtrlA => control(b'a'),
         KeyCode::CtrlF => control(b'f'),

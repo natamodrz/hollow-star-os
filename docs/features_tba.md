@@ -57,6 +57,7 @@ Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w ca
 
 **Stan:** 🟡 Częściowo. Klawiatura PS/2 i USB, mysz PS/2 i USB, kontrolery UHCI, OHCI, EHCI i xHCI działają. Touchpad Synaptics przewija dwoma palcami i przy krawędzi (`userland/libtouch`), ale nie był jeszcze sprawdzony na netbooku. Brakuje ALPS i Elantech.
 - `drv-ps2`: kontroler i8042, klawiatura (także klawisze `Fn` zgłaszane jako zwykłe kody) i touchpad. Najpierw zwykły tryb myszy PS/2, potem protokoły Synaptics, ALPS i Elantech: przewijanie dwoma palcami i stuknięcie jako klik.
+- **Od 0.7.52 (lista życzeń, punkt 7):** F1–F12 docierają do programów (`KeyCode::Function` dla F3–F12), Terminal wysyła je jako sekwencje VT (`ESC O P` … `ESC [24~`, opisane w `TERMCAP`), a klawisze głośności (PS/2 `E0 20/2E/30`, czyli F1–F3 ThinkPada, i USB) zmieniają głośność o 10% lub wyciszają. Brakuje jasności ekranu (ACPI) i klawiszy multimedialnych z osobnego raportu USB (Consumer).
 - `drv-usb`: kontrolery UHCI, OHCI i EHCI znalezione na PCI, z obsługą podłączania w trakcie pracy. Raporty HID dekoduje `delta_abi::hid`, wspólne z Deckiem.
 - Zdarzenia takie jak w Decku: `PointerPacket`, `PointerClick`, `PointerDrag`, `Scroll`, `Super`.
 - Diagnostyka wejścia w Ustawieniach i na ekranie, gdy nie wykryto klawiatury. Netbooki nie mają portu szeregowego.

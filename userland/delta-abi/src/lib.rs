@@ -1046,7 +1046,19 @@ pub enum KeyCode {
     PageUp = 73,
     /// Standard edition.
     PageDown = 74,
+    /// F3 to F12 (`ch` = 3..=12; F1 and F2 keep their own codes). Standard edition.
+    Function = 75,
+    /// A volume key of the keyboard (`ch` = [`VOLUME_MUTE`], [`VOLUME_DOWN`] or [`VOLUME_UP`]).
+    /// The desktop changes the volume and does not pass it on. Standard edition.
+    Volume = 76,
 }
+
+/// `ch` of [`KeyCode::Volume`]. Standard edition.
+pub const VOLUME_MUTE: u8 = 0;
+/// `ch` of [`KeyCode::Volume`]. Standard edition.
+pub const VOLUME_DOWN: u8 = 1;
+/// `ch` of [`KeyCode::Volume`]. Standard edition.
+pub const VOLUME_UP: u8 = 2;
 
 /// [`DesktopPacket::arg`] in the answer to `MSG_DESKTOP_PRESENT` if a window hides the changed part
 /// of the desktop. Standard edition.
@@ -1096,6 +1108,8 @@ impl KeyCode {
             72 => Self::Delete,
             73 => Self::PageUp,
             74 => Self::PageDown,
+            75 => Self::Function,
+            76 => Self::Volume,
             _ => Self::None,
         }
     }

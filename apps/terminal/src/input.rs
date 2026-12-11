@@ -53,6 +53,10 @@ impl Buffer {
     /// Length of the escape sequence at the start, at least 1.
     fn sequence(&self) -> usize {
         let bytes = &self.bytes[..self.len];
+        // F1 to F4: ESC O P to ESC O S.
+        if bytes.get(1) == Some(&b'O') {
+            return bytes.len().min(3);
+        }
         if bytes.get(1) != Some(&b'[') {
             return bytes.len().min(2);
         }

@@ -1,6 +1,6 @@
 //! Translates scan codes (set 1) to key events, for the US layout with Polish letters.
 
-use libdelta::delta_abi::{ARROW_SHIFT, KbdPacket, KeyCode};
+use libdelta::delta_abi::{ARROW_SHIFT, KbdPacket, KeyCode, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP};
 
 use crate::Queue;
 
@@ -121,6 +121,13 @@ impl Keyboard {
             (0x3B, false) => KeyCode::F1,
             (0x3C, false) => KeyCode::F2,
             (F4, false) if self.alt || self.right_alt => KeyCode::CtrlQ,
+            // F3 to F10, F11 and F12.
+            (0x3D..=0x44, false) => return self.send(KeyCode::Function, code - 0x3D + 3),
+            (0x57 | 0x58, false) => return self.send(KeyCode::Function, code - 0x57 + 11),
+            // Volume keys of laptops (F1 to F3 of a ThinkPad) and multimedia keyboards.
+            (0x20, true) => return self.send(KeyCode::Volume, VOLUME_MUTE),
+            (0x2E, true) => return self.send(KeyCode::Volume, VOLUME_DOWN),
+            (0x30, true) => return self.send(KeyCode::Volume, VOLUME_UP),
             (0x48, true) => KeyCode::Up,
             (0x50, true) => KeyCode::Down,
             (0x4B, true) => KeyCode::Left,

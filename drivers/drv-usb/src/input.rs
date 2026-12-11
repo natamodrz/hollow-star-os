@@ -9,7 +9,7 @@ use libdelta::{port_call, service_lookup, uptime_ms};
 /// Marks keys that have two codes on PS/2 keyboards.
 const E: u8 = 1 << 7;
 /// PS/2 codes of the keys, from USB code 4.
-const CODES: [u8; 98] = [
+const CODES: [u8; 126] = [
     0x1E,
     0x30,
     0x2E,
@@ -108,6 +108,35 @@ const CODES: [u8; 98] = [
     0x53,
     0x56,
     0x5D | E,
+    // Usages 0x66 to 0x7E have no PS/2 key here.
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0x20 | E,
+    0x30 | E,
+    0x2E | E, // Mute, louder, quieter
 ];
 /// The keys in the first byte of a report: Ctrl, Shift, Alt and Super, left and right.
 const MODIFIERS: [u8; 8] = [

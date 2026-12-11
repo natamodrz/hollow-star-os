@@ -4,6 +4,7 @@ Windows key|Klawisz Windows = Open Start|Otwórz Start
 F2 = Open the ★ menu|Otwórz menu ★
 Arrows, Enter|Strzałki, Enter = Choose and open|Wybierz i otwórz
 Esc = Close a menu|Zamknij menu
+Volume keys|Klawisze głośności = Quieter, louder, mute|Ciszej, głośniej, wycisz
 Right click|Prawy przycisk = Menu of a file or the desktop|Menu pliku lub pulpitu
 [Windows|Okna]
 icon = windows

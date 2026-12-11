@@ -29,7 +29,8 @@ const LIVE_PARTITIONS: [Layout; 2] = [
     (PARTITION_DELTAFS, MIB, 24 * MIB),
     (PARTITION_DELTAFS, 25 * MIB, 20 * MIB),
 ];
-const USB_PARTITIONS: [Layout; 1] = [(PARTITION_FAT32, MIB, 64 * MIB)];
+/// The FAT32 part of a USB stick: at least this many MiB, more when its files need it (music).
+const USB_MIB: u32 = 64;
 
 struct Image {
     file: File,
@@ -69,14 +70,26 @@ fn main() {
     let usb = arguments.next_if_eq("--usb").is_some();
     let installs = arguments.next_if_eq("--install").is_some();
     let grub = (usb || installs).then(|| arguments.next().expect("GRUB folder"));
-    let partitions: &[Layout] = match (live, usb) {
-        (true, _) => &LIVE_PARTITIONS,
-        (_, true) => &USB_PARTITIONS,
-        _ => &PARTITIONS,
-    };
     let path = arguments
         .next()
         .expect("usage: mkdisk [--add | --live | --usb <GRUB folder>] <image> [<file>=<path>]...");
+    let arguments: Vec<String> = arguments.collect();
+    // Room for the files, FAT32 and its tables (an eighth more), and some left for tests.
+    let needed: u64 = arguments
+        .iter()
+        .filter_map(|argument| argument.split_once('='))
+        .filter_map(|(source, _)| fs::metadata(source).ok())
+        .map(|file| file.len())
+        .sum();
+    let usb_mib =
+        USB_MIB.max((needed + needed / 8).div_ceil(MIB as u64 * SECTOR as u64) as u32 + 16);
+    let usb_partitions = [(PARTITION_FAT32, MIB, usb_mib * MIB)];
+    let partitions: &[Layout] = match (live, usb) {
+        (true, _) => &LIVE_PARTITIONS,
+        (_, true) => &usb_partitions,
+        _ => &PARTITIONS,
+    };
+    let arguments = arguments.into_iter();
     let file = File::options()
         .read(true)
         .write(true)

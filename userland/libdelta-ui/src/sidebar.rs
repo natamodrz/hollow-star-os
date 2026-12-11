@@ -1,6 +1,9 @@
-//! List of pages at the left edge of a window.
+//! List of pages at the left edge of a window. A list taller than the window scrolls: the wheel
+//! over it ([`Sidebar::scroll`]), its bar ([`Sidebar::view`] with a `ScrollBar`), and the keys,
+//! after which [`Sidebar::follow`] shows the selected page.
 
 use crate::icons::{self, Icon};
+use crate::scroll::{self, View};
 use crate::{ACCENT_DIM, BORDER, Canvas, PANEL, Rect, TEXT, font, pages};
 
 pub const WIDTH: i32 = 176;
@@ -15,6 +18,8 @@ pub struct Sidebar<'a> {
     pub shown: fn(&str, &str) -> bool,
     pub selected: usize,
     pub height: i32,
+    /// Pixels of the list above the window.
+    pub scrolled: i32,
 }
 
 impl<'a> Sidebar<'a> {
@@ -31,23 +36,56 @@ impl<'a> Sidebar<'a> {
         self.titles().count()
     }
 
-    /// Places of all pages. The selected one is always visible.
-    fn rows(&self) -> impl Iterator<Item = (&'a str, Rect)> {
+    /// Pages and where they start when nothing is scrolled.
+    fn places(&self) -> impl Iterator<Item = (&'a str, i32)> {
         let text = self.pages;
-        let places = || {
-            let mut y = EDGE;
-            self.titles().map(move |page| {
-                if pages::property(text, page, "group").is_some() {
-                    y += GAP;
-                }
-                y += ROW;
-                (page, y - ROW)
-            })
+        let mut y = EDGE;
+        self.titles().map(move |page| {
+            if pages::property(text, page, "group").is_some() {
+                y += GAP;
+            }
+            y += ROW;
+            (page, y - ROW)
+        })
+    }
+
+    /// The visible part of the list and the place of its bar.
+    pub fn view(&self) -> View {
+        let total = self.places().last().map_or(0, |row| row.1) + ROW + EDGE;
+        let mut view = View {
+            area: Rect::new(WIDTH - scroll::WIDTH - 2, 4, scroll::WIDTH, self.height - 8),
+            total,
+            visible: self.height.max(1),
+            first: 0,
         };
-        let bottom = places().nth(self.selected).map_or(0, |row| row.1) + ROW + EDGE;
-        let hidden = (bottom - self.height).max(0);
-        let place = |y| Rect::new(8, y, WIDTH - 16, ROW - 2);
-        places().map(move |(page, y)| (page, place(y - hidden)))
+        view.first = self.scrolled.clamp(0, view.last());
+        view
+    }
+
+    /// Moves the list by `pixels` (positive: down to later pages).
+    pub fn scroll(&mut self, pixels: i32) {
+        self.scrolled = (self.view().first + pixels).clamp(0, self.view().last());
+    }
+
+    /// Scrolls so that the selected page is visible.
+    pub fn follow(&mut self) {
+        let Some((_, top)) = self.places().nth(self.selected) else {
+            return;
+        };
+        let first = self.view().first;
+        if top - EDGE < first {
+            self.scrolled = top - EDGE;
+        } else if top + ROW + EDGE > first + self.height {
+            self.scrolled = top + ROW + EDGE - self.height;
+        }
+    }
+
+    /// Places of all pages on the window.
+    fn rows(&self) -> impl Iterator<Item = (&'a str, Rect)> {
+        let hidden = self.view().first;
+        let place = |y| Rect::new(8, y, WIDTH - 16 - scroll::WIDTH / 2, ROW - 2);
+        self.places()
+            .map(move |(page, y)| (page, place(y - hidden)))
     }
 
     /// Page at a point.
@@ -55,9 +93,12 @@ impl<'a> Sidebar<'a> {
         self.rows().position(|row| row.1.contains(x, y))
     }
 
-    pub fn draw(&self, canvas: &mut Canvas) {
+    /// `held`: the bar of [`Self::view`] is being dragged.
+    pub fn draw(&self, canvas: &mut Canvas, held: bool) {
         canvas.fill(Rect::new(0, 0, WIDTH, self.height), PANEL);
         canvas.fill(Rect::new(WIDTH - 1, 0, 1, self.height), BORDER);
+        let whole = canvas.clip();
+        canvas.set_clip(Rect::new(0, 0, WIDTH - 1, self.height));
         for (i, (page, row)) in self.rows().enumerate() {
             if i == self.selected {
                 canvas.rounded(row, 7, ACCENT_DIM, 255);
@@ -71,5 +112,7 @@ impl<'a> Sidebar<'a> {
             let label = font::TEXT.shorten(pages::local(page), row.w - 46);
             canvas.text(&font::TEXT, row.x + 40, y, &label, TEXT);
         }
+        self.view().draw(canvas, held);
+        canvas.set_clip(whole);
     }
 }

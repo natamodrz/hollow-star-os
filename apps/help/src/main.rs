@@ -6,6 +6,7 @@
 use libdelta::delta_abi::KeyCode;
 use libdelta::println;
 use libdelta_ui::client::{Event, Pointer, Window};
+use libdelta_ui::scroll::ScrollBar;
 use libdelta_ui::sidebar::{self, Sidebar};
 use libdelta_ui::{ACCENT_AMBER, BG, Canvas, TEXT, Text, font, pages, settings};
 
@@ -32,20 +33,37 @@ fn delta_main() -> usize {
         shown: |_, _| true,
         selected: 0,
         height: window.canvas().height(),
+        scrolled: 0,
     };
     let found = bar.titles().position(|page| pages::same(page, &wanted));
     bar.selected = found.unwrap_or(0);
+    bar.follow();
+    // The bar of the list of pages, which can be longer than the window.
+    let mut list_bar = ScrollBar::default();
     loop {
         bar.height = window.canvas().height();
-        draw(&mut window.canvas(), &bar);
+        draw(&mut window.canvas(), &bar, list_bar.held());
         window.present();
         let count = bar.count();
-        match window.event_over(1000, |x, y| Pointer::hand(bar.hit(x, y).is_some())) {
-            Some(Event::Key(KeyCode::Up, _)) => bar.selected = (bar.selected + count - 1) % count,
+        let event = window.event_over(1000, |x, y| Pointer::hand(bar.hit(x, y).is_some()));
+        if let Some(event) = &event
+            && let Some(first) = list_bar.react(event, &bar.view())
+        {
+            bar.scrolled = first;
+            continue;
+        }
+        match event {
+            Some(Event::Key(KeyCode::Up, _)) => {
+                bar.selected = (bar.selected + count - 1) % count;
+                bar.follow();
+            }
             Some(Event::Key(KeyCode::Down | KeyCode::Tab, _)) => {
                 bar.selected = (bar.selected + 1) % count;
+                bar.follow();
             }
             Some(Event::Key(KeyCode::Esc, _)) => return 0,
+            // The pages themselves fit, so the wheel moves the list.
+            Some(Event::Scroll(steps)) => bar.scroll(-40 * i32::from(steps)),
             Some(Event::Click { x, y, .. }) => {
                 bar.selected = bar.hit(x, y).unwrap_or(bar.selected);
             }
@@ -54,9 +72,9 @@ fn delta_main() -> usize {
     }
 }
 
-fn draw(canvas: &mut Canvas, bar: &Sidebar) {
+fn draw(canvas: &mut Canvas, bar: &Sidebar, held: bool) {
     canvas.fill(canvas.clip(), BG);
-    bar.draw(canvas);
+    bar.draw(canvas, held);
     let page = bar.page();
     canvas.text(&font::TITLE, KEYS, 20, pages::local(page), TEXT);
     let menu_key = settings::menu_key(&settings::load());

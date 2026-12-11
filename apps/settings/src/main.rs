@@ -302,9 +302,13 @@ fn delta_main() -> usize {
         },
         selected: 0,
         height: window.canvas().height(),
+        scrolled: 0,
     };
     let found = bar.titles().position(|page| pages::same(page, &wanted));
     bar.selected = found.unwrap_or(0);
+    bar.follow();
+    // The bar of the list of pages.
+    let mut list_bar = ScrollBar::default();
     let (mut active, mut saved) = (0, true);
     let mut all = settings::load();
     let mut rows = rows(&bar, window.canvas().width(), 0);
@@ -352,7 +356,7 @@ fn delta_main() -> usize {
             &all,
             (active, shown),
             saved,
-            (&view, scroll_bar.held()),
+            (&view, scroll_bar.held(), list_bar.held()),
         );
         window.present();
         let count = rows.iter().flatten().count();
@@ -372,6 +376,13 @@ fn delta_main() -> usize {
             let on_rows = rows.any(|row| row.contains(x, y)) && page_area(&view).contains(x, y);
             Pointer::hand(bar.hit(x, y).is_some() || on_rows)
         });
+        if level.is_none()
+            && let Some(event) = &event
+            && let Some(first) = list_bar.react(event, &bar.view())
+        {
+            bar.scrolled = first;
+            continue;
+        }
         if level.is_none()
             && let Some(event) = &event
             && let Some(first) = scroll_bar.react(event, &view)
@@ -449,6 +460,7 @@ fn delta_main() -> usize {
         };
         if page != bar.selected {
             (bar.selected, active, saved, scrolled) = (page, 0, true, 0);
+            bar.follow();
             level = None;
             continue;
         }
@@ -516,10 +528,10 @@ fn draw(
     all: &str,
     (active, level): (usize, Option<i32>),
     saved: bool,
-    (view, held): (&View, bool),
+    (view, held, list_held): (&View, bool, bool),
 ) {
     canvas.fill(canvas.clip(), BG);
-    bar.draw(canvas);
+    bar.draw(canvas, list_held);
     canvas.text(&font::TITLE, LEFT, 18, pages::local(bar.page()), TEXT);
     let whole = canvas.clip();
     canvas.set_clip(page_area(view));

@@ -59,6 +59,6 @@ icon = terminal
 group = programs
 Bash = The shell of every Terminal|Powłoka każdego Terminala
 ls, cat, grep, ... = Commands of BusyBox|Polecenia BusyBox
-/system/bin = Programs for the command line, also installed ones|Programy wiersza poleceń, także zainstalowane
+/system/bin = Commands, also installed ones|Polecenia, także zainstalowane
 Ctrl + C, Ctrl + Z = Stop or pause a program|Przerwij lub wstrzymaj program
 Ctrl + D = End of input or of the shell|Koniec danych lub powłoki

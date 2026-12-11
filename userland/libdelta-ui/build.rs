@@ -24,7 +24,7 @@ struct Size {
     cell: Option<f32>,
 }
 
-const SIZES: [Size; 6] = [
+const SIZES: [Size; 7] = [
     Size {
         name: "TEXT",
         capitals: 10.0,
@@ -44,6 +44,13 @@ const SIZES: [Size; 6] = [
         capitals: 17.0,
         small_letters: 12.0,
         pen: 2.1,
+        cell: None,
+    },
+    Size {
+        name: "HEADING",
+        capitals: 24.0,
+        small_letters: 17.0,
+        pen: 2.6,
         cell: None,
     },
     Size {
@@ -107,6 +114,8 @@ fn main() {
             let needed = match size.name {
                 "EMBLEM" => character == '★',
                 "CLOCK" => matches!(character, '0'..=':'),
+                // Names of accounts and of the system.
+                "HEADING" => character.is_ascii_alphanumeric() || " -_.".contains(character),
                 _ => !is_mono_shape(character),
             };
             if !needed {

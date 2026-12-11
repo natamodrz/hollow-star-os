@@ -34,6 +34,12 @@ impl<'a> Canvas<'a> {
         self.height
     }
 
+    /// All pixels, row after row, for programs that draw them one by one. The clip does not
+    /// apply.
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        self.pixels
+    }
+
     pub fn clip(&self) -> Rect {
         self.clip
     }

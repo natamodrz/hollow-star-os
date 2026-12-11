@@ -3,7 +3,7 @@
 
 [package]
 name = "deltafs"
-version = "0.7.59"
+version = "0.7.60"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Opens DeltaFS disks on macOS and Linux"

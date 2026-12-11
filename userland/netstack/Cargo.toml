@@ -1,0 +1,12 @@
+[package]
+name = "netstack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "IPv4 network stack of svc.net: ARP, IPv4, ICMP, UDP, TCP and DHCP, without heap or threads"
+
+[lib]
+bench = false
+
+[dependencies]
+delta-abi = { path = "../delta-abi" }

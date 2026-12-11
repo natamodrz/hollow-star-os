@@ -17,7 +17,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 | **M5** | Storage (`ATA/AHCI`) & VFS (`DeltaFS`) | **Completed** (QEMU; not yet tested on a physical netbook) | Ring-3 `drv-ata` for IDE and AHCI disks (`svc.blk`), `vfsd` (`DeltaFS` + `FAT32` with long names + read-only `ext2`), programs started from disk, background jobs in the shell |
 | **M6** | Netbook GUI, Multitasking & Audio | **Completed** (QEMU and a netbook, eMachines eM250) | `libdelta-ui` (Calibri + `8x14` Mono, `#131926` slate + `#F4B41A`/`#FFD166` Yellow-Gold, convex-rounded windows + Bezier logo, blur & animations), `drv-fb` (`1024x600`), `drv-ps2` + `drv-usb`, `drv-audio` (`AC'97`/`HDA` RT `110`), multitasking desktop `svc.desktop` (`Alt+Tab` + dock), `1st Setup` (`EN`/`PL`), `Help` program, desktop programs |
 | **M7** | ARM64 `.hsapp` Translation (`compat-arm64`) | **Completed** (QEMU; not yet tested on a physical netbook) | `EM_AARCH64` programs start in `arm64-runner`: AArch64 interpreter (integer, loads/stores, the Advanced SIMD the compiler emits) and `svc #0` bridge. Real Deck `Hello` and `Terminal` open windows on the desktop |
-| **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`), GitHub Releases via `gh` |
+| **v1.0.0** | Netbook Installer, UEFI & Releases | Planned | Live/installable BIOS+UEFI `.iso`/`.img` for `x86` and `x86_64`, Ethernet (`e1000`/`rtl8139`) with a TCP/IP stack and sockets (0.7.44+, TBA-21), GitHub Releases via `gh` |
 
 ---
 

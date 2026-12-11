@@ -10,8 +10,8 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{IpcMessage, KeyCode, MSG_NET_FETCH, SVC_NET};
-use libdelta::{Result, Shm, fs, port_call, println, reboot, service_lookup};
+use libdelta::delta_abi::KeyCode;
+use libdelta::{Result, fs, net, println, reboot};
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
@@ -112,7 +112,7 @@ impl Update {
             self.source = source;
             self.offered = version;
             self.state = State::Ready;
-        } else if service_lookup(SVC_NET).is_ok() && address().is_some() {
+        } else if net::status().is_ok() && address().is_some() {
             self.state = State::Online;
         }
     }
@@ -128,13 +128,10 @@ impl Update {
         let mut kernel: Text<32> = Text::default();
         let _ = write!(kernel, "kernel-{}.elf", self.arch);
         for name in ["version", "sums", "grub.cfg", &kernel] {
-            let mut request: Text<160> = Text::default();
-            let _ = write!(
-                request,
-                "{}/{name}\n{DOWNLOADS}/{name}",
-                url.trim_end_matches('/')
-            );
-            fetch(&request).map_err(|code| {
+            let mut from: Text<160> = Text::default();
+            let _ = write!(from, "{}/{name}", url.trim_end_matches('/'));
+            let to = path(&[DOWNLOADS, "/", name]);
+            net::download(&from, &to).map_err(|code| {
                 println!("[update] {name}: error {code}");
                 failed
             })?;
@@ -218,21 +215,6 @@ fn address() -> Option<Text<128>> {
             .trim();
         line.starts_with("http://").then(|| Text::from(line))
     })
-}
-
-/// Asks the network driver to download `<URL>\n<path>`.
-fn fetch(request: &str) -> Result<u64> {
-    let port = service_lookup(SVC_NET)?;
-    let mut shared = Shm::new(request.len() + 1)?;
-    shared[..request.len()].copy_from_slice(request.as_bytes());
-    shared[request.len()] = 0;
-    shared.allow(port)?;
-    let ask = IpcMessage::from_bytes(MSG_NET_FETCH, &(shared.id() as u64).to_le_bytes());
-    let reply = port_call(port, &ask)?;
-    if reply.flags != 0 {
-        return Err(-(reply.flags as isize));
-    }
-    Ok(reply.data[..8].try_into().map_or(0, u64::from_le_bytes))
 }
 
 fn path(parts: &[&str]) -> Text<96> {

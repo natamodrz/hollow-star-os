@@ -310,10 +310,10 @@ Ikony i czcionki są już zapisane jako kształty (`icons.txt`, `glyphs.txt`), a
 
 ## TBA-21 — Wi-Fi i sieć przewodowa
 
-**Stan:** 🟡 W toku (0.7.15).
+**Stan:** 🟡 W toku (0.7.15, stos TCP/IP od 0.7.44).
 
-- **Gotowe:** `drv-net` z kartami Intel PRO/1000 (`e1000`, QEMU), Realtek RTL8139 oraz RTL8101E/8102E/8168 (ten ostatni bez testu na sprzęcie), z małym stosem IPv4: ARP, ping, DHCP, DNS, TCP i pobieranie HTTP. `Aktualizacja` pobiera przez nią system z adresu w `/user/config/update-url` i sprawdza SHA-256.
-- **Następne:** Atheros `1969:1062` z netbooka testowego, potem HTTPS (bez TLS aktualizacje sprawdza tylko SHA-256 z tego samego serwera; podpis Ed25519 przyjdzie z Guardianem).
+- **Gotowe:** `drv-net` z kartami Intel PRO/1000 (`e1000`, QEMU), Realtek RTL8139 oraz RTL8101E/8102E/8168 (ten ostatni bez testu na sprzęcie). Od 0.7.44 sterownik jest usługą gniazd `svc.net` ze stosem `userland/netstack` (w Ring 3, nie w jądrze): ARP, IPv4, ping (ICMP echo), UDP, DHCP i TCP (łączenie, nasłuch i przyjmowanie połączeń, ponowne wysyłanie zgubionych segmentów, okno drugiej strony, FIN i RST), do 32 gniazd naraz. Programy w Ruście używają `libdelta::net` (gniazda, DNS, ping, HTTP), powłoka ma `net`, `host`, `ping` i `wget`. `Aktualizacja` pobiera system przez gniazda z adresu w `/user/config/update-url` i sprawdza SHA-256. Test dymny w QEMU: ping do `10.0.2.2` i pobranie pliku po TCP z serwera na komputerze testującym, na obu architekturach.
+- **Następne:** gniazda BSD w bibliotece C (`socket`, `connect`, `getaddrinfo`, `poll`), Atheros `1969:1062` z netbooka testowego, przerwania karty zamiast odpytywania, okno większe niż 64 KiB i kontrola przeciążenia, potem HTTPS (bez TLS aktualizacje sprawdza tylko SHA-256 z tego samego serwera; podpis Ed25519 przyjdzie z Guardianem).
 
 Netbook testowy (eMachines eM250) ma dwie karty:
 

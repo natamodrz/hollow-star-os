@@ -4,6 +4,7 @@
 //! Text shell on the serial console.
 
 mod jobs;
+mod network;
 
 use jobs::Jobs;
 use libdelta::delta_abi::{VFS_MAX_PATH, errno};
@@ -26,6 +27,10 @@ hello                start the built-in program
 jobs                 programs running in the background
 info                 computer, memory and uptime
 echo <text>          print text
+net                  network card and addresses
+host <name>          address of a computer (DNS)
+ping <host> [count]  send echo requests
+wget <url> [path]    download over HTTP (to a file, or count the bytes)
 reboot               restart the computer
 poweroff             switch the computer off
 'run' and 'hello' continue in the background with '&' at the end.";
@@ -119,6 +124,10 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
             println!("Uptime: {} s", caps.uptime_ms / 1000);
         }
         "echo" => println!("{rest}"),
+        "net" => network::status()?,
+        "host" => network::host(rest)?,
+        "ping" => network::ping(rest)?,
+        "wget" => network::wget(rest)?,
         "reboot" => drop(reboot()?),
         "poweroff" => drop(power_off()?),
         _ => println!("Unknown command '{command}'. Type 'help' for commands."),
@@ -142,6 +151,11 @@ fn describe(code: isize) -> &'static str {
         errno::ENOMEM => "Not enough memory",
         errno::EINVAL => "Wrong name or argument",
         errno::ENOSYS => "Not supported on this computer",
+        errno::ENETUNREACH => "No network",
+        errno::ETIMEDOUT => "No answer",
+        errno::ECONNREFUSED => "Connection refused",
+        errno::ECONNRESET => "Connection reset",
+        errno::EHOSTUNREACH => "Computer not reachable",
         -21 => "This is a directory",
         -28 => "The disk is full",
         -30 => "Read-only",

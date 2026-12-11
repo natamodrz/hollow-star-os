@@ -7,6 +7,7 @@
 
 pub mod fs;
 pub mod io;
+pub mod net;
 mod shm;
 
 use core::arch::asm;

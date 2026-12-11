@@ -20,6 +20,7 @@ members = [
     "fs/vfsd",
     "userland/delta-abi",
     "userland/libdelta",
+    "userland/netstack",
     "userland/init",
     "userland/shell",
     "userland/selftest",
@@ -64,7 +65,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.43"
+version = "0.7.44"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

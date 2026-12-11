@@ -15,7 +15,7 @@ SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi libdelta-ui libaml libmedia libvector libgma libgl libvulkan libtouch vfs-core compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi netstack libdelta-ui libaml libmedia libvector libgma libgl libvulkan libtouch vfs-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -490,17 +490,31 @@ cmd_ipxe() {
   ok "Then: sudo tools/ipxe-server.py $out"
 }
 
+# A web server on this computer for the smoke test: QEMU's user network shows it at 10.0.2.2.
+start_web() {
+  rm -rf target/smoke-www
+  mkdir -p target/smoke-www
+  printf 'Fetched over TCP from the smoke server\n' > target/smoke-www/hello.txt
+  WEB_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+  python3 -m http.server "$WEB_PORT" --bind 127.0.0.1 --directory target/smoke-www >/dev/null 2>&1 &
+  WEB_PID=$!
+  trap 'kill "$WEB_PID" 2>/dev/null || true' EXIT
+}
+
 cmd_smoke() {
   cmd_build
   tools/arm64_test.py target/arm64-test.elf
+  start_web
   for a in $(selected_arches); do
     EXTRA_FILES="target/arm64-test.elf=/system/apps/Arm64.hsapp/exec" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
     # A program in C writes a file and reads it back (TBA-7).
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK" \
+    # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above.
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
-      "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two"
+      "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \
+      "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt"
     # The same disk on the other controller still has the file.
     smoke_one "$a" ahci "saved on IDE;built by delta-cc" "hello" "cat /user/smoke.txt" \
       "run /system/apps/CcHello.hsapp"

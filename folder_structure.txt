@@ -29,7 +29,7 @@ hollow-star-os/
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
-│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000, RTL8139, RTL8169) with IPv4, DHCP, DNS, TCP, HTTP
+│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000, RTL8139, RTL8169) and the socket server svc.net
 │   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice, disks and hubs
 │   ├── drv-power/            # Ring-3 battery server (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
@@ -41,7 +41,8 @@ hollow-star-os/
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, layout checks)
-│   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, and files, print!/println!
+│   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, files, print!/println!, net.rs: sockets, DNS, ping, HTTP
+│   ├── netstack/             # TCP/IP stack of svc.net: ARP, IPv4, ICMP, UDP, TCP, DHCP (no heap, host tests)
 │   ├── libdelta-posix/       # C library (stdio, stdlib, files, pipes, fork/exec, posix_spawn, folders, time, signal.rs: signals and process groups, terminal.rs: termios over svc.uart) and C headers
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc
 │   ├── pipes/                # Pipe server (svc.pipe) for programs in C

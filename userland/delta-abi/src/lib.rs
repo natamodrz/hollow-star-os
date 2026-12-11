@@ -7,6 +7,7 @@
 //! running inside `compat-arm64` share identical syscall IDs, service names,
 //! 128-byte `IpcMessage`, `Shm` semantics, and packet structs.
 
+pub mod dns;
 pub mod gpu;
 pub mod hid;
 mod layout;
@@ -198,10 +199,110 @@ pub const MSG_PIPE_CLOSE: u64 = 0x7A3;
 pub const MSG_PIPE_SHARE: u64 = 0x7A4;
 /// Asks `svc.net` about the network: the answer has [`NetStatus`].
 pub const MSG_NET_STATUS: u64 = 0x5A0;
-/// Downloads a file over HTTP. `data[0..8]` is the id of shared memory that holds
-/// `<URL>\n<path>`; the driver gives it back and writes the file to `<path>`. The answer has the
-/// number of bytes as `u64`, or an error in `flags`.
+/// Was: downloads a file over HTTP (0.7.15–0.7.43). Since 0.7.44 programs download over sockets
+/// with `libdelta::net::download`, and `svc.net` answers `ENOSYS` in `flags`.
 pub const MSG_NET_FETCH: u64 = 0x5A1;
+
+// Sockets of `svc.net` (Standard edition, not in Deck). Requests carry a [`NetRequest`], answers
+// a [`NetReply`] whose `result` is a count, a socket or a negative error. Requests that cannot be
+// answered yet wait in the server (unless `NET_NONBLOCK`), at most `timeout_ms` (0 = no limit),
+// then end with `EAGAIN`. Data over [`NET_INLINE`] bytes travels in shared memory (`shm`, allowed
+// for the server's port), less in `inline`.
+/// A new socket: `len` = [`NET_TCP`], [`NET_UDP`] or [`NET_ICMP`] (echo messages).
+pub const MSG_NET_SOCKET: u64 = 0x5A2;
+/// Gives `socket` the local `address` and `port` (0 = any).
+pub const MSG_NET_BIND: u64 = 0x5A3;
+/// Connects to `address`:`port`; TCP waits until the connection is open.
+pub const MSG_NET_CONNECT: u64 = 0x5A4;
+/// Waits for connections, `len` = how many may wait.
+pub const MSG_NET_LISTEN: u64 = 0x5A5;
+/// Takes a connection: `result` = the new socket, `address`/`port` = the other side.
+pub const MSG_NET_ACCEPT: u64 = 0x5A6;
+/// Sends `len` bytes (`address`/`port` for datagrams; 0 = the connected peer). `result` = bytes
+/// taken, perhaps fewer.
+pub const MSG_NET_SEND: u64 = 0x5A7;
+/// Receives at most `len` bytes; `result` = count (0 = end of the TCP stream), `address`/`port` =
+/// sender. Datagrams longer than `len` are cut.
+pub const MSG_NET_RECV: u64 = 0x5A8;
+pub const MSG_NET_CLOSE: u64 = 0x5A9;
+/// `len`: 0 = stop receiving, 1 = stop sending (FIN), 2 = both.
+pub const MSG_NET_SHUTDOWN: u64 = 0x5AA;
+/// Waits until one of `len` (at most [`NET_POLL_MOST`]) sockets is ready. `inline` holds
+/// `(socket: u32, events: u16, 0: u16)` for each; the answer's `inline` holds `revents: u16` for
+/// each, `result` = how many are ready. Events have the values of `poll.h`.
+pub const MSG_NET_POLL: u64 = 0x5AB;
+/// The socket's own `address`/`port`; `inline[0..6]` = the other side's (port little-endian);
+/// `result` = its pending error as a positive number (`SO_ERROR`, taken with `flags` = 1).
+pub const MSG_NET_NAME: u64 = 0x5AC;
+/// Another program or descriptor uses the socket too (after `fork`): it needs one more
+/// [`MSG_NET_CLOSE`].
+pub const MSG_NET_SHARE: u64 = 0x5AD;
+pub const NET_TCP: u32 = 1;
+pub const NET_UDP: u32 = 2;
+pub const NET_ICMP: u32 = 3;
+/// `flags` of a request: answer at once, with `EAGAIN` if it would wait.
+pub const NET_NONBLOCK: u32 = 1;
+/// `flags` of [`MSG_NET_RECV`]: leave the data for the next read.
+pub const NET_PEEK: u32 = 2;
+pub const NET_INLINE: usize = 64;
+pub const NET_REPLY_INLINE: usize = 80;
+pub const NET_POLL_MOST: usize = 8;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetRequest {
+    pub socket: u32,
+    pub flags: u32,
+    pub address: [u8; 4],
+    pub port: u16,
+    pub _pad: u16,
+    /// Shared memory with the data, or 0 for `inline`.
+    pub shm: u64,
+    pub len: u32,
+    pub timeout_ms: u32,
+    pub inline: [u8; NET_INLINE],
+}
+
+impl Default for NetRequest {
+    fn default() -> Self {
+        Self {
+            socket: 0,
+            flags: 0,
+            address: [0; 4],
+            port: 0,
+            _pad: 0,
+            shm: 0,
+            len: 0,
+            timeout_ms: 0,
+            inline: [0; NET_INLINE],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetReply {
+    pub result: i64,
+    pub address: [u8; 4],
+    pub port: u16,
+    pub _pad: u16,
+    pub inline: [u8; NET_REPLY_INLINE],
+}
+
+impl Default for NetReply {
+    fn default() -> Self {
+        Self {
+            result: 0,
+            address: [0; 4],
+            port: 0,
+            _pad: 0,
+            inline: [0; NET_REPLY_INLINE],
+        }
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<NetRequest>() == IPC_MAX_DATA);
+const _: () = assert!(core::mem::size_of::<NetReply>() == IPC_MAX_DATA);
 
 /// The answer to [`MSG_NET_STATUS`].
 #[repr(C)]
@@ -544,6 +645,26 @@ pub mod errno {
     pub const ESRCH: isize = -3;
     /// No child to wait for (Standard edition).
     pub const ECHILD: isize = -10;
+    // Sockets of `svc.net` (Standard edition), with the numbers of Linux.
+    pub const EBADF: isize = -9;
+    pub const EPIPE: isize = -32;
+    pub const ENOTSOCK: isize = -88;
+    pub const EMSGSIZE: isize = -90;
+    pub const EPROTONOSUPPORT: isize = -93;
+    pub const EOPNOTSUPP: isize = -95;
+    pub const EAFNOSUPPORT: isize = -97;
+    pub const EADDRINUSE: isize = -98;
+    pub const EADDRNOTAVAIL: isize = -99;
+    pub const ENETUNREACH: isize = -101;
+    pub const ECONNRESET: isize = -104;
+    pub const ENOBUFS: isize = -105;
+    pub const EISCONN: isize = -106;
+    pub const ENOTCONN: isize = -107;
+    pub const ETIMEDOUT: isize = -110;
+    pub const ECONNREFUSED: isize = -111;
+    pub const EHOSTUNREACH: isize = -113;
+    pub const EALREADY: isize = -114;
+    pub const EINPROGRESS: isize = -115;
 }
 
 /// One running program, for the task manager (Standard edition).

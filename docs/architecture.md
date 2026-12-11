@@ -226,8 +226,14 @@ The image has GRUB for BIOS before its only partition (FAT32) and for UEFI in `E
 
 ## Wired network (0.7.15)
 - `hal/board-pc/src/pci.rs` finds Intel PRO/1000 (`8086:10xx`, `15xx`), Realtek RTL8139 (`10ec:8139`, ports) and RTL8101E/8168 (`10ec:8136/8168/8169`). The kernel starts `drv-net` with them, which reaches its card with the same call as USB controllers (`NET_E1000 = 8`, `NET_RTL8139 = 9`, `NET_RTL8169 = 10`) and may allocate DMA pages.
-- `drv-net` polls the card (no interrupts) and keeps a small IPv4 stack in one thread: ARP, answers to ping, DHCP (again every 10 s without an address), DNS, one TCP connection at a time and HTTP/1.0 GET.
-- `svc.net`: `MSG_NET_STATUS = 0x5A0` answers `NetStatus` (MAC, link, card, address, gateway, DNS); `MSG_NET_FETCH = 0x5A1` downloads `<URL>\n<path>` from shared memory into a file.
+- `drv-net` polls the card (no interrupts): every 1 ms while something happens, else every 20 ms.
+
+## TCP/IP stack and sockets (0.7.44)
+- The stack is the library `userland/netstack` (no heap, no threads, host tests with two stacks on a pretend cable that loses frames). `drv-net` keeps one `Stack` (about 1.2 MiB, a `static`), feeds it frames and the time, and sends what it gives back. Nothing runs in the kernel.
+- `netstack`: ARP (16 neighbours, 4 packets wait for an answer), IPv4 (no fragments, loopback `127.0.0.0/8` and our own address inside the stack), ICMP echo (answers, and ping sockets whose local port is the echo identifier), UDP (checksums), DHCP client (discover/offer/request/ack, renews at half the lease), TCP (RFC 793 states, MSS option, retransmission with doubling timeout up to 16 s and 8 tries, go-back-N, three duplicate ACKs, the peer's window with a one-byte probe, FIN/RST, `TIME_WAIT` 2 s, listen queues up to 8). 32 sockets, 16 KiB to receive and 16 KiB to send each. No window scaling, SACK or congestion control yet.
+- `svc.net` messages (Standard-only, `delta-abi`): `MSG_NET_SOCKET..MSG_NET_SHARE = 0x5A2..0x5AD` with `NetRequest`/`NetReply` (96 bytes each). Data up to 64 bytes travels in the message, more in shared memory the caller allows for the server (64 KiB per request). Requests that cannot finish (accept, recv, connect, send without room, poll) wait in the server (32 places) until ready or `timeout_ms`; `NET_NONBLOCK` answers `EAGAIN`/`EINPROGRESS` at once. A socket belongs to the programs that opened it and their children after `fork` (`MSG_NET_SHARE` counts the extra closes); every 2 s the server closes sockets of programs that ended.
+- `libdelta::net`: `Socket` (tcp/udp/icmp, closes on drop), `resolve` (numbers, `localhost`, DNS over UDP to the server from DHCP; messages in `delta_abi::dns`), `ping`, `http_get`, `download`, `poll`, and raw calls for the C library. `MSG_NET_FETCH` is gone: `svc.net` answers `ENOSYS`, and `Update` downloads with `net::download`.
+- The text shell has `net`, `host`, `ping` and `wget`. The smoke test pings QEMU's gateway `10.0.2.2` and downloads a file from a web server that `delta.sh` starts on the host (seen as `10.0.2.2:<port>`).
 - `Update` uses it when no stick has a system: it downloads `version`, `sums`, `grub.cfg` and the kernel from the folder in `/user/config/update-url` (or `/boot/hollow-star/update-url`) to `/user/update`, then installs as from a stick.
 
 ## Copying large files (0.7.19)

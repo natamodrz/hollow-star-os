@@ -110,7 +110,7 @@ impl Default for Mixer {
         Self {
             voices: [const { None }; VOICES],
             last_number: 0,
-            volume: 80,
+            volume: 50,
             gain: 0,
             frames: 0,
         }

@@ -193,12 +193,16 @@ impl<D: Disk> Vfs<D> {
         let mut count = 0;
         for (index, disk) in vfs.disks.iter_mut().enumerate() {
             let Some(disk) = disk else { continue };
-            // A disc, or the image of one, has partitions inside it for booting.
-            let whole = [Some((PARTITION_ISO9660, 0, disk.sectors()))];
-            let disc = AnyFs::mount(PARTITION_ISO9660, &mut Partition::whole(disk)).is_ok();
-            let table = if disc { whole } else { [None] };
+            // A disc has partitions inside it for booting. Other disks are a disc image only
+            // without partitions: a disk that once held one may still have its descriptors.
+            let disc = disk.is_disc();
             let list = if disc { [None; 4] } else { partitions(disk) };
-            for (kind, start, sectors) in table.into_iter().chain(list).flatten() {
+            let whole = [Some((PARTITION_ISO9660, 0, disk.sectors()))];
+            let mut found = false;
+            for (kind, start, sectors) in list.into_iter().chain(whole).flatten() {
+                if start == 0 && found {
+                    break;
+                }
                 let mut partition = Partition {
                     disk,
                     start,
@@ -225,6 +229,7 @@ impl<D: Disk> Vfs<D> {
                     fs,
                 });
                 count += 1;
+                found = true;
             }
         }
         vfs
@@ -240,12 +245,7 @@ impl<D: Disk> Vfs<D> {
     pub fn attach(&mut self, place: usize, mut disk: D) {
         const NAMES: [&str; 4] = ["usb1", "usb2", "usb3", "usb4"];
         let index = MAX_DISKS + place;
-        let disc = AnyFs::mount(PARTITION_ISO9660, &mut Partition::whole(&mut disk)).is_ok();
-        let table = if disc {
-            [None; 4]
-        } else {
-            partitions(&mut disk)
-        };
+        let table = partitions(&mut disk);
         // Some disks have no partitions.
         let whole = [
             PARTITION_ISO9660,

@@ -35,7 +35,7 @@ menu_key = F2 key|Klawisz F2; 1 ★ menu|Menu ★; 0 For programs|Dla programów
 icon = sound
 needs = svc.audio
 sounds = Sounds|Dźwięki
-vol = Volume|Głośność; 0..100 % 80
+vol = Volume|Głośność; 0..100 % 50
 [Sound test|Test dźwięków]
 icon = player
 needs = svc.audio

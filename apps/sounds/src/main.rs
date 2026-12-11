@@ -80,7 +80,7 @@ fn load(audio: usize, old: Option<Theme>) -> Theme {
     let mut request = AudioPacket::EMPTY;
     let volume = settings::get(&text, "vol").and_then(|v| v.parse().ok());
     // Never suddenly loud if the settings cannot be read.
-    let known = old.as_ref().map_or(80, |old| old.volume);
+    let known = old.as_ref().map_or(50, |old| old.volume);
     let volume = volume.unwrap_or(known);
     request.volume = volume;
     let _ = port_call(audio, &pack_msg(MSG_AUDIO_SET_VOL, &request));

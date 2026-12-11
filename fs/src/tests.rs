@@ -771,6 +771,28 @@ fn mounts_a_disc_as_cd() {
     assert_eq!(vfs.stat("/cd"), Err(Error::NotFound));
 }
 
+#[test]
+fn partitions_win_over_an_old_disc_image() {
+    // A disk that once held a disc image, now with a FAT32 partition over it.
+    let mut disk = iso_disc(true, false);
+    disk.sectors = 80 * 2048;
+    let mut table = [0; SECTOR];
+    put(&mut table, 446 + 4, [PARTITION_FAT32]);
+    put(&mut table, 446 + 8, 2048u32.to_le_bytes());
+    put(&mut table, 446 + 12, (70 * 2048u32).to_le_bytes());
+    put(&mut table, 510, [0x55, 0xAA]);
+    disk.write(0, &table).unwrap();
+    let mut partition = Partition {
+        disk: &mut disk,
+        start: 2048,
+        sectors: 70 * 2048,
+    };
+    Fat32::format(&mut partition, "boot").unwrap();
+    let mut vfs = Vfs::mount([Some(disk), None, None, None]);
+    assert_eq!(vfs.stat("/boot"), Ok(Entry::DIR));
+    assert_eq!(vfs.stat("/cd"), Err(Error::NotFound));
+}
+
 /// `ISO_IMAGE=path cargo test ... -- --ignored` lists a real disc image.
 #[test]
 #[ignore]

@@ -44,6 +44,10 @@ pub trait Disk {
     fn name(&self) -> &str {
         ""
     }
+    /// A CD or DVD drive, whose disc is read as a whole.
+    fn is_disc(&self) -> bool {
+        false
+    }
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()>;
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<()>;
     /// Returns when everything written so far survives a power failure.
@@ -166,6 +170,10 @@ impl<D: Disk> Disk for Cached<'_, D> {
 
     fn name(&self) -> &str {
         self.disk.name()
+    }
+
+    fn is_disc(&self) -> bool {
+        self.disk.is_disc()
     }
 
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {

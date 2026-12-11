@@ -74,6 +74,10 @@ impl Disk for RemoteDisk<'_> {
         self.sectors
     }
 
+    fn is_disc(&self) -> bool {
+        self.disc
+    }
+
     fn name(&self) -> &str {
         let name = core::str::from_utf8(&self.name).unwrap_or("");
         name.trim_matches([' ', '\0'])

@@ -133,6 +133,7 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, więc oszczędzamy inaczej.
 - **Pamięć wymiany:** przy braku RAM jądro zapisuje na dysk strony najdłużej nieużywane. Sterowniki, kompozytor i dźwięk zostają w RAM.
 - Zminimalizowane okna dostają niższy priorytet, ale nie są zatrzymywane.
+- **Mało pamięci (0.7.54, lista życzeń, punkt 35):** pulpit co 0,5 s sprawdza wolny RAM (`GetSysCaps`) i raz pokazuje ostrzeżenie, gdy zostaje mniej niż 5% lub 32 MiB; znów może ostrzec, gdy wolne wróci powyżej dwukrotności progu. Ekranu błędu jądra (panic) jeszcze nie ma: komunikat idzie tylko na port szeregowy.
 - **Bateria (gotowe, działa na netbooku):** poziom i ładowanie z ACPI, zgłaszane przez `svc.power` tym samym pakietem co w Decku.
 - **Uśpienie:** zamknięcie pokrywy usypia komputer (ACPI S3). Hibernacja w późniejszym etapie.
 - **Procesor:** niższe taktowanie przy bezczynności (SpeedStep, PowerNow!) i kontrola temperatury.

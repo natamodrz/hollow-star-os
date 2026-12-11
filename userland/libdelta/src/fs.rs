@@ -1,7 +1,7 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
+    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
     MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
     MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat,
     errno, pack_msg, unpack_msg,
@@ -124,6 +124,57 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
     name.truncate(to.len());
     name.copy_from_slice(to.as_bytes());
     request(MSG_VFS_RENAME, from, Some(&name)).map(drop)
+}
+
+/// Logs in to an account: `/user` becomes its folder. `EACCES` for a wrong password.
+pub fn log_in(name: &str, password: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(errno::EINVAL);
+    }
+    let memory = match password.len() {
+        0 => None,
+        len => {
+            let mut memory = Shm::new(len)?;
+            memory.truncate(len);
+            memory.copy_from_slice(password.as_bytes());
+            Some(memory)
+        }
+    };
+    request(MSG_VFS_LOGIN, name, memory.as_ref()).map(drop)
+}
+
+/// Logs out: `/user` shows all folders again.
+pub fn log_out() -> Result<()> {
+    request(MSG_VFS_LOGIN, "", None).map(drop)
+}
+
+/// The account that is logged in.
+#[derive(Clone, Copy)]
+pub struct Session {
+    name: [u8; 16],
+    len: usize,
+    /// It may change the system.
+    pub admin: bool,
+}
+
+impl Session {
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.len]).unwrap_or("")
+    }
+}
+
+/// The account that is logged in, if any.
+pub fn session() -> Option<Session> {
+    let file = read("/proc/session").ok()?;
+    let text = core::str::from_utf8(&file).ok()?;
+    let (name, kind) = text.trim().split_once(' ')?;
+    let mut session = Session {
+        name: [0; 16],
+        len: name.len().min(16),
+        admin: kind == "admin",
+    };
+    session.name[..session.len].copy_from_slice(&name.as_bytes()[..session.len]);
+    Some(session)
 }
 
 /// Saves everything on a removable disk, so that it can be unplugged.

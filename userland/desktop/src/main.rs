@@ -60,6 +60,12 @@ const MIN_HEIGHT: i32 = 140;
 const HOME: &str = "desktop";
 /// Argument of the program for the first start.
 const SETUP: &str = "setup";
+/// Argument of the program that shows the accounts to log in.
+const LOGIN: &str = "login";
+/// Programs that change the whole system, which only administrators may start.
+const FOR_ADMINS: [&str; 3] = ["Disks", "Update", "Packages"];
+/// How long programs may take to end when the user logs out.
+const LOG_OUT_MS: u64 = 3000;
 const TESTS_PROGRAM: &str = "/user/desktop/Tests.hsapp/exec";
 
 /// Whether `autotest` was chosen in the boot menu (see `kernel/src/hardware.rs`).
@@ -73,6 +79,7 @@ fn autotest() -> bool {
 static TERMINAL: &[u8] = include_bytes!(env!("PROGRAM_TERMINAL"));
 static SYSTEM: &[u8] = include_bytes!(env!("PROGRAM_SYSTEM"));
 static SETUP_PROGRAM: &[u8] = include_bytes!(env!("PROGRAM_SETUP"));
+static LOGIN_PROGRAM: &[u8] = include_bytes!(env!("PROGRAM_LOGIN"));
 static FILES: &[u8] = include_bytes!(env!("PROGRAM_FILES"));
 static SETTINGS: &[u8] = include_bytes!(env!("PROGRAM_SETTINGS"));
 static SOUNDS: &[u8] = include_bytes!(env!("PROGRAM_SOUNDS"));
@@ -169,6 +176,12 @@ struct Desktop {
     end: Option<(End, u64)>,
     /// First start: only its window can be used.
     setup: bool,
+    /// Nobody is logged in, and the accounts are shown.
+    login: bool,
+    /// The account that is logged in.
+    session: Option<fs::Session>,
+    /// Since when the programs are asked to end, because the user logs out.
+    leaving: Option<u64>,
     /// Whether the boot menu asked for the automatic tests, and whether they have started.
     autotest: Option<bool>,
     time: Option<ClockPacket>,
@@ -244,6 +257,9 @@ fn serve() -> Result<()> {
         memory_warned: false,
         end: None,
         setup: false,
+        login: false,
+        session: None,
+        leaving: None,
         autotest: autotest().then_some(false),
         time: None,
         menu: Menu::None,
@@ -300,6 +316,7 @@ fn serve() -> Result<()> {
         if now - last_cleanup >= CLEANUP_MS {
             last_cleanup = now;
             desktop.cleanup();
+            desktop.finish_leaving(now);
             desktop.warn_of_memory();
         }
         desktop.animate(now);
@@ -464,8 +481,14 @@ impl Desktop {
                 started.map(|()| DesktopPacket::empty())
             }
             MSG_DESKTOP_POWER => match packet.arg as usize {
-                POWER_CMD_REBOOT => reboot().map(|_| DesktopPacket::empty()),
-                POWER_CMD_SHUTDOWN => power_off().map(|_| DesktopPacket::empty()),
+                POWER_CMD_REBOOT => {
+                    self.end(End::Restart);
+                    Ok(DesktopPacket::empty())
+                }
+                POWER_CMD_SHUTDOWN => {
+                    self.end(End::Off);
+                    Ok(DesktopPacket::empty())
+                }
                 _ => Err(errno::EINVAL),
             },
             MSG_DESKTOP_START_STEP if !self.running => {
@@ -478,50 +501,59 @@ impl Desktop {
                 Ok(DesktopPacket::empty())
             }
             MSG_DESKTOP_REFRESH_CFG => {
-                if !core::mem::replace(&mut self.running, true) {
-                    self.open("Sounds");
-                }
-                if let Ok(port) = service_lookup(SVC_SOUNDS) {
-                    let _ = port_send(port, &IpcMessage::new(MSG_SOUND_SETTINGS));
-                }
-                let settings = settings::load();
-                self.menu_key = settings::menu_key(&settings);
-                self.motion = [false, true].map(|pad| Motion::new(&settings, pad));
-                self.look = shell::Pointer::new(&settings);
-                let old_rooms = [false, true].map(|b| self.full_room(b));
-                self.pins = Pins::new(&settings);
-                self.dock_icon = settings::dock_icon(&settings);
-                self.dock_hides = settings::get(&settings, "dock_hide") != Some("0");
-                let new_rooms = [false, true].map(|b| self.full_room(b));
-                let windows = self.windows.iter_mut().flatten();
-                for window in windows {
-                    let [old, new] =
-                        [old_rooms, new_rooms].map(|r| r[usize::from(window.borderless)]);
-                    if window.content == old && old != new {
-                        window.refill(new);
-                    }
-                }
-                self.effects = settings::get(&settings, "effects") != Some("0");
-                let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
-                let blur = blur.unwrap_or(30).min(100);
-                self.dock_glass.set_blur(blur);
-                self.start_glass.set_blur(blur);
-                let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
-                // Without a place for the settings, the questions would come back every time.
-                self.setup = !finished
-                    && settings::get(&settings, "setup_done") != Some("1")
-                    && fs::stat("/user").is_ok()
-                    && self.autotest.is_none();
-                for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
-                    window.send(Event::key(KeyCode::Settings, 0));
-                }
-                self.start_home();
-                self.screen.change(self.screen.area);
+                self.reload(sender);
                 Ok(DesktopPacket::empty())
             }
             _ => Err(errno::ENOSYS),
         };
         answer(msg, result);
+    }
+
+    /// Reads the settings again, and shows the first start, the accounts or the icons.
+    fn reload(&mut self, sender: u64) {
+        if !core::mem::replace(&mut self.running, true) {
+            self.open("Sounds");
+        }
+        if let Ok(port) = service_lookup(SVC_SOUNDS) {
+            let _ = port_send(port, &IpcMessage::new(MSG_SOUND_SETTINGS));
+        }
+        let settings = settings::load();
+        self.menu_key = settings::menu_key(&settings);
+        self.motion = [false, true].map(|pad| Motion::new(&settings, pad));
+        self.look = shell::Pointer::new(&settings);
+        let old_rooms = [false, true].map(|b| self.full_room(b));
+        self.pins = Pins::new(&settings);
+        self.dock_icon = settings::dock_icon(&settings);
+        self.dock_hides = settings::get(&settings, "dock_hide") != Some("0");
+        let new_rooms = [false, true].map(|b| self.full_room(b));
+        let windows = self.windows.iter_mut().flatten();
+        for window in windows {
+            let [old, new] = [old_rooms, new_rooms].map(|r| r[usize::from(window.borderless)]);
+            if window.content == old && old != new {
+                window.refill(new);
+            }
+        }
+        self.effects = settings::get(&settings, "effects") != Some("0");
+        let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
+        let blur = blur.unwrap_or(30).min(100);
+        self.dock_glass.set_blur(blur);
+        self.start_glass.set_blur(blur);
+        let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
+        self.session = fs::session();
+        let accounts = accounts_exist();
+        // Without a place for the settings, the questions would come back every time.
+        // Systems from before the accounts are asked for the first one.
+        self.setup = !finished
+            && (settings::get(&settings, "setup_done") != Some("1")
+                || (!accounts && self.session.is_none()))
+            && fs::stat("/user").is_ok()
+            && self.autotest.is_none();
+        self.login = !self.setup && accounts && self.session.is_none() && self.autotest.is_none();
+        for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
+            window.send(Event::key(KeyCode::Settings, 0));
+        }
+        self.start_home();
+        self.screen.change(self.screen.area);
     }
 
     /// Takes a part of the new text for the clipboard.
@@ -583,7 +615,7 @@ impl Desktop {
         let argument = child.map_or(Text::default(), |c| c.argument);
         let kind = child.map_or(0, |c| c.kind);
         let background = flags & DESKTOP_BACKGROUND != 0;
-        if background && &*argument != HOME {
+        if background && &*argument != HOME && &*argument != LOGIN {
             return Err(errno::EPERM);
         }
         // The user may have changed what the program has asked for.
@@ -708,8 +740,19 @@ impl Desktop {
             "Update" => UPDATE,
             "Packages" => PACKAGES,
             "Setup" => SETUP_PROGRAM,
+            "Login" => LOGIN_PROGRAM,
             _ => return Err(errno::ENOENT),
         };
+        if FOR_ADMINS.contains(&name) && self.session.is_some_and(|s| !s.admin) {
+            let text = tr(
+                "Only an administrator can do this.",
+                "Tylko administrator może to zrobić.",
+            );
+            if kind == 0 {
+                let _ = self.message(LAUNCH_WARNING, text);
+            }
+            return Err(errno::EPERM);
+        }
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
             pid: spawn_elf(name, program)?,
@@ -722,7 +765,19 @@ impl Desktop {
 
     /// The test program is on the desktop only on systems made with `TESTS=1`.
     fn start_tests(&mut self) -> Result<()> {
-        let program = fs::read(TESTS_PROGRAM)?;
+        let program = fs::read(TESTS_PROGRAM).or_else(|error| {
+            // The first account got the desktop with the program.
+            let file = fs::read(vfs_core::accounts::FILE)?;
+            let text = core::str::from_utf8(&file).unwrap_or("");
+            let mut found = Err(error);
+            for account in vfs_core::accounts::all(text) {
+                let mut path = Text::<64>::from("/user/");
+                path.push_str(account.name);
+                path.push_str(TESTS_PROGRAM.trim_start_matches("/user"));
+                found = found.or_else(|_| fs::read(&path));
+            }
+            found
+        })?;
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
             pid: spawn_elf("Tests", &program)?,
@@ -742,9 +797,13 @@ impl Desktop {
             }
         }
         let mut children = self.children.iter().flatten();
-        let (name, argument) = match self.setup {
-            true => ("Setup", SETUP),
-            false => ("Files", HOME),
+        if self.leaving.is_some() {
+            return;
+        }
+        let (name, argument) = match (self.setup, self.login) {
+            (true, _) => ("Setup", SETUP),
+            (false, true) => ("Login", LOGIN),
+            (false, false) => ("Files", HOME),
         };
         if !children.any(|c| &*c.argument == argument)
             && let Err(code) = self.launch(name, argument)
@@ -1117,7 +1176,19 @@ impl Desktop {
     fn labels(&self, menu: Menu) -> Labels {
         let mut labels = Labels::default();
         match menu {
-            Menu::System(_) => shell::system_menu().iter().for_each(|l| labels.add(l)),
+            Menu::System(_) => {
+                let [about, settings, help, restart, off] = shell::system_menu();
+                for label in [about, settings, help] {
+                    labels.add(label);
+                }
+                if let Some(session) = self.session {
+                    let mut text = Text::<40>::from(tr("Log out ", "Wyloguj "));
+                    text.push_str(session.name());
+                    labels.add(&text);
+                }
+                labels.add(restart);
+                labels.add(off);
+            }
             Menu::Bar(bar, _) => match self.bar_menu(bar) {
                 Ok(own) => own.items[..own.count].iter().for_each(|i| labels.add(&i.1)),
                 Err(0) => {
@@ -1325,9 +1396,54 @@ impl Desktop {
                     self.pin(app);
                 }
             }
-            Menu::System(3) => self.end(End::Restart),
-            _ => self.end(End::Off),
+            Menu::System(item) => {
+                // Without an account there is nothing to log out of.
+                let item = item + usize::from(self.session.is_none());
+                match item {
+                    3 => self.log_out(),
+                    4 => self.end(End::Restart),
+                    _ => self.end(End::Off),
+                }
+            }
+            Menu::None => {}
         }
+    }
+
+    /// Asks all programs with a window to end. Then the accounts are shown.
+    fn log_out(&mut self) {
+        sound::play(Sound::Shutdown);
+        self.leaving = Some(uptime_ms());
+        for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
+            window.close();
+        }
+        self.screen.change(self.screen.area);
+    }
+
+    /// Ends the programs that are still running, and logs out.
+    fn finish_leaving(&mut self, now: u64) {
+        let Some(start) = self.leaving else {
+            return;
+        };
+        let windows = self.windows.iter().chain([&self.home]).flatten();
+        let pids = windows.map(|w| w.pid as usize);
+        let mut remaining = [0; MAX_WINDOWS + 1];
+        let mut count = 0;
+        for pid in pids {
+            remaining[count] = pid;
+            count += 1;
+        }
+        if count > 0 && now < start + LOG_OUT_MS {
+            return;
+        }
+        for pid in &remaining[..count] {
+            let _ = libdelta::end_process(*pid);
+            self.remove(*pid as u64);
+        }
+        if let Err(code) = fs::log_out() {
+            println!("[screen] Logging out failed: error {code}");
+        }
+        self.leaving = None;
+        self.reload(0);
     }
 
     fn end(&mut self, end: End) {
@@ -1376,8 +1492,8 @@ impl Desktop {
         if key == KeyCode::Volume {
             return self.volume_key(ch);
         }
-        if self.setup {
-            if let Some(window) = self.focused() {
+        if self.locked() {
+            if let Some(window) = self.active() {
                 window.send(Event::key(key, ch));
             }
             return;
@@ -1657,7 +1773,7 @@ impl Desktop {
                 None => self.set_menu(Menu::None),
             };
         }
-        if !self.setup && shell::topbar_area(screen).contains(x, y) {
+        if !self.locked() && shell::topbar_area(screen).contains(x, y) {
             if shell::logo_area().contains(x, y) {
                 self.set_menu(Menu::System(0));
             } else if let Some(bar) = self.tab_at(x, y) {
@@ -1665,7 +1781,7 @@ impl Desktop {
             }
             return;
         }
-        if !self.setup && self.dock.area().contains(x, y) {
+        if !self.locked() && self.dock.area().contains(x, y) {
             match self.slot {
                 Some(0) | None if right => {}
                 Some(slot) if right => {
@@ -1722,6 +1838,11 @@ impl Desktop {
             Some(Part::Close) => self.close_focused(),
             None => {}
         }
+    }
+
+    /// Only the first start or the accounts can be used.
+    fn locked(&self) -> bool {
+        self.setup || self.login || self.leaving.is_some()
     }
 
     fn minimize(&mut self, index: usize) {
@@ -1811,14 +1932,14 @@ impl Desktop {
             Grab::File(..) => return arrow,
             Grab::None => {}
         }
-        let bar = y < TOPBAR_HEIGHT && !self.setup;
+        let bar = y < TOPBAR_HEIGHT && !self.locked();
         if bar && (shell::logo_area().contains(x, y) || self.tab_at(x, y).is_some()) {
             return hand(true);
         }
         if bar || self.menu != Menu::None {
             return hand(self.menu_entry(x, y).is_some());
         }
-        if self.slot.is_some() && !self.setup {
+        if self.slot.is_some() && !self.locked() {
             return hand(true);
         }
         let Some(index) = self.window_at(x, y) else {
@@ -1906,6 +2027,7 @@ impl Desktop {
     }
 
     fn draw_area(&mut self, area: Rect) {
+        let locked = self.locked();
         let screen = self.screen.area;
         let focus = self.focus();
         // Nothing below a window that covers everything can be seen.
@@ -1918,7 +2040,7 @@ impl Desktop {
         let dock = self.dock;
         let slots = dock.count;
         // The menu of the dock takes the place of the names.
-        let names = !self.setup && !matches!(self.menu, Menu::Dock(..));
+        let names = !self.locked() && !matches!(self.menu, Menu::Dock(..));
         let label = self.slot.filter(|slot| *slot <= slots && names);
         let label = label.map(|slot| (slot, self.slot_name(slot)));
         // Slots with an open window.
@@ -1984,7 +2106,7 @@ impl Desktop {
         if let Some((end, _)) = self.end {
             return shell::ending(&mut canvas, screen, end);
         }
-        if !self.setup && !shell::topbar_area(screen).intersect(area).is_empty() {
+        if !locked && !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());
             let title = title.map_or("", Window::title);
             let open = match self.menu {
@@ -2001,7 +2123,7 @@ impl Desktop {
                 open,
             );
         }
-        if !self.setup && !dock.area().intersect(area).is_empty() {
+        if !locked && !dock.area().intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));
             shell::dock(
                 &mut canvas,
@@ -2047,4 +2169,13 @@ impl Desktop {
             shell::dragged(&mut canvas, icon, x, y);
         }
     }
+}
+
+/// Whether `/user/accounts` has an account.
+fn accounts_exist() -> bool {
+    let Ok(file) = fs::read(vfs_core::accounts::FILE) else {
+        return false;
+    };
+    let text = core::str::from_utf8(&file).unwrap_or("");
+    vfs_core::accounts::all(text).next().is_some()
 }

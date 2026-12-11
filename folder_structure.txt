@@ -35,6 +35,7 @@ hollow-star-os/
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
 ├── fs/                       # DeltaFS, FAT32, ext2, ISO 9660 and the common file tree, with host tests
+│   ├── src/accounts.rs       # Accounts in /user/accounts, passwords, /user of the account
 │   ├── src/install.rs        # Installs the system on a disk next to other systems
 │   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
@@ -87,7 +88,8 @@ hollow-star-os/
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player
 │   ├── settings/             # Pages with the settings of the system and its programs
-│   ├── setup/                # First start: language and first steps
+│   ├── setup/                # First start: language, the first account and first steps
+│   ├── login/                # Login screen: accounts, password, Restart and Switch off
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
 │   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)

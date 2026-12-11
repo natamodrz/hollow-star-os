@@ -26,7 +26,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji | 🟡 Częściowo |
 | **TBA-2** | DWM i grafika GPU | TBA-1 | Płynna kompozycja okien, na początku na CPU, potem na Intel GMA | 🟡 Częściowo |
 | **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS | ⬜ Nierozpoczęty |
-| **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | ⬜ Nierozpoczęty |
+| **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | 🟡 Etap 1 (0.7.58) |
 | **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała | ⬜ Nierozpoczęty |
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
 | **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (0.7.28: warstwa POSIX, potoki, `posix_spawn`; 0.7.31: `fork`, `exec`) |
@@ -113,7 +113,7 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 
 ## TBA-4 — Użytkownicy i ekran logowania
 
-**Stan:** ⬜ Nierozpoczęty.
+**Stan:** 🟡 Etap 1 (0.7.58): konta w `/user/accounts` (hasło opcjonalne, SHA-256 z solą), folder konta `/user/<nazwa>` widoczny po zalogowaniu jako `/user`, ekran logowania z animacjami (`apps/login`), pierwsze konto w kreatorze, Wyloguj w menu ★, konta administratora i zwykłe (zwykłe nie uruchamiają Dysków, Aktualizacji i Pakietów). Brakuje: `uid` w jądrze, dodawania kont w Ustawieniach, blokady ekranu.
 - `uid` i `gid` procesów, przekazywane przez jądro w IPC, żeby serwery nie ufały deklaracjom klienta.
 - Konto `root` i konta użytkowników z katalogami `/user/home/<nazwa>/`.
 - Ekran logowania po boot logo oraz blokada po zamknięciu pokrywy i po wybudzeniu.

@@ -5,8 +5,9 @@ use libdelta::delta_abi::{
     DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT,
     DESKTOP_RESIZABLE, DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET,
     MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup};
 
@@ -338,6 +339,15 @@ impl Drop for Window {
         let request = DesktopPacket::empty();
         let _ = call(self.port, MSG_DESKTOP_EXIT_TO_SHELL, 0, &request);
     }
+}
+
+/// Restarts (`POWER_CMD_REBOOT`) or switches off (`POWER_CMD_SHUTDOWN`) the computer, with the
+/// sound of the end.
+pub fn power(command: usize) -> Result<()> {
+    let port = service_lookup(SVC_DESKTOP)?;
+    let mut request = DesktopPacket::empty();
+    request.arg = command as u64;
+    call(port, MSG_DESKTOP_POWER, 0, &request).map(drop)
 }
 
 /// Tells the desktop and all open programs that the settings have changed.

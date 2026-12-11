@@ -4,6 +4,7 @@
 //! Files of all disks in one tree: `/boot`, `/system`, `/user`, other partitions, `/dev` and
 //! `/proc`. Independent of hardware and covered by host tests.
 
+pub mod accounts;
 pub mod deltafs;
 pub mod disk;
 pub mod ext2;
@@ -16,6 +17,8 @@ pub mod sha256;
 use core::fmt::{self, Write};
 
 use delta_abi::VfsPartitionStat;
+
+use accounts::{Names, Session};
 
 use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
 use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
@@ -173,6 +176,9 @@ struct Mount {
 pub struct Vfs<D> {
     disks: [Option<D>; ALL_DISKS],
     mounts: [Option<Mount>; MAX_MOUNTS],
+    /// The account that is logged in, whose folder `/user` shows.
+    session: Option<Session>,
+    names: Names,
 }
 
 impl<D: Disk> Vfs<D> {
@@ -188,6 +194,8 @@ impl<D: Disk> Vfs<D> {
         let mut vfs = Self {
             disks: all_disks,
             mounts: [const { None }; MAX_MOUNTS],
+            session: None,
+            names: Names::default(),
         };
         let mut other_names = OTHER_NAMES.iter();
         let mut count = 0;
@@ -389,6 +397,11 @@ impl<D: Disk> Vfs<D> {
         if matches!(first, "" | "dev" | "proc") {
             return Err(Error::ReadOnly);
         }
+        let mut buffer = [0; 128];
+        let rest = match first {
+            "user" => accounts::place(self.session.as_ref(), &self.names, rest, &mut buffer),
+            _ => rest,
+        };
         let mut mounts = self.mounts.iter_mut().flatten();
         let mount = mounts.find(|m| m.name == first).ok_or(Error::NotFound)?;
         let disk = self.disks[mount.disk].as_mut().ok_or(Error::Io)?;
@@ -398,6 +411,54 @@ impl<D: Disk> Vfs<D> {
             sectors: mount.sectors,
         };
         action(mount.fs.get(), &mut partition, rest)
+    }
+
+    /// Reads the accounts again, after `/user/accounts` may have changed.
+    pub fn read_accounts(&mut self) {
+        let mut text = [0; 4096];
+        let len = self.read(accounts::FILE, 0, &mut text).unwrap_or(0);
+        let text = core::str::from_utf8(&text[..len.min(text.len())]).unwrap_or("");
+        self.names = Names::read(text);
+    }
+
+    /// Logs in to the account `name`, whose folder then is `/user`. An empty name logs out.
+    pub fn log_in(&mut self, name: &str, password: &str) -> Result<()> {
+        self.session = None;
+        if name.is_empty() {
+            return Ok(());
+        }
+        let mut text = [0; 4096];
+        let len = self.read(accounts::FILE, 0, &mut text)?;
+        let text = core::str::from_utf8(&text[..len.min(text.len())]).unwrap_or("");
+        self.names = Names::read(text);
+        let account = accounts::find(text, name).ok_or(Error::NotFound)?;
+        if !account.check(password) {
+            return Err(Error::Denied);
+        }
+        let folder = self.stat_raw(name);
+        if !folder.is_ok_and(|entry| entry.is_dir) {
+            return Err(Error::NotFound);
+        }
+        self.session = Session::new(name, account.admin);
+        Ok(())
+    }
+
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// The folder of an account in `/user`.
+    fn stat_raw(&mut self, name: &str) -> Result<Entry> {
+        let mounts = self.mounts.iter_mut().flatten();
+        let mount = mounts.into_iter().find(|m| m.name == "user");
+        let mount = mount.ok_or(Error::NotFound)?;
+        let disk = self.disks[mount.disk].as_mut().ok_or(Error::Io)?;
+        let mut partition = Partition {
+            disk,
+            start: mount.start,
+            sectors: mount.sectors,
+        };
+        mount.fs.get().stat(&mut partition, name)
     }
 
     pub fn stat(&mut self, path: &str) -> Result<Entry> {
@@ -429,11 +490,31 @@ impl<D: Disk> Vfs<D> {
             }
             Some("proc") => {
                 let _ = write!(text, "[PROC] version\n[PROC] mounts\n[PROC] disks\n");
+                let _ = writeln!(text, "[PROC] session");
             }
             Some(_) => return Err(Error::NotDir),
-            None => self.on(path, |fs, disk, path| {
-                fs.list(disk, path, &mut |name, entry| text.line(name, entry))
-            })?,
+            None => {
+                // In the folder of an account, `/user` also has what all accounts share.
+                let top = self.session.is_some() && path.trim_matches('/') == "user";
+                let names = self.names;
+                self.on(path, |fs, disk, path| {
+                    fs.list(disk, path, &mut |name, entry| {
+                        let shared = accounts::SHARED.contains(&name) || names.contains(name);
+                        if !top || !shared {
+                            text.line(name, entry);
+                        }
+                    })
+                })?;
+                for name in accounts::SHARED.iter().filter(|_| top) {
+                    let mut path = [0; 16];
+                    path[..6].copy_from_slice(b"/user/");
+                    path[6..6 + name.len()].copy_from_slice(name.as_bytes());
+                    let path = core::str::from_utf8(&path[..6 + name.len()]).unwrap_or("");
+                    if let Ok(entry) = self.stat(path) {
+                        text.line(name, entry);
+                    }
+                }
+            }
         }
         Ok(text.len)
     }
@@ -527,6 +608,13 @@ impl<D: Disk> Vfs<D> {
             "proc/version" => {
                 let version = env!("CARGO_PKG_VERSION");
                 let _ = writeln!(text, "Hollow Star OS v{version} (Delta Kernel)");
+            }
+            // The account that is logged in: its name and kind, or nothing.
+            "proc/session" => {
+                if let Some(session) = self.session {
+                    let kind = if session.admin { "admin" } else { "user" };
+                    let _ = writeln!(text, "{} {kind}", session.name());
+                }
             }
             "proc/mounts" => {
                 for mount in self.mounts.iter_mut().flatten() {

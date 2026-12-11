@@ -17,6 +17,8 @@ pub enum Error {
     BadName,
     ReadOnly,
     Exists,
+    /// Wrong password.
+    Denied,
 }
 
 impl Error {
@@ -31,6 +33,7 @@ impl Error {
             Self::NoSpace => -28,
             Self::ReadOnly => -30,
             Self::NotEmpty => -39,
+            Self::Denied => -13,
         }
     }
 }

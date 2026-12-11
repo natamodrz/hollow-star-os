@@ -11,10 +11,10 @@ use core::cell::RefCell;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    IpcMessage, MSG_VFS_ACK, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_MKDIR,
-    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket,
-    VfsPartitionStat, errno, pack_msg, unpack_msg,
+    IpcMessage, MSG_VFS_ACK, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN,
+    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
+    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS,
+    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_register, uptime_ms, vm_allocate,
@@ -53,6 +53,7 @@ fn serve() -> Result<()> {
         }
     }
     let mut files = Vfs::mount(disks);
+    files.read_accounts();
     let mut usb = Usb::new(&buffer)?;
     let mut next_disc_check = uptime_ms() + DISC_CHECK_MS;
 
@@ -70,6 +71,12 @@ fn serve() -> Result<()> {
                     MSG_VFS_EJECT => path(&packet).and_then(|path| usb.eject(&mut files, path)),
                     tag => handle(&mut files, tag, &mut packet),
                 };
+                // Folders of new accounts are found from now on.
+                let accounts = path(&packet).is_ok_and(|p| p.ends_with("accounts"));
+                let changes = matches!(msg.tag, MSG_VFS_WRITE_FILE | MSG_VFS_RENAME);
+                if changes && accounts && result.is_ok() {
+                    files.read_accounts();
+                }
                 packet.status = result.err().unwrap_or(0) as i32;
                 pack_msg(MSG_VFS_ACK, &packet)
             }
@@ -142,6 +149,13 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
         MSG_VFS_FORMAT => files
             .format(path, packet.offset as u8, "DATA")
             .map_err(Error::errno)?,
+        MSG_VFS_LOGIN => {
+            let memory = if size > 0 { Some(memory()?) } else { None };
+            let password = memory.as_deref().unwrap_or(&[]);
+            let password = password.get(..size).ok_or(errno::EINVAL)?;
+            let password = core::str::from_utf8(password).map_err(|_| errno::EINVAL)?;
+            files.log_in(path, password).map_err(Error::errno)?;
+        }
         MSG_VFS_MKDIR => files.make_dir(path).map_err(Error::errno)?,
         MSG_VFS_REMOVE => files.remove(path).map_err(Error::errno)?,
         MSG_VFS_RENAME => {

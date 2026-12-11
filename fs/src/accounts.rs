@@ -1,0 +1,290 @@
+//! Accounts of the people who use the computer, kept in `/user/accounts`.
+//!
+//! One line per account: `name:admin|user:salt:hash`. The salt is 32 hexadecimal digits and the
+//! hash 64. Both are empty when the account has no password. After logging in, `/user/...` means
+//! the folder `/user/<name>/...` of the account, except for the names in [`SHARED`], which all
+//! accounts share, and the folders of the accounts themselves.
+
+use crate::sha256::{Sha256, parse_hex};
+
+/// The file with the accounts, outside the folders of the accounts.
+pub const FILE: &str = "/user/accounts";
+/// Names in `/user` that are the same for all accounts: programs, packages, fonts and sounds that
+/// were added, commands, downloads of updates and temporary files.
+pub const SHARED: [&str; 9] = [
+    "accounts", "apps", "bin", "Fonts", "packages", "run", "sounds", "tmp", "update",
+];
+/// Longest name of an account.
+pub const NAME_MAX: usize = 16;
+/// Most accounts.
+pub const MAX: usize = 16;
+/// Longest password.
+pub const PASSWORD_MAX: usize = 64;
+/// Times the hash is computed again, so that guessing takes long.
+const ROUNDS: u32 = 2000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Account<'a> {
+    pub name: &'a str,
+    pub admin: bool,
+    salt: &'a str,
+    hash: &'a str,
+}
+
+impl<'a> Account<'a> {
+    /// Reads one line of the file.
+    pub fn parse(line: &'a str) -> Option<Self> {
+        let mut parts = line.trim().split(':');
+        let name = parts.next().filter(|name| valid_name(name))?;
+        let admin = match parts.next()? {
+            "admin" => true,
+            "user" => false,
+            _ => return None,
+        };
+        let salt = parts.next().unwrap_or("");
+        let hash = parts.next().unwrap_or("");
+        let shape =
+            (salt.is_empty() && hash.is_empty()) || (salt.len() == 32 && parse_hex(hash).is_some());
+        shape.then_some(Self {
+            name,
+            admin,
+            salt,
+            hash,
+        })
+    }
+
+    pub fn has_password(&self) -> bool {
+        !self.hash.is_empty()
+    }
+
+    /// Whether `password` opens the account. Without a password, only an empty one does.
+    pub fn check(&self, password: &str) -> bool {
+        if !self.has_password() {
+            return password.is_empty();
+        }
+        let Some(expected) = parse_hex(self.hash) else {
+            return false;
+        };
+        // Compared in full, so that the time says nothing about the first wrong byte.
+        let found = hash(self.salt, password);
+        expected
+            .iter()
+            .zip(found)
+            .fold(0, |all, (a, b)| all | (a ^ b))
+            == 0
+    }
+}
+
+/// All accounts of the file, in its order.
+pub fn all(text: &str) -> impl Iterator<Item = Account<'_>> {
+    text.lines().filter_map(Account::parse).take(MAX)
+}
+
+pub fn find<'a>(text: &'a str, name: &str) -> Option<Account<'a>> {
+    all(text).find(|account| account.name == name)
+}
+
+/// Small letters, digits, `-` and `_`, starting with a letter, and not a name that all accounts
+/// share.
+pub fn valid_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let first = bytes.next().is_some_and(|b| b.is_ascii_lowercase());
+    let rest =
+        bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    first && rest && name.len() <= NAME_MAX && !SHARED.contains(&name) && name != "config"
+}
+
+/// Hash of a password with its salt: SHA-256, computed again [`ROUNDS`] times.
+fn hash(salt: &str, password: &str) -> [u8; 32] {
+    let mut sum = Sha256::new();
+    sum.update(salt.as_bytes());
+    sum.update(password.as_bytes());
+    let mut digest = sum.finish();
+    for _ in 0..ROUNDS {
+        let mut sum = Sha256::new();
+        sum.update(&digest);
+        sum.update(salt.as_bytes());
+        sum.update(password.as_bytes());
+        digest = sum.finish();
+    }
+    digest
+}
+
+/// Line of the file without its end. `seed` makes the salt, so it should differ every time.
+pub fn line(name: &str, admin: bool, password: &str, seed: u64) -> Line {
+    let mut line = Line::default();
+    line.push(name.as_bytes());
+    line.push(if admin { b":admin:" } else { b":user:" });
+    if !password.is_empty() {
+        let mut salt = [0; 32];
+        let mut sum = Sha256::new();
+        sum.update(&seed.to_le_bytes());
+        sum.update(name.as_bytes());
+        hex(&sum.finish()[..16], &mut salt);
+        let salt = core::str::from_utf8(&salt).unwrap_or("");
+        let mut digits = [0; 64];
+        hex(&hash(salt, password), &mut digits);
+        line.push(salt.as_bytes());
+        line.push(b":");
+        line.push(&digits);
+    }
+    line
+}
+
+/// The file with one account changed: `new` replaces the line of its name, or is added. `None`
+/// removes the account `name`.
+pub fn change(text: &str, name: &str, new: Option<&Line>, out: &mut [u8]) -> usize {
+    let mut len = 0;
+    let mut put = |bytes: &[u8]| {
+        let end = (len + bytes.len()).min(out.len());
+        out[len..end].copy_from_slice(&bytes[..end - len]);
+        len = end;
+    };
+    let mut replaced = false;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        if Account::parse(line).is_some_and(|account| account.name == name) {
+            if let Some(new) = new.filter(|_| !replaced) {
+                put(new.as_bytes());
+                put(b"\n");
+            }
+            replaced = true;
+        } else {
+            put(line.as_bytes());
+            put(b"\n");
+        }
+    }
+    if let Some(new) = new.filter(|_| !replaced) {
+        put(new.as_bytes());
+        put(b"\n");
+    }
+    len
+}
+
+fn hex(bytes: &[u8], out: &mut [u8]) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for (i, byte) in bytes.iter().enumerate() {
+        out[2 * i] = DIGITS[usize::from(byte >> 4)];
+        out[2 * i + 1] = DIGITS[usize::from(byte & 15)];
+    }
+}
+
+/// One line of the file.
+#[derive(Clone, Copy)]
+pub struct Line {
+    bytes: [u8; NAME_MAX + 8 + 32 + 1 + 64],
+    len: usize,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self {
+            bytes: [0; NAME_MAX + 8 + 32 + 1 + 64],
+            len: 0,
+        }
+    }
+}
+
+impl Line {
+    fn push(&mut self, bytes: &[u8]) {
+        let end = (self.len + bytes.len()).min(self.bytes.len());
+        self.bytes[self.len..end].copy_from_slice(&bytes[..end - self.len]);
+        self.len = end;
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(self.as_bytes()).unwrap_or("")
+    }
+}
+
+/// Names of the accounts, which the file server keeps to find their folders.
+#[derive(Clone, Copy, Default)]
+pub struct Names {
+    names: [([u8; NAME_MAX], u8); MAX],
+    count: usize,
+}
+
+impl Names {
+    pub fn read(text: &str) -> Self {
+        let mut names = Self::default();
+        for account in all(text) {
+            let slot = &mut names.names[names.count];
+            slot.0[..account.name.len()].copy_from_slice(account.name.as_bytes());
+            slot.1 = account.name.len() as u8;
+            names.count += 1;
+        }
+        names
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let names = self.names[..self.count].iter();
+        names.map(|(bytes, len)| core::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or(""))
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.iter().any(|n| n == name)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
+/// The account that is logged in.
+#[derive(Clone, Copy, Default)]
+pub struct Session {
+    name: [u8; NAME_MAX],
+    len: u8,
+    pub admin: bool,
+}
+
+impl Session {
+    pub fn new(name: &str, admin: bool) -> Option<Self> {
+        if !valid_name(name) {
+            return None;
+        }
+        let mut session = Self {
+            admin,
+            len: name.len() as u8,
+            ..Self::default()
+        };
+        session.name[..name.len()].copy_from_slice(name.as_bytes());
+        Some(session)
+    }
+
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+/// Where `rest`, a path inside `/user` without its leading `/`, is for the account `session`:
+/// `<name>/rest`, or `rest` itself for shared names and folders of accounts.
+pub fn place<'a>(
+    session: Option<&Session>,
+    names: &Names,
+    rest: &'a str,
+    buffer: &'a mut [u8; 128],
+) -> &'a str {
+    let Some(session) = session else {
+        return rest;
+    };
+    let first = rest.split('/').next().unwrap_or("");
+    if SHARED.contains(&first) || names.contains(first) {
+        return rest;
+    }
+    let name = session.name().as_bytes();
+    let tail = rest.as_bytes();
+    let len = name.len() + usize::from(!tail.is_empty()) + tail.len();
+    if len > buffer.len() {
+        return rest;
+    }
+    buffer[..name.len()].copy_from_slice(name);
+    if !tail.is_empty() {
+        buffer[name.len()] = b'/';
+        buffer[name.len() + 1..len].copy_from_slice(tail);
+    }
+    core::str::from_utf8(&buffer[..len]).unwrap_or(rest)
+}

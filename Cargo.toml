@@ -53,6 +53,7 @@ members = [
     "apps/notes",
     "apps/settings",
     "apps/setup",
+    "apps/login",
     "apps/install",
     "apps/utilities/disks",
     "apps/utilities/tasks",
@@ -66,7 +67,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.57"
+version = "0.7.58"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

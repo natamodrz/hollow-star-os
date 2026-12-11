@@ -124,6 +124,10 @@ pub const MSG_VFS_WRITE_AT: u64 = 0x383;
 /// Makes an empty file system on the partition `path` (not `/system`, `/user` or `/boot`):
 /// `offset` is `PARTITION_FAT32` (`0x0C`) or `PARTITION_DELTAFS` (`0xDF`). Standard edition.
 pub const MSG_VFS_FORMAT: u64 = 0x384;
+/// Logs in to the account `path` with the password in the `Shm` (`size` bytes, none without a
+/// password). Then `/user` is the folder of the account. An empty `path` logs out. `EACCES` for a
+/// wrong password. Standard edition.
+pub const MSG_VFS_LOGIN: u64 = 0x385;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -644,6 +648,8 @@ pub mod errno {
     pub const EIO: isize = -5;
     pub const EAGAIN: isize = -11;
     pub const ENOMEM: isize = -12;
+    /// Wrong password (Standard edition).
+    pub const EACCES: isize = -13;
     pub const EFAULT: isize = -14;
     /// Resource already in use (e.g. a one-shot mapping was already made).
     pub const EBUSY: isize = -16;

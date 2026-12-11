@@ -10,6 +10,7 @@ fn main() {
         "notes",
         "settings",
         "setup",
+        "login",
         "sounds",
         "calculator",
         "player",

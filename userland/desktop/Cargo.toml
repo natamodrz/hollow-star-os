@@ -13,3 +13,4 @@ bench = false
 [dependencies]
 libdelta = { path = "../libdelta" }
 libdelta-ui = { path = "../libdelta-ui" }
+vfs-core = { path = "../../fs" }

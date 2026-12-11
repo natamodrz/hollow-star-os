@@ -378,6 +378,46 @@ fn one_tree_for_all_partitions() {
 }
 
 #[test]
+fn user_is_the_folder_of_the_account_that_logged_in() {
+    let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
+    let line = crate::accounts::line("ola", false, "pies", 1);
+    vfs.write("/user/accounts", &[line.as_bytes(), b"\n"].concat())
+        .unwrap();
+    vfs.make_dir("/user/apps").unwrap();
+    vfs.make_dir("/user/config").unwrap();
+    vfs.write("/user/config/os.cfg", b"lang=pl\n").unwrap();
+    assert_eq!(vfs.log_in("ola", "pies"), Err(Error::NotFound));
+    vfs.make_dir("/user/ola").unwrap();
+    assert_eq!(vfs.log_in("ola", "kot"), Err(Error::Denied));
+    assert_eq!(vfs.log_in("ala", ""), Err(Error::NotFound));
+    vfs.log_in("ola", "pies").unwrap();
+    let mut out = [0; 400];
+    let len = vfs.read("/proc/session", 0, &mut out).unwrap();
+    assert_eq!(&out[..len], b"ola user\n");
+
+    // Its own settings, the programs of all.
+    assert_eq!(vfs.stat("/user/config"), Err(Error::NotFound));
+    vfs.make_dir("/user/config").unwrap();
+    vfs.write("/user/config/os.cfg", b"lang=en\n").unwrap();
+    vfs.write("/user/apps/x", b"1").unwrap();
+    let len = vfs.list("/user", &mut out).unwrap();
+    let names = str::from_utf8(&out[..len]).unwrap();
+    assert_eq!(
+        names,
+        "[DIR]  config/\n[FILE] accounts (107 B)\n[DIR]  apps/\n"
+    );
+    assert_eq!(vfs.read("/user/ola/config/os.cfg", 0, &mut out), Ok(8));
+    assert_eq!(&out[..8], b"lang=en\n");
+
+    vfs.log_in("", "").unwrap();
+    assert_eq!(vfs.read("/proc/session", 0, &mut out), Ok(0));
+    assert_eq!(vfs.read("/user/config/os.cfg", 0, &mut out), Ok(8));
+    assert_eq!(&out[..8], b"lang=pl\n");
+    assert_eq!(vfs.stat("/user/ola/apps"), Err(Error::NotFound));
+    assert!(vfs.stat("/user/apps/x").is_ok());
+}
+
+#[test]
 fn cache_returns_what_was_written() {
     let mut memory = vec![0; CACHE_BYTES];
     let mut disk = Cached::new(Ram::new(1), &mut memory);
@@ -1165,5 +1205,74 @@ mod install {
         let mut header = [0; SECTOR];
         gpt.read(1, &mut header).unwrap();
         assert_eq!(header, [0; SECTOR], "the old GPT is gone");
+    }
+}
+
+mod accounts_tests {
+    use crate::accounts::{self, Account, Names, Session};
+
+    #[test]
+    fn passwords_open_only_their_account() {
+        let first = accounts::line("ola", true, "tajne hasło", 7);
+        let second = accounts::line("jan", false, "", 8);
+        let mut text = [0; 512];
+        let len = accounts::change("", "ola", Some(&first), &mut text);
+        let file = String::from_utf8(text[..len].to_vec()).unwrap();
+        let len = accounts::change(&file, "jan", Some(&second), &mut text);
+        let file = String::from_utf8(text[..len].to_vec()).unwrap();
+        let ola = accounts::find(&file, "ola").unwrap();
+        assert!(ola.admin && ola.has_password());
+        assert!(ola.check("tajne hasło"));
+        assert!(!ola.check("tajne haslo") && !ola.check(""));
+        let jan = accounts::find(&file, "jan").unwrap();
+        assert!(!jan.admin && !jan.has_password() && jan.check("") && !jan.check("x"));
+        // The same password has another hash with another salt.
+        let again = accounts::line("ola", true, "tajne hasło", 9);
+        assert_ne!(again.as_str(), first.as_str());
+        // Removing one keeps the other.
+        let len = accounts::change(&file, "ola", None, &mut text);
+        let file = String::from_utf8(text[..len].to_vec()).unwrap();
+        assert_eq!(
+            accounts::all(&file).map(|a| a.name).collect::<Vec<_>>(),
+            ["jan"]
+        );
+    }
+
+    #[test]
+    fn names_of_accounts_are_simple() {
+        assert!(accounts::valid_name("nataniel") && accounts::valid_name("a_1-b"));
+        for bad in [
+            "",
+            "Ola",
+            "1abc",
+            "apps",
+            "config",
+            "ąb",
+            "a b",
+            "abcdefghijklmnopq",
+        ] {
+            assert!(!accounts::valid_name(bad), "{bad}");
+        }
+        assert_eq!(Account::parse("ola:root::"), None);
+        assert_eq!(Account::parse("ola:user:12:34"), None);
+    }
+
+    #[test]
+    fn user_is_the_folder_of_the_account() {
+        let names = Names::read("ola:admin::\njan:user::\n");
+        let session = Session::new("ola", true).unwrap();
+        let mut buffer = [0; 128];
+        let mut place =
+            |rest: &str| accounts::place(Some(&session), &names, rest, &mut buffer).to_string();
+        assert_eq!(place(""), "ola");
+        assert_eq!(place("config/os.cfg"), "ola/config/os.cfg");
+        assert_eq!(place("apps/Paint.hsapp"), "apps/Paint.hsapp");
+        assert_eq!(place("accounts"), "accounts");
+        assert_eq!(place("jan/desktop"), "jan/desktop");
+        assert_eq!(place("ola"), "ola");
+        assert_eq!(
+            accounts::place(None, &names, "config", &mut [0; 128]),
+            "config"
+        );
     }
 }

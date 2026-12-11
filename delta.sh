@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net vfsd pipes $(disk_apps | cut -d' ' -f1 | tr '\n' ' ')selftest system files help notes settings setup install disks tasks fonts update packages sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net vfsd pipes $(disk_apps | cut -d' ' -f1 | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks fonts update packages sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086

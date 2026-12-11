@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "delta-abi"
-version = "0.7.60"
+version = "0.7.61"
 
 [[package]]
 name = "deltafs"
-version = "0.7.60"
+version = "0.7.61"
 dependencies = [
  "vfs-core",
 ]
 
 [[package]]
 name = "vfs-core"
-version = "0.7.60"
+version = "0.7.61"
 dependencies = [
  "delta-abi",
 ]

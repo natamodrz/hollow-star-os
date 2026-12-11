@@ -1,13 +1,14 @@
 #![no_std]
 #![no_main]
 
-//! First start: the user chooses a language, makes the first account and learns the first steps.
-//! Systems from before the accounts only make the account.
+//! First start: the user chooses a language, makes the first account, may add more accounts and
+//! learns the first steps. Systems from before the accounts only make the account.
 
 mod account;
 
 use libdelta::delta_abi::KeyCode;
 use libdelta::println;
+use libdelta_ui::accounts::{self as people, Form};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::{self, tr};
 use libdelta_ui::{
@@ -16,7 +17,7 @@ use libdelta_ui::{
 };
 
 const WIDTH: i32 = 540;
-const HEIGHT: i32 = 360;
+const HEIGHT: i32 = 400;
 const MARGIN: i32 = 28;
 
 /// Keys and what they do, in both languages.
@@ -63,12 +64,14 @@ const HINTS: [[&str; 4]; 6] = [
 enum Page {
     Language,
     Account,
+    /// More accounts, after the first one was made.
+    Others,
     Hints,
 }
 
 /// What is typed on the page of the account.
 #[derive(Default)]
-struct Form {
+struct FirstForm {
     name: Text<16>,
     password: Text<64>,
     again: Text<64>,
@@ -93,15 +96,31 @@ fn delta_main() -> usize {
     } else {
         Page::Language
     };
-    let mut form = Form::default();
+    let mut form = FirstForm::default();
+    // The form for more accounts, and their names.
+    let mut other = Form::account(true);
+    let mut added = people::People::read("");
     loop {
-        draw(&mut window.canvas(), page, &form, only_account);
+        draw(
+            &mut window.canvas(),
+            page,
+            &form,
+            (&other, &added),
+            only_account,
+        );
         window.present();
-        let next = match window.event(1000) {
+        let event = window.event(1000);
+        if page == Page::Others {
+            if others(event, &mut other, &mut added) {
+                page = Page::Hints;
+            }
+            continue;
+        }
+        let next = match event {
             Some(Event::Key(KeyCode::Enter, _)) => true,
             Some(Event::Key(KeyCode::Esc, _)) if !only_account => {
                 page = match page {
-                    Page::Hints => Page::Account,
+                    Page::Hints => Page::Others,
                     _ => Page::Language,
                 };
                 false
@@ -137,19 +156,66 @@ fn delta_main() -> usize {
             Page::Account if next => {
                 form.problem = form.check();
                 if form.problem.is_none() {
-                    if only_account {
-                        return finish(&form);
+                    // The account is made now, so that its administrator can add more.
+                    if let Err(problem) = make_first(&form) {
+                        form.problem = Some(problem);
+                    } else if only_account {
+                        let _ = client::settings_changed();
+                        return 0;
+                    } else {
+                        page = Page::Others;
                     }
-                    page = Page::Hints;
                 }
             }
-            Page::Hints if next => return finish(&form),
+            Page::Hints if next => {
+                let _ = client::settings_changed();
+                return 0;
+            }
             _ => {}
         }
     }
 }
 
-impl Form {
+/// Takes an event on the page with more accounts. Returns whether to go on.
+fn others(event: Option<Event>, form: &mut Form, added: &mut people::People) -> bool {
+    let add = match event {
+        // Enter adds what was typed, or goes on when nothing was.
+        Some(Event::Key(KeyCode::Enter, _)) if form.name.is_empty() => return true,
+        Some(Event::Key(KeyCode::Enter, _)) => true,
+        Some(Event::Key(KeyCode::Esc, _)) => return true,
+        Some(Event::Key(key, character)) => {
+            form.key(key, character);
+            false
+        }
+        Some(Event::Click { x, y, .. }) if next_button().contains(x, y) => return true,
+        Some(Event::Click { x, y, .. }) => {
+            form.click(other_form_area(), x, y);
+            add_button().contains(x, y)
+        }
+        _ => false,
+    };
+    if !add {
+        return false;
+    }
+    if let Some(problem) = form.check() {
+        form.problem = Some(problem);
+        return false;
+    }
+    match people::change(&form.name, form.change()) {
+        Ok(()) => {
+            if let Some(slot) = added.all.get_mut(added.count) {
+                slot.name = form.name;
+                slot.admin = form.admin;
+                added.count += 1;
+            }
+            *form = Form::account(true);
+        }
+        Err(code) => form.problem = Some(people::problem(code)),
+    }
+    false
+}
+
+impl FirstForm {
     fn key(&mut self, key: KeyCode, character: char) {
         let field = self.field;
         match key {
@@ -192,18 +258,18 @@ impl Form {
     }
 }
 
-/// Saves the language, makes the account and logs in.
-fn finish(form: &Form) -> usize {
+/// Saves the language, makes the first account and logs in. The language and that the first
+/// start is done stay outside the accounts too, for the login screen.
+fn make_first(form: &FirstForm) -> Result<(), &'static str> {
     let language = tr("en", "pl");
     let chosen = settings::set(&settings::load(), "lang", language);
     if let Err(code) = settings::save(&settings::set(&chosen, "setup_done", "1")) {
         println!("The settings were not saved: error {code}");
     }
-    if let Err(code) = account::create(&form.name, &form.password) {
+    account::create(&form.name, &form.password).map_err(|code| {
         println!("The account was not made: error {code}");
-    }
-    let _ = client::settings_changed();
-    0
+        people::problem(code)
+    })
 }
 
 fn language_button(polish: bool) -> Rect {
@@ -224,12 +290,29 @@ fn next_button() -> Rect {
     Rect::new(WIDTH - MARGIN - 130, HEIGHT - MARGIN - 36, 130, 36)
 }
 
-fn draw(canvas: &mut Canvas, page: Page, form: &Form, only_account: bool) {
+/// The form for more accounts.
+fn other_form_area() -> Rect {
+    Rect::new(MARGIN, 108, WIDTH - 2 * MARGIN, 4 * people::ROW)
+}
+
+fn add_button() -> Rect {
+    let next = next_button();
+    Rect::new(next.x - 140, next.y, 130, next.h)
+}
+
+fn draw(
+    canvas: &mut Canvas,
+    page: Page,
+    form: &FirstForm,
+    (other, added): (&Form, &people::People),
+    only_account: bool,
+) {
     canvas.fill(canvas.clip(), BG);
     canvas.text(&font::TITLE, MARGIN, 30, "★", ACCENT);
     let title = match page {
         Page::Language => tr("Welcome to Hollow Star OS", "Witaj w Hollow Star OS"),
         Page::Account => tr("Your account", "Twoje konto"),
+        Page::Others => tr("Other accounts", "Inne konta"),
         Page::Hints => tr("Good to know", "Warto wiedzieć"),
     };
     canvas.text(&font::TITLE, MARGIN + 32, 30, title, TEXT);
@@ -249,6 +332,7 @@ fn draw(canvas: &mut Canvas, page: Page, form: &Form, only_account: bool) {
             }
         }
         Page::Account => draw_form(canvas, form),
+        Page::Others => draw_others(canvas, other, added),
         Page::Hints => {
             for (i, hint) in HINTS.iter().enumerate() {
                 let y = 90 + i as i32 * 30;
@@ -263,7 +347,8 @@ fn draw(canvas: &mut Canvas, page: Page, form: &Form, only_account: bool) {
     canvas.rounded(button, 8, ACCENT, 255);
     let label = match page {
         Page::Account if only_account => tr("Start", "Zaczynamy"),
-        Page::Language | Page::Account => tr("Next", "Dalej"),
+        Page::Others if added.count == 0 => tr("Skip", "Pomiń"),
+        Page::Language | Page::Account | Page::Others => tr("Next", "Dalej"),
         Page::Hints => tr("Start", "Zaczynamy"),
     };
     canvas.text_centered(&font::BOLD, button, label, BG);
@@ -276,12 +361,41 @@ fn draw(canvas: &mut Canvas, page: Page, form: &Form, only_account: bool) {
             "[Tab] Next field   [Enter] Next",
             "[Tab] Następne pole   [Enter] Dalej",
         ),
+        Page::Others => tr("[Tab] Field   [Enter] Add", "[Tab] Pole   [Enter] Dodaj"),
         Page::Hints => tr("[Esc] Back   [Enter] Start", "[Esc] Wstecz   [Enter] Start"),
     };
     canvas.text(&font::TEXT, MARGIN, button.y + 13, keys, MUTED);
 }
 
-fn draw_form(canvas: &mut Canvas, form: &Form) {
+/// The form for more accounts and the accounts added so far.
+fn draw_others(canvas: &mut Canvas, form: &Form, added: &people::People) {
+    let intro = tr(
+        "Others who use this computer can get their own account.",
+        "Inne osoby mogą dostać własne konto na tym komputerze.",
+    );
+    canvas.text(&font::TEXT, MARGIN, 84, intro, MUTED);
+    form.draw(canvas, other_form_area());
+    let y = other_form_area().y + form.height() + 2;
+    if let Some(problem) = form.problem {
+        canvas.text(&font::TEXT, MARGIN, y, problem, WARN_RED);
+    } else if added.count == 0 {
+        let none = tr("The password may stay empty.", "Hasło może zostać puste.");
+        canvas.text(&font::TEXT, MARGIN, y, none, MUTED);
+    } else {
+        let mut x = MARGIN;
+        for person in added.iter() {
+            let picture = Rect::new(x, y - 5, 22, 22);
+            people::picture(canvas, picture, &person.name);
+            x = canvas.text(&font::TEXT, x + 28, y, &person.name, TEXT) + 16;
+        }
+    }
+    let add = add_button();
+    canvas.rounded(add, 8, PANEL_ALT, 255);
+    canvas.outline(add, 8, BORDER);
+    canvas.text_centered(&font::BOLD, add, tr("Add", "Dodaj"), TEXT);
+}
+
+fn draw_form(canvas: &mut Canvas, form: &FirstForm) {
     let intro = tr("The password may stay empty.", "Hasło może zostać puste.");
     canvas.text(&font::TEXT, MARGIN, 84, intro, MUTED);
     let labels = tr(

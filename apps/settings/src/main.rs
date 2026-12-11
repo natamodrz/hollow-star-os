@@ -13,6 +13,7 @@ use libdelta::delta_abi::{
 use libdelta::{Result, port_call, port_send, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::{self, tr};
+use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::sidebar::{self, Sidebar};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{self, SCHEMES};
@@ -281,11 +282,11 @@ fn set_volume(volume: i32) {
     }
 }
 
-/// Everything that can be changed on a page.
-fn rows<'a>(bar: &Sidebar<'a>, width: i32) -> [Option<Row<'a>>; MAX_ROWS] {
+/// Everything that can be changed on a page, moved up by `scrolled` pixels.
+fn rows<'a>(bar: &Sidebar<'a>, width: i32, scrolled: i32) -> [Option<Row<'a>>; MAX_ROWS] {
     let mut rows = [None; MAX_ROWS];
     let width = (width - LEFT - 24).min(WIDEST);
-    let mut y = TOP;
+    let mut y = TOP - scrolled;
     let entries = pages::visible(bar.pages, bar.page());
     for (row, (key, text)) in rows.iter_mut().zip(entries) {
         let new = Row::new(key, text, y, width);
@@ -320,7 +321,11 @@ fn delta_main() -> usize {
     bar.selected = found.unwrap_or(0);
     let (mut active, mut saved) = (0, true);
     let mut all = settings::load();
-    let mut rows = rows(&bar, window.canvas().width());
+    let mut rows = rows(&bar, window.canvas().width(), 0);
+    // Pixels of the page above the window, and the bar that shows them.
+    let (mut scrolled, mut scroll_bar) = (0, ScrollBar::default());
+    // The active row must be visible after Up and Down.
+    let mut follow = false;
     // Value of the active slider while it is dragged.
     let mut level = None;
     // Last sound that was tested.
@@ -330,9 +335,26 @@ fn delta_main() -> usize {
     loop {
         bar.height = window.canvas().height();
         // The disk would be too slow for every movement.
+        let (width, height) = (window.canvas().width(), window.canvas().height());
+        let view = page_view(&bar, width, height, scrolled);
+        scrolled = scrolled.clamp(0, view.last());
+        if follow && let Some(row) = self::rows(&bar, width, 0)[active] {
+            // Rows start at `TOP` when nothing is scrolled.
+            let (top, end) = (row.y - TOP, row.end() - TOP);
+            if top < scrolled {
+                scrolled = top;
+            } else if end > scrolled + view.visible {
+                scrolled = (end - view.visible).min(top);
+            }
+            follow = false;
+        }
+        let view = View {
+            first: scrolled,
+            ..view
+        };
         if level.is_none() {
             all = settings::load();
-            rows = self::rows(&bar, window.canvas().width());
+            rows = self::rows(&bar, width, scrolled);
         }
         let row = rows[active];
         let test = row.is_some_and(|row| row.key == "test");
@@ -344,6 +366,7 @@ fn delta_main() -> usize {
             &all,
             (active, shown),
             saved,
+            (&view, scroll_bar.held()),
         );
         window.present();
         let count = rows.iter().flatten().count();
@@ -358,21 +381,35 @@ fn delta_main() -> usize {
         // New value of the active slider.
         let mut new = None;
         let mut page = bar.selected;
-        let choice = match window.event_over(1000, |x, y| {
+        let event = window.event_over(1000, |x, y| {
             let mut rows = rows.iter().flatten();
-            Pointer::hand(bar.hit(x, y).is_some() || rows.any(|row| row.contains(x, y)))
-        }) {
+            let on_rows = rows.any(|row| row.contains(x, y)) && page_area(&view).contains(x, y);
+            Pointer::hand(bar.hit(x, y).is_some() || on_rows)
+        });
+        if level.is_none()
+            && let Some(event) = &event
+            && let Some(first) = scroll_bar.react(event, &view)
+        {
+            scrolled = first;
+            continue;
+        }
+        let choice = match event {
             Some(Event::Key(key, _)) => match key {
                 KeyCode::Tab => {
                     page = (page + 1) % bar.count();
                     None
                 }
                 KeyCode::Up => {
-                    active = active.saturating_sub(1);
+                    (active, follow) = (active.saturating_sub(1), true);
                     None
                 }
                 KeyCode::Down => {
-                    active = (active + 1).min(count.max(1) - 1);
+                    (active, follow) = ((active + 1).min(count.max(1) - 1), true);
+                    None
+                }
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    let step = if key == KeyCode::PageUp { -1 } else { 1 } * view.visible;
+                    scrolled = (scrolled + step).clamp(0, view.last());
                     None
                 }
                 KeyCode::Left | KeyCode::Right if slider.is_some() => {
@@ -389,6 +426,14 @@ fn delta_main() -> usize {
                 KeyCode::Esc => return 0,
                 _ => None,
             },
+            Some(Event::Scroll(steps)) => {
+                scrolled = (scrolled - 40 * i32::from(steps)).clamp(0, view.last());
+                None
+            }
+            // Rows hidden above or below the page do not take clicks.
+            Some(Event::Click { x, y, .. }) if x >= LEFT && !page_area(&view).contains(x, y) => {
+                None
+            }
             Some(Event::Click { x, y, .. }) => {
                 page = bar.hit(x, y).unwrap_or(page);
                 for (i, row) in rows.iter().flatten().enumerate() {
@@ -417,7 +462,7 @@ fn delta_main() -> usize {
             _ => None,
         };
         if page != bar.selected {
-            (bar.selected, active, saved) = (page, 0, true);
+            (bar.selected, active, saved, scrolled) = (page, 0, true, 0);
             level = None;
             continue;
         }
@@ -451,6 +496,33 @@ fn delta_main() -> usize {
     }
 }
 
+/// What part of the page fits into the window: rows from `TOP` to above the hint.
+fn page_view(bar: &Sidebar, width: i32, height: i32, scrolled: i32) -> View {
+    let rows = rows(bar, width, 0);
+    let total = rows
+        .iter()
+        .flatten()
+        .last()
+        .map_or(0, |row| row.end() - TOP);
+    let visible = (height - TOP - 44).max(1);
+    View {
+        area: Rect::new(width - scroll::WIDTH - 4, TOP, scroll::WIDTH, visible),
+        total,
+        visible,
+        first: scrolled,
+    }
+}
+
+/// Where rows are visible.
+fn page_area(view: &View) -> Rect {
+    Rect::new(
+        sidebar::WIDTH,
+        TOP - 6,
+        view.area.x + view.area.w - sidebar::WIDTH,
+        view.visible + 6,
+    )
+}
+
 fn draw(
     canvas: &mut Canvas,
     bar: &Sidebar,
@@ -458,14 +530,19 @@ fn draw(
     all: &str,
     (active, level): (usize, Option<i32>),
     saved: bool,
+    (view, held): (&View, bool),
 ) {
     canvas.fill(canvas.clip(), BG);
     bar.draw(canvas);
     canvas.text(&font::TITLE, LEFT, 18, pages::local(bar.page()), TEXT);
+    let whole = canvas.clip();
+    canvas.set_clip(page_area(view));
     for (i, row) in rows.iter().flatten().enumerate() {
         let active = i == active;
         row.draw(canvas, all, active, level.filter(|_| active));
     }
+    canvas.set_clip(whole);
+    view.draw(canvas, held);
     let test = rows[0].is_some_and(|row| row.key == "test");
     let hint = match saved {
         _ if test => tr(

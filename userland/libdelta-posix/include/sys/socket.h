@@ -1,5 +1,7 @@
-/* Sockets (libdelta-posix). Declared for programs that mention them; they return ENOSYS until
- * the network server offers sockets to C programs. */
+/* Sockets (libdelta-posix, src/socket.rs) over the network server svc.net: AF_INET with
+ * SOCK_STREAM (TCP), SOCK_DGRAM (UDP) and SOCK_DGRAM + IPPROTO_ICMP (ping, whole ICMP echo
+ * messages). SOCK_RAW fails with EPERM, socketpair with EOPNOTSUPP; options are ignored except
+ * SO_ERROR and SO_TYPE. */
 #ifndef _SYS_SOCKET_H
 #define _SYS_SOCKET_H
 #include <sys/types.h>
@@ -57,6 +59,7 @@ int bind(int fd, const struct sockaddr *address, socklen_t length);
 int connect(int fd, const struct sockaddr *address, socklen_t length);
 int listen(int fd, int backlog);
 int accept(int fd, struct sockaddr *address, socklen_t *length);
+int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags);
 ssize_t send(int fd, const void *data, size_t length, int flags);
 ssize_t recv(int fd, void *data, size_t length, int flags);
 ssize_t sendto(int fd, const void *data, size_t length, int flags, const struct sockaddr *to, socklen_t to_length);

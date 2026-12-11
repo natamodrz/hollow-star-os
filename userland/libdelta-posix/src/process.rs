@@ -7,7 +7,7 @@ use core::fmt::{self, Write};
 use libdelta::delta_abi::{
     START_INFO_MAX, SyscallId, WAIT_NO_HANG, WAIT_UNTRACED, errno as code, signal,
 };
-use libdelta::{Shm, fs, spawn_elf_with, uptime_ms};
+use libdelta::{Shm, fs, net, spawn_elf_with, uptime_ms};
 
 use crate::files::{self, Fd, MOST};
 use crate::info::{self, Timespec};
@@ -90,6 +90,14 @@ impl Start {
     fn pipes(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
         self.plan.iter().flatten().filter_map(|what| match what {
             Fd::Pipe { id, write } => Some((*id, *write)),
+            _ => None,
+        })
+    }
+
+    /// The sockets that the program gets.
+    fn sockets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.plan.iter().flatten().filter_map(|what| match what {
+            Fd::Socket { id, .. } => Some(*id),
             _ => None,
         })
     }
@@ -218,8 +226,11 @@ pub unsafe extern "C" fn __delta_spawn(
         Ok(start) => start,
         Err(error) => return error as c_int,
     };
-    // The new program gets its own ends of the pipes.
+    // The new program gets its own ends of the pipes, and its own uses of the sockets.
     start.pipes().for_each(|(id, write)| pipe::share(id, write));
+    start.sockets().for_each(|id| {
+        let _ = net::share(id);
+    });
     files::flush_out();
     let info = &start.info.bytes[..start.info.len];
     match spawn_elf_with(start.name(), &start.program, info) {
@@ -229,6 +240,9 @@ pub unsafe extern "C" fn __delta_spawn(
         }
         Err(error) => {
             start.pipes().for_each(|(id, write)| pipe::close(id, write));
+            start.sockets().for_each(|id| {
+                let _ = net::close(id);
+            });
             error as c_int
         }
     }
@@ -303,6 +317,9 @@ pub extern "C" fn fork() -> c_int {
     files::flush_out();
     // The copy gets its own ends of the pipes.
     files::pipe_ends().for_each(|(id, write)| pipe::share(id, write));
+    files::sockets().for_each(|id| {
+        let _ = net::share(id);
+    });
     match libdelta::fork() {
         Ok(0) => {
             // The children of the original are not the copy's.
@@ -315,6 +332,9 @@ pub extern "C" fn fork() -> c_int {
         }
         Err(error) => {
             files::pipe_ends().for_each(|(id, write)| pipe::close(id, write));
+            files::sockets().for_each(|id| {
+                let _ = net::close(id);
+            });
             fail(error)
         }
     }
@@ -346,10 +366,22 @@ pub unsafe extern "C" fn execve(
     // The new program gets its own ends of the pipes, and this one lets go of its own.
     start.pipes().for_each(|(id, write)| pipe::share(id, write));
     files::pipe_ends().for_each(|(id, write)| pipe::close(id, write));
+    start.sockets().for_each(|id| {
+        let _ = net::share(id);
+    });
+    files::sockets().for_each(|id| {
+        let _ = net::close(id);
+    });
     let info = &start.info.bytes[..start.info.len];
     let error = libdelta::exec_elf(start.name(), &start.program, info);
     files::pipe_ends().for_each(|(id, write)| pipe::share(id, write));
     start.pipes().for_each(|(id, write)| pipe::close(id, write));
+    files::sockets().for_each(|id| {
+        let _ = net::share(id);
+    });
+    start.sockets().for_each(|id| {
+        let _ = net::close(id);
+    });
     fail(error)
 }
 

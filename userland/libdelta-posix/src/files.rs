@@ -1,5 +1,5 @@
-//! File descriptors. Each is the terminal (keyboard and screen), an open file or one end of a
-//! pipe. Files are read whole when they are opened and written when the last descriptor closes.
+//! File descriptors. Each is the terminal (keyboard and screen), an open file, one end of a
+//! pipe or a network socket (`socket.rs`). Files are read whole when they are opened and written when the last descriptor closes.
 //! Programs started with `posix_spawn` get their descriptors in `DELTA_FDS`.
 
 use core::ffi::{c_char, c_int, c_void};
@@ -12,7 +12,7 @@ use libdelta::{Shm, fs};
 
 use crate::memory::{free, realloc};
 use crate::path::{self, Path};
-use crate::{Global, fail, pipe};
+use crate::{Global, fail, pipe, socket};
 
 pub const MOST: usize = 32;
 const FILES: usize = 16;
@@ -27,6 +27,10 @@ const O_DIRECTORY: c_int = 0o200000;
 const O_CLOEXEC: c_int = 0o2000000;
 const F_GETFD: c_int = 1;
 const F_SETFD: c_int = 2;
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
+const O_RDWR: c_int = 2;
+const O_NONBLOCK: c_int = 0o4000;
 const FD_CLOEXEC: c_int = 1;
 
 const SEEK_SET: c_int = 0;
@@ -53,7 +57,15 @@ struct File {
 pub enum Fd {
     Terminal,
     File(usize),
-    Pipe { id: u32, write: bool },
+    Pipe {
+        id: u32,
+        write: bool,
+    },
+    /// A socket of `svc.net`, and whether calls on it return at once (`O_NONBLOCK`).
+    Socket {
+        id: u32,
+        nonblock: bool,
+    },
 }
 
 struct Table {
@@ -138,6 +150,18 @@ pub fn flush_all() {
 /// The lowest free descriptor from `from` on.
 fn free_fd(from: usize) -> Option<usize> {
     (from..MOST).find(|fd| table().fds[*fd].is_none())
+}
+
+/// Puts `what` at the lowest free descriptor.
+pub fn add(what: Fd) -> Result<usize, isize> {
+    let fd = free_fd(0).ok_or(-24isize)?;
+    install(fd, what);
+    Ok(fd)
+}
+
+/// Whether new programs do not get the descriptor (`FD_CLOEXEC`).
+pub fn set_private(fd: usize, private: bool) {
+    table().private[fd] = private;
 }
 
 /// Opens a file for a descriptor. Errors as negative numbers.
@@ -264,6 +288,7 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
             Ok(count) => count as isize,
             Err(error) => fail(error) as isize,
         },
+        Some(Fd::Socket { .. }) => socket::send_bytes(fd, data, 0, None),
         Some(Fd::File(_)) => {
             let Some(file) = file(fd) else {
                 return fail(EBADF) as isize;
@@ -292,6 +317,10 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
             Err(error) => fail(error) as isize,
         },
         Some(Fd::Pipe { write: false, .. }) => 0,
+        Some(Fd::Socket { .. }) => match socket::receive_bytes(fd, out, 0) {
+            Ok((len, ..)) => len as isize,
+            Err(error) => fail(error) as isize,
+        },
         Some(Fd::File(_)) => {
             let Some(file) = file(fd) else {
                 return fail(EBADF) as isize;
@@ -361,6 +390,10 @@ pub extern "C" fn close(fd: c_int) -> c_int {
             pipe::close(id, write);
             0
         }
+        Fd::Socket { id, .. } => {
+            let _ = libdelta::net::close(id);
+            0
+        }
         Fd::File(slot) => {
             let files = &mut table().files;
             let Some(file) = files[slot].as_mut() else {
@@ -397,6 +430,9 @@ fn share(what: Fd) {
     match what {
         Fd::Terminal => {}
         Fd::Pipe { id, write } => pipe::share(id, write),
+        Fd::Socket { id, .. } => {
+            let _ = libdelta::net::share(id);
+        }
         Fd::File(slot) => {
             if let Some(file) = table().files[slot].as_mut() {
                 file.users += 1;
@@ -456,6 +492,24 @@ pub extern "C" fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int {
         F_GETFD => c_int::from(table().private[fd as usize]) * FD_CLOEXEC,
         F_SETFD => {
             table().private[fd as usize] = arg & FD_CLOEXEC != 0;
+            0
+        }
+        F_GETFL => match what {
+            Fd::Socket { nonblock: true, .. } => O_RDWR | O_NONBLOCK,
+            _ => O_RDWR,
+        },
+        F_SETFL => {
+            if let Fd::Socket { id, .. } = what {
+                let nonblock = arg & O_NONBLOCK != 0;
+                // Every descriptor of this socket, as they share the open file.
+                for place in table().fds.iter_mut() {
+                    if let Some(Fd::Socket { id: other, .. }) = place
+                        && *other == id
+                    {
+                        *place = Some(Fd::Socket { id, nonblock });
+                    }
+                }
+            }
             0
         }
         _ => 0,
@@ -523,6 +577,14 @@ pub fn pipe_ends() -> impl Iterator<Item = (u32, bool)> {
     })
 }
 
+/// The sockets in the descriptor table, one per descriptor.
+pub fn sockets() -> impl Iterator<Item = u32> {
+    table().fds.into_iter().filter_map(|what| match what {
+        Some(Fd::Socket { id, .. }) => Some(id),
+        _ => None,
+    })
+}
+
 /// What a new program gets, as `DELTA_FDS`: `0=t;1=p3w;...`. Files stay here.
 pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
     for (fd, what) in plan.iter().enumerate() {
@@ -530,6 +592,9 @@ pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
             Some(Fd::Terminal) => write!(out, "{fd}=t;"),
             Some(Fd::Pipe { id, write }) => {
                 write!(out, "{fd}=p{id}{};", if *write { 'w' } else { 'r' })
+            }
+            Some(Fd::Socket { id, nonblock }) => {
+                write!(out, "{fd}=s{id}{};", if *nonblock { "n" } else { "" })
             }
             Some(Fd::File(_)) | None => Ok(()),
         };
@@ -565,6 +630,13 @@ pub fn take_inherited(text: &str) {
                 let write = rest.ends_with('w');
                 if let Ok(id) = rest.trim_end_matches(['r', 'w']).parse() {
                     install(fd, Fd::Pipe { id, write });
+                }
+            }
+            Some('s') => {
+                let rest = chars.as_str();
+                let nonblock = rest.ends_with('n');
+                if let Ok(id) = rest.trim_end_matches('n').parse() {
+                    install(fd, Fd::Socket { id, nonblock });
                 }
             }
             Some('o') => {

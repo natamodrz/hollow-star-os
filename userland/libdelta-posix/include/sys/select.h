@@ -1,4 +1,4 @@
-/* select (libdelta-posix): like poll, every descriptor counts as ready. */
+/* select (libdelta-posix, src/socket.rs): over poll; sockets wait in svc.net, other descriptors count as ready. */
 #ifndef _SYS_SELECT_H
 #define _SYS_SELECT_H
 #include <sys/time.h>

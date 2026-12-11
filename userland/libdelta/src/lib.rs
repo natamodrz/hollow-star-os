@@ -139,7 +139,12 @@ pub fn pci_device() -> Result<ControllerInfo> {
 /// Shared memory and ports are not copied.
 pub fn fork() -> Result<usize> {
     // SAFETY: the kernel copies the memory and changes nothing here.
-    unsafe { syscall(SyscallId::Fork, [0; 4]) }
+    let pid = unsafe { syscall(SyscallId::Fork, [0; 4]) }?;
+    if pid == 0 {
+        // Port handles belong to a process: the copy looks services up again.
+        net::forget_server();
+    }
+    Ok(pid)
 }
 
 /// Replaces this program by `elf` with the start information `info`, keeping the process id

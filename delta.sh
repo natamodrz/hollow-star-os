@@ -510,11 +510,11 @@ cmd_smoke() {
     make_disk "$a" target/smoke-stick.img --live
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
     # A program in C writes a file and reads it back (TBA-7).
-    # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server" \
+    # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \
-      "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt"
+      "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp"
     # The same disk on the other controller still has the file.
     smoke_one "$a" ahci "saved on IDE;built by delta-cc" "hello" "cat /user/smoke.txt" \
       "run /system/apps/CcHello.hsapp"

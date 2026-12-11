@@ -1,5 +1,5 @@
-/* Names of computers (libdelta-posix). They return errors until the network server offers name
- * lookups to C programs. */
+/* Names of computers (libdelta-posix, src/socket.rs): numbers, localhost and DNS over svc.net,
+ * IPv4 only, no reverse lookups. */
 #ifndef _NETDB_H
 #define _NETDB_H
 #include <netinet/in.h>
@@ -36,10 +36,21 @@ struct addrinfo {
 #define NI_DGRAM 0x10
 #define NI_MAXHOST 1025
 #define NI_MAXSERV 32
-#define EAI_FAIL (-4)
+#define EAI_BADFLAGS (-1)
 #define EAI_NONAME (-2)
+#define EAI_AGAIN (-3)
+#define EAI_FAIL (-4)
+#define EAI_FAMILY (-6)
+#define EAI_SOCKTYPE (-7)
+#define EAI_SERVICE (-8)
+#define EAI_MEMORY (-10)
 #define EAI_SYSTEM (-11)
+#define AI_NUMERICSERV 0x0400
+#define AI_ADDRCONFIG 0x0020
 #define HOST_NOT_FOUND 1
+#define TRY_AGAIN 2
+#define NO_RECOVERY 3
+#define NO_DATA 4
 extern int h_errno;
 struct hostent *gethostbyname(const char *name);
 struct hostent *gethostbyaddr(const void *address, socklen_t length, int family);

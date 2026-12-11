@@ -68,6 +68,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Time | `time`, `clock_gettime`, `gettimeofday`, `sleep`, `usleep`, `nanosleep`, `gmtime`, `localtime`, `mktime`, `strftime` |
 | Signals | `signal`, `sigaction` (`SA_RESTART`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`), `sigprocmask`, `sigsuspend`, `pause`, `raise`, `kill`, `killpg` between programs; default actions end, stop or ignore as on Linux; `SIGCHLD` when a child ends or stops |
 | Process groups and jobs | `setpgid`, `getpgid`, `getpgrp`, `setsid` (no separate sessions), `tcsetpgrp`, `waitpid` with `WUNTRACED`, `WIFSIGNALED`, `WIFSTOPPED`; Ctrl+C, Ctrl+Z and Ctrl+\\ in the Terminal send `SIGINT`, `SIGTSTP`, `SIGQUIT` to the foreground group |
+| Network (`svc.net`, IPv4) | `socket` (`AF_INET`: `SOCK_STREAM`, `SOCK_DGRAM`, `SOCK_DGRAM` + `IPPROTO_ICMP` for ping), `bind`, `connect` (also non-blocking: `EINPROGRESS`, then `poll` for `POLLOUT` and `getsockopt(SO_ERROR)`), `listen`, `accept`, `accept4`, `send`/`recv`, `sendto`/`recvfrom`, `sendmsg`/`recvmsg`, `read`/`write`/`close` on sockets, `shutdown`, `getsockname`, `getpeername`, `SOCK_NONBLOCK`, `fcntl(F_SETFL, O_NONBLOCK)`, `MSG_DONTWAIT`, `MSG_PEEK`, `poll` and `select` (sockets wait in the server; files, pipes and the terminal count as ready), `getaddrinfo`/`freeaddrinfo`/`gai_strerror`, `getnameinfo` (numbers), `gethostbyname`, `getservbyname`, `inet_addr`, `inet_aton`, `inet_ntoa`, `inet_pton`, `inet_ntop`. Sockets survive `fork`, `exec` and `posix_spawn`. `apps/net-test/net-test.c` shows them |
 | Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and the escape sequences of `TERMCAP` |
 
 `posix_spawnp` looks in `PATH`, by default `/system/apps:/system/bin:/user/apps`, and also tries
@@ -79,7 +80,9 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 |---------|---------|
 | Shared memory after `fork` | The copy gets private memory only; `mmap(MAP_SHARED)` does not exist yet. |
 | Floating point (`float`, `double`, `math.h`) | Use integers or fixed point. |
-| `select`, `poll`, sockets, threads | Not available yet. |
+| Threads | Not available yet. |
+| IPv6, `SOCK_RAW`, `socketpair`, Unix sockets, socket options | `AF_INET6` and `AF_UNIX` fail with `EAFNOSUPPORT`, `SOCK_RAW` with `EPERM` (ping programs then use `SOCK_DGRAM` + `IPPROTO_ICMP`); `setsockopt` is accepted and ignored. Use pipes between programs. |
+| Reverse DNS (`gethostbyaddr`, names in `getnameinfo`) | Returns no name; show the numbers. |
 | `SIGALRM` (`alarm`), `siginfo_t`, `SA_SIGINFO` | Not available yet. |
 | `waitpid` for one group (`0`, `-group`) | Waits for any child. |
 | `system()` | Returns `ENOSYS`; use `posix_spawn`. |

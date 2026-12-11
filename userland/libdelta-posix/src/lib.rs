@@ -15,6 +15,7 @@ mod path;
 mod pipe;
 mod process;
 mod signal;
+mod socket;
 mod terminal;
 
 use core::ffi::{c_char, c_int};

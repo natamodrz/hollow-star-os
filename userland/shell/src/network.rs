@@ -2,7 +2,7 @@
 
 use libdelta::delta_abi::errno;
 use libdelta::net::{self, Ip, Socket};
-use libdelta::{Result, println, sleep};
+use libdelta::{Result, println, sleep, uptime_ms};
 
 fn show(ip: Ip) -> ShowIp {
     ShowIp(ip)
@@ -81,10 +81,15 @@ pub fn wget(rest: &str) -> Result<()> {
     let mut words = rest.split_whitespace();
     let url = words.next().ok_or(errno::EINVAL)?;
     wait(net::split_url(url)?.0);
+    let start = uptime_ms();
     let bytes = match words.next() {
         Some(path) => net::download(url, path)?,
         None => net::http_get(url, |_, _| Ok(()))?,
     };
-    println!("wget: {bytes} bytes");
+    let ms = (uptime_ms() - start).max(1);
+    println!(
+        "wget: {bytes} bytes in {ms} ms ({} KiB/s)",
+        bytes as u64 * 1000 / 1024 / ms
+    );
     Ok(())
 }

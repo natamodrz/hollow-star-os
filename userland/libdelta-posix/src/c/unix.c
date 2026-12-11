@@ -401,16 +401,7 @@ ssize_t readlink(const char *path, char *out, size_t size) {
 }
 int chroot(const char *path) { (void)path; errno = EPERM; return -1; }
 
-/* Files are always ready: pipes wait inside read and write. */
-int poll(struct pollfd *fds, nfds_t count, int timeout_ms) {
-    (void)timeout_ms;
-    int ready = 0;
-    for (nfds_t i = 0; i < count; i++) {
-        fds[i].revents = fds[i].fd < 0 ? 0 : fds[i].events & (POLLIN | POLLOUT);
-        if (fds[i].revents) ready++;
-    }
-    return ready;
-}
+/* poll and select: src/socket.rs. */
 
 int getrlimit(int resource, struct rlimit *limit) {
     rlim_t value = resource == RLIMIT_NOFILE ? 64 : RLIM_INFINITY;
@@ -763,17 +754,6 @@ void bcopy(const void *from, void *to, size_t count) { memmove(to, from, count);
 void bzero(void *to, size_t count) { memset(to, 0, count); }
 char *index(const char *text, int c) { return strchr(text, c); }
 char *rindex(const char *text, int c) { return strrchr(text, c); }
-
-int select(int count, fd_set *read, fd_set *write, fd_set *error, struct timeval *timeout) {
-    (void)timeout;
-    int ready = 0;
-    for (int fd = 0; fd < count && fd < FD_SETSIZE; fd++) {
-        if (read && FD_ISSET(fd, read)) ready++;
-        if (write && FD_ISSET(fd, write)) ready++;
-    }
-    if (error) FD_ZERO(error);
-    return ready;
-}
 
 unsigned int alarm(unsigned int seconds) {
     (void)seconds;

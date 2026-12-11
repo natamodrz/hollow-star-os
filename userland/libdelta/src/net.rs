@@ -38,6 +38,11 @@ fn server() -> Result<usize> {
     }
 }
 
+/// Forgets the port of `svc.net`, after `fork`.
+pub fn forget_server() {
+    PORT.store(0, Ordering::Relaxed);
+}
+
 /// Sends one request to `svc.net`. Errors of the server come back as `Err`.
 pub fn request(tag: u64, request: &NetRequest) -> Result<NetReply> {
     let reply = port_call(server()?, &pack_msg(tag, request))?;
@@ -361,6 +366,35 @@ pub fn connect_raw(socket: u32, address: Ip, port: u16, flags: u32) -> Result<()
         ..NetRequest::default()
     };
     request(MSG_NET_CONNECT, &ask).map(drop)
+}
+
+/// Gives a socket its address and port, by number.
+pub fn bind_raw(socket: u32, address: Ip, port: u16) -> Result<()> {
+    let ask = NetRequest {
+        socket,
+        address,
+        port,
+        ..NetRequest::default()
+    };
+    request(MSG_NET_BIND, &ask).map(drop)
+}
+
+pub fn listen_raw(socket: u32, backlog: u32) -> Result<()> {
+    let ask = NetRequest {
+        socket,
+        len: backlog,
+        ..NetRequest::default()
+    };
+    request(MSG_NET_LISTEN, &ask).map(drop)
+}
+
+pub fn shutdown_raw(socket: u32, how: u32) -> Result<()> {
+    let ask = NetRequest {
+        socket,
+        len: how,
+        ..NetRequest::default()
+    };
+    request(MSG_NET_SHUTDOWN, &ask).map(drop)
 }
 
 /// Takes a connection with `NET_*` `flags`.

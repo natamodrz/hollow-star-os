@@ -11,6 +11,7 @@ use crate::path::{self, Path};
 use crate::{Global, fail};
 
 const S_IFIFO: u32 = 0o010000;
+const S_IFSOCK: u32 = 0o140000;
 const S_IFCHR: u32 = 0o020000;
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
@@ -97,6 +98,7 @@ pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
     match files::get(fd) {
         Some(Fd::Terminal) => fill(out, S_IFCHR, 0),
         Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0),
+        Some(Fd::Socket { .. }) => fill(out, S_IFSOCK, 0),
         Some(Fd::File(_)) => fill(out, S_IFREG, files::size(fd)),
         None => fail(files::EBADF),
     }

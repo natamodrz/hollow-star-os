@@ -37,7 +37,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 ### M2 — Memory, Exceptions & Timer (`x86` + `x86_64`) *(Completed)*
 - **Scope:**
   - `IrqSpinLock<T>` (`kernel/src/sync/mod.rs`) preserving `EFLAGS`/`RFLAGS` interrupt state across critical sections, plus `kernel/src/board.rs` & `kernel/src/irq/mod.rs` keeping PIC/PIT details behind `hal-core` traits.
-  - 4 KiB bitmap PMM (`kernel/src/mem/pmm.rs`) tracking up to 4 GiB RAM, reserving `0..1 MiB`, kernel image spans, and non-usable E820 regions.
+  - 4 KiB bitmap PMM (`kernel/src/mem/pmm.rs`) tracking up to 4 GiB RAM on `x86` and 64 GiB on `x86_64` (0.7.46), reserving `0..1 MiB`, kernel image spans, and non-usable E820 regions.
   - Dual-arch kernel paging with strict `W^X` (`kernel/src/arch/x86/mmu.rs` 2-level 4 KiB paging with `CR0.WP` + `0xC000_0000` higher-half physmap; `kernel/src/arch/x86_64/mmu.rs` 4-level `PML4` with `IA32_EFER.NXE` + 4 KiB split kernel pages + `0xFFFF_8000_0000_0000` physmap).
   - Dual 8259A PIC (`hal/board-pc/src/pic8259.rs`, vectors `32..=47`) and 8254 PIT (`hal/board-pc/src/pit8254.rs`, `100 Hz` periodic IRQ0) wired through IDT vectors `32..=47`.
 - **Acceptance:** `./delta.sh ci` passes `fmt`, `clippy -D warnings`, 11 host unit tests, and debug/release QEMU smoke tests on `qemu-system-i386`, `qemu-system-x86_64`, and Atom `n270` (`Milestone M2 OK`).
@@ -65,7 +65,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Limits:**
   - Programs cannot use the FPU or SSE, because the kernel does not save their registers yet.
   - 32-bit `x86` has no `NX` protection: data pages can be executed there. The same applies to `x86_64` PCs whose CPU or BIOS does not offer it.
-  - Programs get memory from the first 768 MiB on `x86` and the first 4 GiB on `x86_64`.
+  - Programs get memory from the first 768 MiB on `x86` and all RAM up to 64 GiB on `x86_64` (DMA pages below 4 GiB).
   - `PowerControl` restarts the computer, or switches it off through ACPI (switching off is only tested in QEMU).
   - The shell needs a serial port until the keyboard and screen drivers of M6.
   - `SYSENTER` and `SYSCALL` are not used; `INT 0x80` works on every supported CPU.

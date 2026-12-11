@@ -181,6 +181,17 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
             mmu_cfg.blocks_mapped_2m,
             mmu_cfg.nx_enabled
         );
+        match pmm::check_highest().map(|frame| frame.as_u64()) {
+            Some(top) => {
+                let _ = writeln!(out, "[mmu]    Highest free memory at {top:#x} works");
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "[mmu]    Highest free memory did not keep what was written"
+                );
+            }
+        }
     }
 
     // M2 Step 3: Remap 8259 PIC (vectors 32..=47), arm 100 Hz PIT timer, unmask IRQ0 & test ticks.

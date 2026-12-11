@@ -20,6 +20,7 @@ const PTE_HUGE: u64 = 1 << 7;
 const PTE_NX: u64 = 1 << 63;
 
 const PAGE_2M: u64 = 2 * 1024 * 1024;
+const PAGE_1G: u64 = 1024 * 1024 * 1024;
 const DIRECT_MAP_4G: u64 = 4 * 1024 * 1024 * 1024;
 
 const IA32_EFER_MSR: u32 = 0xC000_0080;
@@ -92,10 +93,10 @@ fn enable_nxe() -> u64 {
     PTE_NX
 }
 
-/// Kernel address of device registers at `phys`. The physmap already covers the low 4 GiB and
-/// maps everything without RAM as uncached.
+/// Kernel address of device registers at `phys`. The physmap already covers the low 4 GiB (and
+/// all RAM above) and maps everything without RAM as uncached.
 pub fn map_device_page(phys: u64) -> Option<usize> {
-    (phys < DIRECT_MAP_4G).then(|| phys_to_virt(phys as usize))
+    (phys < crate::mem::direct_map_bytes()).then(|| phys_to_virt(phys as usize))
 }
 
 pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig> {
@@ -110,10 +111,20 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig
     };
     let link = |frame: PhysAddr| frame.as_u64() | PRESENT | WRITABLE;
 
+    // The physmap covers at least the low 4 GiB (devices) and all RAM the allocator can track.
+    let top = regions
+        .iter()
+        .filter(|r| r.kind == MemoryKind::UsableRam)
+        .map(|r| r.end())
+        .max()
+        .unwrap_or(0)
+        .min(pmm::MAX_PHYS_BYTES);
+    let gigabytes = top.div_ceil(PAGE_1G).max(DIRECT_MAP_4G / PAGE_1G) as usize;
+
     let (root, pml4) = new_table()?;
     let (pdpt_phys, pdpt) = new_table()?;
     pml4[256] = link(pdpt_phys);
-    for (gb, pdpt_entry) in pdpt.iter_mut().take(4).enumerate() {
+    for (gb, pdpt_entry) in pdpt.iter_mut().take(gigabytes).enumerate() {
         let (pd_phys, pd) = new_table()?;
         *pdpt_entry = link(pd_phys);
         for (i, entry) in pd.iter_mut().enumerate() {
@@ -154,11 +165,12 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig
     Space::set_kernel(root);
     // SAFETY: the new tables map the running code and stack where the boot tables did.
     unsafe { Space::kernel().activate() };
+    crate::mem::set_direct_map_bytes(gigabytes as u64 * PAGE_1G);
 
     Some(MmuConfig {
         root_phys: root,
         pages_mapped_4k,
-        blocks_mapped_2m: 4 * 512,
+        blocks_mapped_2m: gigabytes * 512,
         nx_enabled: nx != 0,
     })
 }

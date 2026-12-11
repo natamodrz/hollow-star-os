@@ -854,7 +854,7 @@ pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
         .space
         .find_free(SHM_AREA.start, SHM_AREA.end, 1)
         .ok_or(errno::ENOMEM)?;
-    let frame = pmm::alloc_zeroed_frame().ok_or(errno::ENOMEM)?;
+    let frame = pmm::alloc_dma_frame().ok_or(errno::ENOMEM)?;
     if uncached {
         // The zeros must not overwrite later data.
         crate::arch::flush_caches();

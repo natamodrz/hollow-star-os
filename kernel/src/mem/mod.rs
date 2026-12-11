@@ -16,10 +16,31 @@ const KERNEL_BASE: usize = 0xFFFF_FFFF_8000_0000;
 /// RAM reachable through the higher-half physmap.
 #[cfg(target_arch = "x86")]
 pub const DIRECT_MAP_BYTES: u64 = 768 * 1024 * 1024;
-#[cfg(not(target_arch = "x86"))]
-pub const DIRECT_MAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Kernel address of physical memory below [`DIRECT_MAP_BYTES`].
+/// What the boot page tables of `x86_64` map; `arch::x86_64::mmu` widens it to all RAM.
+#[cfg(not(target_arch = "x86"))]
+static DIRECT_MAP: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(4 * 1024 * 1024 * 1024);
+
+/// Physical memory below this address is reachable with [`phys_to_virt`].
+#[cfg(target_arch = "x86")]
+pub fn direct_map_bytes() -> u64 {
+    DIRECT_MAP_BYTES
+}
+
+/// Physical memory below this address is reachable with [`phys_to_virt`].
+#[cfg(not(target_arch = "x86"))]
+pub fn direct_map_bytes() -> u64 {
+    DIRECT_MAP.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Called once the physmap covers `bytes`.
+#[cfg(not(target_arch = "x86"))]
+pub fn set_direct_map_bytes(bytes: u64) {
+    DIRECT_MAP.store(bytes, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Kernel address of physical memory below [`direct_map_bytes`].
 pub const fn phys_to_virt(phys: usize) -> usize {
     HIGHER_HALF_OFFSET + phys
 }

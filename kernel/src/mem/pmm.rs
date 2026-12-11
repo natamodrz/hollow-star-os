@@ -1,13 +1,20 @@
-//! Bitmap-based 4 KiB physical frame allocator (PMM) for up to 4 GiB RAM.
+//! Bitmap-based 4 KiB physical frame allocator (PMM): up to 4 GiB of RAM on `x86`, 64 GiB on
+//! `x86_64`.
 
 use hal_core::mem::{align_down, align_up};
 use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr};
 
-use crate::mem::{DIRECT_MAP_BYTES, KernelLayout, phys_to_virt};
+use crate::mem::{KernelLayout, direct_map_bytes, phys_to_virt};
 use crate::sync::IrqSpinLock;
 
-/// Maximum physical address tracked by the static bitmap (4 GiB).
+/// Maximum physical address tracked by the static bitmap (128 KiB on `x86`, 2 MiB on `x86_64`).
+#[cfg(target_arch = "x86")]
 pub const MAX_PHYS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+#[cfg(not(target_arch = "x86"))]
+pub const MAX_PHYS_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+/// Devices with 32-bit addresses (AC'97, RTL8139, UHCI, many AHCI and EHCI controllers) reach
+/// only memory below this.
+const DMA_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FRAMES: usize = (MAX_PHYS_BYTES / PAGE_SIZE as u64) as usize;
 const BITMAP_WORDS: usize = MAX_FRAMES / 64;
 
@@ -149,6 +156,15 @@ impl BitmapAllocator {
         None
     }
 
+    /// Last free frame below `max_phys_exclusive`.
+    fn alloc_highest_below(&mut self, max_phys_exclusive: u64) -> Option<PhysAddr> {
+        let max_frames = (max_phys_exclusive.min(MAX_PHYS_BYTES) / PAGE_SIZE as u64) as usize;
+        let frame = (0..max_frames).rev().find(|&f| !self.is_used(f))?;
+        self.set_used(frame);
+        self.free_frames -= 1;
+        Some(PhysAddr::from_frame_index(frame))
+    }
+
     fn free_frame(&mut self, phys: PhysAddr) -> Result<(), PmmError> {
         let raw = phys.as_u64();
         if !raw.is_multiple_of(PAGE_SIZE as u64) {
@@ -199,7 +215,12 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout, ramdisk: Option<(u6
 
 /// Zero-initialized frame that the kernel can reach with `phys_to_virt`.
 pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
-    alloc_zeroed_frame_below(DIRECT_MAP_BYTES)
+    alloc_zeroed_frame_below(direct_map_bytes())
+}
+
+/// Zero-initialized frame that every device can reach (below 4 GiB).
+pub fn alloc_dma_frame() -> Option<PhysAddr> {
+    alloc_zeroed_frame_below(direct_map_bytes().min(DMA_LIMIT))
 }
 
 fn alloc_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
@@ -208,7 +229,7 @@ fn alloc_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
 
 /// Allocates `count` physically adjacent frames that the kernel can reach with `phys_to_virt`.
 pub fn alloc_contiguous(count: usize) -> Option<PhysAddr> {
-    PMM.lock().alloc_contiguous_below(count, DIRECT_MAP_BYTES)
+    PMM.lock().alloc_contiguous_below(count, direct_map_bytes())
 }
 
 /// Allocates a zero-initialized 4 KiB frame within the direct-mapped physical window.
@@ -218,6 +239,22 @@ pub fn alloc_zeroed_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
     // SAFETY: `frame` was just exclusively allocated and callers keep to the mapped physmap.
     unsafe { core::ptr::write_bytes(ptr, 0, PAGE_SIZE) };
     Some(frame)
+}
+
+/// Writes and reads back the highest free frame through the physmap; returns its address, or
+/// `None` when the memory did not keep what was written.
+pub fn check_highest() -> Option<PhysAddr> {
+    let frame = PMM.lock().alloc_highest_below(direct_map_bytes())?;
+    let words = phys_to_virt(frame.as_usize()) as *mut u64;
+    let pattern = |i: usize| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ frame.as_u64();
+    let count = PAGE_SIZE / size_of::<u64>();
+    // SAFETY: the frame was just allocated for us and lies inside the physmap.
+    let good = unsafe {
+        (0..count).for_each(|i| words.add(i).write_volatile(pattern(i)));
+        (0..count).all(|i| words.add(i).read_volatile() == pattern(i))
+    };
+    free_frame(frame).expect("frame was just allocated");
+    good.then_some(frame)
 }
 
 pub fn free_frame(phys: PhysAddr) -> Result<(), PmmError> {

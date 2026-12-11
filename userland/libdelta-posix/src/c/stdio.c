@@ -226,6 +226,8 @@ int fgetc(FILE *file) {
         file->unget = EOF;
         return c;
     }
+    /* The end stays until clearerr, fseek or ungetc (C11): one Ctrl+D ends `od` and `cat`. */
+    if (file->eof) return EOF;
     unsigned char c;
     ssize_t got = read(file->fd, &c, 1);
     if (got == 1) return c;
@@ -242,6 +244,7 @@ int getchar(void) {
     static int len, next;
     if (stdin->unget != EOF) return fgetc(stdin);
     if (next >= len) {
+        if (stdin->eof) return EOF;
         ssize_t got = read(0, line, sizeof line);
         if (got <= 0) {
             stdin->eof = 1;

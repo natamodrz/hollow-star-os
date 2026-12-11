@@ -17,7 +17,7 @@ use libdelta::delta_abi::{
     VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, port_create, port_recv, port_reply, service_register, vm_allocate,
+    Result, Shm, port_create, port_recv, port_reply, service_register, uptime_ms, vm_allocate,
     wait_for_service,
 };
 use usb::Usb;
@@ -25,6 +25,8 @@ use vfs_core::disk::{CACHE_BYTES, Cached, Error};
 use vfs_core::{MAX_DISKS, Vfs};
 
 const PAGE: usize = 4096;
+/// How often the drives are asked for their disc.
+const DISC_CHECK_MS: u64 = 2000;
 
 type Files<'a> = Vfs<Cached<'static, RemoteDisk<'a>>>;
 
@@ -52,6 +54,7 @@ fn serve() -> Result<()> {
     }
     let mut files = Vfs::mount(disks);
     let mut usb = Usb::new(&buffer)?;
+    let mut next_disc_check = uptime_ms() + DISC_CHECK_MS;
 
     loop {
         let msg = port_recv(port)?;
@@ -59,6 +62,10 @@ fn serve() -> Result<()> {
             // Programs must not make us unmap our own memory.
             Some(mut packet) if packet.shm_id != buffer_id => {
                 usb.check(&mut files);
+                if uptime_ms() >= next_disc_check {
+                    check_discs(&mut files);
+                    next_disc_check = uptime_ms() + DISC_CHECK_MS;
+                }
                 let result = match msg.tag {
                     MSG_VFS_EJECT => path(&packet).and_then(|path| usb.eject(&mut files, path)),
                     tag => handle(&mut files, tag, &mut packet),
@@ -69,6 +76,18 @@ fn serve() -> Result<()> {
             _ => IpcMessage::new(MSG_VFS_ACK),
         };
         let _ = port_reply(&msg, &reply);
+    }
+}
+
+/// Mounts discs that were put into a CD drive and forgets those taken out.
+fn check_discs(files: &mut Files) {
+    for index in 0..MAX_DISKS {
+        let Some(disk) = files.disk_mut(index) else {
+            continue;
+        };
+        if disk.disk().disc && disk.disk_mut().refresh() {
+            files.change_disc(index);
+        }
     }
 }
 

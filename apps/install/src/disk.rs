@@ -3,7 +3,8 @@
 use core::cell::RefCell;
 
 use libdelta::delta_abi::{
-    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SdIoPacket, pack_msg, unpack_msg,
+    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_DISC, SdIoPacket, pack_msg,
+    unpack_msg,
 };
 use libdelta::{Shm, port_call};
 use vfs_core::disk::{Disk, Error, Result, SECTOR};
@@ -28,7 +29,12 @@ impl<'a> RemoteDisk<'a> {
             name: [0; _],
             buffer,
         };
-        disk.sectors = disk.request(MSG_SD_INFO, 0, 0)?.lba;
+        let info = disk.request(MSG_SD_INFO, 0, 0)?;
+        // Nothing can be installed on a CD or DVD.
+        if info.count == SD_INFO_DISC {
+            return Err(Error::ReadOnly);
+        }
+        disk.sectors = info.lba;
         disk.name.copy_from_slice(&buffer.borrow()[..40]);
         Ok(disk)
     }

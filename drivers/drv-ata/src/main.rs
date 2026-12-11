@@ -2,17 +2,18 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Disk server (`svc.blk`) for IDE and AHCI controllers and for a disk image in memory. Runs in Ring 3 and can reach only the
-//! registers of its own controllers.
+//! Disk server (`svc.blk`) for IDE and AHCI controllers (disks and CD/DVD drives) and for a disk
+//! image in memory. Runs in Ring 3 and can reach only the registers of its own controllers.
 
 mod ahci;
+mod cd;
 mod ide;
 mod irq;
 mod ram;
 
 use libdelta::delta_abi::{
     DISK_AHCI, DISK_RAM, IpcMessage, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ,
-    MSG_SD_WRITE, SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
+    MSG_SD_WRITE, SD_INFO_DISC, SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, disk_controller, port_create, port_recv, port_reply, println, service_register,
@@ -44,6 +45,25 @@ impl Disk {
         }
     }
 
+    /// The CD or DVD drive, if it is one.
+    fn cd(&mut self) -> Option<&mut dyn cd::Packet> {
+        match self {
+            Self::Ide(disk) if disk.cd => Some(disk),
+            Self::Ahci(disk) if disk.cd => Some(disk),
+            _ => None,
+        }
+    }
+
+    /// Looks again at the disc of a CD drive.
+    fn refresh(&mut self) {
+        let sectors = self.cd().map(cd::sectors);
+        match (self, sectors) {
+            (Self::Ide(disk), Some(sectors)) => disk.sectors = sectors,
+            (Self::Ahci(disk), Some(sectors)) => disk.sectors = sectors,
+            _ => {}
+        }
+    }
+
     fn name(&self) -> &Name {
         match self {
             Self::Ide(disk) => &disk.name,
@@ -54,6 +74,9 @@ impl Disk {
 
     /// `data` is at most [`MAX_SECTORS`] long.
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        if let Some(drive) = self.cd() {
+            return cd::read(drive, lba, data);
+        }
         match self {
             Self::Ide(disk) => disk.read(lba, data),
             Self::Ahci(disk) => disk.read(lba, data),
@@ -63,6 +86,9 @@ impl Disk {
 
     /// `data` is at most [`MAX_SECTORS`] long.
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        if self.cd().is_some() {
+            return Err(errno::EPERM);
+        }
         match self {
             Self::Ide(disk) => disk.write(lba, data),
             Self::Ahci(disk) => disk.write(lba, data),
@@ -71,6 +97,9 @@ impl Disk {
     }
 
     fn flush(&mut self) -> Result<()> {
+        if self.cd().is_some() {
+            return Ok(());
+        }
         match self {
             Self::Ide(disk) => disk.flush(),
             Self::Ahci(disk) => disk.flush(),
@@ -83,7 +112,7 @@ impl Disk {
 struct Disks([Option<Disk>; MAX_DISKS]);
 
 impl Disks {
-    fn add(&mut self, disk: Disk) {
+    fn add(&mut self, mut disk: Disk) {
         let name = match disk {
             Disk::Ide(_) => "IDE",
             Disk::Ahci(_) => "SATA",
@@ -91,7 +120,29 @@ impl Disks {
         };
         let mib = disk.sectors() / 2048;
         if let Some(number) = self.0.iter().position(Option::is_none) {
-            println!("[disk]   Disk {number}: {name}, {mib} MiB");
+            if disk.cd().is_some() {
+                // A drive that just woke up may answer only now.
+                if disk.sectors() == 0 {
+                    disk.refresh();
+                }
+                let mib = disk.sectors() / 2048;
+                let empty = if disk.sectors() == 0 {
+                    disk.cd().map(cd::why_empty)
+                } else {
+                    None
+                };
+                let model = core::str::from_utf8(disk.name()).unwrap_or("").trim();
+                match empty {
+                    Some(why) => {
+                        println!("[disk]   Disk {number}: CD/DVD ({name}, {model}), {why}")
+                    }
+                    None => println!(
+                        "[disk]   Disk {number}: CD/DVD ({name}, {model}), disc of {mib} MiB"
+                    ),
+                }
+            } else {
+                println!("[disk]   Disk {number}: {name}, {mib} MiB");
+            }
             self.0[number] = Some(disk);
         }
     }
@@ -101,7 +152,9 @@ impl Disks {
         let disk = disk.and_then(Option::as_mut).ok_or(errno::ENODEV)?;
         match tag {
             MSG_SD_INFO => {
+                disk.refresh();
                 request.lba = disk.sectors();
+                request.count = if disk.cd().is_some() { SD_INFO_DISC } else { 0 };
                 // The name is for those who bring memory for it.
                 if request.shm_id != 0
                     && let Ok(mut memory) = Shm::open(request.shm_id as usize)

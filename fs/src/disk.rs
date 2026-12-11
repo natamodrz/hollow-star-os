@@ -57,7 +57,17 @@ pub struct Partition<'a> {
     pub sectors: u64,
 }
 
-impl Partition<'_> {
+impl<'a> Partition<'a> {
+    /// All of `disk`.
+    pub fn whole(disk: &'a mut dyn Disk) -> Self {
+        let sectors = disk.sectors();
+        Self {
+            disk,
+            start: 0,
+            sectors,
+        }
+    }
+
     fn locate(&self, lba: u64, bytes: usize) -> Result<u64> {
         let end = lba.checked_add((bytes / SECTOR) as u64);
         if end.is_some_and(|end| end <= self.sectors) {
@@ -120,6 +130,12 @@ impl<'a, D: Disk> Cached<'a, D> {
 
     pub fn disk(&self) -> &D {
         &self.disk
+    }
+
+    /// The disk, whose contents may change; everything kept in memory is forgotten.
+    pub fn disk_mut(&mut self) -> &mut D {
+        self.slots = [(0, 0); SLOTS];
+        &mut self.disk
     }
 
     /// Slot that holds `part`, after reading it if needed.

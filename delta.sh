@@ -353,8 +353,10 @@ smoke_one() {
 
   local disk=(-drive "file=target/smoke-$arch.img,format=raw,if=none,id=disk" -audiodev none,id=sound)
   disk+=(-drive "file=target/smoke-stick.img,format=raw,if=none,id=stick")
+  disk+=(-drive "file=target/smoke.iso,format=raw,if=none,id=cd,media=cdrom,readonly=on")
   if [ "$controller" = "ahci" ]; then
     disk+=(-device ich9-ahci,id=ahci -device ide-hd,drive=disk,bus=ahci.0)
+    disk+=(-device ide-cd,drive=cd,bus=ahci.1)
     disk+=(-device intel-hda -device hda-output,audiodev=sound)
     disk+=(-device pci-ohci,id=usb -device usb-mouse,bus=usb.0)
     disk+=(-device qemu-xhci,id=fast -device usb-kbd,bus=fast.0)
@@ -362,7 +364,8 @@ smoke_one() {
     usb="Keyboard"
     sound="HD Audio"
   else
-    disk+=(-device ide-hd,drive=disk,bus=ide.0 -device AC97,audiodev=sound)
+    disk+=(-device ide-hd,drive=disk,bus=ide.0 -device ide-cd,drive=cd,bus=ide.1)
+    disk+=(-device AC97,audiodev=sound)
     disk+=(-device piix3-usb-uhci,id=usb -device usb-mouse,bus=usb.0)
     disk+=(-device usb-ehci,id=fast -device usb-kbd,bus=fast.0)
     disk+=(-device usb-storage,drive=stick,bus=fast.0)
@@ -505,21 +508,28 @@ cmd_smoke() {
   cmd_build
   tools/arm64_test.py target/arm64-test.elf
   start_web
+  # A CD in the drive of both controllers (ISO 9660 with a Rock Ridge name).
+  printf 'Read from the CD\n' > target/smoke-disc.txt
+  cargo run --quiet --offline --package vfs-core --example mkiso \
+    --target "$(rustc -vV | awk '/^host:/ {print $2}')" -- \
+    target/smoke.iso "target/smoke-disc.txt=Disc note.txt"
   for a in $(selected_arches); do
     EXTRA_FILES="target/arm64-test.elf=/system/apps/Arm64.hsapp/exec" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
     # A program in C writes a file and reads it back (TBA-7).
     # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \
-      "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp"
+      "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp" \
+      "cat /cd/Disc note.txt"
     # The same disk on the other controller still has the file.
-    smoke_one "$a" ahci "saved on IDE;built by delta-cc" "hello" "cat /user/smoke.txt" \
-      "run /system/apps/CcHello.hsapp"
+    smoke_one "$a" ahci "saved on IDE;built by delta-cc;Read from the CD" "hello" "cat /user/smoke.txt" \
+      "run /system/apps/CcHello.hsapp" "cat /cd/Disc note.txt"
     rm -f "target/smoke-$a.img" target/smoke-stick.img
   done
+  rm -f target/smoke.iso target/smoke-disc.txt
 }
 
 cmd_run() {

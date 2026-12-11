@@ -3,7 +3,8 @@
 use core::cell::RefCell;
 
 use libdelta::delta_abi::{
-    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SdIoPacket, pack_msg, unpack_msg,
+    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_DISC, SdIoPacket, pack_msg,
+    unpack_msg,
 };
 use libdelta::{Shm, port_call};
 use vfs_core::disk::{Disk, Error, Result, SECTOR};
@@ -16,6 +17,8 @@ pub struct RemoteDisk<'a> {
     number: usize,
     sectors: u64,
     name: [u8; 40],
+    /// A CD or DVD drive, whose disc can change.
+    pub disc: bool,
     buffer: &'a RefCell<Shm>,
 }
 
@@ -26,11 +29,22 @@ impl<'a> RemoteDisk<'a> {
             number,
             sectors: 0,
             name: [0; _],
+            disc: false,
             buffer,
         };
-        disk.sectors = disk.request(MSG_SD_INFO, 0, 0)?.lba;
+        let info = disk.request(MSG_SD_INFO, 0, 0)?;
+        disk.sectors = info.lba;
+        disk.disc = info.count == SD_INFO_DISC;
         disk.name.copy_from_slice(&buffer.borrow()[..40]);
         Ok(disk)
+    }
+
+    /// Asks for the size again. Returns whether the disc changed.
+    pub fn refresh(&mut self) -> bool {
+        let sectors = self.request(MSG_SD_INFO, 0, 0).map_or(0, |info| info.lba);
+        let changed = sectors != self.sectors;
+        self.sectors = sectors;
+        changed
     }
 
     /// Its number on the server.

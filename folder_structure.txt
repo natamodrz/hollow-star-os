@@ -25,7 +25,7 @@ hollow-star-os/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
 │   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, PCI disk controllers, CPUID, ACPI RSDP/MADT, linker script)
 ├── drivers/
-│   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI and RAM disks (svc.blk)
+│   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI, CD/DVD (ATAPI) and RAM disks (svc.blk)
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
@@ -34,7 +34,7 @@ hollow-star-os/
 │   ├── drv-power/            # Ring-3 battery server (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
-├── fs/                       # DeltaFS, FAT32, ext2 and the common file tree, with host tests
+├── fs/                       # DeltaFS, FAT32, ext2, ISO 9660 and the common file tree, with host tests
 │   ├── src/install.rs        # Installs the system on a disk next to other systems
 │   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk

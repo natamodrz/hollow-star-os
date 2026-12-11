@@ -9,6 +9,7 @@ pub mod disk;
 pub mod ext2;
 pub mod fat32;
 pub mod install;
+pub mod iso9660;
 pub mod package;
 pub mod sha256;
 
@@ -20,6 +21,7 @@ use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
 use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
 use ext2::Ext2;
 use fat32::Fat32;
+use iso9660::Iso9660;
 
 pub const MAX_DISKS: usize = 4;
 /// Disks that can be plugged in later. Their numbers follow those of the others.
@@ -30,6 +32,8 @@ pub const MAX_MOUNTS: usize = 12;
 pub const PARTITION_FAT32: u8 = 0x0C;
 pub const PARTITION_DELTAFS: u8 = 0xDF;
 pub const PARTITION_LINUX: u8 = 0x83;
+/// Not a partition: a CD or DVD, or the image of one, from its first sector.
+pub const PARTITION_ISO9660: u8 = 0x96;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
@@ -117,6 +121,7 @@ enum AnyFs {
     Delta(DeltaFs),
     Fat(Fat32),
     Ext(Ext2),
+    Iso(Iso9660),
 }
 
 impl AnyFs {
@@ -125,6 +130,7 @@ impl AnyFs {
             0x0B | PARTITION_FAT32 => Fat32::mount(disk).map(Self::Fat),
             PARTITION_DELTAFS => DeltaFs::mount(disk).map(Self::Delta),
             PARTITION_LINUX => Ext2::mount(disk).map(Self::Ext),
+            PARTITION_ISO9660 => Iso9660::mount(disk).map(Self::Iso),
             _ => Err(Error::Damaged),
         }
     }
@@ -142,6 +148,7 @@ impl AnyFs {
             },
             Self::Fat(_) => "boot",
             Self::Ext(_) => "ext2",
+            Self::Iso(_) => "cd",
         }
     }
 
@@ -150,6 +157,7 @@ impl AnyFs {
             Self::Delta(fs) => fs,
             Self::Fat(fs) => fs,
             Self::Ext(fs) => fs,
+            Self::Iso(fs) => fs,
         }
     }
 }
@@ -185,7 +193,12 @@ impl<D: Disk> Vfs<D> {
         let mut count = 0;
         for (index, disk) in vfs.disks.iter_mut().enumerate() {
             let Some(disk) = disk else { continue };
-            for (kind, start, sectors) in partitions(disk).into_iter().flatten() {
+            // A disc, or the image of one, has partitions inside it for booting.
+            let whole = [Some((PARTITION_ISO9660, 0, disk.sectors()))];
+            let disc = AnyFs::mount(PARTITION_ISO9660, &mut Partition::whole(disk)).is_ok();
+            let table = if disc { whole } else { [None] };
+            let list = if disc { [None; 4] } else { partitions(disk) };
+            for (kind, start, sectors) in table.into_iter().chain(list).flatten() {
                 let mut partition = Partition {
                     disk,
                     start,
@@ -227,9 +240,19 @@ impl<D: Disk> Vfs<D> {
     pub fn attach(&mut self, place: usize, mut disk: D) {
         const NAMES: [&str; 4] = ["usb1", "usb2", "usb3", "usb4"];
         let index = MAX_DISKS + place;
-        let table = partitions(&mut disk);
+        let disc = AnyFs::mount(PARTITION_ISO9660, &mut Partition::whole(&mut disk)).is_ok();
+        let table = if disc {
+            [None; 4]
+        } else {
+            partitions(&mut disk)
+        };
         // Some disks have no partitions.
-        let whole = [PARTITION_FAT32, PARTITION_DELTAFS, PARTITION_LINUX];
+        let whole = [
+            PARTITION_ISO9660,
+            PARTITION_FAT32,
+            PARTITION_DELTAFS,
+            PARTITION_LINUX,
+        ];
         let whole = whole.map(|kind| Some((kind, 0, disk.sectors())));
         for (kind, start, sectors) in table.into_iter().chain(whole).flatten() {
             let mounted = |m: &Mount| m.disk == index;
@@ -271,6 +294,38 @@ impl<D: Disk> Vfs<D> {
             let _ = disk.flush();
         }
         disk
+    }
+
+    /// Fixed disk `index`, for example to look at the disc of a CD drive.
+    pub fn disk_mut(&mut self, index: usize) -> Option<&mut D> {
+        self.disks.get_mut(index)?.as_mut()
+    }
+
+    /// Mounts the disc of CD drive `index` again after it changed, as `/cd` if that is free.
+    pub fn change_disc(&mut self, index: usize) {
+        const NAMES: [&str; 2] = ["cd", "cd2"];
+        for mount in &mut self.mounts {
+            mount.take_if(|m| m.disk == index);
+        }
+        let Some(disk) = self.disks.get_mut(index).and_then(Option::as_mut) else {
+            return;
+        };
+        let sectors = disk.sectors();
+        let Ok(fs) = AnyFs::mount(PARTITION_ISO9660, &mut Partition::whole(disk)) else {
+            return;
+        };
+        let taken = |name: &&str| self.mounts.iter().flatten().any(|m| m.name == *name);
+        let name = NAMES.into_iter().find(|name| !taken(name));
+        let free = self.mounts.iter_mut().find(|m| m.is_none());
+        if let (Some(name), Some(free)) = (name, free) {
+            *free = Some(Mount {
+                name,
+                disk: index,
+                start: 0,
+                sectors,
+                fs,
+            });
+        }
     }
 
     /// Place of the removable disk that has a partition.

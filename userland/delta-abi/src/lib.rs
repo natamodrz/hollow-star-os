@@ -810,6 +810,9 @@ pub const DISK_IDE: u32 = 1;
 pub const DISK_AHCI: u32 = 2;
 /// [`SdMmioInfo::kind`]: disk image in memory.
 pub const DISK_RAM: u32 = 3;
+/// `MSG_SD_INFO` reply of `svc.blk` (Standard only), in [`SdIoPacket::count`]: a CD or DVD drive.
+/// Its size is that of the disc in it, `0` without one, and it can only be read.
+pub const SD_INFO_DISC: u32 = 1;
 
 /// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).
 #[repr(C, align(8))]

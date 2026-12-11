@@ -1,11 +1,12 @@
-//! SATA disks on AHCI controllers, transferred by the controller (DMA).
+//! SATA disks and CD/DVD drives on AHCI controllers, transferred by the controller (DMA).
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, compiler_fence};
 
 use libdelta::delta_abi::{DmaPageInfo, errno};
-use libdelta::{Result, dma_page};
+use libdelta::{Result, dma_page, uptime_ms};
 
+use crate::cd::Packet;
 use crate::irq::Irq;
 use crate::{MAX_SECTORS, Name, SECTOR, capacity, name};
 
@@ -49,9 +50,13 @@ const RUNNING: u32 = 1 << 15;
 const PORT_EVENTS: u32 = 0x7800_002F;
 const PORT_ERRORS: u32 = 0x7800_0000;
 const BUSY: u32 = 1 << 7 | 1 << 3;
+const ERROR: u32 = 1 << 0;
 const SATA_DISK: u32 = 0x101;
+const SATA_CD: u32 = 0xEB14_0101;
 
 const IDENTIFY: u8 = 0xEC;
+const IDENTIFY_CD: u8 = 0xA1;
+const PACKET: u8 = 0xA0;
 const READ: u8 = 0x25;
 const WRITE: u8 = 0x35;
 const FLUSH: u8 = 0xEA;
@@ -63,12 +68,15 @@ const LINK_UP_MS: u64 = 1000;
 const SETTLED_MS: u64 = 500;
 const READY_MS: u64 = 10_000;
 const COMMAND_MS: u64 = 30_000;
+/// After this, an error in the status belongs to the running command.
+const STALE_MS: u64 = 100;
 
 const PAGE: usize = 4096;
 const BUFFER_PAGES: usize = MAX_SECTORS * SECTOR / PAGE;
 // Contents of the control page.
 const RECEIVED_OFFSET: usize = 0x400;
 const TABLE_OFFSET: usize = 0x800;
+const TABLE_PACKET: usize = TABLE_OFFSET + 0x40;
 const TABLE_ENTRIES: usize = TABLE_OFFSET + 0x80;
 
 /// Registers of the controller or of one port.
@@ -97,6 +105,8 @@ pub struct Disk {
     buffer: [DmaPageInfo; BUFFER_PAGES],
     pub sectors: u64,
     pub name: Name,
+    /// A CD or DVD drive; `sectors` belongs to the disc in it.
+    pub cd: bool,
 }
 
 impl Disk {
@@ -124,6 +134,11 @@ impl Disk {
         self.set_control(TABLE_OFFSET + 4, lba as u32 & 0xFF_FFFF | device);
         self.set_control(TABLE_OFFSET + 8, (lba >> 24) as u32 & 0xFF_FFFF);
         self.set_control(TABLE_OFFSET + 12, count);
+        self.issue(bytes, write, false)
+    }
+
+    /// Sends the command in the table; `packet` says whether a SCSI command follows it.
+    fn issue(&mut self, bytes: usize, write: bool, packet: bool) -> Result<()> {
         let pages = bytes.div_ceil(PAGE);
         for page in 0..pages {
             let entry = TABLE_ENTRIES + page * 16;
@@ -132,7 +147,8 @@ impl Disk {
             self.set_control(entry + 12, length as u32 - 1);
         }
         let words = 5;
-        self.set_control(0, words | u32::from(write) << 6 | (pages as u32) << 16);
+        let header = words | u32::from(packet) << 5 | u32::from(write) << 6;
+        self.set_control(0, header | (pages as u32) << 16);
         self.set_control(4, 0);
         self.set_control(8, (self.control.phys_addr + TABLE_OFFSET) as u32);
 
@@ -140,11 +156,16 @@ impl Disk {
         // Data for the disk must be in memory now, and data from it is valid afterwards.
         compiler_fence(Ordering::SeqCst);
         port.write(ISSUED, 1);
+        let issued = uptime_ms();
         let result = self.irq.wait(COMMAND_MS, || {
             let events = port.read(PORT_INTERRUPTS);
             port.write(PORT_INTERRUPTS, events);
             controller.write(INTERRUPTS, bit);
-            if events & PORT_ERRORS != 0 {
+            // CD drives in QEMU report some errors only in the status, without an interrupt. The
+            // status of the previous command may still be there for a moment.
+            let late = uptime_ms() >= issued + STALE_MS;
+            let failed = late && port.read(TASK) & (BUSY | ERROR) == ERROR;
+            if events & PORT_ERRORS != 0 || failed && port.read(ISSUED) & 1 != 0 {
                 Some(Err(errno::EIO))
             } else {
                 (port.read(ISSUED) & 1 == 0).then_some(Ok(()))
@@ -190,6 +211,27 @@ impl Disk {
     }
 }
 
+impl Packet for Disk {
+    fn packet(&mut self, command: &[u8; 12], data: &mut [u8]) -> Result<()> {
+        // PACKET. Data of reads comes by DMA (feature bit 0), other answers by PIO, as Linux does
+        // it: QEMU never finishes failed commands that wanted DMA. The controller moves both.
+        let dma = u32::from(command[0] == crate::cd::READ);
+        self.set_control(
+            TABLE_OFFSET,
+            0x27 | 1 << 15 | u32::from(PACKET) << 16 | dma << 24,
+        );
+        self.set_control(TABLE_OFFSET + 4, (data.len().min(0xFFFE) as u32) << 8);
+        self.set_control(TABLE_OFFSET + 8, 0);
+        self.set_control(TABLE_OFFSET + 12, 0);
+        for (i, word) in command.as_chunks::<4>().0.iter().enumerate() {
+            self.set_control(TABLE_PACKET + i * 4, u32::from_le_bytes(*word));
+        }
+        self.issue(data.len(), false, true)?;
+        self.take(data);
+        Ok(())
+    }
+}
+
 /// Finds the disks of the controller whose registers are at `registers`.
 pub fn probe(registers: usize, irq: Irq, found: &mut dyn FnMut(Disk)) -> Result<()> {
     let controller = Registers(registers);
@@ -219,6 +261,7 @@ pub fn probe(registers: usize, irq: Irq, found: &mut dyn FnMut(Disk)) -> Result<
             buffer,
             sectors: 0,
             name: [b' '; _],
+            cd: false,
         };
         // Ports without a working SATA disk are skipped. The log helps with real computers.
         match start(&mut disk) {
@@ -287,25 +330,33 @@ fn start(disk: &mut Disk) -> Result<()> {
             (port.read(COMMAND) & OVERRIDE == 0).then_some(())
         })?;
     }
-    if port.read(SIGNATURE) != SATA_DISK {
-        return Err(errno::ENODEV);
-    }
+    disk.cd = match port.read(SIGNATURE) {
+        SATA_DISK => false,
+        SATA_CD => true,
+        _ => return Err(errno::ENODEV),
+    };
+    let identify = if disk.cd { IDENTIFY_CD } else { IDENTIFY };
     port.write(PORT_INTERRUPT_MASK, PORT_EVENTS);
     port.write(COMMAND, port.read(COMMAND) | START);
     disk.controller
         .write(CONTROL, ENABLE_AHCI | ENABLE_INTERRUPTS);
 
     let mut data = [0; SECTOR];
-    if disk.run(IDENTIFY, 0, SECTOR, false).is_err() {
+    if disk.run(identify, 0, SECTOR, false).is_err() {
         // Once more after a reset of the link, as for a disk that the BIOS left busy.
         disk.stop()?;
         reset_link(disk)?;
         disk.irq
             .wait(READY_MS, || (port.read(TASK) & BUSY == 0).then_some(()))?;
         port.write(COMMAND, port.read(COMMAND) | START);
-        disk.run(IDENTIFY, 0, SECTOR, false)?;
+        disk.run(identify, 0, SECTOR, false)?;
     }
     disk.take(&mut data);
+    if disk.cd {
+        disk.name = name(&data);
+        disk.sectors = crate::cd::sectors(disk);
+        return Ok(());
+    }
     match capacity(&data) {
         (sectors, true) => {
             disk.sectors = sectors;

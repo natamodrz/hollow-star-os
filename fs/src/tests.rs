@@ -4,6 +4,7 @@ use crate::deltafs::{self, DeltaFs, ROLE_SYSTEM, ROLE_USER, crc32};
 use crate::disk::{CACHE_BYTES, Cached, Disk, Error, Partition, Result, SECTOR, put};
 use crate::ext2::Ext2;
 use crate::fat32::Fat32;
+use crate::iso9660::Iso9660;
 use crate::{Entry, FileSystem, PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions};
 
 /// Disk in memory. Sectors never written are zero.
@@ -582,6 +583,224 @@ fn disks_come_and_go() {
     vfs.detach(1);
     vfs.attach(0, disk);
     assert_eq!(vfs.read("/usb1/a", 0, &mut out), Ok(5));
+}
+
+/// Writes a directory record of ISO 9660 at `at` and returns its length.
+fn iso_record(
+    block: &mut [u8],
+    at: usize,
+    extent: u32,
+    size: u32,
+    dir: bool,
+    name: &[u8],
+    system_use: &[u8],
+) -> usize {
+    let pad = usize::from(name.len() % 2 == 0);
+    let len = 33 + name.len() + pad + system_use.len();
+    let len = len + len % 2;
+    block[at] = len as u8;
+    put(block, at + 2, extent.to_le_bytes());
+    put(block, at + 6, extent.to_be_bytes());
+    put(block, at + 10, size.to_le_bytes());
+    put(block, at + 14, size.to_be_bytes());
+    block[at + 25] = if dir { 2 } else { 0 };
+    block[at + 32] = name.len() as u8;
+    block[at + 33..at + 33 + name.len()].copy_from_slice(name);
+    let use_at = at + 33 + name.len() + pad;
+    block[use_at..use_at + system_use.len()].copy_from_slice(system_use);
+    len
+}
+
+fn nm(name: &str) -> Vec<u8> {
+    let mut entry = vec![b'N', b'M', 5 + name.len() as u8, 1, 0];
+    entry.extend_from_slice(name.as_bytes());
+    entry
+}
+
+fn ucs2(name: &str) -> Vec<u8> {
+    name.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+/// A disc with `/README.TXT` (3000 bytes), `/DOCS/` and `/DOCS/A`, with Rock Ridge and Joliet
+/// names when asked.
+fn iso_disc(rock_ridge: bool, joliet: bool) -> Ram {
+    const BLOCK: usize = 2048;
+    let mut disc = Ram::new(1);
+    let mut write = |block: u32, data: &[u8]| {
+        let mut whole = data.to_vec();
+        whole.resize(data.len().div_ceil(BLOCK) * BLOCK, 0);
+        disc.write(u64::from(block) * 4, &whole).unwrap();
+    };
+    let descriptor = |kind: u8, root: u32| {
+        let mut data = vec![0; BLOCK];
+        data[0] = kind;
+        data[1..6].copy_from_slice(b"CD001");
+        data[6] = 1;
+        if kind == 2 {
+            data[88..91].copy_from_slice(&[0x25, 0x2F, 0x45]);
+        }
+        if kind != 255 {
+            iso_record(&mut data, 156, root, BLOCK as u32, true, &[0], &[]);
+        }
+        data
+    };
+    let text: Vec<u8> = (0..3000).map(|i| (i % 251) as u8).collect();
+    write(16, &descriptor(1, 20));
+    if joliet {
+        write(17, &descriptor(2, 22));
+        write(18, &descriptor(255, 0));
+    } else {
+        write(17, &descriptor(255, 0));
+    }
+    let sp: &[u8] = if rock_ridge {
+        &[b'S', b'P', 7, 1, 0xBE, 0xEF, 0]
+    } else {
+        &[]
+    };
+    let rr = |name: &str| if rock_ridge { nm(name) } else { Vec::new() };
+    // Primary tree: root at 20, DOCS at 21. Joliet tree: root at 22, DOCS at 23.
+    for (root, docs, joliet) in [(20, 21, false), (22, 23, true)] {
+        let name = |plain: &[u8], long: &str| {
+            if joliet { ucs2(long) } else { plain.to_vec() }
+        };
+        let mut data = vec![0; BLOCK];
+        let mut at = iso_record(
+            &mut data,
+            0,
+            root,
+            BLOCK as u32,
+            true,
+            &[0],
+            if joliet { &[] } else { sp },
+        );
+        at += iso_record(&mut data, at, root, BLOCK as u32, true, &[1], &[]);
+        let use_area = if joliet { Vec::new() } else { rr("Docs") };
+        at += iso_record(
+            &mut data,
+            at,
+            docs,
+            BLOCK as u32,
+            true,
+            &name(b"DOCS", "Docs"),
+            &use_area,
+        );
+        let use_area = if joliet {
+            Vec::new()
+        } else {
+            rr("Read me.txt")
+        };
+        let long = name(b"README.TXT;1", "Read me.txt;1");
+        iso_record(&mut data, at, 24, 3000, false, &long, &use_area);
+        write(root, &data);
+        let mut data = vec![0; BLOCK];
+        let mut at = iso_record(&mut data, 0, docs, BLOCK as u32, true, &[0], &[]);
+        at += iso_record(&mut data, at, root, BLOCK as u32, true, &[1], &[]);
+        iso_record(&mut data, at, 24, 5, false, &name(b"A.;1", "a"), &[]);
+        write(docs, &data);
+    }
+    write(24, &text);
+    disc
+}
+
+#[test]
+fn iso9660_reads_discs() {
+    let text: Vec<u8> = (0..3000).map(|i| (i % 251) as u8).collect();
+    for (rock_ridge, joliet, name) in [
+        (false, false, "readme.txt"),
+        (true, false, "Read me.txt"),
+        (false, true, "Read me.txt"),
+        (true, true, "Read me.txt"),
+    ] {
+        let mut disc = iso_disc(rock_ridge, joliet);
+        let mut fs = Iso9660::mount(&mut disc).unwrap();
+        let mut names = Vec::new();
+        fs.list(&mut disc, "", &mut |name, entry| {
+            names.push((name.to_string(), entry));
+        })
+        .unwrap();
+        let docs = if name == "readme.txt" { "docs" } else { "Docs" };
+        assert_eq!(
+            names,
+            [
+                (docs.to_string(), Entry::DIR),
+                (
+                    name.to_string(),
+                    Entry {
+                        size: 3000,
+                        is_dir: false
+                    }
+                )
+            ]
+        );
+        let mut out = vec![0; 4096];
+        assert_eq!(fs.read(&mut disc, name, 0, &mut out), Ok(3000));
+        assert_eq!(&out[..3000], &text[..]);
+        // Not at the beginning of a sector, and names in other cases.
+        assert_eq!(
+            fs.read(&mut disc, "README.txt", 700, &mut out[..100]).ok(),
+            (name == "readme.txt").then_some(100)
+        );
+        assert_eq!(fs.read(&mut disc, name, 700, &mut out[..1500]), Ok(1500));
+        assert_eq!(&out[..1500], &text[700..2200]);
+        assert_eq!(fs.read(&mut disc, name, 2990, &mut out), Ok(10));
+        assert_eq!(fs.stat(&mut disc, "docs/a").map(|e| e.size), Ok(5));
+        assert_eq!(fs.stat(&mut disc, "docs/b"), Err(Error::NotFound));
+        assert_eq!(fs.read(&mut disc, "docs", 0, &mut out), Err(Error::IsDir));
+        assert_eq!(fs.write(&mut disc, "new", b"x"), Err(Error::ReadOnly));
+    }
+}
+
+#[test]
+fn mounts_a_disc_as_cd() {
+    let disc = iso_disc(true, false);
+    let mut vfs = Vfs::mount([Some(disc), None, None, None]);
+    let mut out = vec![0; 256];
+    let len = vfs.list("/", &mut out).unwrap();
+    assert!(
+        std::str::from_utf8(&out[..len])
+            .unwrap()
+            .starts_with("[DIR]  cd/")
+    );
+    assert_eq!(vfs.stat("/cd/Docs"), Ok(Entry::DIR));
+    // Another disc goes into the drive.
+    *vfs.disk_mut(0).unwrap() = iso_disc(false, false);
+    vfs.change_disc(0);
+    assert_eq!(vfs.stat("/cd/docs/a").map(|e| e.size), Ok(5));
+    *vfs.disk_mut(0).unwrap() = Ram::new(1);
+    vfs.change_disc(0);
+    assert_eq!(vfs.stat("/cd"), Err(Error::NotFound));
+}
+
+/// `ISO_IMAGE=path cargo test ... -- --ignored` lists a real disc image.
+#[test]
+#[ignore]
+fn lists_a_disc_image() {
+    let path = std::env::var("ISO_IMAGE").unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    let mut disc = Ram::new(bytes.len().div_ceil(1 << 20) as u64);
+    for (i, sector) in bytes.chunks(SECTOR).enumerate() {
+        let mut whole = [0; SECTOR];
+        whole[..sector.len()].copy_from_slice(sector);
+        disc.write(i as u64, &whole).unwrap();
+    }
+    let mut fs = Iso9660::mount(&mut disc).unwrap();
+    let mut dirs = vec![String::new()];
+    while let Some(dir) = dirs.pop() {
+        let mut found = Vec::new();
+        fs.list(&mut disc, &dir, &mut |name, entry| {
+            found.push((format!("{dir}/{name}"), entry))
+        })
+        .unwrap();
+        for (path, entry) in found {
+            println!("{path} {}", entry.size);
+            if entry.is_dir {
+                dirs.push(path);
+            } else {
+                let mut out = vec![0; entry.size as usize];
+                assert_eq!(fs.read(&mut disc, &path, 0, &mut out), Ok(out.len()));
+            }
+        }
+    }
 }
 
 #[test]

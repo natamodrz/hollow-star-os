@@ -391,9 +391,17 @@ fn user_is_the_folder_of_the_account_that_logged_in() {
     assert_eq!(vfs.log_in("ola", "kot"), Err(Error::Denied));
     assert_eq!(vfs.log_in("ala", ""), Err(Error::NotFound));
     vfs.log_in("ola", "pies").unwrap();
+    // Each login gives the programs of the account a new number.
+    assert_eq!(vfs.session_user(), crate::FIRST_USER);
+    assert_eq!(vfs.caller(0), crate::accounts::Caller::System);
+    assert_eq!(vfs.caller(7), crate::accounts::Caller::Nobody);
+    assert!(matches!(
+        vfs.caller(1000),
+        crate::accounts::Caller::Account(_)
+    ));
     let mut out = [0; 400];
     let len = vfs.read("/proc/session", 0, &mut out).unwrap();
-    assert_eq!(&out[..len], b"ola user\n");
+    assert_eq!(&out[..len], b"ola user 1000\n");
 
     // Its own settings, the programs of all.
     assert_eq!(vfs.stat("/user/config"), Err(Error::NotFound));
@@ -410,6 +418,7 @@ fn user_is_the_folder_of_the_account_that_logged_in() {
     assert_eq!(&out[..8], b"lang=en\n");
 
     vfs.log_in("", "").unwrap();
+    assert_eq!(vfs.caller(1000), crate::accounts::Caller::Nobody);
     assert_eq!(vfs.read("/proc/session", 0, &mut out), Ok(0));
     assert_eq!(vfs.read("/user/config/os.cfg", 0, &mut out), Ok(8));
     assert_eq!(&out[..8], b"lang=pl\n");
@@ -1401,6 +1410,37 @@ mod accounts_tests {
             let secret = core::str::from_utf8(&secret[..len]).unwrap();
             assert_eq!(Change::read(offset, secret), Some(change));
         }
+    }
+
+    #[test]
+    fn plain_accounts_keep_out_of_the_system_and_others() {
+        use accounts::{Access, Caller, allowed};
+        let names = Names::read("ola:admin::\njan:user::\n");
+        let jan = Caller::Account(Session::new("jan", false).unwrap());
+        let ola = Caller::Account(Session::new("ola", true).unwrap());
+        let may = |caller: &Caller, path, access| allowed(caller, &names, path, access);
+        for caller in [&Caller::System, &jan, &ola] {
+            assert!(may(caller, "/system/apps/Paint.hsapp/exec", Access::Read));
+            assert!(may(caller, "/user/config/os.cfg", Access::Write));
+            assert!(may(caller, "/user/apps/x", Access::Write));
+            assert!(may(caller, "/user/accounts", Access::Read));
+            assert!(may(caller, "/disk1/a", Access::Write));
+        }
+        assert!(!may(&jan, "/system/apps/x", Access::Write));
+        assert!(!may(&jan, "system//apps", Access::Write));
+        assert!(may(&ola, "/system/apps/x", Access::Write));
+        assert!(!may(&jan, "/user/ola/desktop/a.txt", Access::Read));
+        assert!(!may(&jan, "/user//ola", Access::Write));
+        assert!(may(&jan, "/user/jan/desktop", Access::Write));
+        assert!(may(&ola, "/user/jan/desktop", Access::Read));
+        assert!(!may(&jan, "/user/x/../ola", Access::Read));
+        assert!(!may(&jan, "/user/config/../../system/a", Access::Write));
+        // The file of the accounts changes only through the file server's rules.
+        assert!(!may(&ola, "/user/accounts", Access::Write));
+        assert!(may(&Caller::System, "/user/accounts", Access::Write));
+        assert!(!may(&jan, "/disk1", Access::Disk));
+        assert!(may(&ola, "/usb0", Access::Disk));
+        assert!(!may(&Caller::Nobody, "/system/a", Access::Read));
     }
 
     #[test]

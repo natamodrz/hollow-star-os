@@ -18,7 +18,7 @@ use core::fmt::{self, Write};
 
 use delta_abi::VfsPartitionStat;
 
-use accounts::{Change, Names, Session};
+use accounts::{Caller, Change, Names, Session};
 
 use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
 use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
@@ -173,11 +173,17 @@ struct Mount {
     fs: AnyFs,
 }
 
+/// User number of the first login; those below are free for the system.
+pub const FIRST_USER: u32 = 1000;
+
 pub struct Vfs<D> {
     disks: [Option<D>; ALL_DISKS],
     mounts: [Option<Mount>; MAX_MOUNTS],
     /// The account that is logged in, whose folder `/user` shows.
     session: Option<Session>,
+    /// User number of the programs of that account, new for every login, and the last one.
+    user: u32,
+    last_user: u32,
     names: Names,
 }
 
@@ -195,6 +201,8 @@ impl<D: Disk> Vfs<D> {
             disks: all_disks,
             mounts: [const { None }; MAX_MOUNTS],
             session: None,
+            user: 0,
+            last_user: FIRST_USER - 1,
             names: Names::default(),
         };
         let mut other_names = OTHER_NAMES.iter();
@@ -424,6 +432,8 @@ impl<D: Disk> Vfs<D> {
     /// Logs in to the account `name`, whose folder then is `/user`. An empty name logs out.
     pub fn log_in(&mut self, name: &str, password: &str) -> Result<()> {
         self.session = None;
+        // Programs of the account before lose their rights.
+        self.user = 0;
         if name.is_empty() {
             return Ok(());
         }
@@ -440,11 +450,31 @@ impl<D: Disk> Vfs<D> {
             return Err(Error::NotFound);
         }
         self.session = Session::new(name, account.admin);
+        self.last_user = self.last_user.wrapping_add(1).max(FIRST_USER);
+        self.user = self.last_user;
         Ok(())
     }
 
     pub fn session(&self) -> Option<&Session> {
         self.session.as_ref()
+    }
+
+    /// User number that the programs of the account logged in get from the desktop.
+    pub fn session_user(&self) -> u32 {
+        if self.session.is_some() { self.user } else { 0 }
+    }
+
+    /// Who a program with the user number `user` (from the kernel) is.
+    pub fn caller(&self, user: u32) -> Caller {
+        match self.session {
+            _ if user == 0 => Caller::System,
+            Some(session) if user == self.user => Caller::Account(session),
+            _ => Caller::Nobody,
+        }
+    }
+
+    pub fn names(&self) -> &Names {
+        &self.names
     }
 
     /// The folder of an account in `/user`.
@@ -707,7 +737,7 @@ impl<D: Disk> Vfs<D> {
             "proc/session" => {
                 if let Some(session) = self.session {
                     let kind = if session.admin { "admin" } else { "user" };
-                    let _ = writeln!(text, "{} {kind}", session.name());
+                    let _ = writeln!(text, "{} {kind} {}", session.name(), self.user);
                 }
             }
             "proc/mounts" => {

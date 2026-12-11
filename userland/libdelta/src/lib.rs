@@ -194,6 +194,16 @@ pub fn process_group(pid: usize) -> Result<usize> {
     call(SyscallId::GetProcessGroup, [pid, 0, 0, 0])
 }
 
+/// User number of process `pid` (`0` = this one), as the kernel keeps it. `0` is the system.
+pub fn process_user(pid: usize) -> Result<u32> {
+    call(SyscallId::ProcessUser, [pid, 0, 0, 0]).map(|user| user as u32)
+}
+
+/// Programs started from now on work for user `user`. Only the system may call it.
+pub fn set_child_user(user: u32) -> Result<()> {
+    call(SyscallId::SetChildUser, [user as usize, 0, 0, 0]).map(drop)
+}
+
 /// Waits for a child process and returns its exit code.
 pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])

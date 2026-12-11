@@ -21,7 +21,7 @@ use libdelta::{
     wait_for_service,
 };
 use usb::Usb;
-use vfs_core::accounts::Change;
+use vfs_core::accounts::{self, Access, Caller, Change};
 use vfs_core::disk::{CACHE_BYTES, Cached, Error};
 use vfs_core::{MAX_DISKS, Vfs};
 
@@ -68,9 +68,15 @@ fn serve() -> Result<()> {
                     check_discs(&mut files);
                     next_disc_check = uptime_ms() + DISC_CHECK_MS;
                 }
-                let result = match msg.tag {
-                    MSG_VFS_EJECT => path(&packet).and_then(|path| usb.eject(&mut files, path)),
-                    tag => handle(&mut files, tag, &mut packet),
+                // The kernel says whose program asks; ended ones are nobody.
+                let user = libdelta::process_user(msg.sender_pid as usize).unwrap_or(u32::MAX);
+                let caller = files.caller(user);
+                let result = match permitted(&files, &caller, msg.tag, &packet) {
+                    Err(code) => Err(code),
+                    Ok(()) if msg.tag == MSG_VFS_EJECT => {
+                        path(&packet).and_then(|path| usb.eject(&mut files, path))
+                    }
+                    Ok(()) => handle(&mut files, msg.tag, &mut packet, &caller),
                 };
                 // Folders of new accounts are found from now on.
                 let accounts = path(&packet).is_ok_and(|p| p.ends_with("accounts"));
@@ -123,7 +129,24 @@ fn path(packet: &VfsPacket) -> Result<&str> {
     path.ok_or(errno::EINVAL)
 }
 
-fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
+/// Whether `caller` may make the request: plain accounts do not change `/system` or look into
+/// the folders of others, only the system logs in (see `vfs_core::accounts::allowed`).
+fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Result<()> {
+    let access = match tag {
+        MSG_VFS_STAT | MSG_VFS_READ_FILE | MSG_VFS_READDIR | MSG_VFS_STATFS => Access::Read,
+        MSG_VFS_FORMAT | MSG_VFS_EJECT => Access::Disk,
+        MSG_VFS_LOGIN if *caller == Caller::System => return Ok(()),
+        MSG_VFS_ACCOUNT if *caller != Caller::Nobody => return Ok(()),
+        MSG_VFS_LOGIN | MSG_VFS_ACCOUNT => return Err(errno::EPERM),
+        _ => Access::Write,
+    };
+    match accounts::allowed(caller, files.names(), path(packet)?, access) {
+        true => Ok(()),
+        false => Err(errno::EACCES),
+    }
+}
+
+fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) -> Result<()> {
     let copy = *packet;
     let path = path(&copy)?;
     let memory = || Shm::open(packet.shm_id as usize);
@@ -168,6 +191,7 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
             let password = password.get(..size).ok_or(errno::EINVAL)?;
             let password = core::str::from_utf8(password).map_err(|_| errno::EINVAL)?;
             files.log_in(path, password).map_err(Error::errno)?;
+            packet.offset = files.session_user().into();
         }
         MSG_VFS_ACCOUNT => {
             let memory = if size > 0 { Some(memory()?) } else { None };
@@ -185,6 +209,9 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket) -> Result<()> {
             let memory = memory()?;
             let target = memory.get(..size).ok_or(errno::EINVAL)?;
             let target = core::str::from_utf8(target).map_err(|_| errno::EINVAL)?;
+            if !accounts::allowed(caller, files.names(), target, Access::Write) {
+                return Err(errno::EACCES);
+            }
             files.rename(path, target).map_err(Error::errno)?;
         }
         MSG_VFS_STATFS => {

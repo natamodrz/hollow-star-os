@@ -540,6 +540,10 @@ impl Desktop {
         self.start_glass.set_blur(blur);
         let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
         self.session = fs::session();
+        // Programs started from now on work for the account, which the file server checks.
+        if let Err(code) = libdelta::set_child_user(self.session.map_or(0, |s| s.user)) {
+            println!("[screen] Programs cannot get the account: error {code}");
+        }
         let accounts = accounts_exist();
         // Without a place for the settings, the questions would come back every time.
         // Systems from before the accounts are asked for the first one.

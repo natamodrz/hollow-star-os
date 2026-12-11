@@ -575,6 +575,13 @@ pub enum SyscallId {
     /// `arg0` ms and then every `arg1` ms (`0` = once); `arg0 = 0` stops it. With `arg2 = 1` only
     /// asks. Returns the ms that were left of the previous timer. 10 ms steps.
     SignalAlarm = 110,
+    /// User number of process `arg0` (`0` = the caller), which the kernel keeps for servers that
+    /// must not trust what clients say about themselves (Standard edition). `0` is the system.
+    ProcessUser = 111,
+    /// User number that programs started by the caller get from now on (Standard edition). Only
+    /// processes of the system (user `0`) may call it; others get `EPERM`. Copies made by `Fork`
+    /// keep the user of their parent.
+    SetChildUser = 112,
 }
 
 impl SyscallId {
@@ -632,6 +639,8 @@ impl SyscallId {
             108 => Some(Self::SignalMask),
             109 => Some(Self::SignalWait),
             110 => Some(Self::SignalAlarm),
+            111 => Some(Self::ProcessUser),
+            112 => Some(Self::SetChildUser),
             _ => None,
         }
     }

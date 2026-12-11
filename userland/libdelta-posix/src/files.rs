@@ -192,6 +192,11 @@ fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
         if stat.is_err() && flags & O_CREAT == 0 {
             return Err(code::ENOENT);
         }
+        // A new file appears at once, as on Unix, and a place where it may not be made gives
+        // its error here instead of only when the file is closed.
+        if stat.is_err() {
+            fs::write(name, &[])?;
+        }
         let mut written = Content::Write(null_mut(), 0);
         if stat.is_ok() && flags & O_TRUNC == 0 {
             let old = fs::read(name)?;

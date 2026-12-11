@@ -52,6 +52,9 @@ struct Process {
     name: [u8; PROCESS_NAME],
     /// Registers that a copy made by [`fork`] starts with.
     resume: Option<arch::UserState>,
+    /// The account the process works for (`0` = the system), and the one its new programs get.
+    user: u32,
+    child_user: u32,
 }
 
 impl Process {
@@ -64,6 +67,8 @@ impl Process {
         devices: DeviceList::NONE,
         name: [0; PROCESS_NAME],
         resume: None,
+        user: 0,
+        child_user: 0,
     };
 }
 
@@ -190,6 +195,12 @@ fn start_process(
         ),
         None => (pid, sched::signal::Inherited::NONE),
     };
+    // A copy keeps its user; a new program gets the one its parent chose for its children.
+    let (owner, child_owner) = match table.get(parent) {
+        Some(p) if keep_handlers => (p.user, p.child_user),
+        Some(p) => (p.child_user, p.child_user),
+        None => (0, 0),
+    };
     let signals = match keep_handlers {
         true => signals,
         false => signals.without_handlers(),
@@ -214,6 +225,8 @@ fn start_process(
         devices,
         name: short,
         resume: None,
+        user: owner,
+        child_user: child_owner,
     };
     Ok(pid)
 }
@@ -776,6 +789,25 @@ pub fn set_group(me: Current, pid: u64, group: u64) -> Result<(), isize> {
         return Err(errno::ESRCH);
     }
     process.group = group;
+    Ok(())
+}
+
+/// User of `pid` (`0` = the caller).
+pub fn user(me: Current, pid: u64) -> Result<u32, isize> {
+    let pid = if pid == 0 { me.pid } else { pid };
+    let mut table = TABLE.lock();
+    let process = table.get(pid).filter(|p| p.exit_code.is_none());
+    process.map(|p| p.user).ok_or(errno::ESRCH)
+}
+
+/// Sets the user of the programs that the caller starts. Only the system may.
+pub fn set_child_user(me: Current, user: u32) -> Result<(), isize> {
+    let mut table = TABLE.lock();
+    let process = table.get(me.pid).ok_or(errno::ESRCH)?;
+    if process.user != 0 {
+        return Err(errno::EPERM);
+    }
+    process.child_user = user;
     Ok(())
 }
 

@@ -13,8 +13,6 @@ int sigfillset(sigset_t *set) { *set = ~0UL; return 0; }
 int sigaddset(sigset_t *set, int n) { *set |= 1UL << n; return 0; }
 int sigdelset(sigset_t *set, int n) { *set &= ~(1UL << n); return 0; }
 int sigismember(const sigset_t *set, int n) { return (*set >> n) & 1; }
-uid_t getuid(void) { return 0; }
-uid_t geteuid(void) { return 0; }
 gid_t getgid(void) { return 0; }
 gid_t getegid(void) { return 0; }
 pid_t getppid(void) { return 1; }

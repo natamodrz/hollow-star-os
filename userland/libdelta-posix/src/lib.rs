@@ -33,6 +33,20 @@ unsafe extern "C" {
     fn main(argc: c_int, argv: *mut *mut c_char, envp: *mut *mut c_char) -> c_int;
 }
 
+/// The user the program works for, as the kernel keeps it: `0` is the system, accounts that
+/// logged in get numbers from 1000 on.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub extern "C" fn getuid() -> u32 {
+    libdelta::process_user(0).unwrap_or(0)
+}
+
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub extern "C" fn geteuid() -> u32 {
+    getuid()
+}
+
 /// Name of programs started without arguments.
 static NAME: [u8; 8] = *b"program\0";
 

@@ -170,6 +170,8 @@ pub struct Session {
     len: usize,
     /// It may change the system.
     pub admin: bool,
+    /// User number of the programs of the account (see `ProcessUser`).
+    pub user: u32,
 }
 
 impl Session {
@@ -182,11 +184,14 @@ impl Session {
 pub fn session() -> Option<Session> {
     let file = read("/proc/session").ok()?;
     let text = core::str::from_utf8(&file).ok()?;
-    let (name, kind) = text.trim().split_once(' ')?;
+    let mut words = text.split_whitespace();
+    let name = words.next()?;
+    let kind = words.next()?;
     let mut session = Session {
         name: [0; 16],
         len: name.len().min(16),
         admin: kind == "admin",
+        user: words.next().and_then(|user| user.parse().ok()).unwrap_or(0),
     };
     session.name[..session.len].copy_from_slice(&name.as_bytes()[..session.len]);
     Some(session)

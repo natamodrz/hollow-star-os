@@ -124,6 +124,11 @@ char *strtok(char *s, const char *separators) {
 char *strerror(int code) {
     switch (code) {
     case 0: return "No error";
+    case EPERM: return "Operation not permitted";
+    case EACCES: return "Permission denied";
+    case EBUSY: return "Device or resource busy";
+    case ENOTDIR: return "Not a directory";
+    case ENOTEMPTY: return "Directory not empty";
     case ENOENT: return "No such file or directory";
     case EIO: return "Input/output error";
     case EBADF: return "Bad file descriptor";

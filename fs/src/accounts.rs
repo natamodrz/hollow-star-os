@@ -234,7 +234,7 @@ impl Names {
 }
 
 /// The account that is logged in.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Session {
     name: [u8; NAME_MAX],
     len: u8,
@@ -491,4 +491,53 @@ fn change_same(text: &str, out: &mut [u8]) -> usize {
     let len = text.len().min(out.len());
     out[..len].copy_from_slice(&text.as_bytes()[..len]);
     len
+}
+
+/// Who asks the file server, as the kernel says (`ProcessUser`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Caller {
+    /// Programs of the system (user number 0): drivers, the desktop, the login screen, the
+    /// console on the serial port. They may do everything and see `/user` of the account that
+    /// is logged in.
+    System,
+    /// A program started for an account after logging in.
+    Account(Session),
+    /// A program of an account that has logged out since. It may do nothing.
+    Nobody,
+}
+
+/// What a request does with its path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Access {
+    Read,
+    Write,
+    /// Formats or ejects a whole disk.
+    Disk,
+}
+
+/// Whether `caller` may do `access` on `path`. `names` are the accounts. Plain accounts may not
+/// change `/system`, look into the folders of other accounts, change `/user/accounts` directly
+/// (only through `MSG_VFS_ACCOUNT`) or format and eject disks; administrators may all of it
+/// except changing `/user/accounts` directly.
+pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bool {
+    let session = match caller {
+        Caller::System => return true,
+        Caller::Nobody => return false,
+        Caller::Account(session) => session,
+    };
+    let mut parts = path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".");
+    // `..` could lead out of a folder that is checked here.
+    if path.split('/').any(|part| part == "..") {
+        return false;
+    }
+    let admin = session.admin;
+    match (parts.next().unwrap_or(""), parts.next()) {
+        _ if access == Access::Disk => admin,
+        ("system", _) => admin || access == Access::Read,
+        ("user", Some("accounts")) => access == Access::Read,
+        ("user", Some(other)) if names.contains(other) && other != session.name() => admin,
+        _ => true,
+    }
 }

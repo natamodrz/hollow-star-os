@@ -36,6 +36,7 @@ Read the matching guide in `docs/guides/` before the task (each has a short "For
 - C program from Linux/Unix with `libdelta-posix` → `docs/guides/porting-linux.md`.
 - New hardware or driver → `docs/guides/drivers.md` (licenses: never copy GPL-2.0-only code).
 - Before every commit run `tools/agent-check.sh` (`--full` also runs `./delta.sh ci`).
+- The disk of the development Mac is small: build and test on the server with `tools/remote.sh ./delta.sh build`, `tools/remote.sh tools/agent-check.sh --full` and so on (address in `git config delta.remote`, never in a file). Only `cargo fmt` runs locally.
 
 ## Cross-Agent Ecosystem Memory & Constant Sync Rule (Mandatory)
 At the start of **EVERY** task (before writing code or changing ABI/UI/documentation):

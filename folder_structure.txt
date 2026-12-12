@@ -36,7 +36,7 @@ hollow-star-os/
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
 ├── fs/                       # DeltaFS, FAT32, ext2, ISO 9660 and the common file tree, with host tests
 │   ├── src/accounts.rs       # Accounts in /user/accounts, passwords, /user of the account
-│   ├── src/audio.rs          # Audio CDs: tracks as WAV files
+│   ├── src/audio.rs          # Audio CDs: tracks as WAV files, names from CD-Text
 │   ├── src/install.rs        # Installs the system on a disk next to other systems
 │   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
@@ -54,7 +54,7 @@ hollow-star-os/
 │   ├── desktop/              # Windows, top bar, dock, Start and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
-│   ├── libmedia/             # AAC music, MP4 files and JPEG covers without a heap
+│   ├── libmedia/             # AAC music, MP4 files, texts of WAV files and JPEG covers without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Commands for the graphics of Intel netbooks, two pictures for Intel HD
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
@@ -106,6 +106,7 @@ hollow-star-os/
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c
+    ├── remote.sh             # Builds and tests on another computer (git config delta.remote)
     ├── agent-check.sh        # Checks before a commit: fmt, SAFETY comments, version, forbidden files, tests
     ├── delta-cc              # cc for Makefiles: compiles and links C programs statically with libc.a
     ├── delta-sysroot.sh      # Builds target/delta-sysroot/<arch> (libc.a, headers, user.ld) for delta-cc

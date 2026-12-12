@@ -21,7 +21,8 @@ pub struct Glyph {
 }
 
 impl Font {
-    /// Unknown characters look like `?`, typographic ones like those on the keyboard.
+    /// Unknown characters look like `?`, typographic ones like those on the keyboard, and letters
+    /// of other languages like those without an accent.
     pub fn glyph(&self, character: char) -> Option<&'static Glyph> {
         let find = |c: char| {
             let found = self.glyphs.binary_search_by_key(&c, |g| g.character);
@@ -32,6 +33,44 @@ impl Font {
             '“' | '”' | '„' => '"',
             '‐'..='―' => '-',
             '\u{A0}' => ' ',
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' => 'A',
+            'Ç' | 'Ĉ' | 'Ċ' | 'Č' => 'C',
+            'Ð' | 'Ď' | 'Đ' => 'D',
+            'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ě' => 'E',
+            'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' => 'G',
+            'Ĥ' => 'H',
+            'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' => 'I',
+            'Ĵ' => 'J',
+            'Ķ' => 'K',
+            'Ĺ' | 'Ļ' | 'Ľ' => 'L',
+            'Ñ' | 'Ņ' | 'Ň' => 'N',
+            'Ò' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' => 'O',
+            'Ŕ' | 'Ŗ' | 'Ř' => 'R',
+            'Ŝ' | 'Ş' | 'Š' => 'S',
+            'Ţ' | 'Ť' => 'T',
+            'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => 'U',
+            'Ŵ' => 'W',
+            'Ý' | 'Ŷ' | 'Ÿ' => 'Y',
+            'Ž' => 'Z',
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' => 'a',
+            'ç' | 'ĉ' | 'ċ' | 'č' => 'c',
+            'ð' | 'ď' | 'đ' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ě' => 'e',
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+            'ĥ' => 'h',
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+            'ĵ' => 'j',
+            'ķ' => 'k',
+            'ĺ' | 'ļ' | 'ľ' => 'l',
+            'ñ' | 'ņ' | 'ň' => 'n',
+            'ò' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+            'ŕ' | 'ŗ' | 'ř' => 'r',
+            'ß' | 'ŝ' | 'ş' | 'š' => 's',
+            'ţ' | 'ť' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+            'ŵ' => 'w',
+            'ý' | 'ÿ' | 'ŷ' => 'y',
+            'ž' => 'z',
             _ => '?',
         };
         find(character).or_else(|| find(simple))
@@ -79,6 +118,10 @@ mod tests {
                     "{c}"
                 );
             }
+        }
+        for (accent, plain) in ['é', 'Ü', 'č', 'ø'].into_iter().zip("eUco".chars()) {
+            let glyph = TEXT.glyph(accent).expect("a glyph");
+            assert_eq!(glyph.character, plain);
         }
         assert_eq!(MONO.width("iW."), 24);
         assert_eq!(TEXT.width("ab"), TEXT.width("a") + TEXT.width("b"));

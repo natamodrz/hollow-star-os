@@ -127,10 +127,6 @@ fn split_path(path: &str) -> Result<(&str, &str)> {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "there is no heap, and the list of tracks has to stay in memory"
-)]
 enum AnyFs {
     Delta(DeltaFs),
     Fat(Fat32),

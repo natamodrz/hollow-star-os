@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-//! Reads AAC music, JPEG and PNG pictures, and writes PNG. Works without a heap and with whole numbers only.
+//! Reads AAC music, texts of WAV files, JPEG and PNG pictures, and writes PNG. Works without a heap and with whole numbers only.
 
 pub mod aac;
 mod bits;
@@ -11,6 +11,7 @@ pub mod jpeg;
 pub mod mp4;
 pub mod png;
 mod transform;
+pub mod wav;
 
 #[allow(clippy::unreadable_literal)]
 mod tables {

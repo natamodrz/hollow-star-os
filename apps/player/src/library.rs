@@ -6,7 +6,7 @@ use libdelta::delta_abi::errno;
 use libdelta::{Result, Shm, fs, vm_allocate};
 use libdelta_ui::Text;
 use libmedia::mp4::{Part, Song as Media, Sound, Source};
-use libmedia::{aac, jpeg};
+use libmedia::{aac, jpeg, wav};
 
 use crate::file::File;
 
@@ -223,6 +223,10 @@ impl Library {
             if let Sound::Aac(config) = media.sound {
                 song.seconds = media.frames * (aac::FRAME as u32) / config.rate;
             }
+        } else if let Some((tags, seconds)) = wav::read(&mut file) {
+            song.title = text(&mut file, tags.title).unwrap_or(song.title);
+            song.artist = text(&mut file, tags.artist).unwrap_or_default();
+            song.seconds = seconds;
         }
         true
     }
@@ -339,7 +343,8 @@ fn text<const N: usize>(file: &mut File, part: Part) -> Option<Text<N>> {
     let mut data = [0; 96];
     let len = part.len().min(data.len());
     file.read(part.start, &mut data[..len]);
-    let data = &data[..len];
+    // Texts in WAV files end with a 0.
+    let data = data[..len].split(|byte| *byte == 0).next()?;
     let valid = match core::str::from_utf8(data) {
         Ok(text) => text,
         Err(error) => core::str::from_utf8(&data[..error.valid_up_to()]).ok()?,

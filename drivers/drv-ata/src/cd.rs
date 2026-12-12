@@ -3,7 +3,7 @@
 
 use libdelta::delta_abi::errno;
 use libdelta::{Result, vm_allocate};
-use vfs_core::audio::{self, Tracks};
+use vfs_core::audio;
 
 use crate::{MAX_SECTORS, SECTOR};
 
@@ -66,7 +66,7 @@ pub struct Contents {
     disc: Disc,
     /// What the drive said about its size. The list is only read again after it changes.
     size: u64,
-    list: [u8; audio::LIST],
+    /// The list for the file server and the frames that were read last.
     memory: Option<&'static mut [u8]>,
     /// First frame in the memory.
     first: Option<u32>,
@@ -76,7 +76,6 @@ impl Contents {
     pub const EMPTY: Self = Self {
         disc: Disc::None,
         size: 0,
-        list: [0; _],
         memory: None,
         first: None,
     };
@@ -95,16 +94,42 @@ impl Contents {
             return;
         }
         (self.size, self.first) = (size, None);
-        let tracks = read_contents(drive).unwrap_or_default();
-        self.disc = match tracks.bytes() {
-            // The first track decides, as the second part of such discs is only an extra.
-            0 if size == 0 => Disc::None,
-            0 => Disc::Files(size),
-            bytes => {
-                tracks.write(&mut self.list);
-                Disc::Sound((audio::LIST as u64 + bytes).div_ceil(SECTOR as u64))
-            }
+        let sound = match size {
+            0 => Ok(0),
+            _ => self.read_list(drive),
         };
+        self.disc = match sound {
+            _ if size == 0 => Disc::None,
+            // The first track decides, as the second part of such discs is only an extra.
+            Err(_) | Ok(0) => Disc::Files(size),
+            Ok(bytes) => Disc::Sound((audio::LIST as u64 + bytes).div_ceil(SECTOR as u64)),
+        };
+    }
+
+    /// Memory for the list and for the frames, allocated for the first disc.
+    fn memory(&mut self) -> Result<(&mut [u8], &mut [u8])> {
+        const BYTES: usize = audio::LIST + FRAMES as usize * audio::FRAME;
+        if self.memory.is_none() {
+            let start = vm_allocate(BYTES.div_ceil(4096))?;
+            // SAFETY: fresh memory of at least this size, used nowhere else and never freed.
+            self.memory = Some(unsafe { core::slice::from_raw_parts_mut(start, BYTES) });
+        }
+        let memory = self.memory.as_deref_mut().ok_or(errno::ENOMEM)?;
+        Ok(memory.split_at_mut(audio::LIST))
+    }
+
+    /// Asks for the tracks and their names. Returns the bytes of sound.
+    fn read_list(&mut self, drive: &mut dyn Packet) -> Result<u64> {
+        const TRACKS: u8 = 0;
+        const CD_TEXT: u8 = 5;
+        let mut tracks = [0; 4 + 100 * 8];
+        read_contents(drive, TRACKS, &mut tracks)?;
+        let mut text = [0; audio::TEXT];
+        // Many discs and some drives know no texts.
+        if read_contents(drive, CD_TEXT, &mut text).is_err() {
+            text.fill(0);
+        }
+        Ok(audio::make_list(&tracks, &text, self.memory()?.0))
     }
 
     pub fn read(&mut self, drive: &mut dyn Packet, lba: u64, data: &mut [u8]) -> Result<()> {
@@ -116,7 +141,7 @@ impl Contents {
         while !data.is_empty() {
             let part;
             if at < audio::LIST as u64 {
-                let list = &self.list[at as usize..];
+                let list = &self.memory()?.0[at as usize..];
                 part = list.len().min(data.len());
                 data[..part].copy_from_slice(&list[..part]);
             } else {
@@ -136,15 +161,10 @@ impl Contents {
 
     /// The samples of [`FRAMES`] frames.
     fn frames(&mut self, drive: &mut dyn Packet, first: u32) -> Result<&[u8]> {
-        const BYTES: usize = FRAMES as usize * audio::FRAME;
-        if self.memory.is_none() {
-            let start = vm_allocate(BYTES.div_ceil(4096))?;
-            // SAFETY: fresh memory of at least this size, used nowhere else and never freed.
-            self.memory = Some(unsafe { core::slice::from_raw_parts_mut(start, BYTES) });
-        }
-        let memory = self.memory.as_deref_mut().ok_or(errno::ENOMEM)?;
-        if self.first != Some(first) {
-            self.first = None;
+        let known = self.first == Some(first);
+        self.first = None;
+        let memory = self.memory()?.1;
+        if !known {
             let mut command = [0; 12];
             command[0] = READ_SOUND;
             // Only samples, of which each frame has 2352 bytes.
@@ -166,9 +186,9 @@ impl Contents {
                     }
                 }
             }
-            self.first = Some(first);
         }
-        Ok(memory)
+        self.first = Some(first);
+        Ok(self.memory()?.1)
     }
 }
 
@@ -177,14 +197,13 @@ const FRAMES: u32 = (MAX_SECTORS * SECTOR / audio::FRAME) as u32;
 /// Additional sense code of an empty drive.
 const NO_DISC: u8 = 0x3A;
 
-/// The tracks if the disc begins with sound.
-fn read_contents(drive: &mut dyn Packet) -> Result<Tracks> {
+/// Asks for the list of contents of a disc in one of its forms.
+fn read_contents(drive: &mut dyn Packet, form: u8, data: &mut [u8]) -> Result<()> {
     let mut command = [0; 12];
     command[0] = READ_CONTENTS;
-    let mut data = [0; 4 + 100 * 8];
+    command[2] = form;
     command[7..9].copy_from_slice(&(data.len() as u16).to_be_bytes());
-    drive.packet_again(&command, &mut data)?;
-    Ok(Tracks::from_drive(&data))
+    drive.packet_again(&command, data)
 }
 
 /// Opens the drive.

@@ -161,7 +161,7 @@ impl Gma {
 }
 
 /// Whether the memory keeps different values in all pages.
-fn memory_works(info: &BlitterInfo) -> bool {
+pub fn memory_works(info: &BlitterInfo) -> bool {
     let pages = info.bytes / PAGE;
     let place = |page: usize| (info.memory + page * PAGE) as *mut u32;
     let value = |page: usize| 0x5A00_0000 | page as u32;
@@ -174,7 +174,7 @@ fn memory_works(info: &BlitterInfo) -> bool {
     (0..pages).all(|page| unsafe { read_volatile(place(page)) } == value(page))
 }
 
-fn wait(ready: impl Fn() -> bool) -> bool {
+pub fn wait(ready: impl Fn() -> bool) -> bool {
     // Most copies end before the program could sleep.
     for _ in 0..2000 {
         if ready() {

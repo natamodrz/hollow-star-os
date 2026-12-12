@@ -2217,8 +2217,9 @@ impl Desktop {
                 screen::add(&mut areas, area);
             }
         }
-        for area in areas.into_iter().filter(|area| !area.is_empty()) {
-            self.screen.show(area);
+        let mut areas = areas.into_iter().filter(|area| !area.is_empty()).peekable();
+        while let Some(area) = areas.next() {
+            self.screen.show(area, areas.peek().is_some());
         }
     }
 

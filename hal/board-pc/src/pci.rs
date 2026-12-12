@@ -449,6 +449,58 @@ pub fn intel_graphics() -> Option<IntelGraphics> {
     found.filter(|gma| gma.registers != 0 && gma.memory != 0)
 }
 
+/// Graphics in Intel Core processors of the second to the fourth generation.
+pub struct IntelHd {
+    pub registers: u32,
+    pub memory: u32,
+    /// Two on Sandy Bridge, three on the others.
+    pub planes: u32,
+    /// Main memory that belongs to the graphics, and the register with its size.
+    pub reserved: core::ops::Range<u32>,
+    pub control: u32,
+}
+
+pub fn intel_hd() -> Option<IntelHd> {
+    const SANDY_BRIDGE: [u32; 7] = [0x102, 0x106, 0x10A, 0x112, 0x116, 0x122, 0x126];
+    const IVY_BRIDGE: [u32; 6] = [0x152, 0x156, 0x15A, 0x162, 0x166, 0x16A];
+    // Bits of the Haswell numbers: kind of computer, then size and version.
+    const HASWELL: [u32; 3] = [0x400, 0xA00, 0xD00];
+    const CONTROL: u8 = 0x50;
+    const RESERVED: u8 = 0x5C;
+    /// The end has data of the adapter itself, at most 1 MiB.
+    const OWN: u32 = 2 << 20;
+    let mut found = None;
+    find(|device| {
+        let id = device.read(0);
+        if id & 0xFFFF != INTEL || device.read(CLASS) >> 24 != 3 {
+            return false;
+        }
+        let id = id >> 16;
+        let haswell = HASWELL.contains(&(id & 0xFF00)) && matches!(id & 0xF0, 0x00 | 0x10 | 0x20);
+        let planes = match id {
+            _ if SANDY_BRIDGE.contains(&id) => 2,
+            _ if IVY_BRIDGE.contains(&id) || haswell => 3,
+            _ => return false,
+        };
+        let control = device.read(CONTROL);
+        let start = device.read(RESERVED) & 0xFFF0_0000;
+        let size = (control >> 3 & 0x1F) * (32 << 20);
+        // Only the memory below 4 GiB can be reached this early.
+        let low = device.bar(1) == 0 && device.bar(3) == 0 && start.checked_add(size).is_some();
+        if low && start != 0 {
+            found = Some(IntelHd {
+                registers: device.bar(0) & !0xF,
+                memory: device.bar(2) & !0xF,
+                planes,
+                reserved: start..(start + size.saturating_sub(OWN)),
+                control,
+            });
+        }
+        true
+    });
+    found.filter(|hd| hd.registers != 0 && hd.memory != 0)
+}
+
 /// Memory of the graphics adapter that QEMU and Bochs emulate.
 pub fn bochs_screen() -> Option<u64> {
     const VENDOR_AND_DEVICE: u32 = 0x1111_1234;

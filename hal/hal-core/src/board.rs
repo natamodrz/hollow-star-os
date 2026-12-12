@@ -61,8 +61,10 @@ pub struct BlitterInfo {
     /// Where the adapter itself sees this memory and the screen.
     pub place: u32,
     pub screen: u32,
-    /// Output that shows the screen.
+    /// Output that shows the screen. With `flips`: a bit for each plane that shows it.
     pub pipe: u32,
+    /// Whether the adapter can show this memory instead of the screen.
+    pub flips: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +85,7 @@ pub enum DeviceKind {
     /// Disk image in memory.
     RamDisk,
     Screen(FramebufferInfo),
-    /// Copies pictures. Its registers are the memory of the device.
+    /// Copies pictures or shows them in turn. Its registers are the memory of the device.
     Blitter(BlitterInfo),
     /// Keyboard or pointing device.
     Input,

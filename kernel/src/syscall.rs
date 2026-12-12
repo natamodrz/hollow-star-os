@@ -263,7 +263,7 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
                 place: info.place,
                 screen: info.screen,
                 pipe: info.pipe,
-                _pad: 0,
+                flips: info.flips.into(),
             };
         }
     }

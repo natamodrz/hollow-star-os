@@ -172,6 +172,11 @@ pub const FB_BAD_COPY: u8 = 5;
 pub const FB_BAD_WAIT: u8 = 6;
 /// It worked at first.
 pub const FB_STOPPED: u8 = 7;
+/// The adapter shows two pictures in turn.
+pub const FB_FLIP: u8 = 8;
+/// Bit 0 of `FbPacket::_pad[0]` in `MSG_FB_PRESENT` (Standard edition only): more areas of the same
+/// picture follow.
+pub const FB_MORE: u8 = 1;
 
 /// Audio server IPC opcodes (`svc.audio`).
 pub const MSG_AUDIO_PLAY_TONE: u64 = 0x501;
@@ -917,7 +922,7 @@ pub struct ScreenInfo {
     pub blitter: BlitterInfo,
 }
 
-/// Part of the graphics adapter that copies pictures.
+/// Part of the graphics adapter that copies pictures or shows two of them in turn.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct BlitterInfo {
@@ -929,9 +934,10 @@ pub struct BlitterInfo {
     /// Where the adapter itself sees this memory and the screen.
     pub place: u32,
     pub screen: u32,
-    /// Output that shows the screen.
+    /// Output that shows the screen. If `flips` is not 0: a bit for each plane that shows it.
     pub pipe: u32,
-    pub _pad: u32,
+    /// 1 = the adapter can show `memory` instead of the screen.
+    pub flips: u32,
 }
 
 /// Non-cacheable DMA buffer descriptor returned by [`SyscallId::AllocDmaPage`].

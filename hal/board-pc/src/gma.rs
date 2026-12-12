@@ -108,13 +108,14 @@ impl Mode {
 /// Result for the user, to find problems on computers that we do not have.
 #[derive(Clone, Copy)]
 pub struct Report {
-    result: &'static str,
-    state: [u32; STATE.len()],
+    pub name: &'static str,
+    pub result: &'static str,
+    pub state: [u32; STATE.len()],
 }
 
 impl Report {
     pub fn describe(&self, out: &mut dyn fmt::Write) -> fmt::Result {
-        write!(out, "gma {}:", self.result)?;
+        write!(out, "{} {}:", self.name, self.result)?;
         for value in self.state {
             write!(out, " {value:x}")?;
         }
@@ -143,15 +144,26 @@ pub unsafe fn use_panel(screen: &mut FramebufferInfo) -> Option<Report> {
         write_volatile((gma.registers + register) as *mut u32, value);
     };
     let state = STATE.map(read);
+    let name = "gma";
     let inside = screen.addr.wrapping_sub(gma.memory.into()) < 256 << 20;
     let found = Mode::find(read, screen, gma.reserved);
     let mode = match found {
         Ok(mode) if inside => mode,
         Ok(_) => {
             let result = "other memory";
-            return Some(Report { result, state });
+            return Some(Report {
+                name,
+                result,
+                state,
+            });
         }
-        Err(result) => return Some(Report { result, state }),
+        Err(result) => {
+            return Some(Report {
+                name,
+                result,
+                state,
+            });
+        }
     };
 
     // The scaler may only change while nothing is shown.
@@ -203,7 +215,11 @@ pub unsafe fn use_panel(screen: &mut FramebufferInfo) -> Option<Report> {
     screen.height = mode.height;
     screen.pitch = mode.pitch;
     let result = "changed";
-    Some(Report { result, state })
+    Some(Report {
+        name,
+        result,
+        state,
+    })
 }
 
 const TILED: u32 = 1 << 10;
@@ -254,6 +270,7 @@ fn spare_memory(
         place,
         screen: start,
         pipe: read(PLANE + plane) >> 24 & 3,
+        flips: false,
     })
     .filter(|info| info.pipe < 2)
 }

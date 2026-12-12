@@ -7,6 +7,7 @@ pub mod acpi;
 mod bochs;
 pub mod cpuid;
 mod gma;
+mod igfx;
 pub mod lapic;
 pub mod pci;
 pub mod pic8259;
@@ -138,6 +139,11 @@ impl PcBoard {
         let screen = boot_info.framebuffer.as_ref().filter(|_| !slow);
         // SAFETY: as in `probe_cpus`.
         let blitter = screen.and_then(|screen| unsafe { gma::blitter(screen) });
+        // SAFETY: as in `probe_cpus`.
+        let hd = screen.and_then(|screen| unsafe { igfx::second_picture(screen) });
+        // A computer has one of them.
+        let gma = gma.or(hd.map(|hd| hd.0));
+        let blitter = blitter.or(hd.and_then(|hd| hd.1));
 
         Self {
             console,

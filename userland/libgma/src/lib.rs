@@ -5,7 +5,9 @@
 //! graphics adapter while the CPU does something else, and without a torn picture.
 //!
 //! The adapter reads commands from a ring of memory. We write them at its tail, and it moves the
-//! head.
+//! head. Newer adapters show two pictures in turn instead, see [`flip`].
+
+pub mod flip;
 
 /// Bytes of memory for commands.
 pub const RING: u32 = 16 * 1024;

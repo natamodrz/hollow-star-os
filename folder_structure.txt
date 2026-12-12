@@ -55,7 +55,7 @@ hollow-star-os/
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── libmedia/             # AAC music, MP4 files and JPEG covers without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
-│   ├── libgma/               # Commands for the graphics of Intel netbooks
+│   ├── libgma/               # Commands for the graphics of Intel netbooks, two pictures for Intel HD
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads

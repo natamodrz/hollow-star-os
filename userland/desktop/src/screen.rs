@@ -1,6 +1,6 @@
 //! Picture of the whole screen, and which parts of it have changed.
 
-use libdelta::delta_abi::{FbPacket, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, errno};
+use libdelta::delta_abi::{FB_MORE, FbPacket, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, errno};
 use libdelta::delta_abi::{pack_msg, unpack_msg};
 use libdelta::{Result, Shm, port_call, service_lookup, yield_now};
 use libdelta_ui::client::pixels;
@@ -75,11 +75,12 @@ impl Screen {
         core::mem::replace(&mut self.changes, [Rect::new(0, 0, 0, 0); 4])
     }
 
-    /// Shows an area that was drawn.
-    pub fn show(&self, area: Rect) {
+    /// Shows an area that was drawn. `more`: other areas of the same picture follow.
+    pub fn show(&self, area: Rect, more: bool) {
         let mut request = FbPacket::empty();
         request.shm_id = self.frame.id() as u64;
         request.dirty = [area.x, area.y, area.w, area.h].map(|v| v as u16);
+        request._pad[0] = if more { FB_MORE } else { 0 };
         let _ = port_call(self.port, &pack_msg(MSG_FB_PRESENT, &request));
     }
 }

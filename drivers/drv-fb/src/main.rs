@@ -5,12 +5,14 @@
 //! Display server (`svc.fb`). Copies finished frames from shared memory to the screen that the
 //! bootloader has set up. Runs in Ring 3 and can reach only the pixels.
 
+mod flip;
 mod gma;
 
+use flip::Flip;
 use gma::Gma;
 use libdelta::delta_abi::{
-    FB_BLITTER, FB_CPU, FB_STOPPED, FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO,
-    MSG_FB_PRESENT, SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
+    BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_MORE, FB_STOPPED, FbPacket, IpcMessage,
+    MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, println, screen_info, service_register,
@@ -25,6 +27,7 @@ struct Screen {
     /// The last frame stays mapped, because most requests use the same memory.
     frame: Option<Shm>,
     gma: Option<Gma>,
+    flip: Option<Flip>,
     /// `hw_active` in replies.
     state: u8,
 }
@@ -55,6 +58,23 @@ impl Screen {
             w: (right - x) as u32,
             h: (bottom - y) as u32,
         };
+        if let Some(mut flip) = self.flip.take() {
+            if let Some(memory) = flip.prepare() {
+                for area in flip.draw(area).chain([area]) {
+                    self.copy(memory, frame, area);
+                }
+                if request._pad[0] & FB_MORE == 0 {
+                    flip.show();
+                }
+                self.flip = Some(flip);
+                return Ok(());
+            }
+            println!("[fb]     The adapter does not change pictures, the CPU draws now");
+            flip.stop();
+            self.state = FB_STOPPED;
+            // The first picture may be older.
+            (x, y, right, bottom) = (0, 0, width, height);
+        }
         let mut target = self.info.virt_base;
         if let Some(gma) = &mut self.gma {
             match gma.prepare(area) {
@@ -68,16 +88,28 @@ impl Screen {
                 }
             }
         }
-        for row in y..bottom {
-            let row_start = row * width * 4;
-            if let Some(pixels) = frame.get(row_start + x * 4..row_start + right * 4) {
-                self.draw(target, x, row, pixels);
-            }
-        }
+        let all = Area {
+            x: x as u32,
+            y: y as u32,
+            w: (right - x) as u32,
+            h: (bottom - y) as u32,
+        };
+        self.copy(target, frame, all);
         if let Some(gma) = &mut self.gma {
             gma.show(area);
         }
         Ok(())
+    }
+
+    /// Copies an area of `frame` to a picture at `target`.
+    fn copy(&self, target: usize, frame: &[u8], area: Area) {
+        let Area { x, y, w, h } = area;
+        for row in y as usize..(y + h) as usize {
+            let start = (row * self.info.width as usize + x as usize) * 4;
+            if let Some(pixels) = frame.get(start..start + w as usize * 4) {
+                self.draw(target, x as usize, row, pixels);
+            }
+        }
     }
 
     /// Writes 32-bit pixels to a picture at `target`, starting at column `x`. They must fit into the
@@ -117,17 +149,28 @@ fn serve() -> Result<()> {
     if !(15..=32).contains(&info.bpp) {
         return Err(errno::ENODEV);
     }
-    let (gma, state) = match info.blitter.registers {
-        0 => (None, FB_CPU),
-        _ => match Gma::open(&info) {
-            Ok(gma) => (Some(gma), FB_BLITTER),
-            Err(state) => (None, state),
+    let (gma, flip, state) = match info.blitter {
+        BlitterInfo { registers: 0, .. } => (None, None, FB_CPU),
+        BlitterInfo { flips: 0, .. } => match Gma::open(&info) {
+            Ok(gma) => (Some(gma), None, FB_BLITTER),
+            Err(state) => (None, None, state),
+        },
+        _ => match Flip::open(&info) {
+            Ok(flip) => (None, Some(flip), FB_FLIP),
+            Err(state) => (None, None, state),
         },
     };
+    match state {
+        FB_CPU => {}
+        FB_BLITTER => println!("[fb]     The blitter copies pictures"),
+        FB_FLIP => println!("[fb]     Two pictures, in time with the screen"),
+        _ => println!("[fb]     The adapter does not work ({state}), the CPU draws"),
+    }
     let mut screen = Screen {
         info,
         frame: None,
         gma,
+        flip,
         state,
     };
     let port = port_create(16)?;

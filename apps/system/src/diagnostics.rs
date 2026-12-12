@@ -6,9 +6,9 @@ use libdelta::delta_abi::power::{
     MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
-    AudioPacket, FB_BLITTER, FB_CPU, FbPacket, IpcMessage, KbdDiagPacket, MSG_AUDIO_STATUS,
-    MSG_FB_GET_INFO, MSG_KBD_DIAG, SVC_AUDIO, SVC_FB, SVC_POWER, SVC_USB, errno, pack_msg,
-    unpack_msg,
+    AudioPacket, FB_BLITTER, FB_CPU, FB_FLIP, FbPacket, IpcMessage, KbdDiagPacket,
+    MSG_AUDIO_STATUS, MSG_FB_GET_INFO, MSG_KBD_DIAG, SVC_AUDIO, SVC_FB, SVC_POWER, SVC_USB, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Result, fs, hardware_text, port_call, service_lookup};
 use libdelta_ui::Text;
@@ -93,8 +93,11 @@ fn write(out: &mut Report, hardware: &str) -> fmt::Result {
     }
     devices(out, hardware, device, &["03"])?;
     acceleration(out)?;
-    if let Some((result, state)) = find("gma").and_then(|gma| gma.split_once(": ")) {
-        writeln!(out, "{}: {result}", tr("Panel size", "Wymiary matrycy"))?;
+    let panel = find("gma").map(|text| (tr("Panel size", "Wymiary matrycy"), text));
+    let intel = find("igfx").map(|text| ("Intel HD Graphics", text));
+    for (name, text) in panel.into_iter().chain(intel) {
+        let (result, state) = text.split_once(": ").unwrap_or((text, ""));
+        writeln!(out, "{name}: {result}")?;
         for part in [0..4, 4..8, 8..11] {
             write!(out, "{}:", tr("Registers", "Rejestry"))?;
             for value in state.split(' ').skip(part.start).take(part.len()) {
@@ -169,6 +172,14 @@ fn acceleration(out: &mut Report) -> fmt::Result {
     write!(out, "{}: ", tr("Acceleration", "Akceleracja"))?;
     match state {
         FB_BLITTER => writeln!(out, "{}", tr("on", "włączona")),
+        FB_FLIP => writeln!(
+            out,
+            "{}",
+            tr(
+                "two pictures, in time with the screen",
+                "dwa obrazy, w takt ekranu"
+            )
+        ),
         FB_CPU => writeln!(out, "{}", tr("not possible", "niemożliwa")),
         _ => writeln!(out, "{} ({state})", tr("does not work", "nie działa")),
     }

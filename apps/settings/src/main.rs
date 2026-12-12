@@ -302,15 +302,17 @@ fn draw_preview(canvas: &mut Canvas, area: Rect, value: &str, with_window: bool)
                 glass::shine(canvas, part, radius, 230);
                 glass::rim(canvas, part, radius);
             }
-            let close = Rect::new(outer.x + outer.w - 15, outer.y + 3, 10, 6);
-            canvas.rounded(close, 2, 0x00D8_3A5C, 255);
+            let buttons = Rect::new(outer.x + outer.w - 25, outer.y + 3, 20, 6);
+            canvas.rounded(buttons, 2, 0x006A_52C8, 255);
+            canvas.outline(buttons, 2, 0x00D8_CCFF);
             let content = Rect::new(outer.x + 4, outer.y + 12, outer.w - 8, outer.h - 16);
             canvas.fill(content, 0x001A_1239);
         } else {
-            canvas.fill(outer, 0x005A_5A5A);
+            canvas.fill(outer, 0x0046_5370);
             let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, 10);
-            canvas.fill(bar, 0x00C0_C0C0);
-            canvas.fill(Rect::new(bar.x + bar.w - 13, bar.y, 12, 7), 0x00C4_8083);
+            canvas.fill(bar, 0x002C_364E);
+            canvas.fill(Rect::new(bar.x + 4, bar.y + 4, 26, 2), 0x00FF_FFFF);
+            canvas.fill(Rect::new(bar.x + bar.w - 22, bar.y, 21, 7), 0x0046_5370);
             let content = Rect::new(outer.x + 1, outer.y + 11, outer.w - 2, outer.h - 12);
             canvas.fill(content, 0x0013_1927);
             canvas.rounded(dock, 4, 0x001B_2337, 255);

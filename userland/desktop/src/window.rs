@@ -15,14 +15,17 @@ const BUTTON_HEIGHT: i32 = 20;
 /// Between the close button and the edge of the window.
 const BUTTON_GAP: i32 = 4;
 
-// The title bar looks like the one of KolibriOS. Gradients run from top to bottom.
-const EDGE: u32 = 0x005A_5A5A;
-const HIGHLIGHT: u32 = 0x00E1_E1E1;
-const BAR: [u32; 2] = [0x00CF_CFCF, 0x00B0_B0B0];
-const BUTTON: [u32; 2] = [0x00D6_D6D6, 0x00BA_BABA];
-const CLOSE: [u32; 2] = [0x00D0_9DA0, 0x00B8_696C];
-const DARK: u32 = 0x0020_2020;
-const FADED: u32 = 0x0070_7070;
+// The title bar is dark, with a light text. Gradients run from top to bottom.
+const EDGE: u32 = 0x0046_5370;
+const HIGHLIGHT: u32 = 0x0054_6384;
+const BAR: [u32; 2] = [0x0034_3F58, 0x0022_2B40];
+const QUIET_BAR: [u32; 2] = [0x0026_2E42, 0x001D_2436];
+const BUTTON: [u32; 2] = [0x0040_4D6A, 0x002C_3750];
+const LIT: [u32; 2] = [0x005C_6C90, 0x0044_5272];
+const LIGHT: u32 = 0x00FF_FFFF;
+const FADED: u32 = 0x0096_A0B6;
+/// The close button under the pointer, in all themes.
+const CLOSE: [u32; 2] = [0x00F0_5064, 0x00C4_2238];
 pub const SHADOW: i32 = 7;
 
 /// Round corners of windows of glass, and how wide the glass is around their content.
@@ -77,6 +80,8 @@ pub struct Edge {
 pub enum Part {
     Title,
     Minimize,
+    /// Fills the screen or goes back.
+    Maximize,
     Close,
     Edge(Edge),
     Content,
@@ -271,16 +276,46 @@ impl Window {
         if !outer.contains(x, y) {
             return self.edge(x, y).map(Part::Edge);
         }
-        let from_right = outer.x + outer.w - x;
-        Some(if y >= self.content.y {
-            Part::Content
-        } else if from_right <= BUTTON_GAP + BUTTON_WIDTH {
-            Part::Close
-        } else if from_right <= BUTTON_GAP + 2 * BUTTON_WIDTH {
-            Part::Minimize
-        } else {
-            Part::Title
-        })
+        if y >= self.content.y {
+            return Some(Part::Content);
+        }
+        let buttons = (1..).zip(self.buttons());
+        // The whole height of the title bar counts.
+        let mut buttons = buttons.filter(|(index, _)| x >= Self::button(outer, *index).x);
+        Some(buttons.next().map_or(Part::Title, |button| button.1))
+    }
+
+    /// Buttons of the title bar, from the right. Windows of a fixed size cannot fill the screen.
+    fn buttons(&self) -> impl Iterator<Item = Part> + use<> {
+        let resizable = self.resizable;
+        let all = [Part::Close, Part::Maximize, Part::Minimize];
+        all.into_iter()
+            .filter(move |part| resizable || *part != Part::Maximize)
+    }
+
+    /// Place of a button, counted from the right, beginning with 1. Neighbours touch.
+    fn button(outer: Rect, index: i32) -> Rect {
+        let x = outer.x + outer.w - BUTTON_GAP - index * BUTTON_WIDTH;
+        Rect::new(x, outer.y + 1, BUTTON_WIDTH, BUTTON_HEIGHT)
+    }
+
+    /// Draws what is on a button.
+    fn sign(&self, canvas: &mut Canvas, area: Rect, part: Part, color: u32) {
+        let (x, y) = (area.x + area.w / 2, area.y + area.h / 2);
+        match part {
+            Part::Close => canvas.text_centered(&font::TITLE, area, "×", color),
+            Part::Minimize => canvas.fill(Rect::new(x - 5, y + 3, 9, 2), color),
+            Part::Maximize if self.restore.is_some() => {
+                // Two windows, one behind the other.
+                let sheet = Rect::new(x - 5, y - 2, 8, 7);
+                frame(canvas, sheet, color);
+                canvas.fill(Rect::new(x - 2, y - 5, 8, 2), color);
+                canvas.fill(Rect::new(x + 5, y - 5, 1, 7), color);
+                canvas.fill(Rect::new(x + 4, y + 1, 1, 1), color);
+            }
+            Part::Maximize => frame(canvas, Rect::new(x - 5, y - 5, 10, 10), color),
+            _ => {}
+        }
     }
 
     fn edge(&self, x: i32, y: i32) -> Option<Edge> {
@@ -432,39 +467,28 @@ impl Window {
         }
         canvas.fill(outer, EDGE);
         let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, TITLE_HEIGHT - 2);
-        gradient(canvas, bar, BAR);
+        gradient(canvas, bar, if focused { BAR } else { QUIET_BAR });
         canvas.fill(Rect::new(bar.x, bar.y, bar.w, 1), HIGHLIGHT);
-
-        // Neighbouring buttons share an edge.
-        let button = |index| {
-            let x = outer.x + outer.w - BUTTON_GAP - index * BUTTON_WIDTH;
-            Rect::new(x, bar.y, BUTTON_WIDTH - 1, BUTTON_HEIGHT)
-        };
-        let (close, minimize) = (button(1), button(2));
-        canvas.fill(
-            Rect::new(
-                minimize.x - 1,
-                bar.y,
-                2 * BUTTON_WIDTH + 1,
-                BUTTON_HEIGHT + 1,
-            ),
-            EDGE,
-        );
-        gradient(canvas, minimize, BUTTON);
-        gradient(canvas, close, if focused { CLOSE } else { BUTTON });
-        match hovered {
-            Some(Part::Close) => canvas.tint(close, 0x00FF_0000, 70),
-            Some(Part::Minimize) => canvas.tint(minimize, 0x00FF_FFFF, 110),
-            _ => {}
+        let color = if focused { LIGHT } else { FADED };
+        let mut left = bar.x + bar.w;
+        for (index, part) in (1..).zip(self.buttons()) {
+            // Neighbouring buttons share an edge.
+            let area = Self::button(outer, index);
+            canvas.fill(Rect::new(area.x - 1, area.y, area.w + 1, area.h + 1), EDGE);
+            let inner = Rect::new(area.x, area.y, area.w - 1, area.h);
+            let lit = hovered == Some(part);
+            let colors = match part {
+                Part::Close if lit => CLOSE,
+                _ if lit => LIT,
+                _ if focused => BUTTON,
+                _ => QUIET_BAR,
+            };
+            gradient(canvas, inner, colors);
+            self.sign(canvas, inner, part, if lit { LIGHT } else { color });
+            left = area.x;
         }
-        let color = if focused { DARK } else { FADED };
-        let cross = if focused { 0x00FF_FFFF } else { FADED };
-        canvas.text_centered(&font::TITLE, close, "×", cross);
-        let x = minimize.x + minimize.w / 2 - 4;
-        canvas.fill(Rect::new(x, minimize.y + 12, 8, 2), color);
-
         let clip = canvas.clip();
-        let room = Rect::new(bar.x + 6, bar.y, minimize.x - bar.x - 12, bar.h);
+        let room = Rect::new(bar.x + 6, bar.y, left - bar.x - 12, bar.h);
         canvas.set_clip(clip.intersect(room));
         canvas.text(&font::TEXT, room.x, outer.y + 8, self.title(), color);
         canvas.set_clip(clip);
@@ -510,27 +534,41 @@ impl Window {
             glass::rim(canvas, outer, GLASS_RADIUS);
         }
         canvas.set_clip(clip.intersect(top));
-        // Like the round button of the login screen: light at the top, and a bright edge.
-        let button = |index| {
-            let x = outer.x + outer.w - BUTTON_GAP - index * BUTTON_WIDTH;
-            Rect::new(x, outer.y + 4, BUTTON_WIDTH - 4, BUTTON_HEIGHT - 2)
-        };
-        let (close, minimize) = (button(1), button(2));
-        for (area, color, part) in [
-            (close, 0x00D8_3A5C, Part::Close),
-            (minimize, 0x006A_52C8, Part::Minimize),
-        ] {
-            let lit = hovered == Some(part);
-            let alpha = if focused || lit { 225 } else { 90 };
-            canvas.rounded(area, 5, color, alpha);
-            let half = Rect::new(area.x + 1, area.y + 1, area.w - 2, area.h / 2 - 1);
-            canvas.rounded_parts(half, [4, 2], 0x00FF_FFFF, if lit { 110 } else { 62 });
-            canvas.outline(area, 5, if focused { 0x00D8_CCFF } else { 0x009C_8CD0 });
+        // One piece of glass for all buttons, light at the top and with a bright edge.
+        let count = self.buttons().count() as i32;
+        let first = Self::button(outer, count);
+        let all = Rect::new(
+            first.x,
+            outer.y + 4,
+            count * BUTTON_WIDTH,
+            BUTTON_HEIGHT - 2,
+        );
+        canvas.rounded(all, 5, 0x006A_52C8, if focused { 225 } else { 90 });
+        for (index, part) in (1..).zip(self.buttons()) {
+            let button = Self::button(outer, index);
+            let area = Rect::new(button.x, all.y, button.w, all.h);
+            if hovered == Some(part) {
+                canvas.set_clip(clip.intersect(area));
+                let (color, alpha) = match part {
+                    Part::Close => (0x00E4_2A44, 255),
+                    _ => (0x00B4_A2FF, 130),
+                };
+                canvas.rounded(all, 5, color, alpha);
+                canvas.set_clip(clip.intersect(top));
+            }
+            if index < count {
+                canvas.tint(Rect::new(area.x, all.y + 1, 1, all.h - 2), 0x00FF_FFFF, 90);
+            }
         }
-        canvas.text_centered(&font::TITLE, close, "×", TEXT);
-        let x = minimize.x + minimize.w / 2 - 4;
-        canvas.fill(Rect::new(x, minimize.y + 11, 8, 2), TEXT);
-        let room = Rect::new(outer.x + 10, outer.y, minimize.x - outer.x - 18, top.h);
+        let half = Rect::new(all.x + 1, all.y + 1, all.w - 2, all.h / 2 - 1);
+        canvas.rounded_parts(half, [4, 2], 0x00FF_FFFF, 62);
+        canvas.outline(all, 5, if focused { 0x00D8_CCFF } else { 0x009C_8CD0 });
+        for (index, part) in (1..).zip(self.buttons()) {
+            let button = Self::button(outer, index);
+            let area = Rect::new(button.x, all.y, button.w, all.h);
+            self.sign(canvas, area, part, TEXT);
+        }
+        let room = Rect::new(outer.x + 10, outer.y, all.x - outer.x - 18, top.h);
         canvas.set_clip(clip.intersect(room));
         let color = if focused { 0x00FF_FFFF } else { 0x00D0_C6EC };
         canvas.shadowed(&font::TEXT, room.x, outer.y + 8, self.title(), color);
@@ -579,6 +617,15 @@ impl Window {
         self.closing = true;
         self.send(Event::key(KeyCode::SessionEnd, 0));
     }
+}
+
+/// A little window: an empty rectangle with a thick upper edge.
+fn frame(canvas: &mut Canvas, area: Rect, color: u32) {
+    let Rect { x, y, w, h } = area;
+    canvas.fill(Rect::new(x, y, w, 2), color);
+    canvas.fill(Rect::new(x, y + h - 1, w, 1), color);
+    canvas.fill(Rect::new(x, y, 1, h), color);
+    canvas.fill(Rect::new(x + w - 1, y, 1, h), color);
 }
 
 fn gradient(canvas: &mut Canvas, area: Rect, [top, bottom]: [u32; 2]) {

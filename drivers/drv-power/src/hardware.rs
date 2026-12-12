@@ -4,7 +4,7 @@ use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
 use libaml::{EMBEDDED_CONTROLLER, MEMORY, Machine, PORTS};
-use libdelta::{map_firmware, sleep, uptime_ms};
+use libdelta::{map_firmware, println, sleep, uptime_ms};
 
 const DATA: u16 = 0x62;
 const COMMAND: u16 = 0x66;
@@ -86,6 +86,9 @@ impl Hardware {
             None if self.next == self.pages.len() => return None,
             None => {
                 let start = map_firmware(page, PAGE as usize).unwrap_or(0);
+                if start == 0 {
+                    println!("[power]  Memory at {page:#x} is not for the BIOS");
+                }
                 self.pages[self.next] = (page, start);
                 self.next += 1;
                 start

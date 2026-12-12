@@ -57,13 +57,26 @@ pub fn power_off() {
     }
 }
 
+/// Where chipsets put memory of the embedded controller (ThinkPads: the battery at `0xFE80_2000`).
+/// Interrupt controllers, timers and the registers of the chipset come after it.
+const CONTROLLER_MEMORY: core::ops::Range<u64> = 0xFE80_0000..0xFEC0_0000;
+
 /// Whether a range of physical memory belongs to the BIOS and not to the system.
 pub fn is_firmware(start: u64, len: usize) -> bool {
     let inside = |region: &&MemoryRegion| {
         let end = region.base.0 + region.size;
         region.base.0 <= start && start.saturating_add(len as u64) <= end
     };
+    let window = &CONTROLLER_MEMORY;
     let memory = MEMORY.lock();
+    let other = |region: &MemoryRegion| {
+        region.base.0 < window.end && region.base.0 + region.size > window.start
+    };
+    if window.contains(&start) && start.saturating_add(len as u64) <= window.end {
+        // Nothing else may be there.
+        let mut regions = memory.iter().flat_map(BootInfo::regions);
+        return !regions.any(|region| region.kind == MemoryKind::UsableRam && other(region));
+    }
     let region = memory.iter().flat_map(BootInfo::regions).find(inside);
     region.is_some_and(|region| {
         use MemoryKind::{AcpiNvs, AcpiReclaimable, Reserved};

@@ -2042,6 +2042,7 @@ impl Desktop {
             }
             Some(_) if self.setup => {}
             Some(Part::Minimize) => self.minimize(index),
+            Some(Part::Maximize) => self.fill(index),
             Some(Part::Close) => self.close_focused(),
             None => {}
         }
@@ -2104,7 +2105,7 @@ impl Desktop {
         }
         let window = self.window_at(x, y).and_then(|i| self.windows[i].as_ref());
         let hovered = window.and_then(|w| match w.part(x, y)? {
-            part @ (Part::Close | Part::Minimize) => Some((w.pid, part)),
+            part @ (Part::Close | Part::Maximize | Part::Minimize) => Some((w.pid, part)),
             _ => None,
         });
         if hovered != self.hovered {
@@ -2155,7 +2156,7 @@ impl Desktop {
         match self.windows[index].as_ref().and_then(|w| w.part(x, y)) {
             Some(Part::Edge(edge)) => Shape::Edge(edge),
             Some(Part::Content) if self.focus() == Some(index) => program(active),
-            Some(Part::Close | Part::Minimize) => hand(true),
+            Some(Part::Close | Part::Maximize | Part::Minimize) => hand(true),
             _ => arrow,
         }
     }

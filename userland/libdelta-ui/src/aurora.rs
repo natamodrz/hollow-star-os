@@ -33,15 +33,22 @@ pub struct Look {
     pub color: u8,
     /// `0..=16`, from day to night.
     pub dark: u8,
+    /// Curtains of light above a dark floor, instead of ribbons at both sides.
+    pub curtains: bool,
 }
 
 /// Names of the colors, in both languages.
-pub const COLORS: [(&str, &str); 5] = [
+pub const COLORS: [(&str, &str); 10] = [
     ("Violet", "Fiolet"),
     ("Ocean", "Ocean"),
     ("Emerald", "Szmaragd"),
     ("Rose", "Róż"),
     ("Sunset", "Zachód"),
+    ("Turquoise", "Turkus"),
+    ("Ruby", "Rubin"),
+    ("Gold", "Złoto"),
+    ("Indigo", "Indygo"),
+    ("Graphite", "Grafit"),
 ];
 
 /// Parts of red, green and blue (of 256) that make red, green and blue of each color out of the
@@ -52,6 +59,11 @@ const MIXES: [[[u32; 3]; 3]; COLORS.len()] = [
     [[128, 128, 0], [0, 102, 154], [77, 128, 51]],
     [[0, 0, 256], [51, 205, 0], [128, 0, 128]],
     [[0, 0, 256], [154, 102, 0], [51, 205, 0]],
+    [[128, 128, 0], [51, 77, 128], [26, 26, 204]],
+    [[0, 0, 256], [51, 205, 0], [128, 128, 0]],
+    [[0, 0, 256], [77, 77, 102], [0, 256, 0]],
+    [[102, 154, 0], [102, 154, 0], [0, 0, 256]],
+    [[90, 90, 76], [85, 85, 86], [70, 70, 116]],
 ];
 
 /// A violet color of the Aurora in one of its other colors.
@@ -123,6 +135,9 @@ pub fn lowest(height: i32) -> i32 {
 
 /// Paints the still part: the sky, the horizon and the floor that reflects it.
 pub fn paint(canvas: &mut Canvas, area: Rect, look: Look) {
+    if look.curtains {
+        return curtains::paint(canvas, area, look);
+    }
     let sky = SKY.map(|(place, color)| (place, look.shade(color, 0x006C_4EA0)));
     let visible = area.intersect(canvas.clip());
     let width = canvas.width();
@@ -262,11 +277,15 @@ const RIBBONS: [Ribbon; 10] = [
     },
 ];
 
-/// `calm` for [`rays`] that move everywhere.
+/// `calm` for [`rays`] that move everywhere, a little: those of the login screen.
 pub const NOWHERE: i32 = i32::MAX;
 
-/// Draws the ribbons at time `ms`. Rows below `calm` look as at the beginning.
+/// Draws the ribbons at time `ms`. Rows below `calm` look as at the beginning. On the desktop the
+/// light moves further and faster than on the login screen, and gets brighter and darker.
 pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
+    if look.curtains {
+        return curtains::rays(canvas, area, ms, look, calm);
+    }
     /// Sixteenths of a pixel.
     const SUB: i32 = 16;
     let visible = area.intersect(canvas.clip());
@@ -277,7 +296,8 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
     // Half the width of a line.
     let line = (width * 26 / 1024).clamp(14, 60);
     // A whole circle of the slowest movement takes about a minute.
-    let time = (ms / 25 % (1024 * 64)) as i32;
+    let lively = calm != NOWHERE;
+    let time = (ms / if lively { 14 } else { 25 } % (1024 * 64)) as i32;
     let part = |value: i32| value * width * SUB / 1000;
     let bright = look.shade(0x00FF_F6FF, 0x00B4_96E6);
     let seen = 256 - i32::from(look.dark.min(16)) * 5;
@@ -287,7 +307,16 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
         let moved = |shift: i32| {
             let angle = time * speed / 4 + start + shift;
             // Where it is at the beginning belongs to the picture.
-            (sine(angle) - sine(start + shift)) * part(way) / 512
+            let way = part(if lively { way * 3 } else { way });
+            (sine(angle) - sine(start + shift)) * way / 512
+        };
+        // How bright it is now, of 256.
+        let glow = match lively {
+            true => {
+                let angle = time * speed.abs() / 2 + start * 3;
+                256 + (sine(angle) - sine(start * 3)) * 7 / 20
+            }
+            false => 256,
         };
         let sides = [0, 1].map(|i| {
             let [top, foot, bend, light] = ribbon.sides[i];
@@ -301,7 +330,11 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
             let at = y * 1000 / height;
             let strength = [(at - from, appears), (to - at, vanishes)]
                 .map(|(gone, length)| ((gone + 1) * 256 / length.max(1)).clamp(0, 256));
-            let strength = strength[0] * strength[1] / 256;
+            let calmed = match calm {
+                NOWHERE => 256,
+                _ => 256 + (glow - 256) * (calm - y).clamp(0, calm) / calm.max(1),
+            };
+            let strength = strength[0] * strength[1] / 256 * calmed / 256;
             // 4096 at the horizon.
             let down = y * 4096 / (height * HORIZON / 1000).max(1);
             let [a, b] = sides.map(|(top, foot, bend, _, sway)| {
@@ -336,10 +369,244 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
                 }
                 // Brighter toward the horizon.
                 let alpha = alpha * (235 + (down / 32).min(90)) / 256;
-                let alpha = alpha.min(250) * strength / 256 * seen / 256;
+                let alpha = (alpha.min(250) * strength / 256 * seen / 256).min(250);
                 if alpha > 1 {
                     let pixel = &mut pixels[((area.y + y) * row + area.x + x) as usize];
                     *pixel = blend(*pixel, color, alpha as u32);
+                }
+            }
+        }
+    }
+}
+
+/// Curtains of light in all colors that hang above a dark floor. Columns of the picture have one
+/// color each, so that it can move on slow computers.
+mod curtains {
+    use super::{BAYER, Look, NOWHERE, blend, sine, stars};
+    use crate::{Canvas, Rect};
+
+    /// Colors from the top to the horizon, and below it, with their places in thousandths.
+    const SKY: [(i32, u32); 4] = [
+        (0, 0x0021_1A92),
+        (350, 0x002C_28A6),
+        (700, 0x0038_38B4),
+        (1000, 0x003C_3CB6),
+    ];
+    const FLOOR: [(i32, u32); 4] = [
+        (0, 0x0028_26A0),
+        (60, 0x0010_0E5C),
+        (400, 0x000D_0B55),
+        (1000, 0x001B_1A8E),
+    ];
+
+    /// A broad light: its middle and half its width in thousandths of the width, color, how
+    /// bright it is (of 256), how far and how fast it moves, how much its brightness changes (of
+    /// 256), and where that begins.
+    struct Light(i32, i32, u32, i32, [i32; 2], i32, i32);
+
+    const LIGHTS: [Light; 11] = [
+        Light(40, 130, 0x0098_B4FF, 150, [26, 3], 70, 0),
+        Light(150, 60, 0x00C4_D4FF, 110, [22, -4], 90, 420),
+        Light(228, 48, 0x00FF_8660, 185, [20, 3], 150, 250),
+        Light(305, 70, 0x0060_74FF, 150, [28, 4], 80, 700),
+        Light(405, 62, 0x00B8_52FF, 215, [34, -3], 100, 130),
+        Light(500, 60, 0x008C_A4FF, 130, [30, 5], 110, 560),
+        Light(585, 60, 0x00A8_B8FF, 105, [26, -4], 110, 880),
+        Light(680, 80, 0x0070_60F0, 120, [30, 3], 80, 330),
+        Light(785, 70, 0x00A0_48D8, 150, [28, -3], 110, 640),
+        Light(900, 120, 0x00E8_3CA0, 190, [36, 3], 130, 180),
+        Light(985, 80, 0x00FF_5C8C, 150, [24, -4], 130, 480),
+    ];
+
+    /// A thin line of light: where it is at the top and at the horizon (thousandths of the width),
+    /// where it begins and ends (thousandths of the way to the horizon), how bright it is, and
+    /// where its movement begins.
+    const LINES: [[i32; 6]; 9] = [
+        [128, 88, 40, 620, 120, 0],
+        [196, 186, 120, 980, 70, 350],
+        [214, 222, 300, 1000, 60, 600],
+        [462, 458, 60, 900, 45, 800],
+        [556, 566, 160, 960, 60, 150],
+        [752, 748, 80, 640, 130, 500],
+        [776, 780, 220, 800, 100, 240],
+        [826, 822, 40, 560, 75, 900],
+        [930, 944, 260, 900, 50, 700],
+    ];
+
+    /// Columns that are computed together.
+    const STRIP: usize = 128;
+
+    /// The horizon in a column, in 1/256 of a pixel: an arch that is highest left of the middle.
+    fn horizon(x: i32, area: Rect) -> i32 {
+        let across = (x * 1024 / area.w.max(1) - 400) * 256 / 1024;
+        area.h * 256 / 1000 * (690 * 256 + across * across * 110 / 256) / 256
+    }
+
+    /// Color at a place in thousandths, in 1/256 of a level.
+    fn color_at(stops: &[(i32, u32); 4], at: i32) -> [i32; 3] {
+        let next = stops.iter().position(|stop| stop.0 > at);
+        let next = next.unwrap_or(stops.len() - 1).max(1);
+        let [(from, above), (to, below)] = [stops[next - 1], stops[next]];
+        let part = ((at - from) * 256 / (to - from)).clamp(0, 256);
+        [16, 8, 0].map(|shift| {
+            let [above, below] = [above, below].map(|c| (c >> shift & 0xFF) as i32);
+            above * 256 + (below - above) * part
+        })
+    }
+
+    /// Paints the still part: the sky, and the floor with its faint streaks.
+    pub fn paint(canvas: &mut Canvas, area: Rect, look: Look) {
+        let shade = |stops: [(i32, u32); 4]| {
+            stops.map(|(place, color)| (place, look.shade(color, 0x0058_5090)))
+        };
+        let (sky, floor) = (shade(SKY), shade(FLOOR));
+        let glint = look.shade(0x0060_68E8, 0x0078_70B0);
+        let visible = area.intersect(canvas.clip());
+        let row = canvas.width();
+        for x in visible.x..visible.x + visible.w {
+            let line = horizon(x - area.x, area);
+            let pixels = canvas.pixels_mut();
+            for y in visible.y..visible.y + visible.h {
+                let place = (y - area.y) * 256 + 128;
+                let threshold = BAYER[(y & 3) as usize][(x & 3) as usize] * 16;
+                let pack = |color: [i32; 3]| {
+                    let [r, g, b] = color.map(|c| ((c + threshold) >> 8).clamp(0, 255) as u32);
+                    r << 16 | g << 8 | b
+                };
+                let above = (line - place + 128).clamp(0, 256);
+                let mut color = 0;
+                if above > 0 {
+                    color = pack(color_at(
+                        &sky,
+                        (place / 16 * 1000 / (line / 16).max(1)).min(1000),
+                    ));
+                }
+                if above < 256 {
+                    let rest = (area.h * 256 - line).max(256);
+                    let down = ((place - line).max(0) / 16 * 1000 / (rest / 16)).min(1000);
+                    let mut ground = pack(color_at(&floor, down));
+                    // Broad soft streaks that run down to the right.
+                    let along = (x - area.x) * 1024 / area.w.max(1);
+                    let streak = sine(down * 11 / 10 - along * 3 / 8 + 180);
+                    let streak = (streak - 110).max(0) * down.min(300) / 300;
+                    ground = blend(ground, glint, (streak * 90 / 256) as u32);
+                    color = blend(ground, color, above as u32);
+                }
+                pixels[(y * row + x) as usize] = color;
+            }
+        }
+        if look.dark > 4 {
+            stars(canvas, area, u32::from(look.dark.min(16)) * 11);
+        }
+    }
+
+    /// Color and strength (of 256) of the light in a column at a time.
+    fn column(x: i32, area: Rect, time: i32, colors: &[u32; LIGHTS.len()]) -> (u32, i32) {
+        // In 1/16 of a thousandth.
+        let place = x * 16_000 / area.w.max(1);
+        let (mut sums, mut all) = ([0; 3], 0);
+        for (Light(middle, half, _, strength, [way, speed], pulse, start), color) in
+            LIGHTS.iter().zip(colors)
+        {
+            let sway = sine(time * speed / 4 + start) - sine(*start);
+            let away = (place - middle * 16 - sway * way * 16 / 256).abs();
+            if away >= half * 16 {
+                continue;
+            }
+            let part = away * 256 / (half * 16);
+            let part = 256 - part * part / 256;
+            let glow = 256 + (sine(time * speed.abs() / 3 + start * 5) - 60) * pulse / 256;
+            let light = part * part / 256 * strength / 256 * glow.max(0) / 256;
+            all += light;
+            for (sum, shift) in sums.iter_mut().zip([16, 8, 0]) {
+                *sum += (color >> shift & 0xFF) as i32 * light;
+            }
+        }
+        if all == 0 {
+            return (0, 0);
+        }
+        let [r, g, b] = sums.map(|sum| (sum / all) as u32);
+        // Folds of the curtains.
+        let folds = sine(place / 9 + time / 2) + sine(place / 23 - time / 3) * 2;
+        let all = all * (216 + folds * 40 / 768) / 256;
+        (r << 16 | g << 8 | b, all.min(235))
+    }
+
+    /// Draws the light at time `ms`. Rows below `calm` look as at the beginning.
+    pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
+        let time = (ms / 18 % (1024 * 48)) as i32;
+        let seen = 256 - i32::from(look.dark.min(16)) * 5;
+        let colors = core::array::from_fn(|i| look.shade(LIGHTS[i].2, 0x00C0_A0E0));
+        let visible = area.intersect(canvas.clip());
+        let row = canvas.width();
+        let pixels = canvas.pixels_mut();
+        let calm = if calm == NOWHERE { area.h } else { calm };
+        let right = visible.x + visible.w;
+        for first in (visible.x..right).step_by(STRIP) {
+            let count = (right - first).min(STRIP as i32) as usize;
+            let mut columns = [(0, 0, 0, 0, 0); STRIP];
+            for (i, column) in columns[..count].iter_mut().enumerate() {
+                let x = first + i as i32 - area.x;
+                let (color, light) = self::column(x, area, time, &colors);
+                let (still, weak) = match time {
+                    0 => (color, light),
+                    _ => self::column(x, area, 0, &colors),
+                };
+                *column = (horizon(x, area), color, light, still, weak);
+            }
+            for y in visible.y..visible.y + visible.h {
+                let place = (y - area.y) * 256 + 128;
+                let moves = y - area.y < calm;
+                let start = (y * row + first) as usize;
+                for (pixel, column) in pixels[start..start + count].iter_mut().zip(&columns) {
+                    let (line, ..) = *column;
+                    let (color, light) = match moves {
+                        true => (column.1, column.2),
+                        false => (column.3, column.4),
+                    };
+                    let above = (line - place + 128).clamp(0, 256);
+                    // Brighter on the way down, and then a short reflection on the floor.
+                    let mut part = 0;
+                    if above > 0 {
+                        let down = place / 16 * 256 / (line / 16).max(1);
+                        let down = down.min(256);
+                        part = (40 + down * 216 / 256) * down.min(96) / 96 * above / 256;
+                    }
+                    if above < 256 {
+                        let depth = ((place - line).max(0) / (area.h * 18 / 256).max(1)).min(256);
+                        part +=
+                            (256 - depth) * (256 - depth) / 256 * 70 / 256 * (256 - above) / 256;
+                    }
+                    let alpha = light * part / 256 * seen / 256;
+                    if alpha > 0 {
+                        *pixel = blend(*pixel, color, alpha as u32);
+                    }
+                }
+            }
+        }
+        let bright = look.shade(0x00DC_E4FF, 0x00B4_A0E0);
+        for [top, foot, from, to, light, start] in LINES {
+            let sway = (sine(time / 2 + start) - sine(start)) * 14 / 256;
+            let glow = 200 + sine(time * 2 / 3 + start * 3) * 56 / 256;
+            let half = (area.w / 4).clamp(160, 1024);
+            for y in visible.y..(visible.y + visible.h).min(area.y + calm) {
+                let at = (y - area.y) * 1000 / (area.h * 690 / 1000).max(1);
+                if at < from || at >= to {
+                    continue;
+                }
+                let faded = ((at - from) * 3).min((to - at) * 2).min(256);
+                // Both in 1/256 of a pixel.
+                let middle = (top * 1000 + (foot - top) * at) / 1000 + sway;
+                let middle = area.x * 256 + middle * area.w * 32 / 125;
+                let (a, b) = ((middle - half) >> 8, (middle + half) >> 8);
+                for x in a.max(visible.x)..(b + 1).min(right) {
+                    let near = half + 128 - (x * 256 + 128 - middle).abs();
+                    let cover = (near * 256 / half).clamp(0, 256);
+                    let alpha = cover * light / 256 * faded / 256 * glow / 256 * seen / 256;
+                    if alpha > 0 {
+                        let pixel = &mut pixels[(y * row + x) as usize];
+                        *pixel = blend(*pixel, bright, alpha as u32);
+                    }
                 }
             }
         }
@@ -356,25 +623,32 @@ mod tests {
     fn parts_of_the_picture_fit_together() {
         let (width, height) = (200, 120);
         let screen = Rect::new(0, 0, width, height);
-        let draw = |clips: &[Rect], ms| {
+        let draw = |clips: &[Rect], ms, curtains| {
             let mut pixels = std::vec![0; (width * height) as usize];
             let mut canvas = Canvas::new(&mut pixels, width as usize);
             for clip in clips {
                 canvas.set_clip(*clip);
-                let look = Look { color: 2, dark: 9 };
+                let look = Look {
+                    color: 2,
+                    dark: 9,
+                    curtains,
+                };
                 paint(&mut canvas, screen, look);
                 rays(&mut canvas, screen, ms, look, 90);
             }
             pixels
         };
         let halves = [Rect::new(0, 0, 77, height), Rect::new(77, 0, 123, height)];
-        for ms in [0, 12_345, u64::from(u32::MAX)] {
-            assert!(draw(&[screen], ms) == draw(&halves, ms));
+        for curtains in [false, true] {
+            for ms in [0, 12_345, u64::from(u32::MAX)] {
+                assert!(draw(&[screen], ms, curtains) == draw(&halves, ms, curtains));
+            }
+            let [still, moved] = [0, 12_345].map(|ms| draw(&[screen], ms, curtains));
+            assert!(still != moved);
+            // Nothing moves below the line.
+            let below = (90 * width) as usize;
+            assert!(still[below..] == moved[below..]);
         }
-        assert!(draw(&[screen], 0) != draw(&[screen], 12_345));
-        // Nothing moves below the line.
-        let below = (90 * width) as usize;
-        assert!(draw(&[screen], 0)[below..] == draw(&[screen], 12_345)[below..]);
     }
 
     #[test]

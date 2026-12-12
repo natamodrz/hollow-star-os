@@ -1591,10 +1591,7 @@ impl Desktop {
                 Some(Command::Help) => self.open("Help"),
                 Some(Command::Lock) => self.leave(Leaving::Lock),
                 Some(Command::Switch) => self.leave(Leaving::Switch),
-                Some(Command::LogOut) => {
-                    sound::play(Sound::Logoff);
-                    self.leave(Leaving::LogOut);
-                }
+                Some(Command::LogOut) => self.leave(Leaving::LogOut),
                 Some(Command::Restart) => self.end(End::Restart),
                 Some(Command::Off) => self.end(End::Off),
                 None => {}
@@ -1616,6 +1613,10 @@ impl Desktop {
             (Leaving::Lock, Some(session)) => Text::from(session.name()),
             _ => Text::default(),
         };
+        // Not while the computer is switched off, which has a sound of its own.
+        if self.ends.is_none() && self.session.is_some() {
+            sound::play(Sound::Logoff);
+        }
         for window in self.windows.iter_mut().flatten() {
             if how != Leaving::LogOut {
                 window.away = true;
@@ -1668,7 +1669,6 @@ impl Desktop {
         }
     }
 
-    /// Switches off or restarts, after logging out without its sound.
     /// The power button of the computer. Holding it for some seconds always switches it off.
     fn press_button(&mut self) {
         match self.button {
@@ -1678,6 +1678,7 @@ impl Desktop {
         }
     }
 
+    /// Switches off or restarts, after logging out without its sound.
     fn end(&mut self, end: End) {
         if self.end.is_some() || self.ends.is_some() {
             return;

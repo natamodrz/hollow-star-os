@@ -81,8 +81,6 @@ pub struct Login {
     wallpaper: Shm,
     painted: Option<usize>,
     picture: Picture,
-    /// Theme of that account.
-    theme: Text<16>,
     scene: i32,
 }
 
@@ -112,10 +110,7 @@ fn delta_main() -> usize {
     let is_aurora = behind != Picture::Night;
     let effects = settings::get(&settings, "effects") != Some("0");
     theme::set_aurora(false);
-    theme::set_scheme(match settings::get(&settings, "accent") {
-        Some(number) if !is_aurora => number.parse().unwrap_or(0),
-        _ => 0,
-    });
+    theme::set_scheme(0);
     let mut painted = Canvas::new(&mut pixels(&mut base)[..size], width as usize);
     match is_aurora {
         true => aurora::paint(&mut painted, screen, Look::default()),
@@ -159,7 +154,6 @@ fn delta_main() -> usize {
         wallpaper,
         painted: None,
         picture: behind,
-        theme: Text::default(),
         scene: 0,
     };
     if login.people.count == 0 {
@@ -278,10 +272,7 @@ impl Login {
         let file = fs::read(&path);
         let text = file.as_deref().map(core::str::from_utf8);
         self.picture = match text {
-            Ok(Ok(text)) => {
-                self.theme = Text::from(settings::get(text, "theme").unwrap_or("classic"));
-                Picture::new(text)
-            }
+            Ok(Ok(text)) => Picture::new(text),
             _ => Picture::Night,
         };
         let size = (screen.w * screen.h) as usize;
@@ -488,13 +479,12 @@ impl Login {
 
     fn log_in(&mut self) {
         let person = self.people.all[self.chosen];
-        self.keep_theme();
+        keep_last(&person.name);
         match fs::log_in(&person.name, &self.password) {
             Ok(()) => {
-                sound::play(match self.is_back() {
-                    true => Sound::Open,
-                    false => Sound::Logon,
-                });
+                // With the volume and the sounds of this account.
+                sound::settings_changed();
+                sound::play(Sound::Logon);
                 self.open = true;
                 self.picked = true;
                 self.leaving = Some(uptime_ms());
@@ -507,16 +497,6 @@ impl Login {
                 self.wrong = Some(uptime_ms());
                 self.password = Text::default();
             }
-        }
-    }
-
-    /// The next login screen looks like the theme of this account. Nobody is logged in yet, so
-    /// these are the settings of the login screen.
-    fn keep_theme(&self) {
-        let all = login_settings("");
-        let old = settings::get(&all, "theme").unwrap_or("classic");
-        if !self.theme.is_empty() && *self.theme != *old && self.locked.is_none() {
-            let _ = settings::save(&settings::set(&all, "theme", &self.theme));
         }
     }
 
@@ -614,5 +594,17 @@ impl Login {
         }
         let layout = look::Layout::new(self, screen, now);
         look::draw(self, canvas, &layout, screen, now);
+    }
+}
+
+/// The next login screen looks like the theme of this account. Nobody is logged in yet, so these
+/// are the settings of the login screen.
+fn keep_last(name: &str) {
+    let all = settings::load();
+    // The login screen has its own colors.
+    theme::set_aurora(false);
+    theme::set_scheme(0);
+    if settings::get(&all, "last_account") != Some(name) {
+        let _ = settings::save(&settings::set(&all, "last_account", name));
     }
 }

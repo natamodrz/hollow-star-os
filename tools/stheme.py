@@ -129,12 +129,15 @@ def pack(args):
     if unused:
         print("  Not used:", ", ".join(unused))
 
-    table, data = b"", b""
+    table, data, places = b"", b"", {}
     start = len(MAGIC) + 4 + ENTRY.size * len(sounds)
     for sound, content in sounds.items():
-        table += ENTRY.pack(sound.encode(), start + len(data), len(content))
-        # Samples must start at even places.
-        data += content + bytes(-len(content) % 4)
+        # The same sound may have several names.
+        if content not in places:
+            places[content] = start + len(data)
+            # Samples must start at even places.
+            data += content + bytes(-len(content) % 4)
+        table += ENTRY.pack(sound.encode(), places[content], len(content))
     theme = MAGIC + struct.pack("<I", len(sounds)) + table + data
     if len(theme) > MAX_BYTES:
         sys.exit(f"The theme has {len(theme)} bytes, but only {MAX_BYTES} fit.")

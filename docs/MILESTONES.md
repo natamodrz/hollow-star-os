@@ -99,7 +99,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - `1st Setup` (`apps/setup`), English and Polish desktop and programs, and Polish letters with the right Alt key. The settings are in `/user/config/os.cfg`, as in Deck.
   - Blurred glass behind the dock and Start. Windows fade and slide when they open, close or minimize.
   - All windows can be resized and can fill the screen. Windows can stay above the others or have no border (menu Window); the mini player does both. Clipboard for text and files. Settings (`apps/settings`) for language and color, with the color schemes of Deck.
-  - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in tones, or a sound theme. Volume and sounds are in Settings.
+  - Sound: `drv-audio` (`svc.audio`) mixes the sounds of all programs on AC'97 and HD Audio devices. `apps/sounds` plays the sounds of the desktop: built-in sounds of freedesktop.org, or a sound theme. Volume and sounds are in Settings.
   - Sound themes (`.stheme`): `tools/stheme.py` packs 18 named sounds into one file and takes it apart again. A double-click on a theme installs it for later use.
   - `drv-usb`: USB keyboards, mice and hubs on UHCI, OHCI, EHCI and xHCI (USB 3) controllers, also plugged in while the system runs. EHCI controllers leave slower devices to the controllers beside them, if there are any.
   - USB sticks and other USB disks (FAT32, DeltaFS, ext2) appear on the desktop and in Files while the system runs, and can be ejected. Two fit at the same time.

@@ -1,0 +1,25 @@
+The standard sounds of Hollow Star OS come from the freedesktop.org sound theme, version 0.8
+(https://www.freedesktop.org/wiki/Specifications/sound-theme-spec/), put together by William Jon
+McCann and Lennart Poettering. Debian's package sound-theme-freedesktop 0.8-7 has the original files:
+http://deb.debian.org/debian/pool/main/s/sound-theme-freedesktop/
+
+Freedesktop.stheme was made from them with ffmpeg (Ogg Vorbis to WAV) and tools/stheme.py, which
+only cuts off silence at the ends. Nothing else was changed.
+
+  Name in the theme          Original file       Author and license
+  startup                    service-login       The Pidgin developers, GPLv2 (*)
+  shutdown                   service-logout      The Pidgin developers, GPLv2 (*)
+  error, exclamation,        dialog-warning      Ivica Bukvic ("Borealis"), CC-BY-SA 3.0
+  question
+  asterisk                   dialog-information  Ivica Bukvic ("Borealis"), CC-BY-SA 3.0
+  default                    message             Ivica Bukvic ("Borealis"), CC-BY-SA 3.0
+  connect                    device-added        Ivica Bukvic ("Borealis"), CC-BY-SA 3.0
+  disconnect                 device-removed      Ivica Bukvic ("Borealis"), CC-BY-SA 3.0
+  trash                      trash-empty         Dr. Richard Boulanger et al, CC-BY 3.0 Unported
+
+(*) As written in the CREDITS file of the theme, which does not say "or later". The sounds are data
+    that is only distributed together with the system; no code was taken from Pidgin.
+
+CC-BY-SA 3.0: https://creativecommons.org/licenses/by-sa/3.0/
+CC-BY 3.0:    https://creativecommons.org/licenses/by/3.0/
+GPL 2:        https://www.gnu.org/licenses/old-licenses/gpl-2.0.html

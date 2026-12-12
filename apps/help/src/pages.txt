@@ -38,6 +38,7 @@ Tab = Menu of the chosen file|Menu wybranego pliku
 Mouse|Mysz = Drag files to any window|Przeciągaj pliki do okien
 Eject|Wysuń = Before you unplug a USB stick, or drag its icon to the Trash|Zanim odłączysz pendrive, albo przeciągnij jego ikonę do Kosza
 .stheme = Double-click installs the sounds|Dwa kliknięcia instalują dźwięki
+Standard sounds|Dźwięki standardowe = freedesktop.org: Borealis (I. Bukvic), R. Boulanger, Pidgin
 .hspkg = Double-click shows the package and installs it|Dwa kliknięcia pokazują paczkę i ją instalują
 [Notes|Notatki]
 icon = notes

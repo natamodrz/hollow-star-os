@@ -17,7 +17,7 @@ blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najsz
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
 [Wallpaper|Tapeta]
 icon = picture
-picture = Picture|Obraz; night Night sky|Nocne niebo; aurora Aurora|Aurora
+picture = Picture|Obraz; night Night sky|Nocne niebo; aurora Aurora|Aurora; curtains Curtains|Kurtyny
 aurora_time = Time of the day|Pora dnia; auto With the clock|Według zegara; light Day|Dzień; dark Night|Noc
 wallpaper = Movement|Ruch; still None|Brak; rays Light|Światło; stars Stars|Gwiazdy; snow Snow|Śnieg; fireflies Fireflies|Świetliki
 open = Your own picture: right-click a JPG or PNG file|Własny obraz: kliknij prawym przyciskiem plik JPG lub PNG; Files Open Files|Otwórz Pliki
@@ -50,6 +50,10 @@ vol = Volume|Głośność; 0..100 % 50
 icon = player
 needs = svc.audio
 test = Click to listen|Kliknij, żeby posłuchać; startup Start|Uruchomienie; shutdown Switching off|Wyłączanie; error Error|Błąd; default Notice|Powiadomienie; exclamation Exclamation|Ostrzeżenie; asterisk Asterisk|Informacja; question Question|Pytanie; menu Menu|Menu; command Menu entry|Wybór z menu; open Open|Otwarcie okna; close Close|Zamknięcie okna; minimize Minimize|Minimalizacja; maximize Maximize|Maksymalizacja; restore Restore|Przywrócenie; folder Folder|Folder; trash Trash|Kosz; connect Device in|Podłączenie; disconnect Device out|Odłączenie; logon Logging in|Logowanie; logoff Logging out|Wylogowanie
+[Chosen sounds|Wybór dźwięków]
+icon = sound
+needs = svc.audio
+sounds_off = Sounds that are played|Odtwarzane dźwięki; startup Start|Uruchomienie; shutdown Switching off|Wyłączanie; error Error|Błąd; default Notice|Powiadomienie; exclamation Exclamation|Ostrzeżenie; asterisk Asterisk|Informacja; question Question|Pytanie; menu Menu|Menu; command Menu entry|Wybór z menu; open Open|Otwarcie okna; close Close|Zamknięcie okna; minimize Minimize|Minimalizacja; maximize Maximize|Maksymalizacja; restore Restore|Przywrócenie; folder Folder|Folder; trash Trash|Kosz; connect Device in|Podłączenie; disconnect Device out|Odłączenie; logon Logging in|Logowanie; logoff Logging out|Wylogowanie
 [Notes|Notatki]
 icon = notes
 group = programs

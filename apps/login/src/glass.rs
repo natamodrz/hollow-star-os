@@ -9,7 +9,7 @@ use libdelta_ui::aurora::blend;
 use libdelta_ui::glass::{SUB, distance, reflection};
 
 /// The light panel inside the glass.
-pub const PAPER: u32 = 0x00FA_FAFD;
+pub const PAPER: u32 = 0x00FA_FBFC;
 /// Width of the glass to the left and right of the panel, above and below it.
 const SIDE: i32 = 34;
 const ABOVE: i32 = 44;
@@ -108,7 +108,7 @@ pub fn frame(width: i32, height: i32) -> Result<Overlay> {
                 let near = 256 - far;
                 over(
                     pixel,
-                    0x000A_0430,
+                    0x0005_080F,
                     96 * near / 256 * near / 256 * cover(-outer) / 256,
                 );
             }
@@ -116,24 +116,24 @@ pub fn frame(width: i32, height: i32) -> Result<Overlay> {
             if inside > 0 {
                 let (gx, gy) = (x - glass.x, y - glass.y);
                 let white = reflection(gx, gy, width, height);
-                over(pixel, 0x00F4_EEFF, white * inside / 256);
+                over(pixel, 0x00F3_F7FC, white * inside / 256);
                 // Darker again at the bottom, below the words.
                 let low = (gy - height + BELOW).max(0) * 256 / BELOW;
                 over(
                     pixel,
-                    0x0030_1890,
+                    0x001C_2C4C,
                     (low * 3).min(256) * 150 / 256 * inside / 256,
                 );
                 // A dark line outside and a bright one inside of it.
                 let ring = |at: i32| (256 - (outer - at).abs() * 256 / SUB).max(0);
-                over(pixel, 0x0018_0C50, ring(-SUB / 2) * 190 / 256);
+                over(pixel, 0x000C_1424, ring(-SUB / 2) * 190 / 256);
                 over(pixel, 0x00FF_FFFF, ring(-SUB * 3 / 2) * 190 / 256);
                 over(pixel, 0x00FF_FFFF, ring(-SUB * 5 / 2) * 50 / 256);
             }
             let inner = distance(sx, sy, paper, 7);
             // The panel lies a little deeper than the glass.
             let near = (256 - (inner - SUB).abs() * 256 / (SUB * 2)).max(0);
-            over(pixel, 0x0020_1060, near * 60 / 256);
+            over(pixel, 0x0010_1828, near * 60 / 256);
             let down = ((y - paper.y).clamp(0, paper.h) * 255 / paper.h) as u8;
             let color = lerp_color(0x00FF_FFFF, PAPER, down);
             over(pixel, color, (cover(inner) * 255) >> 8);

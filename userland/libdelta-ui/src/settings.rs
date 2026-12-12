@@ -65,18 +65,23 @@ mod file {
         get(settings, "menu_key") != Some("0")
     }
 
-    /// Chosen sounds of the desktop: `off`, `tones` or a theme in [`THEMES`].
+    /// The sounds that are part of the system.
+    const STANDARD: &str = "Freedesktop";
+
+    /// Chosen sounds of the desktop: `off`, [`STANDARD`] or a theme in [`THEMES`].
     pub fn sounds(settings: &str) -> Text<32> {
         match get(settings, "sounds") {
+            // `tones` was the standard before 0.7.76.
+            Some("tones") => Text::from(STANDARD),
             Some(name) => Text::from(name),
-            None => sound_choices()[1].unwrap_or(Text::from("tones")),
+            None => sound_choices()[1].unwrap_or(Text::from(STANDARD)),
         }
     }
 
-    /// `tones` first, and then the themes in [`THEMES`].
+    /// [`STANDARD`] first, and then the themes in [`THEMES`].
     pub fn sound_choices() -> [Option<Text<32>>; 5] {
         let mut choices = [None; 5];
-        choices[0] = Some(Text::from("tones"));
+        choices[0] = Some(Text::from(STANDARD));
         for dir in THEMES {
             let list = fs::list(dir);
             let text = list.as_deref().map_or(Ok(""), core::str::from_utf8);

@@ -24,7 +24,7 @@ pub fn color(settings: &str) -> u8 {
 }
 
 /// The Aurora as the user wants it at this time of the day.
-pub fn look(settings: &str) -> Look {
+pub fn look(settings: &str, curtains: bool) -> Look {
     let dark = match settings::get(settings, "aurora_time") {
         Some("light") => 0,
         Some("dark") => 16,
@@ -33,6 +33,7 @@ pub fn look(settings: &str) -> Look {
     Look {
         color: color(settings),
         dark,
+        curtains,
     }
 }
 
@@ -50,7 +51,9 @@ impl Picture {
     /// The choice of the user.
     pub fn new(settings: &str) -> Self {
         match settings::get(settings, "picture") {
-            Some("aurora") => Self::Aurora(look(settings)),
+            Some(name @ ("aurora" | "curtains")) => {
+                Self::Aurora(look(settings, name == "curtains"))
+            }
             Some(name) if name.starts_with("file") => {
                 let number = name.split_once(':').and_then(|part| part.1.parse().ok());
                 Self::File(number.unwrap_or(0) & !FILE)
@@ -88,6 +91,8 @@ impl Picture {
 
 /// In [`PICTURE`]: the rest is the number of a [`Picture::File`].
 const FILE: u32 = 1 << 31;
+/// In [`PICTURE`]: the Aurora has curtains.
+const CURTAINS: u32 = 1 << 24;
 
 static PICTURE: AtomicU32 = AtomicU32::new(0);
 
@@ -99,6 +104,7 @@ pub fn picture() -> Picture {
         number => Picture::Aurora(Look {
             color: (number >> 8) as u8,
             dark: (number >> 16) as u8,
+            curtains: number & CURTAINS != 0,
         }),
     }
 }
@@ -106,7 +112,10 @@ pub fn picture() -> Picture {
 pub fn use_picture(picture: Picture) {
     let number = match picture {
         Picture::Night => 0,
-        Picture::Aurora(look) => 1 | u32::from(look.color) << 8 | u32::from(look.dark) << 16,
+        Picture::Aurora(look) => {
+            let curtains = if look.curtains { CURTAINS } else { 0 };
+            1 | u32::from(look.color) << 8 | u32::from(look.dark) << 16 | curtains
+        }
         Picture::File(number) => number | FILE,
     };
     PICTURE.store(number, Ordering::Relaxed);
@@ -572,11 +581,20 @@ mod tests {
 
     #[test]
     fn pictures_are_kept() {
-        let look = Look { color: 3, dark: 16 };
+        let look = Look {
+            color: 3,
+            dark: 16,
+            curtains: false,
+        };
+        let curtains = Look {
+            curtains: true,
+            ..look
+        };
         for picture in [
             Picture::Night,
             Picture::Aurora(Look::default()),
             Picture::Aurora(look),
+            Picture::Aurora(curtains),
             Picture::File(0),
             Picture::File(1234),
         ] {
@@ -587,10 +605,12 @@ mod tests {
         assert_eq!(new("picture=file:1234\n"), Picture::File(1234));
         assert_eq!(new("picture=file\n"), Picture::File(0));
         assert_eq!(
-            new("picture=aurora\naurora_color=9\n"),
+            new("picture=aurora\naurora_color=10\n"),
             Picture::Aurora(Look::default())
         );
         let dark = "picture=aurora\naurora_color=3\naurora_time=dark\n";
         assert_eq!(new(dark), Picture::Aurora(look));
+        let dark = "picture=curtains\naurora_color=3\naurora_time=dark\n";
+        assert_eq!(new(dark), Picture::Aurora(curtains));
     }
 }

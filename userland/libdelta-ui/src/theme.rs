@@ -35,7 +35,7 @@ pub const MUTED: u32 = 0x0094_A3B8;
 pub const OK_GREEN: u32 = 0x003F_B950;
 pub const WARN_RED: u32 = 0x00FF_5370;
 
-/// Accent colors that the user can choose, the same as in Deck.
+/// Accent colors that the user can choose. The first six are the same as in Deck.
 pub struct Scheme {
     pub name: &'static str,
     pub polish: &'static str,
@@ -44,7 +44,7 @@ pub struct Scheme {
     dim: u32,
 }
 
-pub static SCHEMES: [Scheme; 6] = [
+pub static SCHEMES: [Scheme; 10] = [
     Scheme {
         name: "Amber",
         polish: "Bursztyn",
@@ -87,6 +87,34 @@ pub static SCHEMES: [Scheme; 6] = [
         light: 0x0070_E2DC,
         dim: 0x0010_6460,
     },
+    Scheme {
+        name: "Orange",
+        polish: "Pomarańcz",
+        primary: 0x00F2_7B2E,
+        light: 0x00FF_B27F,
+        dim: 0x0086_3F12,
+    },
+    Scheme {
+        name: "Pink",
+        polish: "Różowy",
+        primary: 0x00F0_5FA8,
+        light: 0x00FF_A3CF,
+        dim: 0x008A_2A5B,
+    },
+    Scheme {
+        name: "Indigo",
+        polish: "Indygo",
+        primary: 0x005B_6CF0,
+        light: 0x00A3_AEFF,
+        dim: 0x002E_388A,
+    },
+    Scheme {
+        name: "Graphite",
+        polish: "Grafit",
+        primary: 0x008C_98AE,
+        light: 0x00C3_CCDC,
+        dim: 0x004A_5468,
+    },
 ];
 
 static SCHEME: AtomicUsize = AtomicUsize::new(0);
@@ -121,7 +149,7 @@ pub fn set_aurora(on: bool) {
 static AURORA_COLOR: AtomicUsize = AtomicUsize::new(0);
 
 /// Number of the color scheme that belongs to each color of the Aurora.
-pub const AURORA_SCHEMES: [usize; aurora::COLORS.len()] = [VIOLET, 1, 2, 3, 0];
+pub const AURORA_SCHEMES: [usize; aurora::COLORS.len()] = [VIOLET, 1, 2, 7, 6, 5, 3, 0, 8, 9];
 
 pub fn aurora_color() -> usize {
     AURORA_COLOR.load(Ordering::Relaxed)

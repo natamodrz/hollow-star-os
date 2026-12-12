@@ -63,6 +63,12 @@ impl Sound {
     }
 }
 
+/// Whether a sound is not in the list of those that are turned off, like `menu,open`.
+pub fn is_on(silent: &str, sound: Sound) -> bool {
+    let name = Sound::ALL.iter().find(|s| s.0 == sound).map_or("", |s| s.1);
+    !silent.split(',').any(|other| other == name)
+}
+
 /// Finds a WAV file in a sound theme (`.stheme`, made by `tools/stheme.py`).
 pub fn in_theme<'a>(theme: &'a [u8], name: &str) -> Option<&'a [u8]> {
     const ENTRY: usize = 24;
@@ -121,15 +127,36 @@ impl Wav {
     }
 }
 
-/// Plays a sound while the program goes on.
 #[cfg(target_os = "none")]
-pub fn play(sound: Sound) {
-    use libdelta::delta_abi::{IpcMessage, MSG_SOUND_PLAY, SVC_SOUNDS};
-    if let Ok(port) = libdelta::service_lookup(SVC_SOUNDS) {
-        let msg = IpcMessage::from_bytes(MSG_SOUND_PLAY, &[sound as u8]);
-        let _ = libdelta::port_send(port, &msg);
+mod requests {
+    use libdelta::delta_abi::{IpcMessage, MSG_SOUND_PLAY, MSG_SOUND_SETTINGS, SVC_SOUNDS};
+
+    use super::Sound;
+
+    fn send(msg: &IpcMessage) {
+        if let Ok(port) = libdelta::service_lookup(SVC_SOUNDS) {
+            let _ = libdelta::port_send(port, msg);
+        }
+    }
+
+    /// Plays a sound while the program goes on, if the user has not turned it off.
+    pub fn play(sound: Sound) {
+        send(&IpcMessage::from_bytes(MSG_SOUND_PLAY, &[sound as u8]));
+    }
+
+    /// Plays a sound even if it is turned off.
+    pub fn test(sound: Sound) {
+        send(&IpcMessage::from_bytes(MSG_SOUND_PLAY, &[sound as u8, 1]));
+    }
+
+    /// The volume, the theme or the sounds that are turned off have changed.
+    pub fn settings_changed() {
+        send(&IpcMessage::new(MSG_SOUND_SETTINGS));
     }
 }
+
+#[cfg(target_os = "none")]
+pub use requests::{play, settings_changed, test};
 
 #[cfg(test)]
 mod tests {
@@ -147,6 +174,14 @@ mod tests {
         theme[32] = 5;
         assert_eq!(in_theme(&theme, "open"), None);
         assert_eq!(in_theme(b"RIFF", "open"), None);
+    }
+
+    #[test]
+    fn sounds_can_be_turned_off() {
+        assert!(is_on("", Sound::Menu));
+        assert!(is_on("command,minimize", Sound::Menu));
+        assert!(!is_on("command,menu", Sound::Menu));
+        assert!(!is_on("command,menu", Sound::Command));
     }
 
     #[test]

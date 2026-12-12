@@ -8,11 +8,8 @@ mod accounts;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{
-    AudioPacket, IpcMessage, KeyCode, MSG_AUDIO_SET_VOL, MSG_SOUND_SETTINGS, SVC_AUDIO, SVC_SOUNDS,
-    pack_msg,
-};
-use libdelta::{Result, fs, port_call, port_send, println, service_lookup};
+use libdelta::delta_abi::{AudioPacket, KeyCode, MSG_AUDIO_SET_VOL, SVC_AUDIO, pack_msg};
+use libdelta::{Result, fs, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::{self, tr};
 use libdelta_ui::scroll::{self, ScrollBar, View};
@@ -35,7 +32,7 @@ const GAP: i32 = 10;
 const MAX_ROWS: usize = 6;
 const MAX_CHOICES: usize = Sound::ALL.len();
 const KNOB: i32 = 18;
-const DIGITS: [&str; 6] = ["0", "1", "2", "3", "4", "5"];
+const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 /// One thing that can be changed.
 #[derive(Clone, Copy)]
@@ -98,8 +95,7 @@ impl<'a> Row<'a> {
             }
             "sounds" => {
                 for name in settings::sound_choices().iter().flatten() {
-                    let tones = &**name == "tones";
-                    row.add(name, if tones { tr("Tones", "Tony") } else { name });
+                    row.add(name, name);
                 }
                 row.add("off", tr("Off", "Wyłączone"));
             }
@@ -143,7 +139,12 @@ impl<'a> Row<'a> {
 
     /// Does something instead of changing a setting.
     fn acts(&self) -> bool {
-        matches!(self.key, "open" | "test")
+        self.key == "open" || self.lists_sounds()
+    }
+
+    /// Whether the choices are sounds, to listen or to turn each of them on and off.
+    fn lists_sounds(&self) -> bool {
+        matches!(self.key, "test" | "sounds_off")
     }
 
     /// Value of a slider.
@@ -184,7 +185,8 @@ impl<'a> Row<'a> {
     /// Place of a choice.
     fn area(&self, choice: usize) -> Rect {
         let columns = match self.count {
-            5.. if matches!(self.key, "sounds" | "accent" | "test") => 3,
+            5.. if self.key == "sounds" || self.lists_sounds() => 3,
+            6.. => 5,
             _ => self.count.max(1),
         };
         let step = (self.width + GAP) / columns as i32;
@@ -218,9 +220,10 @@ impl<'a> Row<'a> {
             "open" => return client::open_path(0, value),
             "test" => {
                 let found = Sound::ALL.iter().find(|sound| sound.1 == value);
-                found.inspect(|sound| sound::play(sound.0));
+                found.inspect(|sound| sound::test(sound.0));
                 return Ok(());
             }
+            "sounds_off" => return switch_sound(value),
             _ => {}
         }
         let mut new = settings::set(&settings::load(), self.key, value);
@@ -240,10 +243,7 @@ impl<'a> Row<'a> {
         settings::save(&new)?;
         if self.key == "vol" {
             // Nothing on the screen changes, so only the sounds must know.
-            port_send(
-                service_lookup(SVC_SOUNDS)?,
-                &IpcMessage::new(MSG_SOUND_SETTINGS),
-            )?;
+            sound::settings_changed();
         } else {
             settings::load();
             client::settings_changed()?;
@@ -277,6 +277,7 @@ impl<'a> Row<'a> {
             let level = level.unwrap_or(self.level(all, slider));
             return self.draw_slider(canvas, slider, level);
         }
+        let silent = settings::get(all, "sounds_off").unwrap_or("");
         let chosen = match level {
             Some(tested) => tested as usize,
             None => self.chosen(all),
@@ -291,6 +292,20 @@ impl<'a> Row<'a> {
             canvas.rounded(area, 8, if filled { PANEL_ALT } else { PANEL }, 255);
             canvas.outline(area, 8, if filled { ACCENT } else { BORDER });
             let mut place = area;
+            let mut color = TEXT;
+            if self.key == "sounds_off" {
+                // A dot that is lit while the sound is on.
+                let found = Sound::ALL.iter().find(|s| *s.1 == *self.choices[i].0);
+                let on = found.is_none_or(|sound| sound::is_on(silent, sound.0));
+                let dot = Rect::new(area.x + 11, area.y + area.h / 2 - 5, 10, 10);
+                if on {
+                    canvas.rounded(dot, 5, ACCENT, 255);
+                } else {
+                    canvas.outline(dot, 5, MUTED);
+                    color = MUTED;
+                }
+                place = Rect::new(area.x + 24, area.y, area.w - 28, area.h);
+            }
             if matches!(self.key, "accent" | "aurora_color") {
                 let dot = Rect::new(area.x + area.w / 2 - 12, area.y + 10, 24, 24);
                 // One bit off, because the canvas replaces exact accent colors.
@@ -312,10 +327,34 @@ impl<'a> Row<'a> {
                 );
                 place = Rect::new(area.x, area.y + 94, area.w, 18);
             }
-            let name = font::TEXT.shorten(name, area.w - 6);
-            canvas.text_centered(&font::TEXT, place, &name, TEXT);
+            let name = font::TEXT.shorten(name, place.w - 6);
+            canvas.text_centered(&font::TEXT, place, &name, color);
         }
     }
+}
+
+/// Turns a sound on or off, and plays it if it is on now.
+fn switch_sound(name: &str) -> Result<()> {
+    let all = settings::load();
+    let silent = settings::get(&all, "sounds_off").unwrap_or("");
+    let others = silent
+        .split(',')
+        .filter(|other| !other.is_empty() && *other != name);
+    let mut new = Text::<256>::default();
+    let was_on = !silent.split(',').any(|other| other == name);
+    for other in others.chain(was_on.then_some(name)) {
+        if !new.is_empty() {
+            new.push(',');
+        }
+        new.push_str(other);
+    }
+    settings::save(&settings::set(&all, "sounds_off", &new))?;
+    sound::settings_changed();
+    let found = Sound::ALL.iter().find(|sound| sound.1 == name);
+    if let Some((sound, _)) = found.filter(|_| !was_on) {
+        sound::play(*sound);
+    }
+    Ok(())
 }
 
 /// Small picture of a wallpaper, and for a theme of a window and the dock in front of it.
@@ -324,7 +363,7 @@ fn draw_preview(canvas: &mut Canvas, area: Rect, value: &str, all: &str, with_wi
     canvas.set_clip(clip.intersect(area));
     let aurora = value == "aurora";
     let picture = match value {
-        "aurora" => Picture::Aurora(wallpaper::look(all)),
+        "aurora" | "curtains" => Picture::Aurora(wallpaper::look(all, value == "curtains")),
         "file" => Picture::File(0),
         _ => Picture::Night,
     };
@@ -504,7 +543,8 @@ fn delta_main() -> usize {
             rows = self::rows(&bar, width, scrolled);
         }
         let row = rows[active];
-        let test = row.is_some_and(|row| row.key == "test");
+        let test = row.is_some_and(|row| row.lists_sounds());
+        let switches = row.is_some_and(|row| row.key == "sounds_off");
         let shown = if test { Some(tested as i32) } else { level };
         draw(
             &mut window.canvas(),
@@ -572,6 +612,12 @@ fn delta_main() -> usize {
                         let step = if key == KeyCode::Left { -step } else { step };
                         (row.level(&all, &slider) + step).clamp(slider.min, slider.max)
                     });
+                    None
+                }
+                // Only Enter and clicks turn sounds on and off.
+                KeyCode::Left | KeyCode::Right if switches => {
+                    let step = if key == KeyCode::Left { choices - 1 } else { 1 };
+                    tested = (tested + step) % choices.max(1);
                     None
                 }
                 KeyCode::Left if choices > 1 => Some((chosen + choices - 1) % choices),
@@ -642,7 +688,7 @@ fn delta_main() -> usize {
             value = Some(text);
         }
         if let Some(value) = value {
-            if row.key == "test" {
+            if row.lists_sounds() {
                 tested = choice.unwrap_or(0);
             }
             saved = row.choose(&value).is_ok();
@@ -702,11 +748,15 @@ fn draw(
     }
     canvas.set_clip(whole);
     view.draw(canvas, held);
-    let test = rows[0].is_some_and(|row| row.key == "test");
+    let first = rows[0].map_or("", |row| row.key);
     let hint = match saved {
-        _ if test => tr(
-            "Tones and some themes do not have all of these sounds.",
-            "Tony i niektóre zestawy nie mają wszystkich tych dźwięków.",
+        _ if first == "test" => tr(
+            "Some themes, like Freedesktop, do not have all of these sounds.",
+            "Niektóre zestawy, jak Freedesktop, nie mają wszystkich tych dźwięków.",
+        ),
+        true if first == "sounds_off" => tr(
+            "Click a sound to turn it on or off.",
+            "Kliknij dźwięk, żeby go włączyć lub wyłączyć.",
         ),
         true => tr(
             "[Tab] Page   [Up, Down] Setting   [Left, Right] Change",

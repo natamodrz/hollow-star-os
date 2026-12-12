@@ -140,3 +140,6 @@ v2.1 or later** — see [LICENSES/LGPL-2.1-or-later.txt](LICENSES/LGPL-2.1-or-la
 this lets programs under other licenses (GPL-2.0-only BusyBox, GPL-3 Bash, BSD and MIT tools) be
 built with `tools/delta-cc` and shipped as packages. Everything else, the kernel included, stays
 GPL-3.0-or-later.
+
+**Sounds.** The standard sounds are those of the freedesktop.org sound theme, under CC-BY-SA 3.0,
+CC-BY 3.0 and the GPL — see [apps/sounds/freedesktop/CREDITS](apps/sounds/freedesktop/CREDITS).

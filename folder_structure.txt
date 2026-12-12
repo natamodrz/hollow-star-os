@@ -91,7 +91,7 @@ hollow-star-os/
 │   ├── settings/             # Pages with the settings of the system and its programs (accounts.rs: the Accounts page)
 │   ├── setup/                # First start: language, the first account and first steps
 │   ├── login/                # Login screen: accounts, password, Restart and Switch off (glass.rs: frame and star, look.rs: accounts, both themes)
-│   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
+│   ├── sounds/               # Plays the sounds of the desktop (svc.sounds); freedesktop/: the standard ones
 │   ├── system/               # Window with facts about the computer
 │   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)
 │   ├── tests/                # Tests sound, graphics, load and input (only with TESTS=1)

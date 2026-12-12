@@ -435,7 +435,8 @@ pub const LAUNCH_PACKAGE: u64 = 13;
 /// Uses a picture as the wallpaper (Standard edition).
 pub const LAUNCH_WALLPAPER: u64 = 14;
 
-/// Plays a sound of the desktop, whose number is in the first byte. No reply.
+/// Plays a sound of the desktop, whose number is in the first byte. If the second byte is 1, it is played
+/// even if the user has turned it off (Standard edition). No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;
 /// The settings of [`SVC_SOUNDS`] have changed. No reply.
 pub const MSG_SOUND_SETTINGS: u64 = 0xB02;

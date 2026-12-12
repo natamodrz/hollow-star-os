@@ -47,27 +47,27 @@ pub struct Colors {
 
 const AURORA: Colors = Colors {
     paper: PAPER,
-    ink: 0x0018_1428,
-    quiet: 0x0086_8298,
+    ink: 0x001A_1E26,
+    quiet: 0x007E_8692,
     online: 0x0024_8A28,
     wrong: 0x00C8_2838,
-    mark: [0x00F0_EDFC, 0x00DC_D6FA, 0x00B4_A8E8],
-    field: [0x008C_84C0, 0x00FF_FFFF, 0x00B4_B0C4],
+    mark: [0x00F1_F4F8, 0x00DA_E1EA, 0x00A6_B3C4],
+    field: [0x0088_94A6, 0x00FF_FFFF, 0x00AE_B5BF],
     button: [
-        0x008C_84C0,
+        0x0088_94A6,
         0x00FF_FFFF,
         0x0018_7A1C,
         0x0078_D868,
         0x0024_A028,
     ],
-    dots: [0x0070_50D0, 0x00D4_CEEC],
-    idle: 0x00B4_A6E0,
-    menu: [0x0040_2C98, 0x00C0_B0F4, 0x0098_80EC, 0x0070_54CC],
-    bar: [0x00E6_E2F2, 0x00A8_9ED8],
-    star: [0x00FF_FFFF, 0x00FF_CF70, 0x00E8_D8FF],
+    dots: [0x0024_A028, 0x00D2_D8E0],
+    idle: 0x00B2_BAC8,
+    menu: [0x0028_313F, 0x00A8_B4C4, 0x0068_788F, 0x004B_596E],
+    bar: [0x00E4_E8EE, 0x00A0_ACBC],
+    star: [0x00FF_FFFF, 0x00FF_CF70, 0x00FF_E6B0],
 };
 
-/// Dark slate and the color that the user has chosen, like windows of the classic theme.
+/// Dark slate and amber, like windows of the classic theme.
 const CLASSIC: Colors = Colors {
     paper: PANEL,
     ink: TEXT,
@@ -595,13 +595,13 @@ fn picture(canvas: &mut Canvas, login: &Login, area: Rect, name: &str) {
         return accounts::picture(canvas, area, name);
     }
     let shadow = Rect::new(area.x, area.y + 1, area.w + 1, area.h + 1);
-    canvas.rounded(shadow, 5, 0x0030_2860, 60);
-    canvas.rounded(area, 4, 0x00A8_A4B8, 255);
+    canvas.rounded(shadow, 5, 0x0020_2A38, 60);
+    canvas.rounded(area, 4, 0x00A4_ABB6, 255);
     canvas.rounded(inset(area, 1), 3, 0x00FF_FFFF, 255);
     let inner = inset(area, 4);
     let color = accounts::color(name);
     let top = lerp_color(color, 0x00FF_FFFF, 90);
-    gradient(canvas, inner, 2, top, lerp_color(color, 0x0010_0838, 90));
+    gradient(canvas, inner, 2, top, lerp_color(color, 0x000A_1018, 90));
     let font = match area.w {
         60.. => &font::HEADING,
         _ => &font::TITLE,
@@ -657,7 +657,7 @@ fn round_button(canvas: &mut Canvas, ball: Rect, edge: u32, colors: &Colors) {
 fn menu(canvas: &mut Canvas, layout: &Layout, colors: &Colors, chosen: usize) {
     let area = layout.menu();
     let shadow = Rect::new(area.x + 1, area.y + 3, area.w, area.h);
-    canvas.rounded(shadow, 7, 0x000A_0430, 90);
+    canvas.rounded(shadow, 7, 0x0005_080F, 90);
     canvas.rounded(area, 6, colors.menu[0], 244);
     canvas.outline(area, 6, colors.menu[1]);
     let names = tr(["Switch off", "Restart"], ["Wyłącz", "Uruchom ponownie"]);

@@ -6,9 +6,8 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    AUDIO_STEREO, AudioPacket, IpcMessage, MSG_AUDIO_PLAY_PCM_SHM, MSG_AUDIO_PLAY_TONE,
-    MSG_AUDIO_SET_VOL, MSG_AUDIO_STOP, MSG_SOUND_PLAY, SVC_AUDIO, SVC_SOUNDS, errno, pack_msg,
-    unpack_msg,
+    AUDIO_STEREO, AudioPacket, IpcMessage, MSG_AUDIO_PLAY_PCM_SHM, MSG_AUDIO_SET_VOL,
+    MSG_AUDIO_STOP, MSG_SOUND_PLAY, SVC_AUDIO, SVC_SOUNDS, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv, service_lookup, service_register, sleep,
@@ -16,15 +15,8 @@ use libdelta::{
 use libdelta_ui::sound::{self, Sound, Wav};
 use libdelta_ui::{Text, settings};
 
-/// Used without sound files: frequencies that play together, and how long.
-const TONES: [(Sound, [u16; 3], u16); 6] = [
-    (Sound::Startup, [262, 392, 659], 2200),
-    (Sound::Shutdown, [196, 294, 392], 1500),
-    (Sound::Logon, [392, 587, 988], 1300),
-    (Sound::Logoff, [247, 330, 494], 1000),
-    (Sound::Error, [165, 196, 0], 350),
-    (Sound::Notice, [880, 1320, 0], 450),
-];
+/// The standard sounds, always here. Their authors and licenses: `freedesktop/CREDITS`.
+static FREEDESKTOP: &[u8] = include_bytes!("../freedesktop/Freedesktop.stheme");
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -46,6 +38,8 @@ fn serve() -> Result<()> {
             continue;
         }
         let number = msg.payload().first().copied();
+        // Settings plays sounds that are turned off too.
+        let always = msg.payload().get(1) == Some(&1);
         let mut sounds = Sound::ALL.iter().map(|s| s.0);
         if let Some(sound) = sounds.find(|s| Some(*s as u8) == number) {
             let sound = match sound {
@@ -56,6 +50,9 @@ fn serve() -> Result<()> {
                 }
                 sound => sound,
             };
+            if !always && !sound::is_on(&theme.silent, sound) {
+                continue;
+            }
             // Many copies of a sound at once would be very loud.
             if sound == last {
                 let _ = port_call(audio, &IpcMessage::new(MSG_AUDIO_STOP));
@@ -72,6 +69,8 @@ struct Theme {
     volume: u8,
     /// Stays in memory, so that sounds never wait for the disk.
     file: Option<Shm>,
+    /// Names of the sounds that are turned off.
+    silent: Text<256>,
 }
 
 /// The driver may still be busy with its device.
@@ -97,40 +96,38 @@ fn load(audio: usize, old: Option<Theme>) -> Theme {
     let _ = port_call(audio, &pack_msg(MSG_AUDIO_SET_VOL, &request));
 
     let name = settings::sounds(&text);
+    let silent = Text::from(settings::get(&text, "sounds_off").unwrap_or(""));
     if let Some(old) = old.filter(|old| old.name == name) {
-        return Theme { volume, ..old };
+        return Theme {
+            volume,
+            silent,
+            ..old
+        };
     }
     let file = settings::THEMES.iter().find_map(|dir| {
         let mut path = Text::<64>::default();
         let _ = write!(path, "{dir}/{}.stheme", &*name);
         fs::read(&path).ok()
     });
-    Theme { name, volume, file }
+    Theme {
+        name,
+        volume,
+        file,
+        silent,
+    }
 }
 
 fn play(audio: usize, theme: &Theme, sound: Sound) {
     let play = |sound| match &theme.file {
         Some(file) => play_file(audio, file, sound),
         None if &*theme.name == "off" => Ok(()),
-        None => play_tones(audio, sound),
+        None => play_file(audio, FREEDESKTOP, sound),
     };
     if play(sound).is_err()
         && let Some(sound) = sound.substitute()
     {
         let _ = play(sound);
     }
-}
-
-fn play_tones(audio: usize, sound: Sound) -> Result<()> {
-    let tones = TONES.iter().find(|tones| tones.0 == sound);
-    let (_, notes, length) = tones.ok_or(errno::ENOENT)?;
-    for note in notes.iter().filter(|note| **note > 0) {
-        let mut request = AudioPacket::EMPTY;
-        request.freq_hz = *note;
-        request.duration_ms = *length;
-        port_call(audio, &pack_msg(MSG_AUDIO_PLAY_TONE, &request))?;
-    }
-    Ok(())
 }
 
 fn play_file(audio: usize, theme: &[u8], sound: Sound) -> Result<()> {

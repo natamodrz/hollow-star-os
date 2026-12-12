@@ -10,7 +10,7 @@ use delta_abi::{
 use crate::{Result, Shm, port_call, service_lookup};
 
 /// Longest file that can be read or written at once.
-pub const MAX_FILE: usize = 8 * 1024 * 1024;
+pub const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_LIST: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy)]

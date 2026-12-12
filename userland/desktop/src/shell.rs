@@ -555,12 +555,14 @@ pub enum End {
     Failed,
 }
 
-pub fn ending(canvas: &mut Canvas, screen: Rect, end: End) {
+/// `None` while the user is logged out before.
+pub fn ending(canvas: &mut Canvas, screen: Rect, end: Option<End>) {
     canvas.tint(screen, 0, 150);
     let text = match end {
-        End::Restart => tr("Restarting…", "Uruchamianie ponownie…"),
-        End::Off => tr("Switching off…", "Wyłączanie…"),
-        End::Failed => tr(
+        None => tr("Logging out…", "Wylogowywanie…"),
+        Some(End::Restart) => tr("Restarting…", "Uruchamianie ponownie…"),
+        Some(End::Off) => tr("Switching off…", "Wyłączanie…"),
+        Some(End::Failed) => tr(
             "You can now switch the computer off.",
             "Możesz teraz wyłączyć komputer przyciskiem.",
         ),
@@ -643,9 +645,18 @@ pub fn dragged_area(x: i32, y: i32) -> Rect {
     Rect::new(x - 24, y - 24, 48, 48)
 }
 
-pub fn dragged(canvas: &mut Canvas, icon: &Icon, x: i32, y: i32) {
+/// With the number of files when there are several.
+pub fn dragged(canvas: &mut Canvas, icon: &Icon, count: u32, x: i32, y: i32) {
     let area = dragged_area(x, y);
     canvas.faded_icon(icon, area.x, area.y, area.w, 190);
+    if count > 1 {
+        let mut text = Text::<8>::default();
+        let _ = write!(text, "{count}");
+        let width = (font::BOLD.width(&text) + 10).max(18);
+        let badge = Rect::new(area.x + area.w - width, area.y, width, 18);
+        canvas.rounded(badge, 9, ACCENT, 255);
+        canvas.text_centered(&font::BOLD, badge, &text, BG);
+    }
 }
 
 /// What the pointer shows.
@@ -668,7 +679,7 @@ pub struct Pointer {
 
 impl Pointer {
     pub const NORMAL: Self = Self {
-        size: 24,
+        size: 32,
         colors: [WHITE, ACCENT, BLACK],
     };
 
@@ -681,15 +692,15 @@ impl Pointer {
             _ => Self::NORMAL.colors,
         };
         let size = match settings::get(settings, "cursor_size") {
-            Some("2") => 36,
-            Some("3") => 48,
-            _ => 24,
+            Some("2") => 44,
+            Some("3") => 56,
+            _ => Self::NORMAL.size,
         };
         Self { size, colors }
     }
 
     /// Pixels of the largest area.
-    pub const PIXELS: usize = 72 * 72;
+    pub const PIXELS: usize = 84 * 84;
 
     pub fn area(&self, x: i32, y: i32) -> Rect {
         let half = self.size / 2;

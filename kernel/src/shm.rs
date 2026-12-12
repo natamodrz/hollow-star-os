@@ -11,8 +11,8 @@ use crate::sync::IrqSpinLock;
 const MAX_REGIONS: usize = 96;
 /// Processes per region.
 const MAX_PEERS: usize = 8;
-/// 8 MiB, enough for a 1920x1080 screen.
-const MAX_PAGES: usize = 2048;
+/// 16 MiB, enough for a 1920x1080 screen and for the kernel that the installer copies.
+const MAX_PAGES: usize = 4096;
 const FRAMES_PER_LIST_PAGE: usize = PAGE_SIZE / size_of::<u32>();
 
 #[derive(Clone, Copy)]

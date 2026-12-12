@@ -2,12 +2,14 @@
 #![no_main]
 
 //! First start: the user chooses a language, makes the first account, may add more accounts and
-//! learns the first steps. Systems from before the accounts only make the account.
+//! learns the first steps. Systems from before the accounts only make the account. On a system
+//! started from a USB stick, disc or the network, which forgets everything, the user tries the
+//! system with a ready account or installs it instead.
 
 mod account;
 
-use libdelta::delta_abi::KeyCode;
-use libdelta::println;
+use libdelta::delta_abi::{KeyCode, errno};
+use libdelta::{fs, println, spawn_elf, try_wait_pid};
 use libdelta_ui::accounts::{self as people, Form};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::{self, tr};
@@ -19,6 +21,12 @@ use libdelta_ui::{
 const WIDTH: i32 = 540;
 const HEIGHT: i32 = 400;
 const MARGIN: i32 = 28;
+
+/// Only systems that can be installed have these files, and the program that installs them.
+const PAYLOAD: &str = "/system/install";
+const INSTALLER: &str = "/user/desktop/Install.hsapp/exec";
+/// The account for trying the system.
+const DEMO: &str = "demo";
 
 /// Keys and what they do, in both languages.
 const HINTS: [[&str; 4]; 6] = [
@@ -63,6 +71,8 @@ const HINTS: [[&str; 4]; 6] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Language,
+    /// Only on systems that can be installed: to try the system or to install it.
+    Purpose,
     Account,
     /// More accounts, after the first one was made.
     Others,
@@ -96,6 +106,8 @@ fn delta_main() -> usize {
     } else {
         Page::Language
     };
+    let live = fs::stat(PAYLOAD).is_ok() && fs::stat(INSTALLER).is_ok();
+    let mut purpose = Purpose::default();
     let mut form = FirstForm::default();
     // The form for more accounts, and their names.
     let mut other = Form::account(true);
@@ -106,10 +118,19 @@ fn delta_main() -> usize {
             page,
             &form,
             (&other, &added),
+            &purpose,
             only_account,
         );
         window.present();
-        let event = window.event(1000);
+        let event = window.event(if purpose.installer.is_some() {
+            200
+        } else {
+            1000
+        });
+        if page == Page::Purpose {
+            page = purpose.react(event);
+            continue;
+        }
         if page == Page::Others {
             if others(event, &mut other, &mut added) {
                 page = Page::Hints;
@@ -120,6 +141,7 @@ fn delta_main() -> usize {
             Some(Event::Key(KeyCode::Enter, _)) => true,
             Some(Event::Key(KeyCode::Esc, _)) if !only_account => {
                 page = match page {
+                    Page::Hints if purpose.demo => Page::Hints,
                     Page::Hints => Page::Others,
                     _ => Page::Language,
                 };
@@ -152,12 +174,13 @@ fn delta_main() -> usize {
             _ => false,
         };
         match page {
+            Page::Language if next && live => page = Page::Purpose,
             Page::Language if next => page = Page::Account,
             Page::Account if next => {
                 form.problem = form.check();
                 if form.problem.is_none() {
                     // The account is made now, so that its administrator can add more.
-                    if let Err(problem) = make_first(&form) {
+                    if let Err(problem) = make_first(&form.name, &form.password) {
                         form.problem = Some(problem);
                     } else if only_account {
                         let _ = client::settings_changed();
@@ -174,6 +197,75 @@ fn delta_main() -> usize {
             _ => {}
         }
     }
+}
+
+/// The page for trying the system or installing it.
+#[derive(Default)]
+struct Purpose {
+    install: bool,
+    /// The system is tried with a ready account.
+    demo: bool,
+    /// The program that installs the system, while it is open.
+    installer: Option<usize>,
+    problem: Option<&'static str>,
+}
+
+impl Purpose {
+    /// Takes an event. Returns the page that is shown next.
+    fn react(&mut self, event: Option<Event>) -> Page {
+        if let Some(pid) = self.installer {
+            if try_wait_pid(pid) != Err(errno::EAGAIN) {
+                self.installer = None;
+            }
+            return Page::Purpose;
+        }
+        match event {
+            Some(Event::Key(KeyCode::Esc, _)) => return Page::Language,
+            Some(Event::Key(
+                KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Tab,
+                _,
+            )) => self.install = !self.install,
+            Some(Event::Key(KeyCode::Enter, _)) => return self.start(),
+            Some(Event::Click { x, y, .. }) if next_button().contains(x, y) => {
+                return self.start();
+            }
+            Some(Event::Click { x, y, .. }) => {
+                let hit = [false, true].into_iter();
+                let mut hit = hit.filter(|install| purpose_row(*install).contains(x, y));
+                self.install = hit.next().unwrap_or(self.install);
+            }
+            _ => return Page::Purpose,
+        }
+        self.problem = None;
+        Page::Purpose
+    }
+
+    fn start(&mut self) -> Page {
+        if !self.install {
+            self.problem = make_first(DEMO, "").err();
+            self.demo = self.problem.is_none();
+            return match self.problem {
+                None => Page::Hints,
+                Some(_) => Page::Purpose,
+            };
+        }
+        save_settings(false);
+        match open_installer() {
+            Ok(pid) => self.installer = Some(pid),
+            Err(code) => {
+                println!("The installer did not start: error {code}");
+                self.problem = Some(tr(
+                    "The installer did not start.",
+                    "Instalator się nie uruchomił.",
+                ));
+            }
+        }
+        Page::Purpose
+    }
+}
+
+fn open_installer() -> libdelta::Result<usize> {
+    spawn_elf("Install", &fs::read(INSTALLER)?)
 }
 
 /// Takes an event on the page with more accounts. Returns whether to go on.
@@ -258,18 +350,38 @@ impl FirstForm {
     }
 }
 
-/// Saves the language, makes the first account and logs in. The language and that the first
-/// start is done stay outside the accounts too, for the login screen.
-fn make_first(form: &FirstForm) -> Result<(), &'static str> {
-    let language = tr("en", "pl");
-    let chosen = settings::set(&settings::load(), "lang", language);
-    if let Err(code) = settings::save(&settings::set(&chosen, "setup_done", "1")) {
+/// Saves the language, and whether the first start is done. They stay outside the accounts too,
+/// for the login screen.
+fn save_settings(done: bool) {
+    // Reading the settings changes the language to the one in them.
+    let polish = i18n::polish();
+    let old = settings::load();
+    i18n::set_polish(polish);
+    let mut new = settings::set(&old, "lang", tr("en", "pl"));
+    if done {
+        new = settings::set(&new, "setup_done", "1");
+    }
+    if let Err(code) = settings::save(&new) {
         println!("The settings were not saved: error {code}");
     }
-    account::create(&form.name, &form.password).map_err(|code| {
+}
+
+/// Makes the first account and logs in.
+fn make_first(name: &str, password: &str) -> Result<(), &'static str> {
+    save_settings(true);
+    account::create(name, password).map_err(|code| {
         println!("The account was not made: error {code}");
         people::problem(code)
     })
+}
+
+fn purpose_row(install: bool) -> Rect {
+    Rect::new(
+        MARGIN,
+        112 + i32::from(install) * 84,
+        WIDTH - 2 * MARGIN,
+        72,
+    )
 }
 
 fn language_button(polish: bool) -> Rect {
@@ -305,12 +417,14 @@ fn draw(
     page: Page,
     form: &FirstForm,
     (other, added): (&Form, &people::People),
+    purpose: &Purpose,
     only_account: bool,
 ) {
     canvas.fill(canvas.clip(), BG);
     canvas.text(&font::TITLE, MARGIN, 30, "★", ACCENT);
     let title = match page {
         Page::Language => tr("Welcome to Hollow Star OS", "Witaj w Hollow Star OS"),
+        Page::Purpose => tr("What do you want to do?", "Co chcesz zrobić?"),
         Page::Account => tr("Your account", "Twoje konto"),
         Page::Others => tr("Other accounts", "Inne konta"),
         Page::Hints => tr("Good to know", "Warto wiedzieć"),
@@ -331,6 +445,7 @@ fn draw(
                 canvas.text_centered(&font::TITLE, area, name, color);
             }
         }
+        Page::Purpose => draw_purpose(canvas, purpose),
         Page::Account => draw_form(canvas, form),
         Page::Others => draw_others(canvas, other, added),
         Page::Hints => {
@@ -347,6 +462,8 @@ fn draw(
     canvas.rounded(button, 8, ACCENT, 255);
     let label = match page {
         Page::Account if only_account => tr("Start", "Zaczynamy"),
+        Page::Purpose if purpose.install => tr("Install", "Zainstaluj"),
+        Page::Purpose => tr("Try", "Wypróbuj"),
         Page::Others if added.count == 0 => tr("Skip", "Pomiń"),
         Page::Language | Page::Account | Page::Others => tr("Next", "Dalej"),
         Page::Hints => tr("Start", "Zaczynamy"),
@@ -357,14 +474,71 @@ fn draw(
             "[Arrows] Choose   [Enter] Next",
             "[Strzałki] Wybór   [Enter] Dalej",
         ),
+        Page::Purpose => tr(
+            "[Arrows] Choose   [Esc] Back",
+            "[Strzałki] Wybór   [Esc] Wstecz",
+        ),
         Page::Account => tr(
             "[Tab] Next field   [Enter] Next",
             "[Tab] Następne pole   [Enter] Dalej",
         ),
         Page::Others => tr("[Tab] Field   [Enter] Add", "[Tab] Pole   [Enter] Dodaj"),
+        Page::Hints if purpose.demo => "[Enter] Start",
         Page::Hints => tr("[Esc] Back   [Enter] Start", "[Esc] Wstecz   [Enter] Start"),
     };
     canvas.text(&font::TEXT, MARGIN, button.y + 13, keys, MUTED);
+}
+
+/// The two choices on a system that can be installed.
+fn draw_purpose(canvas: &mut Canvas, purpose: &Purpose) {
+    let intro = tr(
+        "The system now runs from the USB stick, disc or network.",
+        "System działa teraz z pendrive'a, płyty lub sieci.",
+    );
+    canvas.text(&font::TEXT, MARGIN, 84, intro, MUTED);
+    let rows = tr(
+        [
+            [
+                "Try the system (demo)",
+                "Nothing on your disks changes.",
+                "Everything you make is forgotten when the computer goes off.",
+            ],
+            [
+                "Install on the disk",
+                "Next to other systems or on the whole disk.",
+                "You choose the disk and confirm before anything is written.",
+            ],
+        ],
+        [
+            [
+                "Wypróbuj system (demo)",
+                "Na Twoich dyskach nic się nie zmieni.",
+                "Po wyłączeniu komputera wszystkie zmiany znikną.",
+            ],
+            [
+                "Zainstaluj na dysku",
+                "Obok innych systemów albo na całym dysku.",
+                "Wybierzesz dysk i potwierdzisz, zanim cokolwiek się zapisze.",
+            ],
+        ],
+    );
+    for (install, lines) in [false, true].into_iter().zip(rows) {
+        let area = purpose_row(install);
+        let chosen = purpose.install == install;
+        canvas.rounded(area, 10, if chosen { PANEL_ALT } else { PANEL }, 255);
+        canvas.outline(area, 10, if chosen { ACCENT } else { BORDER });
+        let color = if chosen { ACCENT_AMBER } else { TEXT };
+        canvas.text(&font::BOLD, area.x + 14, area.y + 9, lines[0], color);
+        canvas.text(&font::TEXT, area.x + 14, area.y + 31, lines[1], TEXT);
+        canvas.text(&font::TEXT, area.x + 14, area.y + 49, lines[2], MUTED);
+    }
+    let y = purpose_row(true).y + 84;
+    if let Some(problem) = purpose.problem {
+        canvas.text(&font::TEXT, MARGIN, y, problem, WARN_RED);
+    } else if purpose.installer.is_some() {
+        let open = tr("The installer is open.", "Instalator jest otwarty.");
+        canvas.text(&font::TEXT, MARGIN, y, open, MUTED);
+    }
 }
 
 /// The form for more accounts and the accounts added so far.

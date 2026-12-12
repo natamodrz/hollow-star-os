@@ -88,6 +88,16 @@ impl Action {
     }
 }
 
+/// Where desktop icons are held while they are dragged.
+#[derive(Clone, Copy)]
+struct Grip {
+    item: usize,
+    x: i32,
+    y: i32,
+    /// Of the folder: after a change, the icons have other numbers.
+    checksum: u32,
+}
+
 /// In one menu.
 const MOST_ACTIONS: usize = 6;
 
@@ -171,8 +181,10 @@ pub struct View {
     /// New name of the selected item.
     name: Option<NewName>,
     press: Option<Press>,
-    /// Computer, Trash or a disk that is being moved on the desktop, and the pointer.
+    /// Computer, Trash or a disk that is being moved on the desktop, and how far.
     shift: Option<(usize, i32, i32)>,
+    /// Files of the desktop that are being dragged.
+    grip: Option<Grip>,
     last_click: (usize, u64),
     time: Option<ClockPacket>,
     change: Rect,
@@ -181,6 +193,11 @@ pub struct View {
     painted: Painted,
     /// Where the user has put desktop icons.
     spots: Spots,
+}
+
+/// Whether two icons would hide each other. Cells next to each other may share their edges.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    !a.grow(-8).intersect(b.grow(-8)).is_empty()
 }
 
 impl View {
@@ -214,6 +231,7 @@ impl View {
             name: None,
             press: None,
             shift: None,
+            grip: None,
             last_click: (0, 0),
             time: None,
             change: Rect::new(0, 0, 0, 0),
@@ -408,27 +426,37 @@ impl View {
             let (column, row) = (i % self.columns(), i / self.columns() - self.scroll);
             let x = self.side() + 6 + column * CELL_WIDTH;
             (x, HEADER + 8 + row * CELL_HEIGHT)
-        } else if let Some((_, x, y)) = self.shift.filter(|s| s.0 == index) {
-            (x - CELL_WIDTH / 2, y - 30)
-        } else if let Some(place) = self.spot(index) {
+        } else if let Some((_, x, y)) = self
+            .shift
+            .filter(|s| s.0 == index || self.marks[s.0] && self.marks[index])
+        {
+            let cell = self.resting(index);
+            (cell.x + x, cell.y + y)
+        } else {
+            return self.resting(index);
+        };
+        Rect::new(x, y, CELL_WIDTH, CELL_HEIGHT)
+    }
+
+    /// Where an icon of the desktop is when nobody moves it.
+    fn resting(&self, index: usize) -> Rect {
+        let (x, y) = if let Some(place) = self.spot(index) {
             place
         } else if index + 1 == self.count {
             let y = self.screen.h - CELL_HEIGHT - 6;
             (self.screen.w - CELL_WIDTH - 8, y)
-        } else if let Some(place) = self.spot(index) {
-            place
         } else {
             // The next free cell of the columns, after the icons before it.
+            let last = self.count.saturating_sub(1);
             let before = (0..index).filter(|i| self.spot(*i).is_none()).count();
-            let mut free = (0..).map(|slot| self.slot(slot)).filter(|slot| {
-                !self.spots.any().any(|p| {
-                    Rect::new(p.0, p.1, CELL_WIDTH, CELL_HEIGHT)
-                        .grow(-8)
-                        .intersect(*slot)
-                        .w
-                        > 0
-                })
-            });
+            let taken = |slot: &Rect| {
+                (0..=last)
+                    .filter_map(|i| self.spot(i))
+                    .any(|(x, y)| overlaps(*slot, Rect::new(x, y, CELL_WIDTH, CELL_HEIGHT)))
+            };
+            let mut free = (0..)
+                .map(|slot| self.slot(slot))
+                .filter(|slot| !taken(slot));
             let slot = free.nth(before).unwrap_or(self.slot(0));
             (slot.x, slot.y)
         };
@@ -447,9 +475,19 @@ impl View {
         )
     }
 
-    /// Where the user has put an icon of the desktop.
+    /// Where the user has put an icon of the desktop. The screen may have been larger then.
     fn spot(&self, index: usize) -> Option<(i32, i32)> {
-        self.spots.get(&self.spot_name(index)?)
+        let place = self.spots.get(&self.spot_name(index)?)?;
+        Some(self.on_screen(place))
+    }
+
+    /// The nearest place for an icon that nothing covers.
+    fn on_screen(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        let bottom = self.screen.h - 6 - CELL_HEIGHT;
+        (
+            x.clamp(0, (self.screen.w - CELL_WIDTH).max(0)),
+            y.clamp(HOME_TOP, bottom.max(HOME_TOP)),
+        )
     }
 
     /// The name its place is kept under. Others than files have a '/', which no file name has.
@@ -465,29 +503,98 @@ impl View {
         Some(name)
     }
 
-    /// Where an icon dropped at the pointer goes: on the grid when it is on, and on the screen.
-    fn snap(&self, x: i32, y: i32) -> (i32, i32) {
-        let mut place = (x - CELL_WIDTH / 2, y - 30);
-        if self.spots.grid {
-            let column = (place.0 - 8 + CELL_WIDTH / 2).div_euclid(CELL_WIDTH);
-            let row = (place.1 - HOME_TOP + CELL_HEIGHT / 2).div_euclid(CELL_HEIGHT);
-            place = (8 + column * CELL_WIDTH, HOME_TOP + row * CELL_HEIGHT);
-        }
+    /// Where an icon goes that was dropped at `place`: there, or with the grid into the nearest
+    /// cell that is free of the icons in `taken`.
+    fn settle(&self, place: (i32, i32), taken: &[Option<Rect>]) -> (i32, i32) {
         let bottom = self.screen.h - HOME_BOTTOM - self.dock_icon - CELL_HEIGHT;
-        place.0 = place.0.clamp(0, self.screen.w - CELL_WIDTH);
-        place.1 = place.1.clamp(HOME_TOP, bottom.max(HOME_TOP));
-        place
+        let bottom = bottom.max(HOME_TOP);
+        let (x, y) = self.on_screen(place);
+        let place = (x, y.min(bottom));
+        if !self.spots.grid {
+            return place;
+        }
+        let columns = ((self.screen.w - 8) / CELL_WIDTH).max(1);
+        let rows = (bottom - HOME_TOP) / CELL_HEIGHT + 1;
+        let cells = (0..columns * rows).map(|i| {
+            Rect::new(
+                8 + i / rows * CELL_WIDTH,
+                HOME_TOP + i % rows * CELL_HEIGHT,
+                CELL_WIDTH,
+                CELL_HEIGHT,
+            )
+        });
+        let free = cells.filter(|cell| !taken.iter().flatten().any(|t| overlaps(*cell, *t)));
+        let nearest = free.min_by_key(|cell| (cell.x - place.0).pow(2) + (cell.y - place.1).pow(2));
+        nearest.map_or(place, |cell| (cell.x, cell.y))
     }
 
-    /// Puts desktop icons where they were dropped. Several go below each other.
-    fn move_icons(&mut self, x: i32, y: i32, paths: &str) {
+    /// The icons that move together with `item`: all selected ones, or only this one.
+    fn group(&self, item: usize) -> [bool; MAX_ITEMS] {
+        match self.marks[item] {
+            true => self.marks,
+            false => core::array::from_fn(|i| i == item),
+        }
+    }
+
+    /// Moves desktop icons by the same distance. All others stay where they are.
+    fn move_icons(&mut self, moving: &[bool; MAX_ITEMS], right: i32, down: i32) {
+        let mut cells = [None; MAX_ITEMS];
+        for (index, cell) in cells.iter_mut().enumerate().take(self.count) {
+            *cell = Some(self.resting(index));
+        }
+        let mut taken = cells;
+        for index in (0..self.count).filter(|i| moving[*i]) {
+            taken[index] = None;
+        }
+        for index in 0..self.count {
+            let (Some(cell), Some(name)) = (cells[index], self.spot_name(index)) else {
+                continue;
+            };
+            let mut place = (cell.x, cell.y);
+            if moving[index] {
+                place = self.settle((cell.x + right, cell.y + down), &taken);
+                taken[index] = Some(Rect::new(place.0, place.1, CELL_WIDTH, CELL_HEIGHT));
+            } else if index + 1 == self.count {
+                // The Trash keeps its corner on every screen until the user moves it.
+                continue;
+            }
+            self.spots.set(&name, place);
+        }
+        self.keep_spots();
+        self.change_all();
+    }
+
+    /// Puts files of the desktop that came from a window at the pointer, below each other.
+    fn place_icons(&mut self, x: i32, y: i32, paths: &str) {
+        let mut taken = [None; MAX_ITEMS];
+        let named =
+            |item: &Item, path: &str| path.rsplit_once('/').is_some_and(|p| p.1 == &*item.name);
+        for (index, cell) in taken.iter_mut().enumerate().take(self.count) {
+            let item = self.item(Some(index));
+            let moves = item.is_some_and(|item| paths.lines().any(|path| named(&item, path)));
+            *cell = (!moves).then(|| self.resting(index));
+        }
         for (i, path) in paths.lines().enumerate() {
             let name = path.rsplit_once('/').map_or(path, |p| p.1);
-            let place = self.snap(x, y + i as i32 * CELL_HEIGHT);
+            let Some(index) = self.find(name) else {
+                continue;
+            };
+            let wanted = (x - CELL_WIDTH / 2, y - 30 + i as i32 * CELL_HEIGHT);
+            let place = self.settle(wanted, &taken);
+            taken[index] = Some(Rect::new(place.0, place.1, CELL_WIDTH, CELL_HEIGHT));
             self.spots.set(name, place);
         }
-        self.spots.save();
+        self.keep_spots();
         self.change_all();
+    }
+
+    /// Saves the places without those of files that are gone. Disks may come back.
+    fn keep_spots(&mut self) {
+        let items = &self.items[..self.count];
+        self.spots.retain(|name| {
+            name.starts_with('/') || items.iter().flatten().any(|item| &*item.name == name)
+        });
+        self.spots.save();
     }
 
     fn icon_area(&self, index: usize) -> Rect {
@@ -806,14 +913,10 @@ impl View {
     }
 
     fn release(&mut self) {
-        if let Some((index, x, y)) = self.shift.take() {
-            if let Some(name) = self.spot_name(index) {
-                let place = self.snap(x, y);
-                self.spots.set(&name, place);
-                self.spots.save();
-            }
-            self.change_all();
+        if let Some((index, right, down)) = self.shift.take() {
+            self.move_icons(&self.group(index), right, down);
         }
+        self.grip = None;
         if self.band.take().is_some() {
             self.change_all();
         }
@@ -833,8 +936,8 @@ impl View {
             self.change(area_of(new));
             return self.mark(area_of(new).intersect(self.items_area()));
         }
-        if let Some(shift) = &mut self.shift {
-            (shift.1, shift.2) = (x, y);
+        if let (Some(shift), Some(grip)) = (&mut self.shift, &self.grip) {
+            (shift.1, shift.2) = (x - grip.x, y - grip.y);
             return self.change_all();
         }
         let Some(press) = &self.press else { return };
@@ -842,11 +945,18 @@ impl View {
             return;
         }
         let index = press.item;
+        let grip = Grip {
+            item: index,
+            x: press.x,
+            y: press.y,
+            checksum: self.checksum,
+        };
+        self.grip = self.home.then_some(grip);
         self.press = None;
         let kind = self.item(Some(index)).map(|item| item.kind);
         // These are no files, so only this window moves them.
         if self.home && matches!(kind, Some(Kind::Computer | Kind::Disk | Kind::Trash)) {
-            self.shift = Some((index, x, y));
+            self.shift = Some((index, x - grip.x, y - grip.y));
             return self.change_all();
         }
         let kind = match kind {
@@ -873,7 +983,30 @@ impl View {
     /// Puts a dropped file into the folder at this point, or into the open one.
     fn receive(&mut self, x: i32, y: i32, path: &str) {
         self.change_all();
-        let target = self.hit(x, y);
+        let mut buffer = [0; CLIPBOARD_SIZE];
+        let paths = client::dropped(path, &mut buffer);
+        // Icons of the desktop that were moved on it, onto no other icon.
+        let on_desktop = |path: &str| path.rsplit_once('/').is_some_and(|p| p.0 == DESKTOP);
+        let own = self.home && paths.lines().all(on_desktop);
+        let mut target = self.hit(x, y);
+        let grip = self.grip.take();
+        if let Some(grip) = grip.filter(|grip| own && grip.checksum == self.checksum) {
+            let moving = self.group(grip.item);
+            let dragged = |index: usize| {
+                let item = self.item(Some(index));
+                item.is_some_and(|item| {
+                    let mut names = paths.lines().filter_map(|path| path.rsplit_once('/'));
+                    names.any(|path| path.1 == &*item.name)
+                })
+            };
+            if dragged(grip.item) {
+                // Nothing goes into itself.
+                target = target.filter(|target| !moving[*target]);
+                if target.is_none() {
+                    return self.move_icons(&moving, x - grip.x, y - grip.y);
+                }
+            }
+        }
         let place = self.place(x, y);
         let dir = match self.item(target) {
             _ if place.is_some() => place.ok_or(errno::ENOENT),
@@ -882,12 +1015,8 @@ impl View {
             Some(item) if item.kind == Kind::Folder => items::join(&self.dir, &item.name),
             _ => Ok(self.dir),
         };
-        let mut buffer = [0; CLIPBOARD_SIZE];
-        let paths = client::dropped(path, &mut buffer);
-        // Icons of the desktop that were moved on it, onto no other icon.
-        let on_desktop = |path: &str| path.rsplit_once('/').is_some_and(|p| p.0 == DESKTOP);
-        if self.home && place.is_none() && target.is_none() && paths.lines().all(on_desktop) {
-            return self.move_icons(x, y, paths);
+        if own && target.is_none() {
+            return self.place_icons(x, y, paths);
         }
         let result = dir.and_then(|dir| {
             // Dropped where it was.
@@ -1095,6 +1224,13 @@ impl View {
         let result = self
             .path(index)
             .and_then(|old| fs::rename(&old, &items::join(&self.dir, &name)?));
+        if self.home
+            && result.is_ok()
+            && let Some(old) = old
+        {
+            self.spots.rename(&old, &name);
+            self.spots.save();
+        }
         self.report(result);
         self.reload();
         self.selected = self.find(&name);

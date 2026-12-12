@@ -6,7 +6,7 @@ use libdelta::fs;
 use libdelta_ui::Text;
 
 const FILE: &str = "/user/config/desktop-icons";
-const MOST: usize = 64;
+const MOST: usize = 150;
 
 pub struct Spots {
     names: [Text<60>; MOST],
@@ -82,7 +82,23 @@ impl Spots {
         self.count = 0;
     }
 
-    pub fn any(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        self.places[..self.count].iter().copied()
+    /// Keeps the place of a file that gets another name.
+    pub fn rename(&mut self, old: &str, new: &str) {
+        if let Some(place) = self.get(old) {
+            self.retain(|name| name != old);
+            self.set(new, place);
+        }
+    }
+
+    /// Forgets the places of the names that `keep` refuses.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        let mut count = 0;
+        for i in 0..self.count {
+            if keep(&self.names[i]) {
+                (self.names[count], self.places[count]) = (self.names[i], self.places[i]);
+                count += 1;
+            }
+        }
+        self.count = count;
     }
 }

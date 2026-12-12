@@ -421,16 +421,20 @@ pub fn show_message(kind: u64, text: &str) -> Result<()> {
 
 /// Lets the user drag a file to any window. `kind` is the `LAUNCH_*` value for its icon, or 0.
 pub fn drag_path(kind: u64, path: &str) -> Result<()> {
-    let mut request = DesktopPacket::with_text(path.as_bytes());
-    request.arg = kind;
-    call(service_lookup(SVC_DESKTOP)?, MSG_DESKTOP_DRAG, 0, &request).map(drop)
+    drag_paths(kind, path)
 }
 
 /// Lets the user drag several files, one path per line. Windows that do not use [`dropped`] get the
 /// first one.
 pub fn drag_paths(kind: u64, paths: &str) -> Result<()> {
+    // Also for one file, so that nothing of an earlier drag is left.
     set_text(CLIP_DRAGGED, paths)?;
-    drag_path(kind, paths.lines().next().unwrap_or(""))
+    let first = paths.lines().next().unwrap_or("");
+    let mut request = DesktopPacket::with_text(first.as_bytes());
+    request.arg = kind;
+    // The desktop shows how many there are.
+    request.width = paths.lines().count() as u32;
+    call(service_lookup(SVC_DESKTOP)?, MSG_DESKTOP_DRAG, 0, &request).map(drop)
 }
 
 /// All files that came with [`Event::Drop`], one path per line.

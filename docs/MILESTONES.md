@@ -84,7 +84,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
 - **Limits:**
   - IDE disks use PIO, which keeps the CPU busy during transfers.
   - Only primary MBR partitions are found, no GPT or logical ones.
-  - Paths are limited to 64 bytes and files to 8 MiB per request. `ext2` is read-only.
+  - Paths are limited to 64 bytes and files to 16 MiB per request. `ext2` is read-only.
   - Any program can use `svc.blk` and `svc.vfs` until the sandbox (TBA-5) exists.
   - A driver that uses DMA could reach all memory, because there is no IOMMU support.
   - `/user` does not grow by itself (TBA-1.5).

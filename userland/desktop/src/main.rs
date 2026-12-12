@@ -51,8 +51,10 @@ const MAX_CHILDREN: usize = 16;
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
 /// The sound has started after the first time, and is cut off after the second one.
-const RESTART_MIN_MS: u64 = 700;
-const RESTART_MAX_MS: u64 = 6000;
+const RESTART_MIN_MS: u64 = 1200;
+const RESTART_MAX_MS: u64 = 20_000;
+/// The device still plays what it already has after the last sound was mixed.
+const SOUND_TAIL_MS: u64 = 400;
 const DOUBLE_CLICK_MS: u64 = 450;
 const MIN_WIDTH: i32 = 240;
 const MIN_HEIGHT: i32 = 140;
@@ -151,7 +153,8 @@ enum Grab {
     /// The active window gets the movements.
     Content,
     /// A file is dragged to a window.
-    File(Text<64>, &'static Icon),
+    /// With the number of files.
+    File(Text<64>, &'static Icon, u32),
 }
 
 struct Desktop {
@@ -174,6 +177,10 @@ struct Desktop {
     memory_warned: bool,
     /// When the user has chosen to restart or to switch off.
     end: Option<(End, u64)>,
+    /// How the work ends once the user is logged out.
+    ends: Option<End>,
+    /// When a sound was heard last, while the work ends.
+    last_sound: u64,
     /// First start: only its window can be used.
     setup: bool,
     /// Nobody is logged in, and the accounts are shown.
@@ -256,6 +263,8 @@ fn serve() -> Result<()> {
         battery_warned: false,
         memory_warned: false,
         end: None,
+        ends: None,
+        last_sound: 0,
         setup: false,
         login: false,
         session: None,
@@ -307,7 +316,11 @@ fn serve() -> Result<()> {
         last_frame = now;
         if let Some((end, start)) = desktop.end {
             let waited = now - start;
-            if waited > RESTART_MAX_MS || (waited > RESTART_MIN_MS && !sounds_play()) {
+            if sounds_play() {
+                desktop.last_sound = now;
+            }
+            let silent = now - desktop.last_sound.max(start) > SOUND_TAIL_MS;
+            if waited > RESTART_MAX_MS || (waited > RESTART_MIN_MS && silent) {
                 desktop.finish(end);
             }
         } else if desktop.running {
@@ -806,7 +819,7 @@ impl Desktop {
             }
         }
         let mut children = self.children.iter().flatten();
-        if self.leaving.is_some() {
+        if self.leaving.is_some() || self.end.is_some() {
             return;
         }
         let (name, argument) = match (self.setup, self.login) {
@@ -1418,9 +1431,15 @@ impl Desktop {
         }
     }
 
-    /// Asks all programs with a window to end. Then the accounts are shown.
+    /// Logs out. Then the accounts are shown.
     fn log_out(&mut self) {
         sound::play(Sound::Logoff);
+        self.leave();
+    }
+
+    /// Asks all programs with a window to end.
+    fn leave(&mut self) {
+        self.set_menu(Menu::None);
         self.leaving = Some(uptime_ms());
         for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
             window.close();
@@ -1452,10 +1471,31 @@ impl Desktop {
             println!("[screen] Logging out failed: error {code}");
         }
         self.leaving = None;
-        self.reload(0);
+        match self.ends.take() {
+            // The settings of the account stay until the end, also its sounds.
+            Some(end) => {
+                self.session = None;
+                self.play_end(end);
+            }
+            None => self.reload(0),
+        }
     }
 
+    /// Switches off or restarts, after logging out without its sound.
     fn end(&mut self, end: End) {
+        if self.end.is_some() || self.ends.is_some() {
+            return;
+        }
+        if self.session.is_none() && self.leaving.is_none() {
+            return self.play_end(end);
+        }
+        self.ends = Some(end);
+        if self.leaving.is_none() {
+            self.leave();
+        }
+    }
+
+    fn play_end(&mut self, end: End) {
         sound::play(Sound::Shutdown);
         self.end = Some((end, uptime_ms()));
         self.screen.change(self.screen.area);
@@ -1647,7 +1687,7 @@ impl Desktop {
         if released != 0 {
             match core::mem::replace(&mut self.grab, Grab::None) {
                 Grab::Content => self.send_pointer(KeyCode::PointerRelease, released, x, y),
-                Grab::File(path, _) => self.drop_file(path, x, y),
+                Grab::File(path, ..) => self.drop_file(path, x, y),
                 _ => {}
             }
         }
@@ -1683,7 +1723,7 @@ impl Desktop {
             // The button was released before the program has asked.
             self.drop_file(path, x, y);
         } else {
-            self.grab = Grab::File(path, icon);
+            self.grab = Grab::File(path, icon, request.width);
             self.screen.change(shell::dragged_area(x, y));
         }
         Ok(DesktopPacket::empty())
@@ -2113,7 +2153,10 @@ impl Desktop {
             return;
         }
         if let Some((end, _)) = self.end {
-            return shell::ending(&mut canvas, screen, end);
+            return shell::ending(&mut canvas, screen, Some(end));
+        }
+        if self.ends.is_some() {
+            return shell::ending(&mut canvas, screen, None);
         }
         if !locked && !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());
@@ -2174,8 +2217,8 @@ impl Desktop {
             let part = (self.now.saturating_sub(start)).min(MOTION_MS) * 255 / MOTION_MS;
             canvas.fade(menu_area, saved, part as u8);
         }
-        if let (Some((x, y)), Grab::File(_, icon)) = (self.pointer, self.grab) {
-            shell::dragged(&mut canvas, icon, x, y);
+        if let (Some((x, y)), Grab::File(_, icon, count)) = (self.pointer, self.grab) {
+            shell::dragged(&mut canvas, icon, count, x, y);
         }
     }
 }

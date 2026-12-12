@@ -18,6 +18,7 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::WARN_RED;
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+    settings,
 };
 use vfs_core::disk::{CACHE_BYTES, Cached, Disk, SECTOR};
 use vfs_core::install::{self, Choice, Files, Grub, Plan, Survey, Table};
@@ -27,8 +28,13 @@ const WIDTH: i32 = 580;
 const HEIGHT: i32 = 400;
 const MARGIN: i32 = 28;
 const PAYLOAD: &str = "/system/install";
-/// What stays on the live system only.
-const SKIPPED: [&str; 2] = [PAYLOAD, "/user/desktop/Install.hsapp"];
+/// What stays on the live system only. The installed one asks for its own first account, which then
+/// gets the files copied from the account of the live system.
+const SKIPPED: [&str; 3] = [
+    PAYLOAD,
+    "/user/desktop/Install.hsapp",
+    vfs_core::accounts::FILE,
+];
 const ARCH: &str = if cfg!(target_arch = "x86_64") {
     "x86_64"
 } else {
@@ -76,6 +82,8 @@ type Failure = (&'static str, &'static str);
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
+    // For the language of the title.
+    let _ = settings::load();
     let title = tr("Install Hollow Star OS", "Instalacja Hollow Star OS");
     let mut window = match Window::open(title, WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
@@ -276,6 +284,10 @@ fn run(number: usize, choice: Choice, window: &mut Window) -> Result<(), Failure
         "The disk could not be read or written.",
         "Nie udało się odczytać lub zapisać dysku.",
     );
+    let unread = |path: &str, code: isize| {
+        println!("{path} could not be read: error {code}");
+        READING
+    };
     let mut show = |done: usize, total: usize, path: &str| {
         draw_progress(&mut window.canvas(), done, total, path);
         window.present();
@@ -295,7 +307,7 @@ fn run(number: usize, choice: Choice, window: &mut Window) -> Result<(), Failure
         let mut path = Path::default();
         path.push(PAYLOAD);
         path.push(name);
-        fs::read(path.as_str()).map_err(|_| READING)
+        fs::read(path.as_str()).map_err(|code| unread(path.as_str(), code))
     };
     let (boot_img, core_img) = (read("/boot.img")?, read("/core.img")?);
     let survey = install::survey(&mut disk).map_err(|_| DISK)?;
@@ -341,7 +353,7 @@ fn run(number: usize, choice: Choice, window: &mut Window) -> Result<(), Failure
                 files.make_dir(path).map_err(|_| DISK)
             } else {
                 show(done, total, path);
-                let data = fs::read(path).map_err(|_| READING)?;
+                let data = fs::read(path).map_err(|code| unread(path, code))?;
                 files.write(path, &data).map_err(|_| DISK)
             }
         })?;

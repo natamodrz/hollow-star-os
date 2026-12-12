@@ -1,12 +1,15 @@
 #![no_std]
 #![no_main]
 
-//! The login screen. Dark glass bars at the top and the bottom, ribbons of light drifting behind,
-//! the Hollow Star emblem on the left and the accounts on the right: the chosen one sits in a
-//! glowing glass frame and opens a password field next to its picture.
+//! The login screen. Rays of light sway behind a glass frame with a light panel. The panel lists
+//! the accounts; the chosen one takes the place of the list and asks for its password.
 
+mod glass;
 mod look;
 mod sky;
+
+use core::cell::Cell;
+use glass::Overlay;
 
 use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, errno};
 use libdelta::{Shm, fs, println, uptime_ms};
@@ -14,25 +17,31 @@ use libdelta_ui::accounts::{People, people};
 use libdelta_ui::client::{self, Event, Pointer, Window, pixels};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Canvas, Rect, Text, ease_out_cubic, settings};
-use vfs_core::accounts;
+use look::ROW;
 
-/// Time between two pictures while something moves: about 22 a second, and 15 when only the
-/// ribbons do.
+/// Time between two pictures while something moves: about 22 a second, and 15 when only the rays
+/// do.
 const FRAME_MS: u64 = 45;
 const IDLE_MS: u64 = 66;
 /// How long the screen takes to appear, to shake after a wrong password and to fade out.
 const INTRO_MS: u64 = 700;
 const SHAKE_MS: u64 = 500;
-const LEAVE_MS: u64 = 800;
+const LEAVE_MS: u64 = 900;
 
 pub struct Login {
     people: People,
     chosen: usize,
     password: Text<64>,
-    /// How far each account is chosen, `0..=256`: rows grow and the frame glides with it.
-    grown: [i32; accounts::MAX],
-    /// How far the password field is open, `0..=256`.
+    /// The chosen account has taken the place of the list, and how far, `0..=256`.
+    open: bool,
     opened: i32,
+    /// How far the list is scrolled, and where that goes, and where its mark is, seen from the
+    /// first row. In sixteenths of a pixel.
+    scrolled: i32,
+    scroll: i32,
+    marked: i32,
+    /// Chosen entry of the menu that switches the computer off, while it is open.
+    menu: Option<usize>,
     /// When the password was wrong.
     wrong: Option<u64>,
     /// When the screen appeared, and since when it fades after logging in.
@@ -40,7 +49,8 @@ pub struct Login {
     leaving: Option<u64>,
     /// Whether things move. Off in the settings for slow computers.
     effects: bool,
-    glow: look::Glow,
+    glass: Overlay,
+    star: Overlay,
 }
 
 #[unsafe(no_mangle)]
@@ -61,44 +71,50 @@ fn delta_main() -> usize {
         return 1;
     };
     sky::paint(pixels(&mut base), width, height);
+    let (Ok(glass), Ok(star)) = (glass::frame(look::FRAME.0, look::FRAME.1), glass::star()) else {
+        return 1;
+    };
     let mut login = Login {
         people: people(),
         chosen: 0,
         password: Text::default(),
-        grown: [0; accounts::MAX],
+        open: false,
         opened: 0,
+        scrolled: 0,
+        scroll: 0,
+        marked: 0,
+        menu: None,
         wrong: None,
         started: uptime_ms(),
         leaving: None,
         effects: settings::get(&settings::load(), "effects") != Some("0"),
-        glow: look::Glow::new(),
+        glass,
+        star,
     };
     if login.people.count == 0 {
         println!("[login]  There are no accounts");
         return 1;
     }
-    {
-        let layout = look::Layout::new(&login, screen, u64::MAX);
-        look::still(&mut Canvas::new(pixels(&mut base), width as usize), &layout);
+    // A single account needs no list.
+    if login.people.count == 1 {
+        (login.open, login.opened) = (true, 256);
     }
-    login.grown[0] = 256;
-    login.opened = if login.needs_password() { 256 } else { 0 };
     let mut last = uptime_ms();
-    let mut frames = 0u32;
+    let mut was_settled = false;
+    let place = Cell::new((-1, -1));
     loop {
         let now = uptime_ms();
         login.step(now - last);
         last = now;
         login.draw(&mut window.canvas(), pixels(&mut base), screen, now);
-        // While only the ribbons move, only the part between the bars changes; the clock above
-        // is shown now and then.
-        frames += 1;
-        if login.settled(now) && !frames.is_multiple_of(30) {
-            let layout = look::Layout::new(&login, screen, now);
-            window.present_part(Rect::new(0, layout.top, width, layout.bottom - layout.top));
+        // While only the rays move, nothing changes below the horizon and the glass.
+        let settled = login.settled(now);
+        if settled && was_settled {
+            window.present_part(look::Layout::new(&login, screen, now).lively(screen));
         } else {
             window.present();
         }
+        was_settled = settled;
         if let Some(start) = login.leaving
             && (now >= start + LEAVE_MS || !login.effects)
         {
@@ -106,18 +122,16 @@ fn delta_main() -> usize {
             return 0;
         }
         let spent = uptime_ms() - now;
-        // The ribbons alone drift slowly; fewer pictures are enough for them.
-        let frame = if login.settled(now) {
-            IDLE_MS
-        } else {
-            FRAME_MS
-        };
+        let frame = if settled { IDLE_MS } else { FRAME_MS };
         let wait = match login.moving(now) {
             true => frame.saturating_sub(spent).max(5),
             false => 1000,
         };
-        window.pointer = Pointer::Arrow;
+        // What is below the pointer may have changed since it moved.
+        let (x, y) = place.get();
+        window.pointer = Pointer::hand(login.clickable(screen, x, y));
         let event = window.event_over(wait as u32, |x, y| {
+            place.set((x, y));
             Pointer::hand(login.clickable(screen, x, y))
         });
         if let Some(event) = event {
@@ -136,17 +150,28 @@ impl Login {
         self.effects || !self.settled(now)
     }
 
-    /// Whether only the ribbons move.
+    /// Whether only the rays move.
     fn settled(&self, now: u64) -> bool {
-        let rows = (0..self.people.count).all(|i| self.grown[i] == self.target(i));
-        let opened = self.opened == if self.needs_password() { 256 } else { 0 };
-        let intro = now < self.started + INTRO_MS;
+        let opened = self.opened == if self.open { 256 } else { 0 };
+        let list = self.scrolled == self.scroll && self.marked == self.mark();
+        let intro = self.shown(now) < 256;
         let shaking = self.wrong.is_some_and(|start| now < start + SHAKE_MS);
-        rows && opened && !intro && !shaking && self.leaving.is_none()
+        opened && list && !intro && !shaking && self.leaving.is_none()
     }
 
-    fn target(&self, index: usize) -> i32 {
-        if index == self.chosen { 256 } else { 0 }
+    /// Where the mark of the chosen row belongs.
+    fn mark(&self) -> i32 {
+        self.chosen as i32 * ROW * 16
+    }
+
+    /// How many pixels the list can be scrolled in a panel of this height.
+    fn furthest(&self, height: i32) -> i32 {
+        (self.people.count as i32 * ROW - height).max(0)
+    }
+
+    fn can_cancel(&self) -> bool {
+        let list = self.open && self.people.count > 1;
+        list || !self.password.is_empty() || self.menu.is_some()
     }
 
     /// Moves everything a part of the way to where it should be, by the time that passed.
@@ -164,12 +189,10 @@ impl Login {
                 rest * part / 256
             };
         };
-        for i in 0..self.people.count {
-            let target = self.target(i);
-            toward(&mut self.grown[i], target);
-        }
-        let target = if self.needs_password() { 256 } else { 0 };
-        toward(&mut self.opened, target);
+        toward(&mut self.opened, if self.open { 256 } else { 0 });
+        let (scroll, mark) = (self.scroll, self.mark());
+        toward(&mut self.scrolled, scroll);
+        toward(&mut self.marked, mark);
     }
 
     fn handle(&mut self, event: Event, screen: Rect) {
@@ -177,58 +200,117 @@ impl Login {
             return;
         }
         let count = self.people.count;
+        if let Some(entry) = self.menu {
+            return self.handle_menu(event, entry, screen);
+        }
         match event {
-            Event::Key(KeyCode::Up, _) => self.choose(self.chosen + count - 1),
-            Event::Key(KeyCode::Down | KeyCode::Tab, _) => self.choose(self.chosen + 1),
-            Event::Key(KeyCode::Left, _) if self.password.is_empty() => {
-                self.choose(self.chosen + count - 1)
-            }
-            Event::Key(KeyCode::Right, _) if self.password.is_empty() => {
-                self.choose(self.chosen + 1)
-            }
-            Event::Key(KeyCode::Enter, _) => self.log_in(),
-            Event::Key(KeyCode::Esc, _) => {
-                self.password = Text::default();
-                self.wrong = None;
-            }
+            Event::Key(KeyCode::F2, _) => self.menu = Some(0),
+            Event::Key(KeyCode::Esc, _) => self.cancel(),
+            Event::Key(KeyCode::Enter, _) => self.enter(),
             Event::Key(KeyCode::Backspace, _) => self.password.pop(),
+            Event::Key(KeyCode::Up | KeyCode::Left, _) if !self.open => {
+                self.choose(self.chosen.saturating_sub(1))
+            }
+            Event::Key(KeyCode::Down | KeyCode::Right, _) if !self.open => {
+                self.choose((self.chosen + 1).min(count - 1))
+            }
+            Event::Key(KeyCode::Tab, _) if !self.open => self.choose((self.chosen + 1) % count),
             Event::Key(KeyCode::Char, character)
                 if self.needs_password() && !character.is_control() =>
             {
+                self.open = true;
                 self.password.push(character);
                 self.wrong = None;
             }
+            Event::Scroll(steps) if !self.open => {
+                let furthest = self.furthest(glass::panel(Rect::new(0, 0, 0, look::FRAME.1)).h);
+                let scroll = self.scroll - i32::from(steps) * ROW * 16;
+                self.scroll = scroll.clamp(0, furthest * 16);
+            }
             Event::Click { x, y, .. } => {
                 let layout = look::Layout::new(self, screen, uptime_ms());
-                if layout.arrow.contains(x, y) {
+                if layout.word(0).contains(x, y) {
+                    self.menu = Some(0);
+                    sound::play(Sound::Menu);
+                } else if layout.word(1).contains(x, y) {
+                    self.cancel();
+                } else if let Some(index) = self.row_at(&layout, x, y) {
+                    self.choose(index);
+                    self.enter();
+                } else if self.button_at(&layout, x, y) {
                     self.log_in();
-                } else if let Some(i) = (0..count).find(|i| layout.row(self, *i).contains(x, y)) {
-                    if i == self.chosen {
-                        if !self.needs_password() {
-                            self.log_in();
-                        }
-                    } else {
-                        self.choose(i);
-                    }
-                } else if layout.power(0).contains(x, y) {
-                    let _ = client::power(POWER_CMD_SHUTDOWN);
-                } else if layout.power(1).contains(x, y) {
-                    let _ = client::power(POWER_CMD_REBOOT);
                 }
             }
             _ => {}
         }
     }
 
-    fn choose(&mut self, index: usize) {
-        let index = index % self.people.count;
-        if index == self.chosen {
-            return;
+    /// The small menu: switches the computer off or restarts it.
+    fn handle_menu(&mut self, event: Event, entry: usize, screen: Rect) {
+        let chosen = match event {
+            Event::Key(KeyCode::Up | KeyCode::Down | KeyCode::Tab, _) => {
+                self.menu = Some((entry + 1) % look::ENTRIES);
+                return;
+            }
+            Event::Key(KeyCode::Enter, _) => Some(entry),
+            Event::Key(KeyCode::Esc | KeyCode::F2, _) => None,
+            Event::Click { x, y, .. } => {
+                let layout = look::Layout::new(self, screen, uptime_ms());
+                (0..look::ENTRIES).find(|i| layout.entry(*i).contains(x, y))
+            }
+            _ => return,
+        };
+        self.menu = None;
+        if let Some(entry) = chosen {
+            let _ = client::power([POWER_CMD_SHUTDOWN, POWER_CMD_REBOOT][entry]);
         }
-        self.chosen = index;
+    }
+
+    /// The account in the list at a point.
+    fn row_at(&self, layout: &look::Layout, x: i32, y: i32) -> Option<usize> {
+        if self.open || !layout.panel.contains(x, y) {
+            return None;
+        }
+        (0..self.people.count).find(|i| layout.row(self, *i).contains(x, y))
+    }
+
+    /// Whether a point logs in: the round button, or the picture without a password.
+    fn button_at(&self, layout: &look::Layout, x: i32, y: i32) -> bool {
+        let area = match self.needs_password() {
+            true => layout.button,
+            false => layout.picture,
+        };
+        self.open && area.contains(x, y)
+    }
+
+    /// Opens the chosen account, or logs in when nothing is left to ask.
+    fn enter(&mut self) {
+        if self.open || !self.needs_password() {
+            return self.log_in();
+        }
+        self.open = true;
+        sound::play(Sound::Menu);
+    }
+
+    /// Forgets what was typed and goes back to the list.
+    fn cancel(&mut self) {
         self.password = Text::default();
         self.wrong = None;
-        sound::play(Sound::Menu);
+        self.open = self.people.count == 1;
+    }
+
+    fn choose(&mut self, index: usize) {
+        if index != self.chosen {
+            self.password = Text::default();
+            self.wrong = None;
+            sound::play(Sound::Menu);
+        }
+        self.chosen = index;
+        // The whole row can be seen.
+        let height = glass::panel(Rect::new(0, 0, 0, look::FRAME.1)).h;
+        let top = index as i32 * ROW;
+        let least = (top + ROW - height).max(0) * 16;
+        self.scroll = self.scroll.clamp(least, top * 16);
     }
 
     fn log_in(&mut self) {
@@ -236,6 +318,7 @@ impl Login {
         match fs::log_in(&person.name, &self.password) {
             Ok(()) => {
                 sound::play(Sound::Startup);
+                self.open = true;
                 self.leaving = Some(uptime_ms());
             }
             Err(code) => {
@@ -251,9 +334,12 @@ impl Login {
 
     fn clickable(&self, screen: Rect, x: i32, y: i32) -> bool {
         let layout = look::Layout::new(self, screen, uptime_ms());
-        let rows = (0..self.people.count).any(|i| layout.row(self, i).contains(x, y));
-        let power = (0..2).any(|i| layout.power(i).contains(x, y));
-        rows || power || (self.opened > 200 && layout.arrow.contains(x, y))
+        if self.menu.is_some() {
+            return (0..look::ENTRIES).any(|i| layout.entry(i).contains(x, y));
+        }
+        let word =
+            layout.word(0).contains(x, y) || (self.can_cancel() && layout.word(1).contains(x, y));
+        word || self.row_at(&layout, x, y).is_some() || self.button_at(&layout, x, y)
     }
 
     /// How far the screen has appeared, `0..=256`, eased.
@@ -277,25 +363,22 @@ impl Login {
         }
     }
 
-    /// How far logging in has gone, `0..=256`.
+    /// How dark it is after logging in, `0..=256`. The greeting is seen first.
     fn left(&self, now: u64) -> i32 {
         match self.leaving {
-            Some(start) => ((now - start.min(now)) * 256 / LEAVE_MS).min(256) as i32,
+            Some(start) => {
+                let part = (now - start.min(now)) as i32 * 384 / LEAVE_MS as i32;
+                (part - 128).clamp(0, 256)
+            }
             None => 0,
         }
     }
 
-    fn draw(&self, canvas: &mut Canvas, base: &[u32], screen: Rect, now: u64) {
+    fn draw(&mut self, canvas: &mut Canvas, base: &[u32], screen: Rect, now: u64) {
         canvas.restore(screen, base);
         let time = if self.effects { now } else { 0 };
+        sky::rays(canvas.pixels_mut(), screen.w, screen.h, time);
         let layout = look::Layout::new(self, screen, now);
-        sky::ribbons(
-            canvas.pixels_mut(),
-            screen.w,
-            screen.h,
-            (layout.top, layout.bottom),
-            time,
-        );
-        look::draw(self, canvas, &layout, now);
+        look::draw(self, canvas, &layout, screen, now);
     }
 }

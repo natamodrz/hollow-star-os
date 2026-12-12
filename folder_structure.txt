@@ -89,7 +89,7 @@ hollow-star-os/
 │   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player
 │   ├── settings/             # Pages with the settings of the system and its programs (accounts.rs: the Accounts page)
 │   ├── setup/                # First start: language, the first account and first steps
-│   ├── login/                # Login screen: accounts, password, Restart and Switch off (sky.rs: sky and ribbons, look.rs: glass and pictures)
+│   ├── login/                # Login screen: accounts, password, Restart and Switch off (sky.rs: light behind it, glass.rs: frame and star, look.rs: accounts)
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
 │   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)

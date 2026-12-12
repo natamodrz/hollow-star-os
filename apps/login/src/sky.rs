@@ -1,5 +1,5 @@
-//! The sky behind the login screen: a deep blue-green glow that is painted once, and ribbons of
-//! light that slowly bend and drift over it. Everything is computed with integers, with smooth
+//! What is behind the login screen: violet curtains of light above a bright horizon, painted once,
+//! and rays that slowly sway in front of them. Everything is computed with integers, with smooth
 //! edges (each edge covers parts of two pixels) and dithering, so that no steps show.
 
 /// Sine of `angle` (1024 for a whole circle) times 256.
@@ -27,52 +27,84 @@ pub fn blend(pixel: u32, color: u32, alpha: u32) -> u32 {
 /// Thresholds of a 4 x 4 ordered dither, 0..16.
 const BAYER: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
-/// Light in the sky: where it is (thousandths of the width and height), how far it reaches
-/// (thousandths of the width) and its color (strength per channel, 0..255).
-const GLOWS: [(i32, i32, i32, [i32; 3]); 3] = [
-    (300, 470, 620, [12, 66, 86]),
-    (820, 720, 520, [6, 42, 80]),
-    (560, 160, 420, [8, 34, 50]),
+/// A curtain of light: its middle and how far it reaches (thousandths of the width), and the light
+/// it adds (strength per channel).
+const CURTAINS: [(i32, i32, [i32; 3]); 7] = [
+    (40, 170, [52, 74, 70]),
+    (210, 110, [30, 20, 34]),
+    (330, 90, [62, 10, 26]),
+    (470, 130, [58, 34, 74]),
+    (640, 110, [34, 52, 64]),
+    (800, 120, [66, 12, 30]),
+    (960, 170, [100, 14, 10]),
 ];
 
-/// Paints the still part of the sky: dark at the top and the bottom, teal light in the middle.
+/// Row of the horizon in the middle of the screen. It is a little lower at both sides.
+pub fn horizon(height: i32) -> i32 {
+    height * 73 / 100
+}
+
+/// The horizon in this column, in sixteenths of a pixel.
+fn horizon_at(x: i32, width: i32, height: i32) -> i32 {
+    let side = (2 * x - width) * 1024 / width.max(1);
+    horizon(height) * 16 + side * side / 1024 * (height * 16 / 50) / 1024
+}
+
+/// Paints the still part: the curtains, the horizon and the dark floor that reflects them.
 pub fn paint(pixels: &mut [u32], width: i32, height: i32) {
-    // Colors of the sky from top to bottom, in steps of a quarter.
-    const STOPS: [[i32; 3]; 5] = [
-        [2, 8, 14],
-        [4, 20, 30],
-        [6, 30, 42],
-        [4, 22, 34],
-        [2, 9, 16],
-    ];
-    let (w, h) = (width.max(1), height.max(1));
-    for y in 0..height {
-        // Position between two stops, 0..256.
-        let place = y * 4 * 256 / h;
-        let (stop, part) = ((place / 256).min(3) as usize, place % 256);
-        let mut sky = [0; 3];
-        for (c, value) in sky.iter_mut().enumerate() {
-            let (a, b) = (STOPS[stop][c], STOPS[stop + 1][c]);
-            // In 1/256 of a level, for the dither.
-            *value = a * 256 + (b - a) * part;
-        }
-        let row = &mut pixels[(y * width) as usize..][..width as usize];
-        for (x, pixel) in row.iter_mut().enumerate() {
-            let x = x as i32;
-            let mut color = sky;
-            for (gx, gy, reach, light) in GLOWS {
-                let dx = (x - w * gx / 1000) * 1024 / (w * reach / 1000).max(1);
-                // Flatter than round, like light behind a band of clouds.
-                let dy = (y - h * gy / 1000) * 1024 * 2 / (w * reach / 1000).max(1);
-                let distance = (dx * dx + dy * dy) >> 10;
-                if distance < 1024 {
-                    let near = 1024 - distance;
-                    // Falls off softly: (1 - d)^2.
-                    let strength = (near * near) >> 10;
+    // Colors at the top, above the horizon, below it and at the bottom.
+    const TOP: [i32; 3] = [30, 16, 138];
+    const LOW: [i32; 3] = [84, 56, 178];
+    const FLOOR: [i32; 3] = [40, 24, 132];
+    const BOTTOM: [i32; 3] = [14, 8, 78];
+    for (y, row) in (0..height).zip(pixels.chunks_exact_mut(width.max(1) as usize)) {
+        for (x, pixel) in (0..width).zip(row) {
+            let line = horizon_at(x, width, height);
+            let edge = (line / 16).max(1);
+            let away = (y * 16 + 8 - line).abs();
+            // Light of the curtains in this column, with fine folds.
+            let mut light = [0; 3];
+            for (middle, reach, color) in CURTAINS {
+                let distance = (x * 1000 / width - middle).abs() * 256 / reach;
+                if distance < 256 {
+                    let near = 256 - distance;
+                    let soft = near * near / 256 * (768 - 2 * near) / 256;
                     for c in 0..3 {
-                        color[c] += light[c] * strength / 4;
+                        light[c] += color[c] * soft / 256;
                     }
                 }
+            }
+            let place = x * 1024 / width;
+            let folds = 256 + (sine(place * 5 + 90) + sine(place * 11) + sine(place * 23)) / 9;
+            // In 1/256 of a level, for the dither.
+            let mut color = [0; 3];
+            if y < edge {
+                let down = y * 256 / edge;
+                for c in 0..3 {
+                    let curtain = light[c] * folds / 256 * (70 + down * 186 / 256);
+                    color[c] = TOP[c] * 256 + (LOW[c] - TOP[c]) * down * down / 256 + curtain;
+                }
+            } else {
+                let down = (y - edge) * 256 / (height - edge).max(1);
+                let mirror = (256 - down) * (256 - down) / 256;
+                for c in 0..3 {
+                    color[c] =
+                        FLOOR[c] * 256 + (BOTTOM[c] - FLOOR[c]) * down + light[c] * mirror * 5 / 8;
+                }
+            }
+            // The horizon shines, more upwards than on the floor.
+            let reach = if y < edge { height / 7 } else { height / 16 };
+            let distance = away * 16 / reach.max(1);
+            if distance < 256 {
+                let near = 256 - distance;
+                let glow = near * near / 256 * near / 256;
+                for (c, strength) in [110, 84, 70].into_iter().enumerate() {
+                    color[c] += strength * glow;
+                }
+            }
+            let bright = (44 - away).max(0);
+            for value in &mut color {
+                *value += bright * 30 * 16;
             }
             let threshold = BAYER[(y & 3) as usize][(x & 3) as usize] * 16;
             let channel = |value: i32| ((value + threshold) >> 8).clamp(0, 255) as u32;
@@ -81,99 +113,105 @@ pub fn paint(pixels: &mut [u32], width: i32, height: i32) {
     }
 }
 
-/// One ribbon: where it starts and ends (thousandths of the height at the left and right edge),
-/// how high its waves are and how many there are, how fast they move, how thick it is
-/// (thousandths of the height) and its color.
-struct Ribbon {
-    left: i32,
-    right: i32,
-    height: i32,
-    waves: i32,
+/// A ray of light with one sharp side: where it is at the top and at the horizon (thousandths of
+/// the width), how far it bends and sways, how wide it is, how fast it moves and from where, its
+/// color and its strength. A negative width puts the soft side on the left.
+struct Ray {
+    top: i32,
+    foot: i32,
+    bend: i32,
+    sway: i32,
+    wide: i32,
     speed: i32,
-    thick: i32,
+    start: i32,
     color: u32,
+    strength: i32,
 }
 
-const RIBBONS: [Ribbon; 4] = [
-    Ribbon {
-        left: 300,
-        right: 610,
-        height: 70,
-        waves: 1,
-        speed: 5,
-        thick: 150,
-        color: 0x0046_D2F0,
-    },
-    Ribbon {
-        left: 720,
-        right: 380,
-        height: 55,
-        waves: 2,
-        speed: -4,
-        thick: 110,
-        color: 0x0040_E0B0,
-    },
-    Ribbon {
-        left: 520,
-        right: 800,
-        height: 45,
-        waves: 2,
-        speed: 3,
-        thick: 60,
-        color: 0x0080_B0FF,
-    },
-    Ribbon {
-        left: 640,
-        right: 560,
-        height: 80,
-        waves: 1,
-        speed: -2,
-        thick: 200,
-        color: 0x0030_A0C8,
-    },
+const RAYS: [Ray; 8] = [
+    ray([-30, 130, -24, 34], 110, [5, 0], 0x0058_B4FF, 230),
+    ray([160, 96, 18, 30], -90, [-4, 300], 0x0088_D8FF, 220),
+    ray([70, 160, 30, 46], 60, [3, 620], 0x00B0_A0FF, 150),
+    ray([350, 290, -30, 60], 120, [-2, 100], 0x00D0_90FF, 80),
+    ray([640, 700, 30, 60], -120, [2, 500], 0x0090_A8FF, 80),
+    ray([800, 890, 26, 36], -105, [-5, 800], 0x0060_BCFF, 225),
+    ray([1030, 868, 20, 34], 95, [4, 420], 0x0090_DCFF, 220),
+    ray([930, 840, -34, 46], -64, [-3, 960], 0x00FF_A0E8, 140),
 ];
 
-/// Draws the ribbons at time `ms` between the rows `top` and `bottom`. `strength` (0..256) fades
-/// them in.
-pub fn ribbons(pixels: &mut [u32], width: i32, height: i32, (top, bottom): (i32, i32), ms: u64) {
-    let time = (ms / 28) as i32;
-    let (w, h) = (width.max(1), height.max(1));
-    // Sixteenths of a pixel.
+const fn ray(
+    [top, foot, bend, sway]: [i32; 4],
+    wide: i32,
+    [speed, start]: [i32; 2],
+    color: u32,
+    strength: i32,
+) -> Ray {
+    Ray {
+        top,
+        foot,
+        bend,
+        sway,
+        wide,
+        speed,
+        start,
+        color,
+        strength,
+    }
+}
+
+/// Draws the rays at time `ms`, and the light that wanders along the horizon.
+pub fn rays(pixels: &mut [u32], width: i32, height: i32, ms: u64) {
+    // Sixteenths of a pixel, and half the width of the sharp side.
     const SUB: i32 = 16;
-    // Half the width of a bright edge.
-    const EDGE: i32 = 22;
-    for ribbon in &RIBBONS {
-        let thick = h * ribbon.thick / 1000 * SUB;
-        let amplitude = h * ribbon.height / 1000;
-        for x in 0..width {
-            let line = h * ribbon.left / 1000 * SUB
-                + (ribbon.right - ribbon.left) * h / 1000 * x * SUB / w;
-            let angle = x * 1024 * ribbon.waves / w / 2 + time * ribbon.speed / 4;
-            let wave = sine(angle) * amplitude
-                + sine(angle * 3 / 2 - time * ribbon.speed / 6) * amplitude / 3;
-            let middle = line + wave * SUB / 256;
-            // The ribbon breathes: thicker and thinner along its way.
-            let size = thick * (192 + sine(angle * 2 + time * 2) / 4) / 256;
-            let (upper, lower) = (middle - size / 2, middle + size / 2);
-            let first = ((upper - EDGE) / SUB).max(top);
-            let last = ((lower + EDGE) / SUB + 1).min(bottom);
-            for y in first..last {
-                let centre = y * SUB + SUB / 2;
-                let from_top = centre - upper;
-                // A sharp, bright upper edge...
-                let mut alpha = (EDGE - from_top.abs()).max(0) * 150 / EDGE;
-                // ...a glassy sheet that fades downwards...
-                if from_top > 0 && from_top < size {
-                    let left = (size - from_top) * 256 / size.max(1);
-                    alpha += (62 * left * left) >> 16;
+    const EDGE: i32 = 26;
+    // A whole circle of the slowest movement takes about two minutes.
+    let time = (ms / 60 % (1024 * 64)) as i32;
+    let part = |value: i32| value * width / 1000 * SUB;
+    for ray in &RAYS {
+        let angle = time * ray.speed / 2 + ray.start;
+        let top = part(ray.top) + sine(angle) * part(ray.sway) / 256;
+        let foot = part(ray.foot) + sine(angle / 2 + 256) * part(ray.sway) / 1024;
+        // It ends in the bright line.
+        let bottom = horizon_at(foot / SUB, width, height) / 16;
+        let bend = part(ray.bend) * (320 + sine(angle + 200)) / 448;
+        let side = ray.wide.signum();
+        let strength = ray.strength * (224 + sine(angle * 2) / 8) / 256;
+        for y in 0..bottom {
+            let down = y * 256 / bottom.max(1);
+            let middle = (top * (256 - down) + foot * down) / 256 + sine(down * 2) * bend / 256;
+            let wide = (part(ray.wide.abs()) * (300 - down) / 256).max(SUB);
+            let light = strength * (110 + down * 146 / 256) / 256;
+            let (from, to) = match side {
+                1 => (middle - EDGE, middle + wide),
+                _ => (middle - wide, middle + EDGE),
+            };
+            let first = from.div_euclid(SUB).max(0);
+            let last = (to.div_euclid(SUB) + 1).min(width);
+            for x in first..last {
+                let inside = (x * SUB + SUB / 2 - middle) * side;
+                let mut alpha = (EDGE - inside.abs()).max(0) * 190 / EDGE;
+                if inside > 0 && inside < wide {
+                    let left = (wide - inside) * 256 / wide;
+                    alpha += (150 * left * left) >> 16;
                 }
-                // ...and a faint lower edge.
-                alpha += (EDGE - (centre - lower).abs()).max(0) * 46 / EDGE;
+                let alpha = alpha * light / 256;
                 if alpha > 1 {
                     let pixel = &mut pixels[(y * width + x) as usize];
-                    *pixel = blend(*pixel, ribbon.color, alpha.min(230) as u32);
+                    *pixel = blend(*pixel, ray.color, alpha.min(240) as u32);
                 }
             }
+        }
+    }
+    let centre = width / 2 + sine(time * 3) * width / 560;
+    let reach = width / 5;
+    for x in (centre - reach).max(0)..(centre + reach).min(width) {
+        let near = 256 - (x - centre).abs() * 256 / reach.max(1);
+        let edge = horizon_at(x, width, height);
+        for y in (edge / 16 - 8).max(0)..(edge / 16 + 9).min(height) {
+            let close = (120 - (y * 16 + 8 - edge).abs()).max(0);
+            let alpha = near * near / 256 * close / 150;
+            let pixel = &mut pixels[(y * width + x) as usize];
+            *pixel = blend(*pixel, 0x00FF_F4FF, alpha as u32);
         }
     }
 }

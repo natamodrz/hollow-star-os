@@ -34,6 +34,11 @@ impl Mmio {
         unsafe { write_volatile((self.0 + register) as *mut u32, value) }
     }
 
+    pub fn read16(self, register: usize) -> u16 {
+        // SAFETY: as in `read32`.
+        unsafe { read_volatile((self.0 + register) as *const u16) }
+    }
+
     pub fn write16(self, register: usize, value: u16) {
         // SAFETY: as in `read32`.
         unsafe { write_volatile((self.0 + register) as *mut u16, value) }

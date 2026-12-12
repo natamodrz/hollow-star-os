@@ -45,7 +45,7 @@ loop {
 
 ### 3. Devices with registers in memory, DMA and interrupts
 
-`drivers/drv-net` (Intel PRO/1000, Realtek) shows the whole set:
+`drivers/drv-net` (Intel, Realtek, Atheros) shows the whole set:
 
 | Need | Call | Notes |
 |------|------|-------|

@@ -98,6 +98,12 @@ pub enum DeviceKind {
     E1000,
     Rtl8139,
     Rtl8169,
+    /// Intel 82575, 82576, I210 and I350, Intel PRO/100, Atheros AR8131 (with 1 Gbit/s) and
+    /// AR8132. All memory.
+    Igb,
+    E100,
+    Atheros,
+    AtherosFast,
     /// A PCI device without a built-in driver, for drivers from `/system/Library/Extensions`.
     /// Memory: its first memory BAR. Ports: its first two port BARs.
     Pci(PciId),

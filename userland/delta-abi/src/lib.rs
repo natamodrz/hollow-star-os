@@ -977,6 +977,12 @@ pub const NET_RTL8169: u32 = 10;
 /// A PCI device for a driver from disk (Standard edition): `virt_base` is its first memory BAR,
 /// mapped, or its first port if it has no memory.
 pub const PCI_DEVICE: u32 = 11;
+/// More network cards (Standard edition): Intel 82575, 82576, I210 and I350, Intel PRO/100,
+/// Atheros AR8131 and AR8132.
+pub const NET_IGB: u32 = 12;
+pub const NET_E100: u32 = 13;
+pub const NET_ATHEROS: u32 = 14;
+pub const NET_ATHEROS_FAST: u32 = 15;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]

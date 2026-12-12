@@ -864,11 +864,27 @@ pub fn map_device(me: Current, phys: u64, bytes: usize, access: Access) -> Resul
 /// Allocates a page that the caller's device can access. Returns its physical address and where
 /// it is mapped. Never freed, because the device may use it after the driver died.
 pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
-    use DeviceKind::{Ac97, Ahci, E1000, Ehci, Hda, Ohci, Pci, Rtl8139, Rtl8169, Uhci, Xhci};
+    use DeviceKind::{
+        Ac97, Ahci, Atheros, AtherosFast, E100, E1000, Ehci, Hda, Igb, Ohci, Pci, Rtl8139, Rtl8169,
+        Uhci, Xhci,
+    };
     let uses_memory = |device: &Device| {
         matches!(
             device.kind,
-            Ahci | Ac97 | Ehci | Hda | Ohci | Uhci | Xhci | E1000 | Rtl8139 | Rtl8169 | Pci(_)
+            Ahci | Ac97
+                | Ehci
+                | Hda
+                | Ohci
+                | Uhci
+                | Xhci
+                | E1000
+                | Rtl8139
+                | Rtl8169
+                | Igb
+                | E100
+                | Atheros
+                | AtherosFast
+                | Pci(_)
         )
     };
     if !devices(me.pid).iter().any(uses_memory) {

@@ -14,7 +14,7 @@ use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::menu;
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT,
-    Rect, TEXT, Text, WARN_RED, font, settings, theme,
+    Rect, TEXT, Text, WARN_RED, font, settings, shadow, theme,
 };
 
 use crate::window::Edge;
@@ -444,6 +444,7 @@ pub fn start(
     scratch: &mut [u32],
 ) {
     let area = start_area(screen);
+    shadow::MENU.draw(canvas, area, RADIUS);
     panel(canvas, area, RADIUS, glass, scratch);
     canvas.text(&font::TITLE, area.x + 16, area.y + 14, "★", ACCENT);
     let x = area.x + 44;
@@ -653,6 +654,7 @@ pub fn popup(
     glass: &mut Glass,
     scratch: &mut [u32],
 ) {
+    shadow::MENU.draw(canvas, area, 8);
     panel(canvas, area, 8, glass, scratch);
     menu::rows(canvas, area, labels, selected);
 }
@@ -692,15 +694,18 @@ pub struct Pointer {
     size: i32,
     /// Inside, tail and edge.
     colors: [u32; 3],
+    /// Instead of the colors.
+    glass: bool,
 }
 
 impl Pointer {
     pub const NORMAL: Self = Self {
         size: 32,
         colors: [WHITE, ACCENT, BLACK],
+        glass: false,
     };
 
-    /// The colors have the same numbers as on Deck.
+    /// The colors have the same numbers as on Deck. Glass is 4.
     pub fn new(settings: &str) -> Self {
         let colors = match settings::get(settings, "cursor") {
             Some("1") => [ACCENT, ACCENT_AMBER, BLACK],
@@ -713,15 +718,25 @@ impl Pointer {
             Some("3") => 56,
             _ => Self::NORMAL.size,
         };
-        Self { size, colors }
+        Self {
+            size,
+            colors,
+            glass: settings::get(settings, "cursor") == Some("4"),
+        }
     }
 
     /// Pixels of the largest area.
-    pub const PIXELS: usize = 84 * 84;
+    pub const PIXELS: usize = 102 * 102;
 
     pub fn area(&self, x: i32, y: i32) -> Rect {
-        let half = self.size / 2;
-        Rect::new(x - half, y - half, self.size + half, self.size + half)
+        let before = self.size / 2 + self.shadow();
+        let size = self.size + self.size / 2 + 2 * self.shadow();
+        Rect::new(x - before, y - before, size, size)
+    }
+
+    /// How far the shadow goes to the right and down.
+    fn shadow(&self) -> i32 {
+        self.size / 8 + 2
     }
 
     pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, shape: Shape) {
@@ -744,6 +759,17 @@ impl Pointer {
             }
         };
         let (x, y) = (x - size * at_x / 24, y - size * at_y / 24);
-        canvas.colored_icon(icon, x, y, size, self.colors);
+        // Thin lines need less of it to stay sharp.
+        let strength = if core::ptr::eq(icon, &icons::BEAM) {
+            80
+        } else {
+            130
+        };
+        canvas.icon_shadow(icon, x, y, size, strength);
+        if self.glass {
+            canvas.glass_icon(icon, x, y, size);
+        } else {
+            canvas.colored_icon(icon, x, y, size, self.colors);
+        }
     }
 }

@@ -405,6 +405,89 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws the soft shadow of an icon, a little below it and to the right. Nothing is drawn where
+    /// the icon is. `size` is at most [`Self::LARGEST_SHADOW`].
+    pub fn icon_shadow(&mut self, icon: &Icon, x: i32, y: i32, size: i32, strength: u8) {
+        const SIDE: usize = Canvas::LARGEST_SHADOW as usize + 2 * REACH;
+        const REACH: usize = 5;
+        let pixels = icon.pixels(size);
+        let (wide, size) = (size, size.max(1) as usize);
+        if size > Self::LARGEST_SHADOW as usize || pixels.len() < size * size {
+            return;
+        }
+        let blur = (size / 14).clamp(1, REACH);
+        let side = size + 2 * blur;
+        // Each pixel gets the middle of those around it, first across and then down.
+        let mut across = [0u16; SIDE * SIDE];
+        for (row, line) in across.chunks_exact_mut(side).take(size).enumerate() {
+            for (column, sum) in line.iter_mut().enumerate() {
+                let near = column.saturating_sub(2 * blur)..(column + 1).min(size);
+                *sum = near.map(|i| u16::from(pixels[row * size + i][3])).sum();
+            }
+        }
+        let down = wide / 16 + 1;
+        let whole = ((2 * blur + 1) * (2 * blur + 1)) as u32 * 255;
+        for row in 0..side {
+            let near = row.saturating_sub(2 * blur)..(row + 1).min(size);
+            let (left, top) = (x + down - blur as i32, y + down + row as i32 - blur as i32);
+            let (x0, line) = self.row(top, left, left + side as i32);
+            for (column, pixel) in ((x0 - left) as usize..).zip(line) {
+                let sum: u32 = near
+                    .clone()
+                    .map(|i| u32::from(across[i * side + column]))
+                    .sum();
+                let (at_x, at_y) = (left + column as i32 - x, top - y);
+                let inside = (0..wide).contains(&at_x) && (0..wide).contains(&at_y);
+                let free = match inside {
+                    true => 255 - u32::from(pixels[at_y as usize * size + at_x as usize][3]),
+                    false => 255,
+                };
+                let part = sum * u32::from(strength) / whole * free / 255;
+                *pixel = lerp_color(*pixel, 0, part as u8);
+            }
+        }
+    }
+
+    pub const LARGEST_SHADOW: i32 = 56;
+
+    /// Like [`Self::colored_icon`], but the inside is of clear glass, and the edge is bright with a
+    /// thin dark line around it.
+    pub fn glass_icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32) {
+        const LIGHT: u32 = 0x00FF_FFFF;
+        const DARK: u32 = 0x0022_1A44;
+        const BODY: u32 = 0x00C6_D6FF;
+        let pixels = icon.pixels(size);
+        let coverage = |x: i32, y: i32| {
+            let inside = (0..size).contains(&x) && (0..size).contains(&y);
+            let pixel = inside.then(|| pixels.get((y * size + x) as usize));
+            pixel.flatten().map_or(0, |pixel| pixel[3])
+        };
+        for row in -1..=size {
+            let (x0, line) = self.row(y + row, x - 1, x + size + 1);
+            for (column, pixel) in (x0 - x..).zip(line) {
+                let near = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+                let near = near.map(|(dx, dy)| coverage(column + dx, row + dy));
+                let covered = coverage(column, row);
+                // A thin dark line outside makes it visible on white.
+                let next = u32::from(near.into_iter().max().unwrap_or(0));
+                let line = next * (255 - u32::from(covered)) / 255 * 120 / 255;
+                *pixel = lerp_color(*pixel, DARK, line as u8);
+                if covered == 0 {
+                    continue;
+                }
+                let edge = pixels[(row * size + column) as usize][2];
+                // Light falls on the upper left part of it.
+                let light = (size * 3 / 2 - row * 2 - column).max(0) * 150 / (size * 3 / 2);
+                let glass = lerp_color(BODY, LIGHT, (light + 60) as u8);
+                let body = lerp_color(*pixel, glass, (70 + light * 2 / 3) as u8);
+                let sum: u32 = near.into_iter().map(u32::from).sum();
+                let depth = (sum * 3 / 8).min(255) as u8;
+                let rim = lerp_color(*pixel, lerp_color(DARK, LIGHT, depth), 235);
+                *pixel = lerp_color(*pixel, lerp_color(body, rim, edge), covered);
+            }
+        }
+    }
+
     /// Draws text with a soft shadow, for pictures as background.
     pub fn shadowed(&mut self, font: &Font, x: i32, y: i32, text: &str, color: u32) {
         self.text(font, x + 1, y + 1, text, 0);
@@ -435,6 +518,29 @@ mod tests {
 
     use super::*;
     use crate::font;
+
+    #[test]
+    fn pointers_stay_in_their_area() {
+        for size in [24, 32, 44, 56] {
+            // As much as the desktop keeps of what is below the pointer.
+            let more = size / 8 + 2;
+            for at in [40, -20, 85] {
+                let mut pixels = std::vec![0xFF_FFFF; 120 * 120];
+                let mut canvas = Canvas::new(&mut pixels, 120);
+                canvas.icon_shadow(&crate::icons::POINTER, at, at, size, 130);
+                canvas.glass_icon(&crate::icons::POINTER, at, at, size);
+                let area = Rect::new(at - more, at - more, size + 2 * more, size + 2 * more);
+                let mut changed = 0;
+                for (i, pixel) in pixels.iter().enumerate() {
+                    if *pixel != 0xFF_FFFF {
+                        changed += 1;
+                        assert!(area.contains(i as i32 % 120, i as i32 / 120));
+                    }
+                }
+                assert!(changed > 0 || size == 24);
+            }
+        }
+    }
 
     #[test]
     fn drawing_stays_inside_the_clip() {

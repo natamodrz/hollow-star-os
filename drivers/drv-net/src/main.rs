@@ -1,12 +1,15 @@
 #![no_std]
 #![no_main]
 
-//! Network server (`svc.net`) for wired cards: Intel PRO/1000, Realtek RTL8139 and RTL8101E/8168.
+//! Network server (`svc.net`) for wired cards: Intel PRO/100, PRO/1000 and I210, Realtek
+//! RTL8139 and RTL8101E/8168, Atheros AR8131 and AR8132.
 //! Gets an address by DHCP and offers TCP, UDP and ping sockets to programs (`MSG_NET_*`) with the
 //! stack of `userland/netstack`. Requests that cannot be answered yet wait here, so one waiting
 //! program does not stop the others.
 
+mod atheros;
 mod card;
+mod e100;
 mod e1000;
 mod rtl8139;
 mod rtl8169;
@@ -16,9 +19,10 @@ use core::cell::UnsafeCell;
 use libdelta::delta_abi::{
     IpcMessage, MSG_NET_ACCEPT, MSG_NET_BIND, MSG_NET_CLOSE, MSG_NET_CONNECT, MSG_NET_FETCH,
     MSG_NET_LISTEN, MSG_NET_NAME, MSG_NET_POLL, MSG_NET_RECV, MSG_NET_SEND, MSG_NET_SHARE,
-    MSG_NET_SHUTDOWN, MSG_NET_SOCKET, MSG_NET_STATUS, NET_E1000, NET_ICMP, NET_INLINE,
-    NET_NONBLOCK, NET_PEEK, NET_POLL_MOST, NET_REPLY_INLINE, NET_RTL8139, NET_RTL8169, NET_TCP,
-    NET_UDP, NetReply, NetRequest, NetStatus, ProcessInfo, SVC_NET, errno, pack_msg, unpack_msg,
+    MSG_NET_SHUTDOWN, MSG_NET_SOCKET, MSG_NET_STATUS, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100,
+    NET_E1000, NET_ICMP, NET_IGB, NET_INLINE, NET_NONBLOCK, NET_PEEK, NET_POLL_MOST,
+    NET_REPLY_INLINE, NET_RTL8139, NET_RTL8169, NET_TCP, NET_UDP, NetReply, NetRequest, NetStatus,
+    ProcessInfo, SVC_NET, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, net_controller, port_create, port_recv_timeout, port_reply, println, processes,
@@ -68,7 +72,13 @@ fn delta_main() -> usize {
 fn serve() -> Result<()> {
     let info = net_controller(0)?;
     match info.kind {
-        NET_E1000 => run(e1000::E1000::new(info.virt_base)?, info.kind),
+        NET_E1000 => run(e1000::E1000::new(info.virt_base, false)?, info.kind),
+        NET_IGB => run(e1000::E1000::new(info.virt_base, true)?, info.kind),
+        NET_E100 => run(e100::E100::new(info.virt_base)?, info.kind),
+        NET_ATHEROS | NET_ATHEROS_FAST => {
+            let gigabit = info.kind == NET_ATHEROS;
+            run(atheros::Atheros::new(info.virt_base, gigabit)?, info.kind)
+        }
         NET_RTL8139 => run(rtl8139::Rtl8139::new(info.virt_base as u16)?, info.kind),
         NET_RTL8169 => run(rtl8169::Rtl8169::new(info.virt_base)?, info.kind),
         _ => Err(errno::ENODEV),

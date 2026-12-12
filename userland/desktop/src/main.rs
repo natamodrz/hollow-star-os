@@ -38,7 +38,7 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::{Rect, Text, menu, settings, theme, wallpaper};
+use libdelta_ui::{Rect, Text, menu, settings, shadow, theme, wallpaper};
 use queue::Event;
 use screen::Screen;
 use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
@@ -232,6 +232,8 @@ struct Desktop {
     now: u64,
     /// For effects: as many pixels as the screen.
     scratch: Shm,
+    /// As large: pictures of windows that move, and what is below a menu that appears.
+    flight: Shm,
     /// For the blurred background of title bars, and how much they are blurred.
     bars: Shm,
     bar_blur: usize,
@@ -325,6 +327,7 @@ fn serve() -> Result<()> {
         menu_start: None,
         now: 0,
         scratch: Shm::new((area.w * area.h * 4) as usize)?,
+        flight: Shm::new((area.w * area.h * 4) as usize)?,
         bars: Shm::new((area.w * TITLE_HEIGHT * 2 * 4) as usize)?,
         bar_blur: 0,
         dock_glass: Glass::new(Rect::new(0, 0, area.w, 2 * settings::DOCK_ICON + 20))?,
@@ -467,15 +470,14 @@ impl Desktop {
                 let mut windows = self.windows.iter_mut().chain([&mut self.home]).flatten();
                 match windows.find(|w| w.pid == sender) {
                     Some(window) if msg.tag == MSG_DESKTOP_PRESENT => {
-                        let old = window.outer();
+                        let old = window.covered();
                         if window.take_next() {
-                            let both = old.union(window.outer());
-                            screen.change(both.grow(window::SHADOW + 2));
+                            screen.change(old.union(window.covered()));
                         }
                         let Rect { x, y, w, h } = window.content;
                         let whole = !core::mem::replace(&mut window.ready, true);
                         if whole && window.number > 0 && !window.away {
-                            window.motion = Some((uptime_ms(), false));
+                            window.motion = Some(window::Motion::new(uptime_ms(), false, None));
                             sound::play(Sound::Open);
                         }
                         let changed = match packet.damage() {
@@ -962,9 +964,9 @@ impl Desktop {
     fn animate(&mut self, now: u64) {
         self.now = now;
         for window in self.windows.iter_mut().flatten() {
-            if let Some((start, _)) = window.motion {
+            if let Some(motion) = window.motion {
                 self.screen.change(window.motion_area());
-                if now >= start + MOTION_MS || !self.effects {
+                if motion.ended(now) || !self.effects {
                     window.motion = None;
                 }
             }
@@ -979,7 +981,7 @@ impl Desktop {
             self.screen.change(self.screen.area);
         }
         if let Some(start) = self.menu_start {
-            self.screen.change_top(self.menu_area(self.menu));
+            self.screen.change_top(self.menu_cover(self.menu));
             if now >= start + MOTION_MS || !self.effects {
                 self.menu_start = None;
             }
@@ -1112,10 +1114,11 @@ impl Desktop {
     fn raise(&mut self, index: usize) {
         self.home_active = false;
         self.last_used += 1;
+        let slot = self.slot_place(index);
         if let Some(window) = &mut self.windows[index] {
             window.used = self.last_used;
             if core::mem::take(&mut window.minimized) {
-                window.motion = Some((uptime_ms(), false));
+                window.motion = Some(window::Motion::new(uptime_ms(), false, Some(slot)));
             }
         }
         self.arrange(index);
@@ -1465,6 +1468,11 @@ impl Desktop {
         }
     }
 
+    /// The menu with its shadow.
+    fn menu_cover(&self, menu: Menu) -> Rect {
+        shadow::MENU.area(self.menu_area(menu))
+    }
+
     fn set_menu(&mut self, menu: Menu) {
         if let (Menu::Start(old), Menu::Start(new)) = (self.menu, menu) {
             for tile in [old, new] {
@@ -1481,8 +1489,8 @@ impl Desktop {
             self.others = count_accounts() > 1;
         }
         self.start_glass.forget();
-        self.screen.change_top(self.menu_area(self.menu));
-        self.screen.change_top(self.menu_area(menu));
+        self.screen.change_top(self.menu_cover(self.menu));
+        self.screen.change_top(self.menu_cover(menu));
         if self.menu == Menu::None && menu != Menu::None {
             sound::play(Sound::Menu);
             self.menu_start = Some(uptime_ms());
@@ -1799,7 +1807,7 @@ impl Desktop {
     fn close(&mut self, index: usize) {
         if let Some(window) = &mut self.windows[index] {
             window.close();
-            window.motion = Some((uptime_ms(), true));
+            window.motion = Some(window::Motion::new(uptime_ms(), true, None));
             sound::play(Sound::Close);
             self.screen.change(self.screen.area);
         }
@@ -1923,12 +1931,12 @@ impl Desktop {
         let screen = self.screen.area;
         let lowest = screen.h - self.dock.space() - TITLE_HEIGHT;
         let Some(window) = self.focused() else { return };
-        let old = window.outer();
+        let (old, before) = (window.outer(), window.covered());
         window.content.x += x.clamp(80 - old.w, screen.w - 80) - old.x;
         window.content.y += y.clamp(TOPBAR_HEIGHT, lowest) - old.y;
         let new = window.outer();
         if old != new {
-            let both = old.union(new).grow(window::SHADOW + 2);
+            let both = before.union(window.covered());
             self.screen.change(both);
         }
     }
@@ -2053,10 +2061,21 @@ impl Desktop {
         self.setup || self.login || self.leaving.is_some()
     }
 
+    /// Where a minimized window goes: its icon in the dock, or the middle of the lower edge.
+    fn slot_place(&self, index: usize) -> Rect {
+        let mut slots = 1..=self.dock.count;
+        let screen = self.screen.area;
+        match slots.find(|slot| self.in_slot(index, *slot)) {
+            Some(slot) => self.dock.slot(slot),
+            None => Rect::new(screen.w / 2 - 20, screen.h - 40, 40, 40),
+        }
+    }
+
     fn minimize(&mut self, index: usize) {
+        let slot = self.slot_place(index);
         if let Some(window) = &mut self.windows[index] {
             window.minimized = true;
-            window.motion = Some((uptime_ms(), true));
+            window.motion = Some(window::Motion::new(uptime_ms(), true, Some(slot)));
             sound::play(Sound::Minimize);
             self.screen.change(self.screen.area);
         }
@@ -2282,7 +2301,7 @@ impl Desktop {
             app.map_or(&icons::APP, |app| APPS[app].icon)
         });
 
-        let menu_area = match self.menu_area(self.menu).intersect(area) {
+        let menu_area = match self.menu_cover(self.menu).intersect(area) {
             visible if visible.is_empty() => Rect::new(0, 0, 0, 0),
             visible => visible,
         };
@@ -2296,6 +2315,7 @@ impl Desktop {
         let menu_place = self.menu_area(self.menu);
         let tabs = self.tabs();
         let scratch = pixels(&mut self.scratch);
+        let flight = pixels(&mut self.flight);
         let half = (screen.w * TITLE_HEIGHT) as usize;
         let (bar, bar_scratch) = pixels(&mut self.bars).split_at_mut(half);
         let radius = self.bar_blur;
@@ -2326,16 +2346,26 @@ impl Desktop {
                 scratch: &mut *bar_scratch,
                 radius,
             };
-            let Some((down, alpha)) = window.motion_at(self.now) else {
-                window.draw(&mut canvas, focus == Some(i), hovered, frost);
+            let focused = focus == Some(i);
+            let outer = window.outer();
+            let Some(pose) = window.pose(self.now) else {
+                window.draw_shadow(&mut canvas, focused, outer, 255);
+                window.draw(&mut canvas, focused, hovered, frost);
                 continue;
             };
-            let covered = window.motion_area().intersect(area);
-            canvas.save(covered, scratch);
-            window.content.y += down;
-            window.draw(&mut canvas, focus == Some(i), hovered, frost);
-            window.content.y -= down;
-            canvas.fade(covered, scratch, alpha);
+            // Draws it where it belongs, and takes the picture from there.
+            let known = outer.intersect(screen);
+            if known.is_empty() {
+                continue;
+            }
+            canvas.set_clip(screen);
+            canvas.save(known, scratch);
+            window.draw(&mut canvas, focused, hovered, frost);
+            canvas.save(known, flight);
+            canvas.restore(known, scratch);
+            canvas.set_clip(area);
+            window.draw_shadow(&mut canvas, focused, pose.area, pose.alpha);
+            pose.draw(&mut canvas, flight, outer, known, window.radius());
         }
         if !self.running {
             return;
@@ -2381,9 +2411,8 @@ impl Desktop {
         if let Some((slot, name)) = label {
             shell::dock_label(&mut canvas, &dock, slot, &name);
         }
-        let (saved, scratch) = scratch.split_at_mut((menu_area.w * menu_area.h) as usize);
         if self.menu_start.is_some() {
-            canvas.save(menu_area, saved);
+            canvas.save(menu_area, flight);
         }
         match self.menu {
             Menu::None => {}
@@ -2410,7 +2439,7 @@ impl Desktop {
         }
         if let Some(start) = self.menu_start {
             let part = (self.now.saturating_sub(start)).min(MOTION_MS) * 255 / MOTION_MS;
-            canvas.fade(menu_area, saved, part as u8);
+            canvas.fade(menu_area, flight, part as u8);
         }
         if let (Some((x, y)), Grab::File(_, icon, count)) = (self.pointer, self.grab) {
             shell::dragged(&mut canvas, icon, count, x, y);

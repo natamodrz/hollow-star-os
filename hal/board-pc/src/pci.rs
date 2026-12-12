@@ -38,6 +38,7 @@ const EHCI_BYTES: usize = 0x100;
 const XHCI_BYTES: usize = 0x1_0000;
 
 const INTEL: u32 = 0x8086;
+const ATHEROS: u32 = 0x1969;
 const AMD: u32 = 0x1022;
 const ATI: u32 = 0x1002;
 const NVIDIA: u32 = 0x10DE;
@@ -70,6 +71,26 @@ impl Function {
         self.write(COMMAND, self.read(COMMAND) & 0xFFFF & !clear | set);
     }
 
+    /// Forbids the PCI Express link of the device to save power.
+    fn keep_link_awake(&self) {
+        const CAPABILITIES: u8 = 0x34;
+        const EXPRESS: u32 = 0x10;
+        const LINK: u8 = 0x10;
+        let mut at = self.read(CAPABILITIES) as u8 & 0xFC;
+        for _ in 0..48 {
+            if at < 0x40 {
+                return;
+            }
+            let head = self.read(at);
+            if head & 0xFF == EXPRESS && at < 0xF0 {
+                // The upper half has bits that writing a 1 deletes.
+                self.write(at + LINK, self.read(at + LINK) & 0xFFFC);
+                return;
+            }
+            at = (head >> 8) as u8 & 0xFC;
+        }
+    }
+
     fn bar(&self, index: u8) -> u32 {
         self.read(BAR0 + index * 4)
     }
@@ -80,6 +101,77 @@ impl Function {
 
     fn irq(&self) -> u8 {
         self.read(INTERRUPT) as u8
+    }
+}
+
+/// Driver for an Intel network card, and how much memory its registers need.
+fn intel_network(product: u32) -> Option<(DeviceKind, usize)> {
+    match product {
+        0x1029..=0x1034
+        | 0x1038..=0x103E
+        | 0x1050..=0x1057
+        | 0x1059
+        | 0x1064..=0x106B
+        | 0x1091..=0x1095
+        | 0x10FE
+        | 0x1209
+        | 0x1229
+        | 0x2449
+        | 0x2459
+        | 0x245D
+        | 0x27DC => Some((DeviceKind::E100, 0x1000)),
+        0x10A7
+        | 0x10A9
+        | 0x10C9
+        | 0x10D6
+        | 0x10E6..=0x10E8
+        | 0x150A
+        | 0x150D..=0x1511
+        | 0x1516
+        | 0x1518
+        | 0x1521..=0x1524
+        | 0x1526
+        | 0x1527
+        | 0x1533..=0x1539
+        | 0x1546
+        | 0x157B
+        | 0x157C
+        | 0x1F40
+        | 0x1F41
+        | 0x1F45 => Some((DeviceKind::Igb, 0x2_0000)),
+        // These have 10 Gbit/s and work in another way.
+        0x1048
+        | 0x10B6
+        | 0x10C6..=0x10C8
+        | 0x10DB
+        | 0x10DD
+        | 0x10E1
+        | 0x10EC
+        | 0x10F1
+        | 0x10F4
+        | 0x10F7..=0x10FC => None,
+        0x1000..=0x10FF
+        | 0x1501..=0x1503
+        | 0x150C
+        | 0x153A
+        | 0x153B
+        | 0x1559
+        | 0x155A
+        | 0x156F
+        | 0x1570
+        | 0x15A0..=0x15A3
+        | 0x15B7..=0x15B9
+        | 0x15BB..=0x15BE
+        | 0x15D6..=0x15D8
+        | 0x15DF..=0x15E3
+        | 0x15F4
+        | 0x15F5
+        | 0x15F9..=0x15FC
+        | 0x0D4C..=0x0D4F
+        | 0x0D53
+        | 0x0D55
+        | 0x1A1C..=0x1A1F => Some((DeviceKind::E1000, 0x2_0000)),
+        _ => None,
     }
 }
 
@@ -316,12 +408,28 @@ pub fn network_controllers() -> DeviceList {
                 device.command(USE_MEMORY | BUS_MASTER, 0);
                 (DeviceKind::Rtl8169, Some(registers))
             }
-            (INTEL, 0x1000..=0x10FF | 0x1500..=0x15FF) => {
-                let Some(registers) = memory(0, 0x2_0000) else {
+            (INTEL, _) => {
+                let Some((kind, bytes)) = intel_network(product) else {
+                    return false;
+                };
+                let Some(registers) = memory(0, bytes) else {
                     return false;
                 };
                 device.command(USE_MEMORY | BUS_MASTER, 0);
-                (DeviceKind::E1000, Some(registers))
+                (kind, Some(registers))
+            }
+            (ATHEROS, 0x1062 | 0x1063) => {
+                let Some(registers) = memory(0, 0x2000) else {
+                    return false;
+                };
+                device.command(USE_MEMORY | BUS_MASTER, 0);
+                // The card may stop answering in this state.
+                device.keep_link_awake();
+                let kind = match product {
+                    0x1062 => DeviceKind::AtherosFast,
+                    _ => DeviceKind::Atheros,
+                };
+                (kind, Some(registers))
             }
             _ => return false,
         };

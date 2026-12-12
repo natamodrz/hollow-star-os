@@ -1,6 +1,8 @@
 //! Lists of commands that open next to the pointer or below the top bar.
 
-use crate::{ACCENT, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, font, glass, theme};
+use crate::{
+    ACCENT, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, font, glass, shadow, theme,
+};
 
 const ROW: i32 = 28;
 const EDGE: i32 = 5;
@@ -35,6 +37,7 @@ pub fn hit(area: Rect, count: usize, x: i32, y: i32) -> Option<usize> {
 }
 
 pub fn draw(canvas: &mut Canvas, area: Rect, items: &[&str], selected: usize) {
+    shadow::MENU.draw(canvas, area, 8);
     if theme::aurora() {
         canvas.rounded(area, 8, PANEL, 240);
         glass::shine(canvas, area, 8, 90);

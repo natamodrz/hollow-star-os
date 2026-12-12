@@ -24,7 +24,7 @@ dock_size = Size|Wielkość; 100..200 % 100
 dock_hide = When a window fills the screen|Gdy okno wypełnia ekran; 1 Hide the dock|Schowaj dock; 0 Keep the dock|Zostaw dock
 [Pointer|Kursor]
 icon = mouse
-cursor = Color|Kolor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy
+cursor = Color|Kolor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy; 4 Glass|Szkło
 cursor_size = Size|Wielkość; 1 Normal|Zwykła; 2 Large|Duża; 3 Huge|Ogromna
 [Mouse|Mysz]
 icon = mouse

@@ -24,6 +24,8 @@ const SEND: u8 = 0x04;
 const EMPTY: u8 = 0x01;
 /// Frames to us, to many and to all.
 const ACCEPT: u32 = 1 << 1 | 1 << 2 | 1 << 3;
+/// Frames that begin before the end of the ring go on after it, not at its beginning.
+const NO_WRAP: u32 = 1 << 7;
 const LONGEST_DMA: u32 = 6 << 8;
 const LINK_FAILED: u8 = 1 << 2;
 const OWNED_BY_US: u32 = 1 << 13;
@@ -63,7 +65,7 @@ impl Rtl8139 {
         io.write32(RING_START, ring[0].phys as u32);
         io.write16(INTERRUPT_MASK, 0);
         io.write8(COMMAND, RECEIVE | SEND);
-        io.write32(RECEIVE_CONFIG, ACCEPT | LONGEST_DMA);
+        io.write32(RECEIVE_CONFIG, ACCEPT | NO_WRAP | LONGEST_DMA);
         io.write32(SEND_CONFIG, LONGEST_DMA);
         io.write16(READ_PLACE, 0u16.wrapping_sub(16));
         Ok(card)
@@ -127,6 +129,7 @@ impl Card for Rtl8139 {
             self.io.write8(COMMAND, SEND);
             self.io.write8(COMMAND, RECEIVE | SEND);
             self.place = 0;
+            self.io.write16(READ_PLACE, 0u16.wrapping_sub(16));
             return None;
         }
         Some(length)

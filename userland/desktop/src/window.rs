@@ -5,7 +5,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use libdelta::delta_abi::{DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg};
 use libdelta::{Shm, port_reply};
 use libdelta_ui::client::{Pointer, pixels};
-use libdelta_ui::{Canvas, PANEL, Rect, TEXT, Text, ease_out_cubic, font, glass};
+use libdelta_ui::flight::Pose;
+use libdelta_ui::shadow::Shadow;
+use libdelta_ui::{Canvas, PANEL, Rect, TEXT, Text, ease_in_out_quad, ease_out_cubic, font, glass};
 
 use crate::queue::{Event, Queue};
 
@@ -26,7 +28,20 @@ const LIGHT: u32 = 0x00FF_FFFF;
 const FADED: u32 = 0x0096_A0B6;
 /// The close button under the pointer, in all themes.
 const CLOSE: [u32; 2] = [0x00F0_5064, 0x00C4_2238];
-pub const SHADOW: i32 = 7;
+
+/// Shadow of the active window, and of the others.
+const SHADOWS: [Shadow; 2] = [
+    Shadow {
+        reach: 18,
+        down: 5,
+        strength: 150,
+    },
+    Shadow {
+        reach: 18,
+        down: 4,
+        strength: 90,
+    },
+];
 
 /// Round corners of windows of glass, and how wide the glass is around their content.
 const GLASS_RADIUS: i32 = 9;
@@ -87,9 +102,48 @@ pub enum Part {
     Content,
 }
 
-/// How long and how far windows move when they appear or vanish.
+/// How long menus take to appear.
 pub const MOTION_MS: u64 = 170;
-const MOTION_PIXELS: i32 = 18;
+
+/// How long windows take to appear and to vanish.
+const OPEN_MS: u64 = 250;
+const CLOSE_MS: u64 = 200;
+
+/// Windows that appear or vanish are this much smaller at first or at last, and lean back this
+/// much (see [`Pose::tilt`]).
+const SMALLER: f32 = 0.12;
+const TILT: f32 = 0.14;
+
+/// A window that appears or vanishes.
+#[derive(Clone, Copy)]
+pub struct Motion {
+    start: u64,
+    vanishes: bool,
+    /// Its slot in the dock, when it is minimized or comes from there.
+    slot: Option<Rect>,
+}
+
+impl Motion {
+    pub fn new(now: u64, vanishes: bool, slot: Option<Rect>) -> Self {
+        Self {
+            start: now,
+            vanishes,
+            slot,
+        }
+    }
+
+    fn length(&self) -> u64 {
+        if self.vanishes && self.slot.is_none() {
+            CLOSE_MS
+        } else {
+            OPEN_MS
+        }
+    }
+
+    pub fn ended(&self, now: u64) -> bool {
+        now >= self.start + self.length()
+    }
+}
 
 /// Menu of a program in the top bar.
 #[derive(Clone, Copy, Default)]
@@ -149,8 +203,7 @@ pub struct Window {
     next: Option<(Shm, i32, i32, bool)>,
     /// Place before the window has filled the screen.
     restore: Option<Rect>,
-    /// When the window started to appear or, with `true`, to vanish.
-    pub motion: Option<(u64, bool)>,
+    pub motion: Option<Motion>,
     /// Path for the next [`KeyCode::Drop`].
     pub dropped: Text<64>,
     pub menus: [ProgramMenu; MAX_MENUS],
@@ -231,24 +284,49 @@ impl Window {
     }
 
     pub fn drawn(&self) -> bool {
-        self.visible() || self.ready && !self.away && matches!(self.motion, Some((_, true)))
+        self.visible() || self.ready && !self.away && self.motion.is_some_and(|m| m.vanishes)
+    }
+
+    /// The window with its shadow.
+    pub fn covered(&self) -> Rect {
+        SHADOWS[0].area(self.outer())
     }
 
     /// Everything that a window covers while it moves.
     pub fn motion_area(&self) -> Rect {
-        let area = self.outer().grow(SHADOW + 2);
-        Rect::new(area.x, area.y, area.w, area.h + MOTION_PIXELS)
+        let slot = self.motion.and_then(|motion| motion.slot);
+        let area = self.covered();
+        slot.map_or(area, |slot| area.union(SHADOWS[0].area(slot)))
     }
 
-    /// How far down the window is, and how visible.
-    pub fn motion_at(&self, now: u64) -> Option<(i32, u8)> {
-        let (start, vanishes) = self.motion?;
-        let part = ease_out_cubic(((now - start).min(MOTION_MS) * 65_536 / MOTION_MS) as u32);
-        let away = if vanishes { part } else { 65_536 - part };
-        Some((
-            (away as i32 * MOTION_PIXELS) >> 16,
-            255 - ((away * 255) >> 16) as u8,
-        ))
+    /// How the moving window looks.
+    pub fn pose(&self, now: u64) -> Option<Pose> {
+        let motion = self.motion?;
+        let length = motion.length();
+        let part = now.saturating_sub(motion.start).min(length) * 65_536 / length;
+        let part = match (motion.slot, motion.vanishes) {
+            (None, _) => ease_out_cubic(part as u32),
+            (Some(_), _) => ease_in_out_quad(part as u32),
+        };
+        // 1 when nothing of it is left.
+        let away = if motion.vanishes { part } else { 65_536 - part } as f32 / 65_536.0;
+        let outer = self.outer();
+        let Rect { x, y, w, h } = outer;
+        let (size, middle, tilt) = match motion.slot {
+            Some(slot) => {
+                let size = 1.0 + (slot.w as f32 / w.max(1) as f32 - 1.0) * away;
+                let way = |from: i32, to: i32| from + ((to - from) as f32 * away) as i32;
+                let x = way(x + w / 2, slot.x + slot.w / 2);
+                (size, (x, way(y + h / 2, slot.y + slot.h / 2)), 0.0)
+            }
+            None => (1.0 - SMALLER * away, (x + w / 2, y + h / 2), TILT * away),
+        };
+        let (w, h) = ((w as f32 * size) as i32, (h as f32 * size) as i32);
+        Some(Pose {
+            area: Rect::new(middle.0 - w / 2, middle.1 - h / 2, w, h),
+            tilt,
+            alpha: 255 - (away * 255.0) as u8,
+        })
     }
 
     /// Content, border and title bar.
@@ -445,6 +523,24 @@ impl Window {
         (glassy() && !self.borderless && !bar.is_empty()).then_some(bar)
     }
 
+    /// Radius of the corners.
+    pub fn radius(&self) -> i32 {
+        if glassy() && !self.borderless {
+            GLASS_RADIUS
+        } else {
+            0
+        }
+    }
+
+    /// Draws the shadow of the window at `area`, with `part` of 255 of its strength.
+    pub fn draw_shadow(&self, canvas: &mut Canvas, focused: bool, area: Rect, part: u8) {
+        let shadow = SHADOWS[usize::from(!focused)];
+        let strength = (u32::from(shadow.strength) * u32::from(part) / 255) as u8;
+        let shadow = Shadow { strength, ..shadow };
+        shadow.draw(canvas, area, self.radius());
+    }
+
+    /// Draws the window without its shadow.
     pub fn draw(
         &mut self,
         canvas: &mut Canvas,
@@ -453,11 +549,6 @@ impl Window {
         frost: Frost,
     ) {
         let outer = self.outer();
-        for ring in 1..=SHADOW {
-            let area = outer.grow(ring);
-            let area = Rect::new(area.x, area.y + 2, area.w, area.h);
-            shadow_ring(canvas, area, (SHADOW + 1 - ring) as u8 * 6);
-        }
         if self.borderless {
             return self.draw_content(canvas);
         }
@@ -637,12 +728,4 @@ fn gradient(canvas: &mut Canvas, area: Rect, [top, bottom]: [u32; 2]) {
         let line = Rect::new(area.x, area.y + row, area.w, 1);
         canvas.fill(line, part(16) | part(8) | part(0));
     }
-}
-
-fn shadow_ring(canvas: &mut Canvas, area: Rect, alpha: u8) {
-    let Rect { x, y, w, h } = area;
-    canvas.tint(Rect::new(x + 2, y, w - 4, 1), 0, alpha);
-    canvas.tint(Rect::new(x + 2, y + h - 1, w - 4, 1), 0, alpha);
-    canvas.tint(Rect::new(x, y + 2, 1, h - 4), 0, alpha);
-    canvas.tint(Rect::new(x + w - 1, y + 2, 1, h - 4), 0, alpha);
 }

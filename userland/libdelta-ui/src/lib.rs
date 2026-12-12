@@ -14,6 +14,7 @@ pub mod aurora;
 mod canvas;
 #[cfg(target_os = "none")]
 pub mod client;
+pub mod flight;
 pub mod font;
 pub mod fx;
 pub mod glass;
@@ -24,6 +25,7 @@ pub mod motion;
 pub mod pages;
 pub mod scroll;
 pub mod settings;
+pub mod shadow;
 pub mod sidebar;
 pub mod sound;
 mod text;

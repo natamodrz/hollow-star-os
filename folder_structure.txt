@@ -29,7 +29,7 @@ hollow-star-os/
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
-│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000, RTL8139, RTL8169) and the socket server svc.net
+│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net
 │   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice, disks and hubs
 │   ├── drv-power/            # Ring-3 battery server (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)

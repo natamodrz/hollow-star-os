@@ -1,6 +1,8 @@
-//! What is behind the login screen: violet curtains of light above a bright horizon, painted once,
-//! and rays that slowly sway in front of them. Everything is computed with integers, with smooth
+//! The Aurora: violet curtains of light above a bright horizon, and rays in front of them. It is
+//! behind the login screen, where the rays slowly sway, and a wallpaper. Everything is computed with integers, with smooth
 //! edges (each edge covers parts of two pixels) and dithering, so that no steps show.
+
+use crate::{Canvas, Rect};
 
 /// Sine of `angle` (1024 for a whole circle) times 256.
 pub fn sine(angle: i32) -> i32 {
@@ -50,46 +52,57 @@ fn horizon_at(x: i32, width: i32, height: i32) -> i32 {
     horizon(height) * 16 + side * side / 1024 * (height * 16 / 50) / 1024
 }
 
+/// Light of the curtains in this column: with fine folds, and as the floor reflects it.
+fn curtains(x: i32, width: i32) -> [[i32; 3]; 2] {
+    let mut light = [0; 3];
+    for (middle, reach, color) in CURTAINS {
+        let distance = (x * 1000 / width - middle).abs() * 256 / reach;
+        if distance < 256 {
+            let near = 256 - distance;
+            let soft = near * near / 256 * (768 - 2 * near) / 256;
+            for c in 0..3 {
+                light[c] += color[c] * soft / 256;
+            }
+        }
+    }
+    let place = x * 1024 / width;
+    let folds = 256 + (sine(place * 5 + 90) + sine(place * 11) + sine(place * 23)) / 9;
+    [light.map(|light| light * folds / 256), light]
+}
+
 /// Paints the still part: the curtains, the horizon and the dark floor that reflects them.
-pub fn paint(pixels: &mut [u32], width: i32, height: i32) {
+pub fn paint(canvas: &mut Canvas, area: Rect) {
     // Colors at the top, above the horizon, below it and at the bottom.
     const TOP: [i32; 3] = [30, 16, 138];
     const LOW: [i32; 3] = [84, 56, 178];
     const FLOOR: [i32; 3] = [40, 24, 132];
     const BOTTOM: [i32; 3] = [14, 8, 78];
-    for (y, row) in (0..height).zip(pixels.chunks_exact_mut(width.max(1) as usize)) {
-        for (x, pixel) in (0..width).zip(row) {
-            let line = horizon_at(x, width, height);
+    let visible = area.intersect(canvas.clip());
+    let (width, height) = (area.w, area.h);
+    let row = canvas.width();
+    let pixels = canvas.pixels_mut();
+    // The light of a column is the same in all rows.
+    for x in visible.x - area.x..visible.x - area.x + visible.w {
+        let line = horizon_at(x, width, height);
+        let light = curtains(x, width);
+        for y in visible.y - area.y..visible.y - area.y + visible.h {
             let edge = (line / 16).max(1);
             let away = (y * 16 + 8 - line).abs();
-            // Light of the curtains in this column, with fine folds.
-            let mut light = [0; 3];
-            for (middle, reach, color) in CURTAINS {
-                let distance = (x * 1000 / width - middle).abs() * 256 / reach;
-                if distance < 256 {
-                    let near = 256 - distance;
-                    let soft = near * near / 256 * (768 - 2 * near) / 256;
-                    for c in 0..3 {
-                        light[c] += color[c] * soft / 256;
-                    }
-                }
-            }
-            let place = x * 1024 / width;
-            let folds = 256 + (sine(place * 5 + 90) + sine(place * 11) + sine(place * 23)) / 9;
             // In 1/256 of a level, for the dither.
             let mut color = [0; 3];
             if y < edge {
                 let down = y * 256 / edge;
                 for c in 0..3 {
-                    let curtain = light[c] * folds / 256 * (70 + down * 186 / 256);
+                    let curtain = light[0][c] * (70 + down * 186 / 256);
                     color[c] = TOP[c] * 256 + (LOW[c] - TOP[c]) * down * down / 256 + curtain;
                 }
             } else {
                 let down = (y - edge) * 256 / (height - edge).max(1);
                 let mirror = (256 - down) * (256 - down) / 256;
                 for c in 0..3 {
-                    color[c] =
-                        FLOOR[c] * 256 + (BOTTOM[c] - FLOOR[c]) * down + light[c] * mirror * 5 / 8;
+                    color[c] = FLOOR[c] * 256
+                        + (BOTTOM[c] - FLOOR[c]) * down
+                        + light[1][c] * mirror * 5 / 8;
                 }
             }
             // The horizon shines, more upwards than on the floor.
@@ -108,7 +121,8 @@ pub fn paint(pixels: &mut [u32], width: i32, height: i32) {
             }
             let threshold = BAYER[(y & 3) as usize][(x & 3) as usize] * 16;
             let channel = |value: i32| ((value + threshold) >> 8).clamp(0, 255) as u32;
-            *pixel = channel(color[0]) << 16 | channel(color[1]) << 8 | channel(color[2]);
+            pixels[((area.y + y) * row + area.x + x) as usize] =
+                channel(color[0]) << 16 | channel(color[1]) << 8 | channel(color[2]);
         }
     }
 }
@@ -160,7 +174,13 @@ const fn ray(
 }
 
 /// Draws the rays at time `ms`, and the light that wanders along the horizon.
-pub fn rays(pixels: &mut [u32], width: i32, height: i32, ms: u64) {
+pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64) {
+    let visible = area.intersect(canvas.clip());
+    let (left, right) = (visible.x - area.x, visible.x - area.x + visible.w);
+    let (above, below) = (visible.y - area.y, visible.y - area.y + visible.h);
+    let (width, height, row) = (area.w, area.h, canvas.width());
+    let pixels = canvas.pixels_mut();
+    let place = |x: i32, y: i32| ((area.y + y) * row + area.x + x) as usize;
     // Sixteenths of a pixel, and half the width of the sharp side.
     const SUB: i32 = 16;
     const EDGE: i32 = 26;
@@ -176,7 +196,7 @@ pub fn rays(pixels: &mut [u32], width: i32, height: i32, ms: u64) {
         let bend = part(ray.bend) * (320 + sine(angle + 200)) / 448;
         let side = ray.wide.signum();
         let strength = ray.strength * (224 + sine(angle * 2) / 8) / 256;
-        for y in 0..bottom {
+        for y in above..bottom.min(below) {
             let down = y * 256 / bottom.max(1);
             let middle = (top * (256 - down) + foot * down) / 256 + sine(down * 2) * bend / 256;
             let wide = (part(ray.wide.abs()) * (300 - down) / 256).max(SUB);
@@ -185,18 +205,18 @@ pub fn rays(pixels: &mut [u32], width: i32, height: i32, ms: u64) {
                 1 => (middle - EDGE, middle + wide),
                 _ => (middle - wide, middle + EDGE),
             };
-            let first = from.div_euclid(SUB).max(0);
-            let last = (to.div_euclid(SUB) + 1).min(width);
+            let first = from.div_euclid(SUB).max(left);
+            let last = (to.div_euclid(SUB) + 1).min(right);
             for x in first..last {
                 let inside = (x * SUB + SUB / 2 - middle) * side;
                 let mut alpha = (EDGE - inside.abs()).max(0) * 190 / EDGE;
                 if inside > 0 && inside < wide {
-                    let left = (wide - inside) * 256 / wide;
-                    alpha += (150 * left * left) >> 16;
+                    let rest = (wide - inside) * 256 / wide;
+                    alpha += (150 * rest * rest) >> 16;
                 }
                 let alpha = alpha * light / 256;
                 if alpha > 1 {
-                    let pixel = &mut pixels[(y * width + x) as usize];
+                    let pixel = &mut pixels[place(x, y)];
                     *pixel = blend(*pixel, ray.color, alpha.min(240) as u32);
                 }
             }
@@ -204,13 +224,13 @@ pub fn rays(pixels: &mut [u32], width: i32, height: i32, ms: u64) {
     }
     let centre = width / 2 + sine(time * 3) * width / 560;
     let reach = width / 5;
-    for x in (centre - reach).max(0)..(centre + reach).min(width) {
+    for x in (centre - reach).max(left)..(centre + reach).min(right) {
         let near = 256 - (x - centre).abs() * 256 / reach.max(1);
         let edge = horizon_at(x, width, height);
-        for y in (edge / 16 - 8).max(0)..(edge / 16 + 9).min(height) {
+        for y in (edge / 16 - 8).max(above)..(edge / 16 + 9).min(below) {
             let close = (120 - (y * 16 + 8 - edge).abs()).max(0);
             let alpha = near * near / 256 * close / 150;
-            let pixel = &mut pixels[(y * width + x) as usize];
+            let pixel = &mut pixels[place(x, y)];
             *pixel = blend(*pixel, 0x00FF_F4FF, alpha as u32);
         }
     }

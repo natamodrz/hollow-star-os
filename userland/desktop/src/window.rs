@@ -1,9 +1,11 @@
 //! One window of a program.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use libdelta::delta_abi::{DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg};
 use libdelta::{Shm, port_reply};
 use libdelta_ui::client::{Pointer, pixels};
-use libdelta_ui::{Canvas, Rect, Text, ease_out_cubic, font};
+use libdelta_ui::{Canvas, PANEL, Rect, TEXT, Text, ease_out_cubic, font, glass};
 
 use crate::queue::{Event, Queue};
 
@@ -22,6 +24,26 @@ const CLOSE: [u32; 2] = [0x00D0_9DA0, 0x00B8_696C];
 const DARK: u32 = 0x0020_2020;
 const FADED: u32 = 0x0070_7070;
 pub const SHADOW: i32 = 7;
+
+/// Round corners of windows of glass, and how wide the glass is around their content.
+const GLASS_RADIUS: i32 = 9;
+const GLASS_BORDER: i32 = 6;
+
+/// Whether windows are of glass, as in the Aurora theme.
+static GLASS: AtomicBool = AtomicBool::new(false);
+
+pub fn glassy() -> bool {
+    GLASS.load(Ordering::Relaxed)
+}
+
+pub fn set_glassy(on: bool) {
+    GLASS.store(on, Ordering::Relaxed);
+}
+
+/// Width of the border at the sides of the content and below it.
+pub fn border() -> i32 {
+    if glassy() { GLASS_BORDER } else { 1 }
+}
 
 /// How far outside a window its edges can be held.
 const GRIP: i32 = 7;
@@ -211,7 +233,18 @@ impl Window {
             return self.content;
         }
         let Rect { x, y, w, h } = self.content;
-        Rect::new(x - 1, y - TITLE_HEIGHT, w + 2, h + TITLE_HEIGHT + 1)
+        let border = border();
+        Rect::new(
+            x - border,
+            y - TITLE_HEIGHT,
+            w + 2 * border,
+            h + TITLE_HEIGHT + border,
+        )
+    }
+
+    /// What nothing below can be seen through.
+    pub fn solid(&self) -> Rect {
+        if glassy() { self.content } else { self.outer() }
     }
 
     pub fn part(&self, x: i32, y: i32) -> Option<Part> {
@@ -360,6 +393,10 @@ impl Window {
         if self.borderless {
             return self.draw_content(canvas);
         }
+        if glassy() {
+            self.draw_glass(canvas, focused, hovered);
+            return self.draw_content(canvas);
+        }
         canvas.fill(outer, EDGE);
         let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, TITLE_HEIGHT - 2);
         gradient(canvas, bar, BAR);
@@ -399,6 +436,54 @@ impl Window {
         canvas.text(&font::TEXT, room.x, outer.y + 8, self.title(), color);
         canvas.set_clip(clip);
         self.draw_content(canvas);
+    }
+
+    /// The frame of clear glass with the title. The content covers its middle.
+    fn draw_glass(&self, canvas: &mut Canvas, focused: bool, hovered: Option<Part>) {
+        let outer = self.outer();
+        let clip = canvas.clip();
+        let sides = outer.h - TITLE_HEIGHT - GLASS_BORDER;
+        let top = Rect::new(outer.x, outer.y, outer.w, TITLE_HEIGHT);
+        let bottom = outer.y + outer.h - GLASS_BORDER;
+        let right = outer.x + outer.w - GLASS_BORDER;
+        for part in [
+            top,
+            Rect::new(outer.x, self.content.y, GLASS_BORDER, sides),
+            Rect::new(right, self.content.y, GLASS_BORDER, sides),
+            Rect::new(outer.x, bottom, outer.w, GLASS_BORDER),
+        ] {
+            canvas.set_clip(clip.intersect(part));
+            let alpha = if focused { 165 } else { 135 };
+            canvas.rounded(outer, GLASS_RADIUS, PANEL, alpha);
+            glass::shine(canvas, outer, GLASS_RADIUS, if focused { 230 } else { 140 });
+            glass::rim(canvas, outer, GLASS_RADIUS);
+        }
+        canvas.set_clip(clip.intersect(top));
+        // Like the round button of the login screen: light at the top, and a bright edge.
+        let button = |index| {
+            let x = outer.x + outer.w - BUTTON_GAP - index * BUTTON_WIDTH;
+            Rect::new(x, outer.y + 4, BUTTON_WIDTH - 4, BUTTON_HEIGHT - 2)
+        };
+        let (close, minimize) = (button(1), button(2));
+        for (area, color, part) in [
+            (close, 0x00D8_3A5C, Part::Close),
+            (minimize, 0x006A_52C8, Part::Minimize),
+        ] {
+            let lit = hovered == Some(part);
+            let alpha = if focused || lit { 225 } else { 90 };
+            canvas.rounded(area, 5, color, alpha);
+            let half = Rect::new(area.x + 1, area.y + 1, area.w - 2, area.h / 2 - 1);
+            canvas.rounded_parts(half, [4, 2], 0x00FF_FFFF, if lit { 110 } else { 62 });
+            canvas.outline(area, 5, if focused { 0x00D8_CCFF } else { 0x009C_8CD0 });
+        }
+        canvas.text_centered(&font::TITLE, close, "×", TEXT);
+        let x = minimize.x + minimize.w / 2 - 4;
+        canvas.fill(Rect::new(x, minimize.y + 11, 8, 2), TEXT);
+        let room = Rect::new(outer.x + 10, outer.y, minimize.x - outer.x - 18, top.h);
+        canvas.set_clip(clip.intersect(room));
+        let color = if focused { 0x00FF_FFFF } else { 0x00D0_C6EC };
+        canvas.shadowed(&font::TEXT, room.x, outer.y + 8, self.title(), color);
+        canvas.set_clip(clip);
     }
 
     /// Draws only the picture from the program.

@@ -403,7 +403,7 @@ impl<'a> Canvas<'a> {
 }
 
 /// Coverage of a pixel at this distance from both sides of a rounded corner.
-fn corner(x: i32, y: i32, radius: i32) -> u8 {
+pub(crate) fn corner(x: i32, y: i32, radius: i32) -> u8 {
     if x >= radius {
         return 255;
     }

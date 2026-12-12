@@ -37,13 +37,13 @@ mod file {
     use libdelta::{Result, fs};
 
     use super::{Settings, get};
-    use crate::{Text, i18n, theme};
+    use crate::{Text, i18n, theme, wallpaper};
 
     const FILE: &str = "/user/config/os.cfg";
     /// Directories with sound themes. Those of the user come first.
     pub const THEMES: [&str; 2] = ["/user/sounds", "/system/sounds"];
 
-    /// Reads the settings and uses their language and color. They are empty if there are none yet.
+    /// Reads the settings and uses their language, colors and wallpaper. They are empty if there are none yet.
     pub fn load() -> Settings {
         let file = fs::read(FILE);
         let text = file.as_deref().map(core::str::from_utf8);
@@ -54,6 +54,8 @@ mod file {
         i18n::set_polish(get(&settings, "lang") == Some("pl"));
         let color = get(&settings, "accent").and_then(|color| color.parse().ok());
         theme::set_scheme(color.unwrap_or(0));
+        theme::set_aurora(get(&settings, "theme") == Some("aurora"));
+        wallpaper::use_picture(wallpaper::Picture::new(&settings));
         settings
     }
 

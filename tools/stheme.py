@@ -43,6 +43,8 @@ SOUNDS = {
     "maximize": ["maximize"],
     "restore": ["restore", "restoredown", "restoreup"],
     "connect": ["connect", "hardwareinsert", "deviceconnect"],
+    "logon": ["logon"],
+    "logoff": ["logoff"],
     "disconnect": ["disconnect", "hardwareremove", "devicedisconnect"],
 }
 

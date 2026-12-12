@@ -10,11 +10,13 @@
 //! - Fast integer frosted glass **blur** and fixed-point **easing animations**
 
 pub mod accounts;
+pub mod aurora;
 mod canvas;
 #[cfg(target_os = "none")]
 pub mod client;
 pub mod font;
 pub mod fx;
+pub mod glass;
 pub mod i18n;
 pub mod icons;
 pub mod menu;

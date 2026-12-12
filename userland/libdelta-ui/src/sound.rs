@@ -22,11 +22,14 @@ pub enum Sound {
     /// A device was plugged in or out.
     Connect,
     Disconnect,
+    /// Somebody logs in or out.
+    Logon,
+    Logoff,
 }
 
 impl Sound {
     /// With their names in sound themes.
-    pub const ALL: [(Self, &str); 18] = [
+    pub const ALL: [(Self, &str); 20] = [
         (Self::Startup, "startup"),
         (Self::Shutdown, "shutdown"),
         (Self::Error, "error"),
@@ -45,12 +48,16 @@ impl Sound {
         (Self::Command, "command"),
         (Self::Connect, "connect"),
         (Self::Disconnect, "disconnect"),
+        (Self::Logon, "logon"),
+        (Self::Logoff, "logoff"),
     ];
 
     /// Played if a theme does not have this one.
     pub fn substitute(self) -> Option<Self> {
         match self {
             Self::Exclamation | Self::Asterisk | Self::Question => Some(Self::Notice),
+            Self::Logon => Some(Self::Startup),
+            Self::Logoff => Some(Self::Shutdown),
             _ => None,
         }
     }

@@ -38,7 +38,7 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::{Rect, Text, menu, settings, wallpaper};
+use libdelta_ui::{Rect, Text, menu, settings, theme, wallpaper};
 use queue::Event;
 use screen::Screen;
 use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
@@ -525,6 +525,7 @@ impl Desktop {
         self.pins = Pins::new(&settings);
         self.dock_icon = settings::dock_icon(&settings);
         self.dock_hides = settings::get(&settings, "dock_hide") != Some("0");
+        window::set_glassy(theme::aurora());
         let new_rooms = [false, true].map(|b| self.full_room(b));
         let windows = self.windows.iter_mut().flatten();
         for window in windows {
@@ -553,6 +554,10 @@ impl Desktop {
             && fs::stat("/user").is_ok()
             && self.autotest.is_none();
         self.login = !self.setup && accounts && self.session.is_none() && self.autotest.is_none();
+        if self.login {
+            // The login screen begins with the same picture.
+            wallpaper::use_picture(wallpaper::Picture::Aurora);
+        }
         for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
             window.send(Event::key(KeyCode::Settings, 0));
         }
@@ -579,7 +584,7 @@ impl Desktop {
         let (title, border) = if borderless {
             (0, 0)
         } else {
-            (TITLE_HEIGHT, 1)
+            (TITLE_HEIGHT, window::border())
         };
         let top = TOPBAR_HEIGHT + title;
         Rect::new(
@@ -706,7 +711,7 @@ impl Desktop {
         let [x, y, w, h] = [x, y, w, h].map(|v| v.min(1 << 16) as i32);
         let part = Rect::new(x, y, w, h);
         let covers =
-            |w: &Window| w.visible() && w.motion.is_none() && w.outer().intersect(part) == part;
+            |w: &Window| w.visible() && w.motion.is_none() && w.solid().intersect(part) == part;
         home.is_some_and(|home| home.pid == sender && home.ready)
             && self.windows.iter().flatten().any(covers)
     }
@@ -1415,7 +1420,7 @@ impl Desktop {
 
     /// Asks all programs with a window to end. Then the accounts are shown.
     fn log_out(&mut self) {
-        sound::play(Sound::Shutdown);
+        sound::play(Sound::Logoff);
         self.leaving = Some(uptime_ms());
         for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
             window.close();

@@ -8,11 +8,12 @@ use libdelta::delta_abi::ClockPacket;
 use libdelta::delta_abi::power::{POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket};
 use libdelta::{Result, Shm};
 use libdelta_ui::client::{self, pixels};
+use libdelta_ui::glass as clear;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT,
-    Rect, TEXT, Text, WARN_RED, font, settings,
+    Rect, TEXT, Text, WARN_RED, font, settings, theme,
 };
 
 use crate::window::Edge;
@@ -267,7 +268,12 @@ pub fn topbar(
     open: Option<usize>,
 ) {
     let bar = topbar_area(screen);
-    canvas.tint(bar, PANEL, 232);
+    if theme::aurora() {
+        canvas.tint(bar, PANEL, 150);
+        clear::shine(canvas, bar, 0, 150);
+    } else {
+        canvas.tint(bar, PANEL, 232);
+    }
     canvas.fill(Rect::new(0, bar.h - 1, bar.w, 1), BORDER);
     canvas.text_centered(&font::TITLE, logo_area(), "★", ACCENT);
     canvas.text(&font::BOLD, LOGO_WIDTH, 10, title, TEXT);
@@ -570,6 +576,7 @@ pub fn inside(panel: Rect) -> Rect {
 const MAX_BLUR: usize = 24;
 /// How much of the panel's own color is in its glass, of 255.
 const TINT: u8 = 165;
+const AURORA_TINT: u8 = 120;
 
 /// Blurred background of a panel. Making it takes long, so it is kept.
 pub struct Glass {
@@ -609,15 +616,26 @@ fn panel(canvas: &mut Canvas, area: Rect, glass: &mut Glass, scratch: &mut [u32]
     if glass.blur == 0 {
         glass.area = area;
     }
-    if glass.area != area && canvas.frost(area, PANEL, (TINT, glass.blur), picture, scratch) {
+    let aurora = theme::aurora();
+    let tint = if aurora { AURORA_TINT } else { TINT };
+    if glass.area != area && canvas.frost(area, PANEL, (tint, glass.blur), picture, scratch) {
         glass.area = area;
+        if aurora {
+            let size = (area.w * area.h) as usize;
+            let mut picture = Canvas::new(&mut picture[..size], area.w as usize);
+            clear::shine(&mut picture, Rect::new(0, 0, area.w, area.h), 0, 110);
+        }
     }
     if glass.blur > 0 && glass.area == area {
         canvas.glass(area, RADIUS, picture);
     } else {
         canvas.rounded(area, RADIUS, PANEL, 255);
     }
-    canvas.outline(area, RADIUS, ACCENT);
+    if aurora {
+        clear::rim(canvas, area, RADIUS);
+    } else {
+        canvas.outline(area, RADIUS, ACCENT);
+    }
 }
 
 /// Place of the icon of a file that is being dragged.

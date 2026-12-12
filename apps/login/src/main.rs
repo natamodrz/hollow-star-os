@@ -2,11 +2,11 @@
 #![no_main]
 
 //! The login screen. Rays of light sway behind a glass frame with a light panel. The panel lists
-//! the accounts; the chosen one takes the place of the list and asks for its password.
+//! the accounts; the chosen one takes the place of the list and asks for its password, and its
+//! wallpaper appears.
 
 mod glass;
 mod look;
-mod sky;
 
 use core::cell::Cell;
 use glass::Overlay;
@@ -14,9 +14,11 @@ use glass::Overlay;
 use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, errno};
 use libdelta::{Shm, fs, println, uptime_ms};
 use libdelta_ui::accounts::{People, people};
+use libdelta_ui::aurora::{self, blend, sine};
 use libdelta_ui::client::{self, Event, Pointer, Window, pixels};
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::{Canvas, Rect, Text, ease_out_cubic, settings};
+use libdelta_ui::wallpaper::Picture;
+use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, ease_out_cubic, settings};
 use look::ROW;
 
 /// Time between two pictures while something moves: about 22 a second, and 15 when only the rays
@@ -26,7 +28,9 @@ const IDLE_MS: u64 = 66;
 /// How long the screen takes to appear, to shake after a wrong password and to fade out.
 const INTRO_MS: u64 = 700;
 const SHAKE_MS: u64 = 500;
-const LEAVE_MS: u64 = 900;
+const LEAVE_MS: u64 = 1100;
+/// How long the wallpaper of an account takes to appear.
+const SCENE_MS: i32 = 550;
 
 pub struct Login {
     people: People,
@@ -51,6 +55,15 @@ pub struct Login {
     effects: bool,
     glass: Overlay,
     star: Overlay,
+    /// What the frame covers, while it vanishes.
+    below: Shm,
+    /// An account was picked, so that its wallpaper is wanted.
+    picked: bool,
+    /// Wallpaper of the account `painted`, and how much of it is seen, `0..=256`.
+    wallpaper: Shm,
+    painted: Option<usize>,
+    picture: Picture,
+    scene: i32,
 }
 
 #[unsafe(no_mangle)]
@@ -70,7 +83,12 @@ fn delta_main() -> usize {
     let Ok(mut base) = Shm::new((width * height * 4) as usize) else {
         return 1;
     };
-    sky::paint(pixels(&mut base), width, height);
+    let size = (width * height) as usize;
+    let mut painted = Canvas::new(&mut pixels(&mut base)[..size], width as usize);
+    aurora::paint(&mut painted, screen);
+    let (Ok(below), Ok(wallpaper)) = (Shm::new(size * 4), Shm::new(size * 4)) else {
+        return 1;
+    };
     let (Ok(glass), Ok(star)) = (glass::frame(look::FRAME.0, look::FRAME.1), glass::star()) else {
         return 1;
     };
@@ -90,6 +108,12 @@ fn delta_main() -> usize {
         effects: settings::get(&settings::load(), "effects") != Some("0"),
         glass,
         star,
+        below,
+        picked: false,
+        wallpaper,
+        painted: None,
+        picture: Picture::Aurora,
+        scene: 0,
     };
     if login.people.count == 0 {
         println!("[login]  There are no accounts");
@@ -104,6 +128,7 @@ fn delta_main() -> usize {
     let place = Cell::new((-1, -1));
     loop {
         let now = uptime_ms();
+        login.prepare(screen);
         login.step(now - last);
         last = now;
         login.draw(&mut window.canvas(), pixels(&mut base), screen, now);
@@ -156,7 +181,45 @@ impl Login {
         let list = self.scrolled == self.scroll && self.marked == self.mark();
         let intro = self.shown(now) < 256;
         let shaking = self.wrong.is_some_and(|start| now < start + SHAKE_MS);
-        opened && list && !intro && !shaking && self.leaving.is_none()
+        let scene = self.scene == self.wanted_scene();
+        opened && list && scene && !intro && !shaking && self.leaving.is_none()
+    }
+
+    /// Paints the wallpaper of the picked account when it is needed for the first time.
+    fn prepare(&mut self, screen: Rect) {
+        if !self.picked || self.painted == Some(self.chosen) {
+            return;
+        }
+        self.painted = Some(self.chosen);
+        self.scene = 0;
+        let mut path = Text::<96>::default();
+        for part in [
+            "/user/",
+            &self.people.all[self.chosen].name,
+            "/config/os.cfg",
+        ] {
+            path.push_str(part);
+        }
+        // Accounts that have never logged in have no settings yet.
+        let file = fs::read(&path);
+        let text = file.as_deref().map(core::str::from_utf8);
+        self.picture = match text {
+            Ok(Ok(text)) => Picture::new(text),
+            _ => Picture::Night,
+        };
+        let size = (screen.w * screen.h) as usize;
+        let pixels = &mut pixels(&mut self.wallpaper)[..size];
+        let mut canvas = Canvas::new(pixels, screen.w as usize);
+        self.picture.draw(&mut canvas, screen);
+    }
+
+    /// The Aurora goes on moving until the desktop comes. Other wallpapers appear at once.
+    fn wanted_scene(&self) -> i32 {
+        let other = self.picture != Picture::Aurora || self.leaving.is_some();
+        match self.picked && other {
+            true => 256,
+            false => 0,
+        }
     }
 
     /// Where the mark of the chosen row belongs.
@@ -193,6 +256,14 @@ impl Login {
         let (scroll, mark) = (self.scroll, self.mark());
         toward(&mut self.scrolled, scroll);
         toward(&mut self.marked, mark);
+        // The wallpaper takes longer, and goes the same way all the time.
+        let (scene, wanted) = (self.scene, self.wanted_scene());
+        let way = if self.effects {
+            (ms as i32 * 256 / SCENE_MS).max(1)
+        } else {
+            256
+        };
+        self.scene = scene + (wanted - scene).clamp(-way, way);
     }
 
     fn handle(&mut self, event: Event, screen: Rect) {
@@ -219,6 +290,7 @@ impl Login {
                 if self.needs_password() && !character.is_control() =>
             {
                 self.open = true;
+                self.picked = true;
                 self.password.push(character);
                 self.wrong = None;
             }
@@ -239,6 +311,8 @@ impl Login {
                     self.enter();
                 } else if self.button_at(&layout, x, y) {
                     self.log_in();
+                } else if self.open && layout.picture.contains(x, y) {
+                    self.picked = true;
                 }
             }
             _ => {}
@@ -285,6 +359,7 @@ impl Login {
 
     /// Opens the chosen account, or logs in when nothing is left to ask.
     fn enter(&mut self) {
+        self.picked = true;
         if self.open || !self.needs_password() {
             return self.log_in();
         }
@@ -297,6 +372,7 @@ impl Login {
         self.password = Text::default();
         self.wrong = None;
         self.open = self.people.count == 1;
+        self.picked = false;
     }
 
     fn choose(&mut self, index: usize) {
@@ -317,8 +393,9 @@ impl Login {
         let person = self.people.all[self.chosen];
         match fs::log_in(&person.name, &self.password) {
             Ok(()) => {
-                sound::play(Sound::Startup);
+                sound::play(Sound::Logon);
                 self.open = true;
+                self.picked = true;
                 self.leaving = Some(uptime_ms());
             }
             Err(code) => {
@@ -357,13 +434,13 @@ impl Login {
             Some(start) if now < start + SHAKE_MS && self.effects => {
                 let t = (now - start) as i32;
                 let left = SHAKE_MS as i32 - t;
-                sky::sine(t * 7) * 14 * left / SHAKE_MS as i32 / 256
+                sine(t * 7) * 14 * left / SHAKE_MS as i32 / 256
             }
             _ => 0,
         }
     }
 
-    /// How dark it is after logging in, `0..=256`. The greeting is seen first.
+    /// How far the frame has vanished after logging in, `0..=256`. The greeting is seen first.
     fn left(&self, now: u64) -> i32 {
         match self.leaving {
             Some(start) => {
@@ -375,9 +452,26 @@ impl Login {
     }
 
     fn draw(&mut self, canvas: &mut Canvas, base: &[u32], screen: Rect, now: u64) {
-        canvas.restore(screen, base);
-        let time = if self.effects { now } else { 0 };
-        sky::rays(canvas.pixels_mut(), screen.w, screen.h, time);
+        if self.scene < 256 {
+            canvas.restore(screen, base);
+            // They start as in the picture that the desktop shows before.
+            let time = if self.effects {
+                now - self.started.min(now)
+            } else {
+                0
+            };
+            aurora::rays(canvas, screen, time);
+        }
+        let wallpaper = pixels(&mut self.wallpaper);
+        match (ease_in_out_quad((self.scene as u32) << 8) >> 8).min(256) {
+            0 => {}
+            256 => canvas.restore(screen, wallpaper),
+            part => {
+                for (pixel, new) in canvas.pixels_mut().iter_mut().zip(wallpaper) {
+                    *pixel = blend(*pixel, *new, part);
+                }
+            }
+        }
         let layout = look::Layout::new(self, screen, now);
         look::draw(self, canvas, &layout, screen, now);
     }

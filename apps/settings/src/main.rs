@@ -19,9 +19,10 @@ use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::sidebar::{self, Sidebar};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{self, SCHEMES};
+use libdelta_ui::wallpaper::Picture;
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
-    pages, settings,
+    glass, pages, settings,
 };
 
 const WIDTH: i32 = 660;
@@ -171,7 +172,11 @@ impl<'a> Row<'a> {
     }
 
     fn choice_height(&self) -> i32 {
-        if self.key == "accent" { 62 } else { 34 }
+        match self.key {
+            "accent" => 62,
+            "theme" | "picture" => 118,
+            _ => 34,
+        }
     }
 
     /// Where the next row starts.
@@ -195,7 +200,17 @@ impl<'a> Row<'a> {
             }
             _ => {}
         }
-        settings::save(&settings::set(&settings::load(), self.key, value))?;
+        let mut new = settings::set(&settings::load(), self.key, value);
+        if self.key == "theme" {
+            // A theme brings its color and its wallpaper, which can be changed afterwards.
+            let (accent, picture) = match value {
+                "aurora" => (DIGITS[theme::VIOLET], "aurora"),
+                _ => (DIGITS[0], "night"),
+            };
+            new = settings::set(&new, "accent", accent);
+            new = settings::set(&new, "picture", picture);
+        }
+        settings::save(&new)?;
         if self.key == "vol" {
             // Nothing on the screen changes, so only the sounds must know.
             port_send(
@@ -255,10 +270,59 @@ impl<'a> Row<'a> {
                 canvas.rounded(dot, 12, SCHEMES[i].primary ^ 1, 255);
                 place = Rect::new(area.x, area.y + 40, area.w, 18);
             }
+            if matches!(self.key, "theme" | "picture") {
+                let preview = Rect::new(area.x + 5, area.y + 5, area.w - 10, 84);
+                draw_preview(canvas, preview, &self.choices[i].0, self.key == "theme");
+                place = Rect::new(area.x, area.y + 94, area.w, 18);
+            }
             let name = font::TEXT.shorten(name, area.w - 6);
             canvas.text_centered(&font::TEXT, place, &name, TEXT);
         }
     }
+}
+
+/// Small picture of a wallpaper, and for a theme of a window and the dock in front of it.
+fn draw_preview(canvas: &mut Canvas, area: Rect, value: &str, with_window: bool) {
+    let clip = canvas.clip();
+    canvas.set_clip(clip.intersect(area));
+    let aurora = value == "aurora";
+    let picture = if aurora {
+        Picture::Aurora
+    } else {
+        Picture::Night
+    };
+    picture.draw(canvas, area);
+    if with_window {
+        let outer = Rect::new(area.x + area.w / 2 - 50, area.y + 12, 100, 50);
+        let dock = Rect::new(area.x + 6, area.y + area.h - 15, 56, 11);
+        // Fixed colors, because this is not always the theme that is used now.
+        if aurora {
+            for (part, radius) in [(outer, 5), (dock, 4)] {
+                canvas.rounded(part, radius, 0x0026_1B55, 140);
+                glass::shine(canvas, part, radius, 230);
+                glass::rim(canvas, part, radius);
+            }
+            let close = Rect::new(outer.x + outer.w - 15, outer.y + 3, 10, 6);
+            canvas.rounded(close, 2, 0x00D8_3A5C, 255);
+            let content = Rect::new(outer.x + 4, outer.y + 12, outer.w - 8, outer.h - 16);
+            canvas.fill(content, 0x001A_1239);
+        } else {
+            canvas.fill(outer, 0x005A_5A5A);
+            let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, 10);
+            canvas.fill(bar, 0x00C0_C0C0);
+            canvas.fill(Rect::new(bar.x + bar.w - 13, bar.y, 12, 7), 0x00C4_8083);
+            let content = Rect::new(outer.x + 1, outer.y + 11, outer.w - 2, outer.h - 12);
+            canvas.fill(content, 0x0013_1927);
+            canvas.rounded(dock, 4, 0x001B_2337, 255);
+            canvas.outline(dock, 4, 0x00F4_B41B);
+        }
+        let color = if aurora { 0x009D_6BFE } else { 0x00F4_B41B };
+        let line = Rect::new(outer.x + 12, outer.y + 20, 34, 4);
+        canvas.rounded(line, 2, color, 255);
+        let line = Rect::new(line.x, line.y + 10, 62, 4);
+        canvas.rounded(line, 2, 0x0090_98B0, 255);
+    }
+    canvas.set_clip(clip);
 }
 
 /// Changes the volume at once, before it is saved.

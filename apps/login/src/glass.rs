@@ -5,7 +5,8 @@ use libdelta::{Result, Shm};
 use libdelta_ui::client::pixels;
 use libdelta_ui::{Canvas, Rect, lerp_color};
 
-use crate::sky::{blend, sine};
+use libdelta_ui::aurora::blend;
+use libdelta_ui::glass::{SUB, distance, reflection};
 
 /// The light panel inside the glass.
 pub const PAPER: u32 = 0x00FA_FAFD;
@@ -15,8 +16,6 @@ const ABOVE: i32 = 44;
 const BELOW: i32 = 38;
 /// How far the shadow around the glass reaches.
 const SHADOW: i32 = 16;
-/// Sixteenths of a pixel.
-const SUB: i32 = 16;
 
 /// Rows of `0xAARRGGBB`.
 pub struct Overlay {
@@ -77,15 +76,6 @@ fn over(pixel: &mut u32, color: u32, alpha: i32) {
     *pixel = total << 24 | mix(16) | mix(8) | mix(0);
 }
 
-/// Distance of a point from the edge of a rounded rectangle, negative inside. All in sixteenths.
-fn distance(x: i32, y: i32, area: Rect, radius: i32) -> i32 {
-    let [w, h, radius] = [area.w, area.h, radius].map(|v| v * SUB);
-    let dx = (x - area.x * SUB - w / 2).abs() - w / 2 + radius;
-    let dy = (y - area.y * SUB - h / 2).abs() - h / 2 + radius;
-    let corner = (dx.max(0).pow(2) + dy.max(0).pow(2)) as u32;
-    corner.isqrt() as i32 + dx.max(dy).min(0) - radius
-}
-
 /// How much of a pixel is inside, `0..=256`, when its middle is at this distance.
 fn cover(distance: i32) -> i32 {
     ((SUB / 2 - distance) * 256 / SUB).clamp(0, 256)
@@ -125,11 +115,7 @@ pub fn frame(width: i32, height: i32) -> Result<Overlay> {
             let inside = cover(outer);
             if inside > 0 {
                 let (gx, gy) = (x - glass.x, y - glass.y);
-                // Brighter at the top, and where light falls across it.
-                let top = (height / 3 - gy).max(0) * 256 / (height / 3);
-                let slope = (gx * 2 + gy * 3) * 1024 / (width * 2);
-                let beam = (sine(slope - 60) + sine(slope * 5 / 2 + 400) / 3).max(0);
-                let white = 46 + top * 58 / 256 + beam * (30 + top * 60 / 256) / 256;
+                let white = reflection(gx, gy, width, height);
                 over(pixel, 0x00F4_EEFF, white * inside / 256);
                 // Darker again at the bottom, below the words.
                 let low = (gy - height + BELOW).max(0) * 256 / BELOW;

@@ -1,32 +1,116 @@
-//! Night sky with the Hollow Star.
+//! Pictures behind the windows, and what moves in them.
 
-use crate::{ACCENT_AMBER, Canvas, Rect, TEXT, font, lerp_color, settings};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::{ACCENT_AMBER, Canvas, Rect, TEXT, aurora, font, lerp_color, settings};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picture {
+    /// Night sky with the Hollow Star.
+    Night,
+    /// The light behind the login screen.
+    Aurora,
+}
+
+impl Picture {
+    /// The choice of the user.
+    pub fn new(settings: &str) -> Self {
+        match settings::get(settings, "picture") {
+            Some("aurora") => Self::Aurora,
+            _ => Self::Night,
+        }
+    }
+
+    /// Fills `area`, which may be a small preview. Only the clip is drawn.
+    pub fn draw(self, canvas: &mut Canvas, area: Rect) {
+        match self {
+            Self::Night => night(canvas, area),
+            Self::Aurora => {
+                aurora::paint(canvas, area);
+                aurora::rays(canvas, area, 0);
+            }
+        }
+    }
+}
+
+static AURORA: AtomicBool = AtomicBool::new(false);
+
+/// The picture that this program uses.
+pub fn picture() -> Picture {
+    match AURORA.load(Ordering::Relaxed) {
+        true => Picture::Aurora,
+        false => Picture::Night,
+    }
+}
+
+pub fn use_picture(picture: Picture) {
+    AURORA.store(picture == Picture::Aurora, Ordering::Relaxed);
+}
+
+pub fn draw(canvas: &mut Canvas, screen: Rect) {
+    picture().draw(canvas, screen);
+}
+
+/// A copy of the picture, if it would take long to paint it each time.
+#[cfg(target_os = "none")]
+#[derive(Default)]
+pub struct Painted(Option<libdelta::Shm>);
+
+#[cfg(target_os = "none")]
+impl Painted {
+    /// Paints the picture that is used now. Without memory for it, it is painted each time.
+    pub fn renew(&mut self, screen: Rect) {
+        if picture() == Picture::Night {
+            self.0 = None;
+        } else if self.0.is_none() {
+            self.0 = libdelta::Shm::new((screen.w * screen.h * 4) as usize).ok();
+            if let Some(copy) = &mut self.0 {
+                let pixels = crate::client::pixels(copy);
+                let size = (screen.w * screen.h) as usize;
+                draw(
+                    &mut Canvas::new(&mut pixels[..size], screen.w as usize),
+                    screen,
+                );
+            }
+        }
+    }
+
+    pub fn draw(&mut self, canvas: &mut Canvas, screen: Rect) {
+        match &mut self.0 {
+            Some(copy) => canvas.image(0, 0, crate::client::pixels(copy), screen.w as usize),
+            None => draw(canvas, screen),
+        }
+    }
+}
 
 const TOP: u32 = 0x000B_1020;
 const BOTTOM: u32 = 0x0020_2F50;
-const STARS: u32 = 90;
+const STARS: i32 = 90;
 
-pub fn draw(canvas: &mut Canvas, screen: Rect) {
-    let clip = canvas.clip();
-    let color = |y: i32| lerp_color(TOP, BOTTOM, (y * 255 / screen.h.max(1)) as u8);
+fn night(canvas: &mut Canvas, area: Rect) {
+    let clip = canvas.clip().intersect(area);
+    let color = |y: i32| lerp_color(TOP, BOTTOM, (y * 255 / area.h.max(1)) as u8);
     for y in clip.y..clip.y + clip.h {
-        canvas.fill(Rect::new(clip.x, y, clip.w, 1), color(y));
+        canvas.fill(Rect::new(clip.x, y, clip.w, 1), color(y - area.y));
     }
     let mut random = 0x02F6_E2B1u32;
     let mut next = |limit: i32| {
         random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         (random >> 16) as i32 % limit.max(1)
     };
-    for i in 0..STARS {
-        let (x, y, light) = (next(screen.w), next(screen.h), next(90) as u8 + 30);
+    let small = area.h < 240;
+    for i in 0..if small { STARS / 4 } else { STARS } {
+        let (x, y) = (area.x + next(area.w), area.y + next(area.h));
+        let light = next(90) as u8 + 30;
         let color = if i % 3 == 0 { ACCENT_AMBER } else { TEXT };
         canvas.tint(Rect::new(x, y, 1, 1), color, light + 60);
         canvas.tint(Rect::new(x - 1, y, 3, 1), color, light / 3);
         canvas.tint(Rect::new(x, y - 1, 1, 3), color, light / 3);
     }
-    let emblem = Rect::new(0, screen.h / 2 - 60, screen.w, 120);
-    let faint = lerp_color(color(screen.h / 2), TEXT, 34);
-    canvas.text_centered(&font::EMBLEM, emblem, "★", faint);
+    let emblem = Rect::new(area.x, area.y + area.h / 2 - 60, area.w, 120);
+    let faint = lerp_color(color(area.h / 2), TEXT, 34);
+    let font = if small { &font::TITLE } else { &font::EMBLEM };
+    canvas.text_centered(font, emblem, "★", faint);
 }
 
 const ONE: i32 = 256;

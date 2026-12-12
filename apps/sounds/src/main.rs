@@ -17,9 +17,11 @@ use libdelta_ui::sound::{self, Sound, Wav};
 use libdelta_ui::{Text, settings};
 
 /// Used without sound files: frequencies that play together, and how long.
-const TONES: [(Sound, [u16; 3], u16); 4] = [
+const TONES: [(Sound, [u16; 3], u16); 6] = [
     (Sound::Startup, [262, 392, 659], 2200),
     (Sound::Shutdown, [196, 294, 392], 1500),
+    (Sound::Logon, [392, 587, 988], 1300),
+    (Sound::Logoff, [247, 330, 494], 1000),
     (Sound::Error, [165, 196, 0], 350),
     (Sound::Notice, [880, 1320, 0], 450),
 ];

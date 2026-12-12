@@ -12,7 +12,7 @@ use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::wallpaper::{self, Movement};
+use libdelta_ui::wallpaper::{Movement, Painted};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
     menu, settings,
@@ -178,6 +178,7 @@ pub struct View {
     change: Rect,
     /// Of the wallpaper.
     pub movement: Movement,
+    painted: Painted,
     /// Where the user has put desktop icons.
     spots: Spots,
 }
@@ -217,6 +218,7 @@ impl View {
             time: None,
             change: Rect::new(0, 0, 0, 0),
             movement: Movement::NONE,
+            painted: Painted::default(),
             spots: Spots::load(),
         };
         view.start_movement();
@@ -586,6 +588,7 @@ impl View {
             area.y = HOME_TOP;
             area.h -= HOME_TOP + HOME_BOTTOM + self.dock_icon;
             self.movement = Movement::new(&settings::load(), area);
+            self.painted.renew(self.screen);
         }
     }
 
@@ -1143,9 +1146,9 @@ impl View {
         Rect::new(self.screen.w / 2 - 150, 44, 300, 110)
     }
 
-    pub fn draw(&self, canvas: &mut Canvas) {
+    pub fn draw(&mut self, canvas: &mut Canvas) {
         if self.home {
-            wallpaper::draw(canvas, self.screen);
+            self.painted.draw(canvas, self.screen);
             self.movement.draw(canvas);
             self.draw_clock(canvas);
         } else {

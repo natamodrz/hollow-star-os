@@ -1,6 +1,6 @@
 //! Color palette and clean convex-rounded / sharp-edge container descriptors.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Lightened deep-slate canvas background (`#131926`, replacing near-black `#0A0E14`).
 pub const BG: u32 = 0x0013_1926;
@@ -101,8 +101,32 @@ pub fn set_scheme(index: usize) {
     );
 }
 
-/// Replaces the accent colors by those of the chosen scheme.
+/// Number of the violet scheme, which belongs to the Aurora theme.
+pub const VIOLET: usize = 4;
+
+static AURORA: AtomicBool = AtomicBool::new(false);
+
+/// Whether the Aurora theme is used: violet colors, and panels and windows of clear glass.
+pub fn aurora() -> bool {
+    AURORA.load(Ordering::Relaxed)
+}
+
+pub fn set_aurora(on: bool) {
+    AURORA.store(on, Ordering::Relaxed);
+}
+
+/// Replaces the accent colors by those of the chosen scheme, and the others by those of the theme.
 pub fn chosen(color: u32) -> u32 {
+    if aurora() {
+        match color {
+            BG => return 0x001A_1238,
+            PANEL => return 0x0026_1B54,
+            PANEL_ALT => return 0x0038_2A76,
+            BORDER => return 0x005C_4A9E,
+            MUTED => return 0x00AD_A3D2,
+            _ => {}
+        }
+    }
     let scheme = &SCHEMES[scheme()];
     match color {
         ACCENT_YELLOW => scheme.primary,

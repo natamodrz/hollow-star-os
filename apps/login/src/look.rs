@@ -2,6 +2,7 @@
 //! inside the glass: the list, the chosen account with its password field, and the words below.
 
 use libdelta_ui::accounts;
+use libdelta_ui::client::pixels;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, ease_out_cubic, font, lerp_color};
 
@@ -98,7 +99,7 @@ impl Layout {
 
     /// Rows of the screen that change while only the light moves.
     pub fn lively(&self, screen: Rect) -> Rect {
-        let floor = crate::sky::horizon(screen.h) + screen.h / 50 + 10;
+        let floor = libdelta_ui::aurora::horizon(screen.h) + screen.h / 50 + 10;
         let bottom = floor.max(self.frame.y + self.frame.h + 20).min(screen.h);
         Rect::new(0, 0, screen.w, bottom)
     }
@@ -155,6 +156,13 @@ fn word(index: i32) -> &'static str {
 pub fn draw(login: &mut Login, canvas: &mut Canvas, layout: &Layout, screen: Rect, now: u64) {
     let frame = layout.frame;
     let star = frame.y - STAR + 2;
+    // It appears over the light, and vanishes after logging in, when only the wallpaper stays.
+    let seen = login.shown(now).min(256 - login.left(now));
+    let all = Rect::new(frame.x, star, frame.w, frame.y + frame.h - star);
+    let all = all.grow(20).intersect(screen);
+    if seen < 256 {
+        canvas.save(all, pixels(&mut login.below));
+    }
     login.star.draw(canvas, (screen.w - STAR) / 2, star);
     login.glass.draw(canvas, frame.x, frame.y);
 
@@ -180,10 +188,8 @@ pub fn draw(login: &mut Login, canvas: &mut Canvas, layout: &Layout, screen: Rec
         menu(canvas, layout, entry);
     }
 
-    // Appearing from the dark, and going back into it after logging in.
-    let dark = (256 - login.shown(now)).max(login.left(now));
-    if dark > 0 {
-        canvas.tint(screen, 0, dark.min(255) as u8);
+    if seen < 256 {
+        canvas.fade(all, pixels(&mut login.below), seen.min(255) as u8);
     }
 }
 

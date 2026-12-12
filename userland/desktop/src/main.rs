@@ -18,15 +18,16 @@ use libdelta::delta_abi::{
     AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
     DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
     DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
-    KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE,
-    LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER,
-    LAUNCH_WARNING, MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
-    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
-    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD,
-    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD,
-    SVC_SOUNDS, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, errno, pack_msg, pointer_btn, unpack_msg,
+    KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO,
+    LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
+    LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
+    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT,
+    POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO,
+    SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, errno, pack_msg,
+    pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -64,6 +65,12 @@ const HOME: &str = "desktop";
 const SETUP: &str = "setup";
 /// Argument of the program that shows the accounts to log in.
 const LOGIN: &str = "login";
+/// Argument of the same program while the user is logged out or the computer is switched off.
+const FAREWELL: &str = "farewell";
+/// After this time without its picture, only words are shown.
+const FAREWELL_MS: u64 = 2500;
+/// Shortest time for logging out.
+const FAREWELL_MIN_MS: u64 = 1500;
 /// Programs that change the whole system, which only administrators may start.
 const FOR_ADMINS: [&str; 3] = ["Disks", "Update", "Packages"];
 /// How long programs may take to end when the user logs out.
@@ -230,6 +237,8 @@ struct Desktop {
     session: Option<fs::Session>,
     /// How the account leaves the computer, and since when the programs are asked to end.
     leaving: Option<(Leaving, u64)>,
+    /// The end is shown without the program for it, which did not come.
+    plain: bool,
     /// Account whose password the login screen asks for first.
     waiting: Text<64>,
     /// There are other accounts to switch to.
@@ -335,6 +344,7 @@ fn serve() -> Result<()> {
         greeted: false,
         session: None,
         leaving: None,
+        plain: false,
         waiting: Text::default(),
         others: false,
         clip_user: 0,
@@ -378,8 +388,17 @@ fn serve() -> Result<()> {
     desktop.draw();
     let (mut last_frame, mut last_cleanup) = (0, 0);
     loop {
-        if let Ok(msg) = port_recv_timeout(port, 1) {
+        // All that wait: showing a picture may take as long as the screen needs for one, and a
+        // program that asks for several things must not wait that long for each of them.
+        let begin = uptime_ms();
+        for _ in 0..32 {
+            let Ok(msg) = port_recv_timeout(port, 1) else {
+                break;
+            };
             desktop.request(&msg);
+            if uptime_ms() > begin + 1 {
+                break;
+            }
         }
         let now = uptime_ms();
         if now == last_frame {
@@ -388,6 +407,10 @@ fn serve() -> Result<()> {
         last_frame = now;
         if let Some((end, start)) = desktop.end {
             let waited = now - start;
+            if waited > FAREWELL_MS && !desktop.plain && !desktop.home_is(FAREWELL) {
+                desktop.plain = true;
+                desktop.screen.change(desktop.screen.area);
+            }
             if sounds_play() {
                 desktop.last_sound = now;
             }
@@ -570,7 +593,7 @@ impl Desktop {
                         self.launch(name, argument)
                     }
                     LAUNCH_FOLDER => self.launch("Files", text),
-                    LAUNCH_INFO..=LAUNCH_NOTICE | LAUNCH_COPY | LAUNCH_WALLPAPER => {
+                    LAUNCH_INFO..=LAUNCH_NOTICE | LAUNCH_COPY | LAUNCH_WALLPAPER | LAUNCH_FACE => {
                         self.message(packet.arg, text)
                     }
                     LAUNCH_TEXT => self.launch("Notes", text),
@@ -762,7 +785,7 @@ impl Desktop {
         let argument = child.map_or(Text::default(), |c| c.argument);
         let kind = child.map_or(0, |c| c.kind);
         let background = flags & DESKTOP_BACKGROUND != 0;
-        if background && &*argument != HOME && &*argument != LOGIN {
+        if background && ![HOME, LOGIN, FAREWELL].contains(&&*argument) {
             return Err(errno::EPERM);
         }
         // The user may have changed what the program has asked for.
@@ -816,6 +839,10 @@ impl Desktop {
         }
         self.remove(pid);
         if background {
+            // The icons of an account that is logged out give way to the farewell.
+            if let Some(home) = self.home.as_ref().filter(|home| home.closing) {
+                let _ = libdelta::end_process(home.pid as usize);
+            }
             self.home = Some(Window::new(pid, 0, request, frame, screen));
             return Ok(reply);
         }
@@ -965,6 +992,34 @@ impl Desktop {
             && let Err(code) = self.launch(name, argument)
         {
             println!("[screen] {name} did not start: error {code}");
+        }
+    }
+
+    /// Whether the program with this argument is behind all windows, with a picture.
+    fn home_is(&self, argument: &str) -> bool {
+        let home = self.home.as_ref().filter(|home| home.ready);
+        let child = home.and_then(|home| self.child(home.pid));
+        child.is_some_and(|child| &*child.argument == argument)
+    }
+
+    /// Shows what happens now in the look of the login screen.
+    fn say_farewell(&mut self, end: Option<End>) {
+        let kind = end.map_or(0, |end| end as u64);
+        let mut children = self.children.iter().flatten();
+        if children.any(|c| &*c.argument == FAREWELL && c.kind == kind) {
+            return;
+        }
+        // Like the login screen, it does not belong to the account.
+        let _ = libdelta::set_child_user(0);
+        let started = self.start("Login", FAREWELL, kind);
+        let _ = libdelta::set_child_user(self.user());
+        if let Err(code) = started {
+            println!("[screen] The farewell did not start: error {code}");
+        }
+        for child in self.children.iter_mut().flatten() {
+            if &*child.argument == FAREWELL {
+                child.user = 0;
+            }
         }
     }
 
@@ -1627,6 +1682,9 @@ impl Desktop {
         if let Some(home) = &mut self.home {
             home.close();
         }
+        if how == Leaving::LogOut {
+            self.say_farewell(self.ends);
+        }
         self.screen.change(self.screen.area);
     }
 
@@ -1644,6 +1702,10 @@ impl Desktop {
             count += 1;
         }
         if count > 0 && now < start + LOG_OUT_MS {
+            return;
+        }
+        // Long enough to read what happens.
+        if how == Leaving::LogOut && self.ends.is_none() && now < start + FAREWELL_MIN_MS {
             return;
         }
         for pid in &remaining[..count] {
@@ -1697,6 +1759,7 @@ impl Desktop {
     }
 
     fn play_end(&mut self, end: End) {
+        self.say_farewell(Some(end));
         sound::play(Sound::Shutdown);
         self.end = Some((end, uptime_ms()));
         self.screen.change(self.screen.area);
@@ -1708,6 +1771,7 @@ impl Desktop {
             End::Restart => drop(reboot()),
             End::Off if power_off().is_err() => {
                 self.end = Some((End::Failed, uptime_ms()));
+                self.say_farewell(Some(End::Failed));
                 self.screen.change(self.screen.area);
             }
             End::Off | End::Failed => {}
@@ -2256,7 +2320,8 @@ impl Desktop {
             self.start_glass.forget();
         }
         let mut areas = self.screen.take_changes();
-        let visible = self.running && self.boot.is_none() && self.end.is_none();
+        let visible =
+            self.running && self.boot.is_none() && self.end.is_none() && self.ends.is_none();
         let pointer = self.pointer.filter(|_| visible);
         let pointer = pointer.map(|(x, y)| (x, y, self.shape(), self.look));
         let moved = self.shown.map(|shown| shown.0) != pointer;
@@ -2426,10 +2491,10 @@ impl Desktop {
             return;
         }
         if let Some((end, _)) = self.end {
-            return shell::ending(&mut canvas, screen, Some(end));
-        }
-        if self.ends.is_some() {
-            return shell::ending(&mut canvas, screen, None);
+            if self.plain {
+                shell::ending(&mut canvas, screen, end);
+            }
+            return;
         }
         if !locked && !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());

@@ -386,7 +386,8 @@ fn card(canvas: &mut Canvas, login: &Login, frame: Rect) {
 /// logging in it comes back, with words below it that say what happens.
 fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rect, now: u64) {
     // The night sky has a large star in the middle. This one goes inside of it, and the words below.
-    let night = login.leaving.is_some() && login.picture == Picture::Night;
+    let ends = login.farewell.is_some() && login.base == Picture::Night;
+    let night = ends || login.leaving.is_some() && login.picture == Picture::Night;
     let (middle, words_at) = match night {
         true => (screen.h / 2 - 47, 112),
         false => (screen.h * 47 / 100 - STAR / 2, STAR + 8),
@@ -397,7 +398,7 @@ fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rec
     if seen == 0 {
         return;
     }
-    let all = Rect::new(x - 200, y, 400, STAR + 60).intersect(screen);
+    let all = Rect::new(x - 220, y, 440, STAR + 80).intersect(screen);
     if seen < 256 {
         canvas.save(all, pixels(&mut login.below));
     }
@@ -417,6 +418,23 @@ fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rec
         );
         let line = Rect::new(all.x, y + words_at, all.w, 20);
         canvas.text_centered(&font::TEXT, line, words[step], WHITE);
+    }
+    if let Some(kind) = login.farewell {
+        let words = match kind {
+            0 => tr("Logging out", "Wylogowywanie"),
+            1 => tr("Restarting", "Uruchamianie ponownie"),
+            2 => tr("Switching off", "Wyłączanie"),
+            _ => tr(
+                "You can now switch the computer off.",
+                "Możesz teraz wyłączyć komputer przyciskiem.",
+            ),
+        };
+        let line = Rect::new(all.x, y + words_at, all.w, 24);
+        canvas.text_centered(&font::TITLE, line, words, WHITE);
+        if kind < 3 {
+            let colors = [Colors::of(login.is_aurora()).star[2], 0x0058_6580];
+            dots(canvas, screen.w / 2 - 15, line.y + 32, colors, now);
+        }
     }
     if seen < 256 {
         canvas.fade(all, pixels(&mut login.below), seen.min(255) as u8);
@@ -457,7 +475,7 @@ fn list(canvas: &mut Canvas, login: &Login, layout: &Layout) {
         // The chosen one is drawn on its way while the account opens.
         if i != login.chosen || layout.opened == 0 {
             let area = layout.row_picture(row);
-            picture(canvas, login, area, &person.name);
+            picture(canvas, login, area, i);
             let x = area.x + area.w + 16;
             let y = row.y + (row.h - font::TITLE.capitals) / 2 - 8;
             canvas.text(&font::TITLE, x, y, &person.name, colors.ink);
@@ -492,7 +510,7 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
     }
     let colors = Colors::of(login.is_aurora());
     let person = &login.people.all[login.chosen];
-    picture(canvas, login, layout.picture, &person.name);
+    picture(canvas, login, layout.picture, login.chosen);
     let (x, y) = layout.name;
     canvas.text(&font::TITLE, x, y, &person.name, colors.ink);
     // The rest appears in the second half of the way.
@@ -589,29 +607,37 @@ fn dots(canvas: &mut Canvas, x: i32, y: i32, colors: [u32; 2], now: u64) {
     }
 }
 
-/// The picture of an account in a thin frame: its color with its first letter, and a shine.
-fn picture(canvas: &mut Canvas, login: &Login, area: Rect, name: &str) {
+/// The picture of the account `index` in a thin frame, with a shine.
+fn picture(canvas: &mut Canvas, login: &Login, area: Rect, index: usize) {
+    let person = &login.people.all[index];
+    let photo = login.people.photo(index);
     if !login.is_aurora() {
-        return accounts::picture(canvas, area, name);
+        return accounts::picture(canvas, area, &person.name, person.face, photo);
     }
     let shadow = Rect::new(area.x, area.y + 1, area.w + 1, area.h + 1);
     canvas.rounded(shadow, 5, 0x0020_2A38, 60);
     canvas.rounded(area, 4, 0x00A4_ABB6, 255);
     canvas.rounded(inset(area, 1), 3, 0x00FF_FFFF, 255);
     let inner = inset(area, 4);
-    let color = accounts::color(name);
+    if accounts::draw_photo(canvas, inner, 2, person.face, photo) {
+        return;
+    }
+    let color = person.face.color(&person.name);
     let top = lerp_color(color, 0x00FF_FFFF, 90);
     gradient(canvas, inner, 2, top, lerp_color(color, 0x000A_1018, 90));
+    let shine = Rect::new(inner.x, inner.y, inner.w, inner.h * 45 / 100);
+    if accounts::draw_symbol(canvas, inner, person.face) {
+        return canvas.rounded_parts(shine, [2, 0], 0x00FF_FFFF, 30);
+    }
     let font = match area.w {
         60.. => &font::HEADING,
         _ => &font::TITLE,
     };
     let mut bytes = [0; 4];
-    let letter = accounts::letter(name, &mut bytes);
+    let letter = accounts::letter(&person.name, &mut bytes);
     let below = Rect::new(inner.x, inner.y + 1, inner.w, inner.h);
     canvas.text_centered(font, below, letter, lerp_color(color, 0, 170));
     canvas.text_centered(font, inner, letter, WHITE);
-    let shine = Rect::new(inner.x, inner.y, inner.w, inner.h * 45 / 100);
     canvas.rounded_parts(shine, [2, 0], 0x00FF_FFFF, 46);
 }
 

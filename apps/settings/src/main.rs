@@ -166,7 +166,8 @@ impl<'a> Row<'a> {
         Rect::new(LEFT, self.y + 24, self.width - 60, 30)
     }
 
-    /// Number of the current value. The first one is used if nothing was chosen yet.
+    /// Number of the current value. The first one is used if nothing was chosen yet, and the count
+    /// if another row has the value.
     fn chosen(&self, all: &str) -> usize {
         let mut value = Text::<32>::from(settings::get(all, self.key).unwrap_or(""));
         match self.key {
@@ -179,7 +180,10 @@ impl<'a> Row<'a> {
             _ => {}
         }
         let choices = self.choices[..self.count].iter();
-        choices.map(|c| c.0).position(|c| c == value).unwrap_or(0)
+        let found = choices.map(|c| c.0).position(|c| c == value);
+        // Two rows share this one, and only one of them has the value.
+        let other = self.key == "cursor" && !(value.is_empty() && &*self.choices[0].0 == "0");
+        found.unwrap_or(if other { self.count } else { 0 })
     }
 
     /// Place of a choice.
@@ -621,6 +625,7 @@ fn delta_main() -> usize {
                     None
                 }
                 KeyCode::Left if choices > 1 => Some((chosen + choices - 1) % choices),
+                KeyCode::Right if choices > 1 && chosen == choices => Some(0),
                 KeyCode::Right if choices > 1 => Some((chosen + 1) % choices),
                 KeyCode::Enter if acts && choices > 0 => Some(chosen),
                 KeyCode::Esc => return 0,

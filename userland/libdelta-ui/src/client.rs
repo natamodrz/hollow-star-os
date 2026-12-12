@@ -9,7 +9,7 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno,
     pack_msg, unpack_msg,
 };
-use libdelta::{Result, Shm, exit, port_call, service_lookup};
+use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
 use crate::{Canvas, Rect, Text, i18n, settings};
 
@@ -272,11 +272,19 @@ impl Window {
 
     /// Like [`Self::event`], but movements only change the pointer.
     pub fn event_over(&mut self, ms: u32, pointer: impl Fn(i32, i32) -> Pointer) -> Option<Event> {
+        let end = uptime_ms() + u64::from(ms);
+        let mut left = ms;
         loop {
-            match self.event(ms) {
+            match self.event(left) {
                 Some(Event::Hover { x, y }) => self.pointer = pointer(x, y),
                 event => return event,
             }
+            // A mouse that moves all the time must not stop the program from drawing.
+            let now = uptime_ms();
+            if now > end {
+                return None;
+            }
+            left = (end - now) as u32;
         }
     }
 

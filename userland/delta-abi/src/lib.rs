@@ -434,6 +434,8 @@ pub const LAUNCH_COPY: u64 = 12;
 pub const LAUNCH_PACKAGE: u64 = 13;
 /// Uses a picture as the wallpaper (Standard edition).
 pub const LAUNCH_WALLPAPER: u64 = 14;
+/// Makes the picture of the account of a file. Standard edition only.
+pub const LAUNCH_FACE: u64 = 15;
 
 /// Plays a sound of the desktop, whose number is in the first byte. If the second byte is 1, it is played
 /// even if the user has turned it off (Standard edition). No reply.

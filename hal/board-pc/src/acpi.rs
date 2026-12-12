@@ -4,7 +4,7 @@ use core::fmt;
 
 use hal_core::{CpuTopology, Device, DeviceKind, DeviceList, PortRange};
 
-use crate::port::{inl, inw, io_wait, outb, outl, outw};
+use crate::port::{inb, inl, inw, io_wait, outb, outl, outw};
 
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
 
@@ -234,10 +234,17 @@ pub struct PowerOff {
     half: u16,
     /// The same for the other devices.
     others: [(u16, u16); 2],
+    /// Whether cards can wake the computer through PCI Express, unless [`NO_CARDS`] forbids it.
+    express: bool,
+    /// What the chipset still knew of the last time when the computer started: events, which of
+    /// them it reports, control, the other events, and two registers of Intel chipsets.
+    before: [u32; 6],
 }
 
 /// The power button, among the events and what the chipset reports.
 const PRESSED: u16 = 1 << 8;
+/// PCI Express cards must not wake the computer.
+const NO_CARDS: u16 = 1 << 14;
 
 impl PowerOff {
     /// # Safety
@@ -247,10 +254,36 @@ impl PowerOff {
         // SAFETY: guaranteed by the caller.
         let fadt = unsafe { find_table(rsdp_phys, b"FACP") }?;
         // SAFETY: guaranteed by the caller.
-        Self::parse(fadt, unsafe { find_dsdt(fadt) }?)
+        let mut found = Self::parse(fadt, unsafe { find_dsdt(fadt) }?)?;
+        // SAFETY: ACPI names these ports, and reading changes nothing.
+        unsafe {
+            if found.events[0] != 0 {
+                found.before[0] = inw(found.events[0]).into();
+                found.before[1] = inw(found.events[0] + found.half).into();
+            }
+            found.before[2] = inw(found.ports[0]).into();
+            if found.others[0].0 != 0 {
+                found.before[3] = inl(found.others[0].0);
+            }
+        }
+        [found.before[4], found.before[5]] = crate::pci::intel_power().unwrap_or_default();
+        Some(found)
+    }
+
+    /// For finding out why a computer stays on or starts again.
+    pub fn describe(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        let [events, enabled, control, others, first, second] = self.before;
+        writeln!(
+            out,
+            "last-power {events:04x} {enabled:04x} {control:04x} {others:08x} {first:08x} \
+             {second:08x} off {:x} express {}",
+            self.types[0],
+            u8::from(self.express)
+        )
     }
 
     fn parse(fadt: &[u8], dsdt: &[u8]) -> Option<Self> {
+        const EXPRESS: u32 = 1 << 14;
         let port = |at| Some(long(fadt, at)? as u16);
         let first = port(64)?;
         (first != 0).then_some(())?;
@@ -262,7 +295,18 @@ impl PowerOff {
             events: [port(56)?, port(60)?],
             half: half(88)?,
             others: [(port(80)?, half(92)?), (port(84)?, half(93)?)],
+            express: long(fadt, 112).is_some_and(|flags| flags & EXPRESS != 0),
+            before: [0; 6],
         })
+    }
+
+    /// What to report, for computers where bit 14 forbids something.
+    fn reports(&self, events: u16) -> u16 {
+        if self.express {
+            events | NO_CARDS
+        } else {
+            events
+        }
     }
 
     fn events(&self) -> impl Iterator<Item = u16> {
@@ -292,7 +336,7 @@ impl PowerOff {
         // SAFETY: as in `take_over`. Writing ones to the first half deletes events.
         unsafe {
             for port in self.events() {
-                outw(port + self.half, 0);
+                outw(port + self.half, self.reports(0));
                 outw(port, 0xFFFF);
             }
             for (port, half) in self.others.into_iter().filter(|other| other.0 != 0) {
@@ -309,7 +353,7 @@ impl PowerOff {
     pub fn watch_button(&self) {
         for port in self.events() {
             // SAFETY: as in `forget_events`.
-            unsafe { outw(port + self.half, PRESSED) };
+            unsafe { outw(port + self.half, self.reports(PRESSED)) };
         }
     }
 
@@ -331,6 +375,7 @@ impl PowerOff {
     /// Returns only if the computer stays on. Must run on the first CPU while the others wait:
     /// the code of some BIOSes hangs otherwise.
     pub fn run(self) {
+        finish_talking();
         self.take_over();
         self.sleep();
         pause_until(|| false);
@@ -347,7 +392,8 @@ impl PowerOff {
         const SLEEP_ASKS_BIOS: u32 = 1 << 4;
         /// Distance from the first event port, the same from ICH2 to Haswell.
         const REQUESTS: u16 = 0x30;
-        if !crate::pci::has_intel_chipset() || self.events[0] & 0x7F != 0 || self.events[0] == 0 {
+        if crate::pci::intel_power().is_none() || self.events[0] & 0x7F != 0 || self.events[0] == 0
+        {
             return false;
         }
         // SAFETY: the events are the first of the chipset's 128 power management ports. This one
@@ -365,6 +411,8 @@ impl PowerOff {
         // SAFETY: ACPI names these ports for exactly this purpose.
         unsafe {
             for sleep in [0, SLEEP] {
+                // Everything must be in the memory, as ACPI asks.
+                core::arch::asm!("wbinvd", options(nostack, preserves_flags));
                 for (port, kind) in self.ports.into_iter().zip(self.types) {
                     if port != 0 {
                         let value = inw(port) & !(TYPE | SLEEP) | u16::from(kind & 7) << 10;
@@ -372,6 +420,39 @@ impl PowerOff {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Ends what a driver was just telling the embedded controller and the keyboard: the code of the
+/// BIOS that switches off may wait for them.
+fn finish_talking() {
+    const CONTROLLER: [u16; 2] = [0x62, 0x66];
+    const KEYBOARD: [u16; 2] = [0x60, 0x64];
+    const HAS_DATA: u8 = 1 << 0;
+    const ALONE: u8 = 1 << 4;
+    const SHARE: u8 = 0x83;
+    for [data, command] in [CONTROLLER, KEYBOARD] {
+        for _ in 0..20_000 {
+            // SAFETY: the ports of these controllers. Their drivers do not run any more.
+            unsafe {
+                let status = inb(command);
+                if status == 0xFF {
+                    break;
+                }
+                if status & HAS_DATA != 0 {
+                    inb(data);
+                }
+            }
+            io_wait();
+        }
+    }
+    let [_, command] = CONTROLLER;
+    // SAFETY: as above.
+    unsafe {
+        let status = inb(command);
+        if status != 0xFF && status & ALONE != 0 {
+            outb(command, SHARE);
         }
     }
 }
@@ -529,8 +610,14 @@ mod tests {
             events: [0x1000, 0],
             half: 2,
             others: [(0x1028, 4), (0, 0)],
+            express: false,
+            before: [0; 6],
         };
         assert_eq!(PowerOff::parse(&fadt, long), Some(off));
+        assert_eq!(off.reports(PRESSED), PRESSED);
+        fadt[113] = 1 << 6;
+        let express = PowerOff::parse(&fadt, long).expect("the same table");
+        assert_eq!(express.reports(PRESSED), PRESSED | NO_CARDS);
         assert_eq!(off_types(b"_S5_\x12\x46\x00\x04\x00\x0A\x05"), Some([0, 5]));
         assert_eq!(off_types(b"_S5_\x12\x06\x04\x0A"), None);
         assert_eq!(PowerOff::parse(&fadt[..60], long), None);

@@ -3,9 +3,9 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO,
-    LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
-    LAUNCH_WALLPAPER, errno, pointer_btn,
+    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT,
+    LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND,
+    LAUNCH_TEXT, LAUNCH_WALLPAPER, errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
@@ -56,6 +56,7 @@ enum Action {
     Eject,
     Info,
     Wallpaper,
+    Face,
     Keep,
     DeleteAll,
     Arrange,
@@ -81,6 +82,7 @@ impl Action {
             Self::Eject => tr("Eject", "Wysuń"),
             Self::Info => tr("Information", "Informacje"),
             Self::Wallpaper => tr("Set as wallpaper", "Ustaw jako tapetę"),
+            Self::Face => tr("Set as my account picture", "Ustaw jako zdjęcie konta"),
             Self::Keep => tr("Keep", "Zostaw"),
             Self::DeleteAll => tr("Yes, delete forever", "Tak, usuń na zawsze"),
             Self::Arrange => tr("Arrange icons", "Uporządkuj ikony"),
@@ -101,10 +103,10 @@ struct Grip {
 }
 
 /// In one menu.
-const MOST_ACTIONS: usize = 6;
+const MOST_ACTIONS: usize = 7;
 
 /// In the order of their numbers.
-const ACTIONS: [Action; 15] = [
+const ACTIONS: [Action; 16] = [
     Action::Open,
     Action::Copy,
     Action::Paste,
@@ -120,6 +122,7 @@ const ACTIONS: [Action; 15] = [
     Action::Eject,
     Action::Info,
     Action::Wallpaper,
+    Action::Face,
 ];
 
 /// Menus in the top bar.
@@ -639,16 +642,16 @@ impl View {
             Some(_) if in_trash => &[Restore, Delete, Info],
             // Partitions stay where they are.
             Some(_) if &*self.dir == "/" => &[Open, Info],
-            Some(Kind::Picture) if fs::is_disc(&self.dir) => &[Open, Wallpaper, Copy, Info],
+            Some(Kind::Picture) if fs::is_disc(&self.dir) => &[Open, Wallpaper, Face, Copy, Info],
             Some(_) if fs::is_disc(&self.dir) => &[Open, Copy, Info],
             None if fs::is_disc(&self.dir) => &[Info],
             // The Trash only has room for files of `/user`.
             Some(Kind::Picture) if fs::is_removable(&self.dir) => {
-                &[Open, Wallpaper, Copy, Rename, Delete, Info]
+                &[Open, Wallpaper, Face, Copy, Rename, Delete, Info]
             }
             Some(_) if fs::is_removable(&self.dir) => &[Open, Copy, Rename, Delete, Info],
             Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash, Info],
-            Some(Kind::Picture) => &[Open, Wallpaper, Copy, Rename, ToTrash, Info],
+            Some(Kind::Picture) => &[Open, Wallpaper, Face, Copy, Rename, ToTrash, Info],
             Some(_) => &[Open, Copy, Rename, ToTrash, Info],
             None if in_trash => &[EmptyTrash],
             None if &*self.dir == "/" => &[],
@@ -1173,6 +1176,7 @@ impl View {
                 path.and_then(|path| open_path(LAUNCH_INFO, &path))
             }
             // Another window, because large photos take some time.
+            Action::Face => path.and_then(|path| open_path(LAUNCH_FACE, &path)),
             Action::Wallpaper => path.and_then(|path| open_path(LAUNCH_WALLPAPER, &path)),
             Action::NewFolder => self.create(tr("New folder", "Nowy folder"), fs::make_dir),
             Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
@@ -1358,7 +1362,7 @@ impl View {
     }
 
     fn clock_area(&self) -> Rect {
-        Rect::new(self.screen.w / 2 - 150, 44, 300, 110)
+        Rect::new(self.screen.w / 2 - 150, 44 + self.screen.h / 24, 300, 110)
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas) {

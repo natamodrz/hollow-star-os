@@ -82,6 +82,9 @@ pub struct Login {
     painted: Option<usize>,
     picture: Picture,
     scene: i32,
+    /// The computer is switched off or the user is logged out (0) and only words are shown: 1
+    /// restarts, 2 switches off, and 3 says that the user must do that.
+    farewell: Option<u64>,
 }
 
 #[unsafe(no_mangle)]
@@ -103,7 +106,13 @@ fn delta_main() -> usize {
     };
     let size = (width * height) as usize;
     // The desktop tells who has locked the screen.
-    let locked = Window::argument().unwrap_or_default();
+    let (kind, locked) = Window::purpose().unwrap_or_default();
+    let farewell = (&*locked == "farewell").then_some(kind);
+    let locked = if farewell.is_some() {
+        Text::default()
+    } else {
+        locked
+    };
     settings::load();
     let settings = login_settings(&locked);
     let behind = Picture::of_login(&settings);
@@ -155,8 +164,9 @@ fn delta_main() -> usize {
         painted: None,
         picture: behind,
         scene: 0,
+        farewell,
     };
-    if login.people.count == 0 {
+    if login.people.count == 0 && farewell.is_none() {
         println!("[login]  There are no accounts");
         return 1;
     }
@@ -351,7 +361,7 @@ impl Login {
     }
 
     fn handle(&mut self, event: Event, screen: Rect) {
-        if self.leaving.is_some() {
+        if self.leaving.is_some() || self.farewell.is_some() {
             return;
         }
         let count = self.people.count;
@@ -501,6 +511,9 @@ impl Login {
     }
 
     fn clickable(&self, screen: Rect, x: i32, y: i32) -> bool {
+        if self.farewell.is_some() {
+            return false;
+        }
         let layout = look::Layout::new(self, screen, uptime_ms());
         if self.menu.is_some() {
             return (0..look::ENTRIES).any(|i| layout.entry(i).contains(x, y));
@@ -522,12 +535,16 @@ impl Login {
 
     /// How far the frame has appeared, `0..=256`.
     fn shown(&self, now: u64) -> i32 {
+        if self.farewell.is_some() {
+            return 0;
+        }
         self.part(now, self.started, 550, INTRO_MS - 550)
     }
 
     /// How far the star is on its way from the middle of the screen to its place above the frame.
     fn risen(&self, now: u64) -> i32 {
         match self.leaving {
+            _ if self.farewell.is_some() => 0,
             Some(start) => 256 - self.part(now, start, 100, 450),
             None => self.part(now, self.started, 350, 600),
         }

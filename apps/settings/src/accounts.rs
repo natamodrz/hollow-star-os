@@ -6,9 +6,10 @@ use core::fmt::Write;
 
 use libdelta::delta_abi::KeyCode;
 use libdelta::fs::{self, Session};
-use libdelta_ui::accounts::{self as people, Change, Form, People};
-use libdelta_ui::client::Event;
+use libdelta_ui::accounts::{self as people, COLORS, Change, Face, Form, People, SYMBOLS, Symbol};
+use libdelta_ui::client::{self, Event};
 use libdelta_ui::i18n::tr;
+use libdelta_ui::settings;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT, Text,
@@ -23,6 +24,7 @@ const BUTTON: i32 = 34;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Password,
+    Picture,
     Kind,
     Remove,
     Add,
@@ -31,9 +33,38 @@ enum Action {
 #[derive(Clone, Copy)]
 enum Mode {
     List,
+    /// What was chosen so far.
+    Picture(Face),
     Add(Form),
     Password(Form),
     Remove,
+}
+
+/// What can be chosen for the picture.
+#[derive(Clone, Copy)]
+enum Choice {
+    Color(Option<usize>),
+    Symbol(Symbol),
+}
+
+/// The large picture that shows what was chosen.
+const PREVIEW: i32 = 96;
+
+/// The symbols in a row: the letter, the drawings and the photo.
+fn symbol_of(number: usize) -> Symbol {
+    match number {
+        0 => Symbol::Letter,
+        number if number <= SYMBOLS.len() => Symbol::Drawing(number - 1),
+        _ => Symbol::Photo,
+    }
+}
+
+fn number_of(symbol: Symbol) -> usize {
+    match symbol {
+        Symbol::Letter => 0,
+        Symbol::Drawing(number) => number + 1,
+        Symbol::Photo => SYMBOLS.len() + 1,
+    }
 }
 
 pub struct Page {
@@ -46,6 +77,8 @@ pub struct Page {
     first: usize,
     mode: Mode,
     message: Option<(Text<160>, bool)>,
+    /// Whether a photo can be chosen.
+    has_photo: bool,
 }
 
 impl Page {
@@ -58,6 +91,7 @@ impl Page {
             first: 0,
             mode: Mode::List,
             message: None,
+            has_photo: false,
         };
         page.selected = page.mine().unwrap_or(0);
         page
@@ -107,6 +141,9 @@ impl Page {
         if self.people.count > 0 && (yourself || self.admin()) {
             add(Action::Password);
         }
+        if yourself && self.me.is_some() {
+            add(Action::Picture);
+        }
         if self.people.count > 0 && self.admin() && !yourself {
             add(Action::Kind);
             add(Action::Remove);
@@ -123,6 +160,7 @@ impl Page {
         match action {
             Action::Password if yourself => tr("Change password", "Zmień hasło"),
             Action::Password => tr("Set password", "Ustaw hasło"),
+            Action::Picture => tr("Change picture", "Zmień zdjęcie"),
             Action::Kind if admin => tr("Make a user", "Zrób użytkownikiem"),
             Action::Kind => tr("Make an administrator", "Zrób administratorem"),
             Action::Remove => tr("Remove", "Usuń"),
@@ -146,7 +184,7 @@ impl Page {
                 labels[1] = Some(tr("Cancel", "Anuluj"));
                 2
             }
-            Mode::Password(_) => {
+            Mode::Password(_) | Mode::Picture(_) => {
                 labels[0] = Some(tr("Save", "Zapisz"));
                 labels[1] = Some(tr("Cancel", "Anuluj"));
                 2
@@ -194,7 +232,8 @@ impl Page {
         let on_button = buttons.iter().flatten().any(|(r, _)| r.contains(x, y));
         let on_row = matches!(self.mode, Mode::List)
             && (0..self.people.count).any(|i| self.row(area, i).is_some_and(|r| r.contains(x, y)));
-        on_button || on_row
+        let on_choice = matches!(self.mode, Mode::Picture(_)) && self.choice(area, x, y).is_some();
+        on_button || on_row || on_choice
     }
 
     pub fn handle(&mut self, event: Event, area: Rect) {
@@ -222,8 +261,23 @@ impl Page {
                     None
                 }
                 (Mode::List, KeyCode::Enter) if count > 0 => Some(self.action.min(count - 1)),
-                (Mode::Add(_) | Mode::Password(_) | Mode::Remove, KeyCode::Enter) => Some(0),
-                (Mode::Add(_) | Mode::Password(_) | Mode::Remove, KeyCode::Esc) => Some(1),
+                (_, KeyCode::Enter) => Some(0),
+                (_, KeyCode::Esc) => Some(1),
+                (Mode::Picture(face), key) => {
+                    let symbols = SYMBOLS.len() + 1 + usize::from(self.has_photo);
+                    let (colors, symbol) = (COLORS.len() + 1, number_of(face.symbol));
+                    let color = face.color.map_or(0, |color| color + 1);
+                    match key {
+                        KeyCode::Left => face.symbol = symbol_of((symbol + symbols - 1) % symbols),
+                        KeyCode::Right => face.symbol = symbol_of((symbol + 1) % symbols),
+                        KeyCode::Up => face.color = ((color + colors - 1) % colors).checked_sub(1),
+                        KeyCode::Down | KeyCode::Tab => {
+                            face.color = ((color + 1) % colors).checked_sub(1);
+                        }
+                        _ => {}
+                    }
+                    None
+                }
                 (Mode::Add(form) | Mode::Password(form), _) => {
                     form.key(key, character);
                     None
@@ -234,7 +288,13 @@ impl Page {
                 let (buttons, _) = self.buttons(area);
                 let hit = buttons.iter().flatten().position(|(r, _)| r.contains(x, y));
                 if hit.is_none() {
+                    let choice = self.choice(area, x, y);
                     match &mut self.mode {
+                        Mode::Picture(face) => match choice {
+                            Some(Choice::Color(color)) => face.color = color,
+                            Some(Choice::Symbol(symbol)) => face.symbol = symbol,
+                            None => {}
+                        },
                         Mode::List => {
                             let rows = 0..self.people.count;
                             let mut found = rows.filter(|i| self.row(area, *i).is_some());
@@ -288,6 +348,10 @@ impl Page {
                         let yourself = self.mine() == Some(self.selected);
                         Mode::Password(Form::password(yourself))
                     }
+                    Action::Picture => {
+                        self.has_photo = self.people.load_photo(self.selected);
+                        Mode::Picture(self.people.all[self.selected].face)
+                    }
                     Action::Kind => {
                         let admin = !self.people.all[self.selected].admin;
                         self.finish(&name, Change::Kind { admin });
@@ -298,6 +362,17 @@ impl Page {
                 };
             }
             _ if button == 1 => self.mode = Mode::List,
+            Mode::Picture(face) => {
+                let all = settings::load();
+                let saved = settings::save(&settings::set(&all, "face", &face.text()));
+                let text = match saved.and_then(|()| client::settings_changed()) {
+                    Ok(()) => (Text::from(tr("Saved.", "Zapisano.")), true),
+                    Err(code) => (Text::from(people::problem(code)), false),
+                };
+                self.message = Some(text);
+                self.mode = Mode::List;
+                self.reload();
+            }
             Mode::Add(mut form) | Mode::Password(mut form) => {
                 if let Some(problem) = form.check() {
                     form.problem = Some(problem);
@@ -389,6 +464,10 @@ impl Page {
                 "[Up, Down] Account   [Left, Right] Button   [Enter] OK",
                 "[Góra, Dół] Konto   [Lewo, Prawo] Przycisk   [Enter] OK",
             ),
+            Mode::Picture(_) => tr(
+                "[Left, Right] Picture   [Up, Down] Color   [Enter] Save",
+                "[Lewo, Prawo] Obrazek   [Góra, Dół] Kolor   [Enter] Zapisz",
+            ),
             Mode::Remove => tr(
                 "[Enter] Remove   [Esc] Cancel",
                 "[Enter] Usuń   [Esc] Anuluj",
@@ -405,6 +484,7 @@ impl Page {
         let name = self.name();
         match &self.mode {
             Mode::List => self.draw_list(canvas, area),
+            Mode::Picture(face) => self.draw_faces(canvas, area, *face),
             Mode::Add(form) | Mode::Password(form) => {
                 let mut title = Text::<64>::default();
                 let _ = match self.mode {
@@ -483,6 +563,87 @@ impl Page {
         }
     }
 
+    /// Where a color or a symbol is, in rows beside the large picture.
+    fn place(area: Rect, choice: Choice) -> Rect {
+        let left = area.x + PREVIEW + 24;
+        match choice {
+            Choice::Color(color) => {
+                let at = color.map_or(0, |color| color as i32 + 1);
+                Rect::new(left + at % 7 * 32, area.y + 22 + at / 7 * 32, 24, 24)
+            }
+            Choice::Symbol(symbol) => {
+                let at = number_of(symbol) as i32;
+                Rect::new(left + at % 6 * 46, area.y + 112 + at / 6 * 46, 40, 40)
+            }
+        }
+    }
+
+    fn choices(&self) -> impl Iterator<Item = Choice> {
+        let colors = (0..=COLORS.len()).map(|i| Choice::Color(i.checked_sub(1)));
+        let symbols = 0..SYMBOLS.len() + 1 + usize::from(self.has_photo);
+        colors.chain(symbols.map(|i| Choice::Symbol(symbol_of(i))))
+    }
+
+    fn choice(&self, area: Rect, x: i32, y: i32) -> Option<Choice> {
+        self.choices()
+            .find(|choice| Self::place(area, *choice).grow(3).contains(x, y))
+    }
+
+    fn draw_faces(&self, canvas: &mut Canvas, area: Rect, face: Face) {
+        let name = self.name();
+        let photo = self.people.photo(self.selected);
+        let large = Rect::new(area.x, area.y + 22, PREVIEW, PREVIEW);
+        people::picture(canvas, large, &name, face, photo);
+        let left = large.x + large.w + 24;
+        canvas.text(
+            &font::BOLD,
+            left,
+            area.y,
+            tr("Color", "Kolor"),
+            ACCENT_AMBER,
+        );
+        let title = tr("Picture", "Obrazek");
+        canvas.text(&font::BOLD, left, area.y + 90, title, ACCENT_AMBER);
+        for choice in self.choices() {
+            let place = Self::place(area, choice);
+            let chosen = match choice {
+                Choice::Color(color) => {
+                    let own = Face {
+                        color,
+                        symbol: Symbol::Letter,
+                    };
+                    canvas.rounded(place, 12, own.color(&name), 255);
+                    if color.is_none() {
+                        canvas.text_centered(&font::BOLD, place, "A", BG);
+                    }
+                    color == face.color
+                }
+                Choice::Symbol(symbol) => {
+                    let color = face.color;
+                    people::picture(canvas, place, &name, Face { color, symbol }, photo);
+                    symbol == face.symbol
+                }
+            };
+            if chosen {
+                canvas.outline(place.grow(3), place.w / 4 + 3, TEXT);
+            }
+        }
+        let lines = tr(
+            [
+                "Your own photo: right-click a JPG or PNG file",
+                "and choose \"Set as my account picture\".",
+            ],
+            [
+                "Własne zdjęcie: kliknij plik JPG lub PNG prawym",
+                "przyciskiem i wybierz „Ustaw jako zdjęcie konta”.",
+            ],
+        );
+        for (i, line) in (0..).zip(lines) {
+            let y = area.y + area.h - BUTTON - 42 + i * 17;
+            canvas.text(&font::TEXT, area.x, y, line, MUTED);
+        }
+    }
+
     fn draw_list(&self, canvas: &mut Canvas, area: Rect) {
         if self.people.count == 0 {
             let none = tr("There are no accounts yet.", "Nie ma jeszcze kont.");
@@ -497,7 +658,8 @@ impl Page {
             canvas.rounded(row, 10, if chosen { PANEL_ALT } else { PANEL }, 255);
             canvas.outline(row, 10, if chosen { ACCENT } else { BORDER });
             let picture = Rect::new(row.x + 6, row.y + 5, row.h - 10, row.h - 10);
-            people::picture(canvas, picture, &person.name);
+            let photo = self.people.photo(i);
+            people::picture(canvas, picture, &person.name, person.face, photo);
             let x = picture.x + picture.w + 12;
             let end = canvas.text(&font::BOLD, x, row.y + 8, &person.name, TEXT);
             if self.mine() == Some(i) {

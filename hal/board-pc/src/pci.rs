@@ -88,6 +88,18 @@ impl Function {
         None
     }
 
+    /// Takes back a wish of the device to wake the computer, and forbids new ones.
+    fn forbid_waking(&self) {
+        const POWER: u32 = 0x01;
+        const CONTROL: u8 = 4;
+        const MAY_WAKE: u32 = 1 << 8;
+        const WISH: u32 = 1 << 15;
+        if let Some(at) = self.capability(POWER) {
+            let control = self.read(at + CONTROL) & !MAY_WAKE;
+            self.write(at + CONTROL, control | WISH);
+        }
+    }
+
     /// Forbids the PCI Express link of the device to save power.
     fn keep_link_awake(&self) {
         const EXPRESS: u32 = 0x10;
@@ -341,21 +353,24 @@ pub fn enable_device(address: u32) {
     device.command(USE_PORTS | USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);
 }
 
-/// Adds all disk controllers to `found`, and silences all other devices.
-/// Whether the bridge to the old devices, which also has the power management, is from Intel.
-pub fn has_intel_chipset() -> bool {
+/// The power management of an Intel chipset, in the bridge to the old devices: two registers that
+/// also tell why the computer has started.
+pub fn intel_power() -> Option<[u32; 2]> {
     const BRIDGE: u32 = 0x0601;
-    let mut intel = false;
+    let mut power = None;
     find(|device| {
-        intel = device.read(CLASS) >> 16 == BRIDGE && device.read(0) & 0xFFFF == INTEL;
-        intel
+        if device.read(CLASS) >> 16 == BRIDGE && device.read(0) & 0xFFFF == INTEL {
+            power = Some([0xA0, 0xA4].map(|register| device.read(register)));
+        }
+        power.is_some()
     });
-    intel
+    power
 }
 
 /// Stops devices that work on their own, before the computer is switched off: the code of some
 /// BIOSes waits for them or hangs. `map` gives a place for a page of registers.
 pub fn stop_devices(map: &dyn Fn(u64) -> Option<usize>) {
+    const NETWORK: u32 = 0x02;
     const BRIDGES: u32 = 0x06;
     find(|device| {
         let class = device.read(CLASS) >> 8;
@@ -371,11 +386,9 @@ pub fn stop_devices(map: &dyn Fn(u64) -> Option<usize>) {
         };
         match class {
             _ if class >> 8 == HDA => {
-                const CONTROL: usize = 8;
                 if let Some(at) = registers() {
-                    // SAFETY: a register of this device, which no driver uses any more. 0 is the
-                    // reset of the controller and its codecs.
-                    unsafe { core::ptr::write_volatile((at + CONTROL) as *mut u32, 0) };
+                    // SAFETY: registers of this device, which no driver uses any more.
+                    unsafe { stop_sound(at) };
                 }
             }
             UHCI => {
@@ -402,11 +415,53 @@ pub fn stop_devices(map: &dyn Fn(u64) -> Option<usize>) {
             }
             _ => {}
         }
-        if class >> 16 != BRIDGES {
+        device.forbid_waking();
+        // The others are stopped. Some BIOSes still need them, so they may reach the memory.
+        if class >> 16 == NETWORK {
             device.command(NO_INTERRUPTS, BUS_MASTER);
+        } else if class >> 16 != BRIDGES {
+            device.command(NO_INTERRUPTS, 0);
         }
         false
     });
+}
+
+/// Stops the sound and then resets the controller and its codecs, which must not happen while they
+/// still use the memory.
+///
+/// # Safety
+///
+/// `at` must be the registers of a High Definition Audio controller that nobody uses.
+unsafe fn stop_sound(at: usize) {
+    const STREAMS: usize = 0x00;
+    const CONTROL: usize = 0x08;
+    const INTERRUPTS: usize = 0x20;
+    const COMMANDS: usize = 0x4C;
+    const ANSWERS: usize = 0x5C;
+    const FIRST_STREAM: usize = 0x80;
+    const STREAM: usize = 0x20;
+    const RUN: u8 = 1 << 1;
+    // SAFETY: guaranteed by the caller. All streams are within the first 4 KiB.
+    unsafe {
+        let read = |offset: usize| core::ptr::read_volatile((at + offset) as *const u8);
+        let write =
+            |offset: usize, value| core::ptr::write_volatile((at + offset) as *mut u8, value);
+        if read(CONTROL) & 1 != 0 {
+            core::ptr::write_volatile((at + INTERRUPTS) as *mut u32, 0);
+            let kinds = core::ptr::read_volatile((at + STREAMS) as *const u16);
+            let count = (kinds >> 12 & 15) + (kinds >> 8 & 15) + (kinds >> 3 & 31);
+            for stream in 0..usize::from(count) {
+                let register = FIRST_STREAM + stream * STREAM;
+                write(register, read(register) & !RUN);
+            }
+            write(COMMANDS, 0);
+            write(ANSWERS, 0);
+            for _ in 0..1000 {
+                crate::port::io_wait();
+            }
+        }
+        core::ptr::write_volatile((at + CONTROL) as *mut u32, 0);
+    }
 }
 
 pub fn disk_controllers(found: &mut DeviceList) {

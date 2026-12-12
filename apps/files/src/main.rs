@@ -11,7 +11,7 @@ mod spots;
 mod view;
 mod wallpaper;
 
-use libdelta::delta_abi::{LAUNCH_COPY, LAUNCH_INFO, LAUNCH_WALLPAPER};
+use libdelta::delta_abi::{LAUNCH_COPY, LAUNCH_FACE, LAUNCH_INFO, LAUNCH_WALLPAPER};
 use libdelta::{println, uptime_ms};
 use libdelta_ui::client::{Event, Window};
 use view::View;
@@ -34,8 +34,8 @@ fn delta_main() -> usize {
     {
         return usize::from(copy::run(text).is_err());
     }
-    if let Ok((LAUNCH_WALLPAPER, text)) = &purpose {
-        return usize::from(wallpaper::run(text).is_err());
+    if let Ok((launch @ (LAUNCH_WALLPAPER | LAUNCH_FACE), text)) = &purpose {
+        return usize::from(wallpaper::run(text, *launch == LAUNCH_FACE).is_err());
     }
     if let Ok((launch, text)) = &purpose
         && launch & 0xFFFF_FFFF >= LAUNCH_INFO

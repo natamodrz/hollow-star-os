@@ -280,6 +280,9 @@ impl Board for PcBoard {
         if let Some(acpi) = &self.acpi {
             acpi.describe(out)?;
         }
+        if let Some(power) = &self.power_off {
+            power.describe(out)?;
+        }
         if let Some(gma) = &self.gma {
             gma.describe(out)?;
         }

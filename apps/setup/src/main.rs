@@ -559,7 +559,7 @@ fn draw_others(canvas: &mut Canvas, form: &Form, added: &people::People) {
         let mut x = MARGIN;
         for person in added.iter() {
             let picture = Rect::new(x, y - 5, 22, 22);
-            people::picture(canvas, picture, &person.name);
+            people::picture(canvas, picture, &person.name, person.face, None);
             x = canvas.text(&font::TEXT, x + 28, y, &person.name, TEXT) + 16;
         }
     }

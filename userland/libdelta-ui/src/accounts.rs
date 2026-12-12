@@ -2,10 +2,13 @@
 //! account or password, and the requests to the file server, which checks every change
 //! (`vfs_core::accounts::apply`).
 
+use core::fmt::Write;
+
 use delta_abi::KeyCode;
 use vfs_core::accounts::{self, NAME_MAX, PASSWORD_MAX};
 
 use crate::i18n::tr;
+use crate::icons::{self, Icon};
 use crate::{
     ACCENT, ACCENT_AMBER, BORDER, CYAN, Canvas, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
     lerp_color,
@@ -14,18 +17,132 @@ use crate::{
 pub use vfs_core::accounts::Change;
 
 /// Colors of the pictures of the accounts.
-pub const COLORS: [u32; 6] = [
+pub const COLORS: [u32; 12] = [
     ACCENT,
     CYAN,
     OK_GREEN,
     0x00B4_8CFF,
     0x00FF_8A5C,
     0x005C_C8FF,
+    0x00FF_6B6B,
+    0x00FF_7AC0,
+    0x003D_6BFF,
+    0x0030_C9A0,
+    0x008C_9AB4,
+    0x002C_3650,
+];
+/// How many of them accounts get by their name.
+const BY_NAME: usize = 6;
+
+/// Drawings for the pictures of the accounts.
+pub static SYMBOLS: [&Icon; 16] = [
+    &icons::FACE_STAR,
+    &icons::FACE_HEART,
+    &icons::FACE_MOON,
+    &icons::FACE_SUN,
+    &icons::FACE_FLOWER,
+    &icons::FACE_TREE,
+    &icons::FACE_PLANET,
+    &icons::FACE_ROCKET,
+    &icons::FACE_CAT,
+    &icons::FACE_DOG,
+    &icons::FACE_FOX,
+    &icons::FACE_PENGUIN,
+    &icons::FACE_GHOST,
+    &icons::FACE_ROBOT,
+    &icons::FACE_MUSIC,
+    &icons::FACE_GAME,
 ];
 
-/// The color of an account, always the same for a name.
-pub fn color(name: &str) -> u32 {
-    COLORS[name.bytes().map(usize::from).sum::<usize>() % COLORS.len()]
+/// What is on the picture of an account.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Symbol {
+    /// The first letter of the name.
+    #[default]
+    Letter,
+    /// One of [`SYMBOLS`].
+    Drawing(usize),
+    /// The copy of a photo in the folder of the account.
+    Photo,
+}
+
+/// The picture that a person has chosen, `face=<color>:<symbol>` in the settings. The color `0`
+/// depends on the name, and the symbol is `0` for the letter, the number of a drawing or `photo`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Face {
+    /// Place in [`COLORS`].
+    pub color: Option<usize>,
+    pub symbol: Symbol,
+}
+
+impl Face {
+    /// Unknown values mean the same as none.
+    pub fn parse(value: &str) -> Self {
+        let (color, symbol) = value.split_once(':').unwrap_or((value, ""));
+        let number = |text: &str, count: usize| {
+            let number = text.parse::<usize>().ok()?.checked_sub(1)?;
+            (number < count).then_some(number)
+        };
+        let symbol = match symbol {
+            "photo" => Symbol::Photo,
+            symbol => number(symbol, SYMBOLS.len()).map_or(Symbol::Letter, Symbol::Drawing),
+        };
+        Self {
+            color: number(color, COLORS.len()),
+            symbol,
+        }
+    }
+
+    pub fn text(&self) -> Text<16> {
+        let mut text = Text::default();
+        let _ = write!(text, "{}:", self.color.map_or(0, |color| color + 1));
+        let _ = match self.symbol {
+            Symbol::Letter => write!(text, "0"),
+            Symbol::Drawing(number) => write!(text, "{}", number + 1),
+            Symbol::Photo => write!(text, "photo"),
+        };
+        text
+    }
+
+    /// The color, which is always the same for a name when none was chosen.
+    pub fn color(&self, name: &str) -> u32 {
+        let by_name = || name.bytes().map(usize::from).sum::<usize>() % BY_NAME;
+        COLORS[self.color.unwrap_or_else(by_name)]
+    }
+}
+
+/// Width and height of the copy of a photo.
+pub const PHOTO: i32 = 96;
+
+/// Draws the photo, if the account has chosen it and it is there.
+pub fn draw_photo(
+    canvas: &mut Canvas,
+    area: Rect,
+    radius: i32,
+    face: Face,
+    photo: Option<&[u32]>,
+) -> bool {
+    let photo = photo.filter(|_| face.symbol == Symbol::Photo);
+    if let Some(photo) = photo {
+        canvas.scaled_picture(area, radius, photo, PHOTO);
+    }
+    photo.is_some()
+}
+
+/// Draws the symbol, if it is a drawing.
+pub fn draw_symbol(canvas: &mut Canvas, area: Rect, face: Face) -> bool {
+    let Symbol::Drawing(number) = face.symbol else {
+        return false;
+    };
+    let size = (area.w * 7 / 8).min(64);
+    let place = Rect::new(
+        area.x + (area.w - size) / 2,
+        area.y + (area.h - size) / 2,
+        size,
+        size,
+    );
+    canvas.scaled_icon(SYMBOLS[number], place);
+    true
 }
 
 /// First letter of a name, in capitals.
@@ -34,10 +151,14 @@ pub fn letter<'a>(name: &str, out: &'a mut [u8; 4]) -> &'a str {
     first.encode_utf8(out)
 }
 
-/// The picture of an account: a rounded square of its color with its first letter.
-pub fn picture(canvas: &mut Canvas, area: Rect, name: &str) {
+/// The picture of an account: a rounded square with its photo, or of its color with a drawing or
+/// its first letter.
+pub fn picture(canvas: &mut Canvas, area: Rect, name: &str, face: Face, photo: Option<&[u32]>) {
     let radius = area.w / 4;
-    let color = color(name);
+    let color = face.color(name);
+    if draw_photo(canvas, area, radius, face, photo) {
+        return canvas.outline(area, radius, lerp_color(BORDER, color, 120));
+    }
     canvas.rounded(area, radius, lerp_color(PANEL_ALT, color, 150), 255);
     // Lighter at the top, like light from above.
     let top = Rect::new(area.x, area.y, area.w, area.h / 2);
@@ -46,7 +167,12 @@ pub fn picture(canvas: &mut Canvas, area: Rect, name: &str) {
     canvas.rounded(area, radius, 0x00FF_FFFF, 28);
     canvas.set_clip(saved);
     canvas.outline(area, radius, lerp_color(BORDER, color, 120));
-    let font = if area.w >= 30 {
+    if draw_symbol(canvas, area, face) {
+        return;
+    }
+    let font = if area.w >= 60 {
+        &font::HEADING
+    } else if area.w >= 30 {
         &font::TITLE
     } else {
         &font::BOLD
@@ -60,13 +186,17 @@ pub struct Person {
     pub name: Text<NAME_MAX>,
     pub admin: bool,
     pub password: bool,
+    /// The default if the settings of the account cannot be read.
+    pub face: Face,
 }
 
 /// All accounts, in the order of the file.
-#[derive(Clone, Copy)]
 pub struct People {
     pub all: [Person; accounts::MAX],
     pub count: usize,
+    /// The photos one after another, if there are any. Those of accounts without one are black.
+    #[cfg(target_os = "none")]
+    photos: Option<libdelta::Shm>,
 }
 
 impl People {
@@ -74,12 +204,15 @@ impl People {
         let mut people = Self {
             all: [Person::default(); accounts::MAX],
             count: 0,
+            #[cfg(target_os = "none")]
+            photos: None,
         };
         for account in accounts::all(text) {
             people.all[people.count] = Person {
                 name: Text::from(account.name),
                 admin: account.admin,
                 password: account.has_password(),
+                face: Face::default(),
             };
             people.count += 1;
         }
@@ -121,23 +254,20 @@ pub fn problem(code: isize) -> &'static str {
 
 #[cfg(target_os = "none")]
 mod requests {
-    use libdelta::{Result, fs};
+    use libdelta::delta_abi::errno;
+    use libdelta::{Result, Shm, fs};
+    use libmedia::photo::fill;
     use vfs_core::accounts::{self, Change, PASSWORD_MAX};
 
-    use super::People;
+    use super::{Face, PHOTO, People, Symbol};
     use crate::Text;
+    use crate::client::pixels;
     use crate::settings::{self, Settings};
 
     /// Settings for the login screen: those of the account that has locked the screen, or of the
     /// one that was used last, as they are now.
     pub fn login_settings(locked: &str) -> Settings {
-        let own = |name: &str| {
-            let mut path = Text::<96>::default();
-            for part in ["/user/", name, "/config/os.cfg"] {
-                path.push_str(part);
-            }
-            read(&path)
-        };
+        let own = |name: &str| read(&file_of(name, "os.cfg"));
         if !locked.is_empty() {
             return own(locked).unwrap_or_default();
         }
@@ -162,16 +292,89 @@ mod requests {
         fs::change_account(name, offset, &secret[..len])
     }
 
-    /// The accounts in `/user/accounts`.
+    fn file_of(name: &str, file: &str) -> Text<96> {
+        let mut path = Text::default();
+        for part in ["/user/", name, "/config/", file] {
+            path.push_str(part);
+        }
+        path
+    }
+
+    /// The accounts in `/user/accounts`, with their pictures.
     pub fn people() -> People {
         let file = fs::read(accounts::FILE).ok();
         let text = file.as_deref().and_then(|t| core::str::from_utf8(t).ok());
-        People::read(text.unwrap_or(""))
+        let mut people = People::read(text.unwrap_or(""));
+        for index in 0..people.count {
+            let name = people.all[index].name;
+            let settings = read(&file_of(&name, "os.cfg")).unwrap_or_default();
+            let face = settings::get(&settings, "face").unwrap_or("");
+            people.all[index].face = Face::parse(face);
+            if people.all[index].face.symbol == Symbol::Photo
+                && people.load(index, &file_of(&name, FILE)).is_err()
+            {
+                people.all[index].face.symbol = Symbol::Letter;
+            }
+        }
+        people
+    }
+
+    const FILE: &str = "picture";
+    const MAGIC: &[u8] = b"HSFACE1\0";
+    const POINTS: usize = (PHOTO * PHOTO) as usize;
+
+    /// Saves a photo for the pictures of the account that is logged in.
+    pub fn save_photo(picture: &[u32], size: (usize, usize)) -> Result<()> {
+        let mut points = Shm::new(POINTS * 4)?;
+        let points = &mut pixels(&mut points)[..POINTS];
+        fill(picture, size, points, PHOTO as usize);
+        let mut data = Shm::new(MAGIC.len() + POINTS * 3)?;
+        let (magic, colors) = data.split_at_mut(MAGIC.len());
+        magic.copy_from_slice(MAGIC);
+        for (point, bytes) in points.iter().zip(colors.as_chunks_mut::<3>().0) {
+            let [_, color @ ..] = point.to_be_bytes();
+            *bytes = color;
+        }
+        let _ = fs::make_dir("/user/config");
+        fs::write("/user/config/picture", &data[..MAGIC.len() + POINTS * 3])
+    }
+
+    impl People {
+        /// The photo of an account, [`PHOTO`] pixels wide and high.
+        pub fn photo(&self, index: usize) -> Option<&[u32]> {
+            let photos = self.photos.as_ref()?;
+            // SAFETY: every bit pattern is a valid `u32`.
+            let points = unsafe { photos.align_to::<u32>().1 };
+            points.get(index * POINTS..(index + 1) * POINTS)
+        }
+
+        /// Whether the account has saved a photo, also if it has chosen something else.
+        pub fn load_photo(&mut self, index: usize) -> bool {
+            let name = self.all[index].name;
+            self.load(index, &file_of(&name, FILE)).is_ok()
+        }
+
+        fn load(&mut self, index: usize, path: &str) -> Result<()> {
+            let file = fs::read(path)?;
+            let colors = file.strip_prefix(MAGIC).ok_or(errno::EINVAL)?;
+            if colors.len() < POINTS * 3 {
+                return Err(errno::EINVAL);
+            }
+            if self.photos.is_none() {
+                self.photos = Some(Shm::new(accounts::MAX * POINTS * 4)?);
+            }
+            let photos = self.photos.as_mut().ok_or(errno::ENOMEM)?;
+            let points = &mut pixels(photos)[index * POINTS..(index + 1) * POINTS];
+            for (point, [red, green, blue]) in points.iter_mut().zip(colors.as_chunks::<3>().0) {
+                *point = u32::from_be_bytes([0, *red, *green, *blue]);
+            }
+            Ok(())
+        }
     }
 }
 
 #[cfg(target_os = "none")]
-pub use requests::{change, login_settings, people};
+pub use requests::{change, login_settings, people, save_photo};
 
 /// The parts of a [`Form`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -418,5 +621,24 @@ impl Form {
                 canvas.fill(Rect::new(end + 2, place.y + 8, 2, 16), ACCENT);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faces_survive_the_settings() {
+        for symbol in [Symbol::Letter, Symbol::Drawing(15), Symbol::Photo] {
+            for color in [None, Some(0), Some(11)] {
+                let face = Face { color, symbol };
+                assert_eq!(Face::parse(&face.text()), face);
+            }
+        }
+        for wrong in ["", "0", "13:17", "x:y", ":", "-1:-1"] {
+            assert_eq!(Face::parse(wrong), Face::default());
+        }
+        assert_eq!(Face::default().color("a"), COLORS[97 % BY_NAME]);
     }
 }

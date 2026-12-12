@@ -544,20 +544,19 @@ pub fn boot(canvas: &mut Canvas, screen: Rect, step: i32) {
 /// How the work with the computer ends.
 #[derive(Clone, Copy)]
 pub enum End {
-    Restart,
+    Restart = 1,
     Off,
     /// The computer cannot switch itself off.
     Failed,
 }
 
-/// `None` while the user is logged out before.
-pub fn ending(canvas: &mut Canvas, screen: Rect, end: Option<End>) {
+/// Says how it ends when the login screen cannot do that.
+pub fn ending(canvas: &mut Canvas, screen: Rect, end: End) {
     canvas.tint(screen, 0, 150);
     let text = match end {
-        None => tr("Logging out…", "Wylogowywanie…"),
-        Some(End::Restart) => tr("Restarting…", "Uruchamianie ponownie…"),
-        Some(End::Off) => tr("Switching off…", "Wyłączanie…"),
-        Some(End::Failed) => tr(
+        End::Restart => tr("Restarting…", "Uruchamianie ponownie…"),
+        End::Off => tr("Switching off…", "Wyłączanie…"),
+        End::Failed => tr(
             "You can now switch the computer off.",
             "Możesz teraz wyłączyć komputer przyciskiem.",
         ),
@@ -695,24 +694,36 @@ pub struct Pointer {
     size: i32,
     /// Inside, tail and edge.
     colors: [u32; 3],
-    /// Instead of the colors.
-    glass: bool,
+    /// Color of the glass instead of the colors.
+    glass: Option<u32>,
 }
 
 impl Pointer {
     pub const NORMAL: Self = Self {
         size: 32,
         colors: [WHITE, ACCENT, BLACK],
-        glass: false,
+        glass: None,
     };
 
-    /// The colors have the same numbers as on Deck. Glass is 4.
+    /// The colors have the same numbers as on Deck. From 4 on they are of glass.
     pub fn new(settings: &str) -> Self {
         let colors = match settings::get(settings, "cursor") {
             Some("1") => [ACCENT, ACCENT_AMBER, BLACK],
             Some("2") => [0x0010_141C, ACCENT, WHITE],
             Some("3") => [0x005C_E1E6, WHITE, BLACK],
             _ => Self::NORMAL.colors,
+        };
+        let glass = match settings::get(settings, "cursor") {
+            Some("4") => Some(0x0084_98C8),
+            Some("5") => Some(0x002A_72F0),
+            Some("6") => Some(0x0010_B4C8),
+            Some("7") => Some(0x0022_B45A),
+            Some("8") => Some(0x00F0_A010),
+            Some("9") => Some(0x00E8_3A48),
+            Some("10") => Some(0x00F0_5AA8),
+            Some("11") => Some(0x0084_4AF0),
+            Some("12") => Some(0x0020_283C),
+            _ => None,
         };
         let size = match settings::get(settings, "cursor_size") {
             Some("2") => 44,
@@ -722,7 +733,7 @@ impl Pointer {
         Self {
             size,
             colors,
-            glass: settings::get(settings, "cursor") == Some("4"),
+            glass,
         }
     }
 
@@ -767,8 +778,8 @@ impl Pointer {
             130
         };
         canvas.icon_shadow(icon, x, y, size, strength);
-        if self.glass {
-            canvas.glass_icon(icon, x, y, size);
+        if let Some(tint) = self.glass {
+            canvas.glass_icon(icon, x, y, size, tint);
         } else {
             canvas.colored_icon(icon, x, y, size, self.colors);
         }

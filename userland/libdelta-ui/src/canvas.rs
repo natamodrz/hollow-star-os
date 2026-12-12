@@ -384,6 +384,36 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws a square picture, `side` pixels wide, in a smaller size and with round corners.
+    pub fn scaled_picture(&mut self, area: Rect, radius: i32, picture: &[u32], side: i32) {
+        let size = area.w;
+        if size <= 0 || picture.len() < (side * side) as usize {
+            return;
+        }
+        let visible = area.intersect(self.clip);
+        for y in visible.y - area.y..visible.y - area.y + visible.h {
+            let (x0, row) = self.row(area.y + y, area.x, area.x + size);
+            for (x, pixel) in (x0 - area.x..).zip(row) {
+                let (mut sum, mut count) = ([0; 3], 0);
+                let below =
+                    |at: i32| at * side / size..((at + 1) * side / size).max(at * side / size + 1);
+                for from_y in below(y) {
+                    for from_x in below(x) {
+                        let color = picture[(from_y * side + from_x) as usize].to_be_bytes();
+                        for (sum, part) in sum.iter_mut().zip(&color[1..]) {
+                            *sum += u32::from(*part);
+                        }
+                        count += 1;
+                    }
+                }
+                let [red, green, blue] = sum.map(|sum| (sum / count) as u8);
+                let color = u32::from_be_bytes([0, red, green, blue]);
+                let from_side = |at: i32| at.min(size - 1 - at);
+                *pixel = lerp_color(*pixel, color, corner(from_side(x), from_side(y), radius));
+            }
+        }
+    }
+
     /// Like [`Self::icon`] with other colors instead of red, green and blue.
     pub fn colored_icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32, colors: [u32; 3]) {
         let colors = colors.map(|color| chosen(color).to_be_bytes());
@@ -450,12 +480,12 @@ impl<'a> Canvas<'a> {
 
     pub const LARGEST_SHADOW: i32 = 56;
 
-    /// Like [`Self::colored_icon`], but the inside is of clear glass, and the edge is bright with a
-    /// thin dark line around it.
-    pub fn glass_icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32) {
+    /// Like [`Self::colored_icon`], but the inside is of glass in the color `tint`, and the edge is
+    /// bright with a thin dark line around it.
+    pub fn glass_icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32, tint: u32) {
         const LIGHT: u32 = 0x00FF_FFFF;
         const DARK: u32 = 0x0022_1A44;
-        const BODY: u32 = 0x00C6_D6FF;
+        let bright = lerp_color(tint, LIGHT, 200);
         let pixels = icon.pixels(size);
         let coverage = |x: i32, y: i32| {
             let inside = (0..size).contains(&x) && (0..size).contains(&y);
@@ -478,11 +508,11 @@ impl<'a> Canvas<'a> {
                 let edge = pixels[(row * size + column) as usize][2];
                 // Light falls on the upper left part of it.
                 let light = (size * 3 / 2 - row * 2 - column).max(0) * 150 / (size * 3 / 2);
-                let glass = lerp_color(BODY, LIGHT, (light + 60) as u8);
-                let body = lerp_color(*pixel, glass, (70 + light * 2 / 3) as u8);
+                let glass = lerp_color(tint, LIGHT, light as u8);
+                let body = lerp_color(*pixel, glass, (130 + light / 4) as u8);
                 let sum: u32 = near.into_iter().map(u32::from).sum();
                 let depth = (sum * 3 / 8).min(255) as u8;
-                let rim = lerp_color(*pixel, lerp_color(DARK, LIGHT, depth), 235);
+                let rim = lerp_color(*pixel, lerp_color(DARK, bright, depth), 240);
                 *pixel = lerp_color(*pixel, lerp_color(body, rim, edge), covered);
             }
         }
@@ -528,7 +558,7 @@ mod tests {
                 let mut pixels = std::vec![0xFF_FFFF; 120 * 120];
                 let mut canvas = Canvas::new(&mut pixels, 120);
                 canvas.icon_shadow(&crate::icons::POINTER, at, at, size, 130);
-                canvas.glass_icon(&crate::icons::POINTER, at, at, size);
+                canvas.glass_icon(&crate::icons::POINTER, at, at, size, 0x0084_98C8);
                 let area = Rect::new(at - more, at - more, size + 2 * more, size + 2 * more);
                 let mut changed = 0;
                 for (i, pixel) in pixels.iter().enumerate() {

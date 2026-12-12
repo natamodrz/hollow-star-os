@@ -93,6 +93,8 @@ pub const MSG_SD_READ: u64 = 0x201;
 pub const MSG_SD_WRITE: u64 = 0x202;
 /// Writes cached data to the disk itself (Standard edition).
 pub const MSG_SD_FLUSH: u64 = 0x203;
+/// Opens the drive whose number is in `status` (Standard only).
+pub const MSG_SD_EJECT: u64 = 0x280;
 pub const MSG_SD_ACK: u64 = 0x2FF;
 
 /// VFS server IPC opcodes (`svc.vfs`).
@@ -443,6 +445,9 @@ pub const MSG_CLOCK_ACK: u64 = 0xAFF;
 /// Power management sub-commands passed to [`SyscallId::PowerControl`] and [`MSG_DESKTOP_POWER`].
 pub const POWER_CMD_REBOOT: usize = 1;
 pub const POWER_CMD_SHUTDOWN: usize = 2;
+/// Returns whether the power button was pressed since the last call. Only for the system
+/// (Standard only).
+pub const POWER_CMD_BUTTON: usize = 0x80;
 
 /// Maximum inline payload size inside [`IpcMessage`].
 pub const IPC_MAX_DATA: usize = 96;

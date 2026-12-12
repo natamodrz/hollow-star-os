@@ -64,6 +64,20 @@ pub fn use_screen(screen: Option<Device>, blitter: Option<Device>) {
 
 /// Draws the message. All other CPUs must have stopped.
 pub fn show(info: &PanicInfo<'_>) {
+    draw(|page| page.fill(info));
+}
+
+/// Draws a heading and lines of text. All other CPUs must have stopped.
+pub fn tell(heading: &str, lines: &[&str]) {
+    draw(|page| {
+        page.begin(heading);
+        for line in lines {
+            let _ = writeln!(page, "{line}");
+        }
+    });
+}
+
+fn draw(write: impl Fn(&mut Page)) {
     let Some(pictures) = PICTURES.try_lock().and_then(|pictures| *pictures) else {
         return;
     };
@@ -73,7 +87,7 @@ pub fn show(info: &PanicInfo<'_>) {
             continue;
         };
         if let Some(at) = arch::map_screen(phys, pictures.screen.bytes(), slot) {
-            Page::new(pictures.screen, at).fill(info);
+            write(&mut Page::new(pictures.screen, at));
         }
     }
 }
@@ -101,15 +115,20 @@ impl Page {
         }
     }
 
-    fn fill(mut self, info: &PanicInfo<'_>) {
+    /// Clears the page and writes a heading.
+    fn begin(&mut self, heading: &str) {
         let (width, height) = (self.screen.width as i32, self.screen.height as i32);
         for y in 0..height {
             for x in 0..width {
                 self.pixel(x, y, PAPER);
             }
         }
-        let _ = writeln!(self, "Hollow Star OS had to stop");
+        let _ = writeln!(self, "{heading}");
         (self.font, self.color, self.y) = (&MONO, MUTED, self.y + 8);
+    }
+
+    fn fill(&mut self, info: &PanicInfo<'_>) {
+        self.begin("Hollow Star OS had to stop");
         let _ = writeln!(
             self,
             "System musiał się zatrzymać. Zrób zdjęcie tego ekranu i przytrzymaj przycisk zasilania."
@@ -128,7 +147,7 @@ impl Page {
         );
         let _ = writeln!(self, "{info}");
         (self.color, self.y) = (MUTED, self.y + LINE);
-        let lines = (height - MARGIN - self.y) / LINE;
+        let lines = (self.screen.height as i32 - MARGIN - self.y) / LINE;
         if lines > 0 {
             log::last_lines(lines as usize, |byte| self.letter(char::from(byte)));
         }

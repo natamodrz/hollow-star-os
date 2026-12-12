@@ -60,6 +60,8 @@ enum Names {
 pub struct Iso9660 {
     root: Record,
     names: Names,
+    /// Name of the disc, filled up with spaces.
+    label: [u8; 32],
 }
 
 /// A name as UTF-8.
@@ -96,6 +98,7 @@ impl Iso9660 {
     pub fn mount(disk: &mut dyn Disk) -> Result<Self> {
         let mut data = [0; BLOCK];
         let (mut primary, mut joliet) = (None, None);
+        let mut label = [b' '; 32];
         for block in FIRST_DESCRIPTOR..FIRST_DESCRIPTOR + MAX_DESCRIPTORS {
             if u64::from(block + 1) * SECTORS_PER_BLOCK > disk.sectors() {
                 break;
@@ -106,7 +109,10 @@ impl Iso9660 {
             }
             let root = Record::parse(&data[156..190]);
             match data[0] {
-                PRIMARY => primary = Some(root?),
+                PRIMARY => {
+                    primary = Some(root?);
+                    label.copy_from_slice(&data[40..72]);
+                }
                 // Joliet marks itself with an escape sequence for UCS-2.
                 SUPPLEMENTARY if data[88..90] == [0x25, 0x2F] => joliet = Some(root?),
                 LAST => break,
@@ -127,16 +133,19 @@ impl Iso9660 {
         Ok(match (joliet, rock_ridge) {
             (Some(root), _) if root.is_dir => Self {
                 root,
+                label,
                 names: Names::Joliet,
             },
             (_, true) => Self {
                 root,
+                label,
                 names: Names::RockRidge {
                     skip: usize::from(use_area[6]),
                 },
             },
             _ => Self {
                 root,
+                label,
                 names: Names::Plain,
             },
         })
@@ -253,6 +262,17 @@ fn system_use(record: &[u8]) -> &[u8] {
 impl FileSystem for Iso9660 {
     fn name(&self) -> &'static str {
         "ISO9660"
+    }
+
+    fn label(&self) -> &str {
+        let label = core::str::from_utf8(&self.label).unwrap_or("");
+        let label = label.trim_matches([' ', '\0']);
+        // It becomes part of a line of text.
+        if label.contains(char::is_control) {
+            ""
+        } else {
+            label
+        }
     }
 
     fn writable(&self) -> bool {

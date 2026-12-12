@@ -257,13 +257,15 @@ impl Dialog {
         // Partitions are the folders that are not in another one.
         let partition = folder.is_empty() && is_dir;
         let kind = match partition {
-            true if fs::is_removable(path) => Kind::Disk,
+            true if fs::can_eject(path) => Kind::of_disk(path),
             _ => Kind::of(name, is_dir),
         };
         let name = Text::from(name);
         self.icon = Item { kind, name }.icon(false);
         self.heading = Text::from(&*font::TITLE.shorten(&name, ROOM));
         let kind = match kind {
+            Kind::AudioCd => tr("Audio CD", "Płyta Audio CD"),
+            Kind::Disc => tr("Disc", "Płyta"),
             _ if partition => tr("Disk partition", "Partycja dysku"),
             Kind::App => tr("Program", "Program"),
             Kind::Text => tr("Text", "Tekst"),

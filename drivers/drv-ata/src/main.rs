@@ -12,12 +12,14 @@ mod irq;
 mod ram;
 
 use libdelta::delta_abi::{
-    DISK_AHCI, DISK_RAM, IpcMessage, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ,
-    MSG_SD_WRITE, SD_INFO_DISC, SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
+    DISK_AHCI, DISK_RAM, IpcMessage, MSG_SD_ACK, MSG_SD_EJECT, MSG_SD_FLUSH, MSG_SD_INFO,
+    MSG_SD_READ, MSG_SD_WRITE, SD_INFO_DISC, SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, disk_controller, port_create, port_recv, port_reply, println, service_register,
 };
+
+use cd::Contents;
 
 const SECTOR: usize = 512;
 /// Longest transfer of one command.
@@ -55,12 +57,15 @@ impl Disk {
     }
 
     /// Looks again at the disc of a CD drive.
-    fn refresh(&mut self) {
-        let sectors = self.cd().map(cd::sectors);
-        match (self, sectors) {
-            (Self::Ide(disk), Some(sectors)) => disk.sectors = sectors,
-            (Self::Ahci(disk), Some(sectors)) => disk.sectors = sectors,
-            _ => {}
+    fn refresh(&mut self, contents: &mut Contents) {
+        let Some(drive) = self.cd() else {
+            return;
+        };
+        contents.refresh(drive);
+        match self {
+            Self::Ide(disk) => disk.sectors = contents.sectors(),
+            Self::Ahci(disk) => disk.sectors = contents.sectors(),
+            Self::Ram(_) => {}
         }
     }
 
@@ -73,9 +78,9 @@ impl Disk {
     }
 
     /// `data` is at most [`MAX_SECTORS`] long.
-    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+    fn read(&mut self, contents: &mut Contents, lba: u64, data: &mut [u8]) -> Result<()> {
         if let Some(drive) = self.cd() {
-            return cd::read(drive, lba, data);
+            return contents.read(drive, lba, data);
         }
         match self {
             Self::Ide(disk) => disk.read(lba, data),
@@ -108,8 +113,11 @@ impl Disk {
     }
 }
 
-#[derive(Default)]
-struct Disks([Option<Disk>; MAX_DISKS]);
+struct Disks {
+    disks: [Option<Disk>; MAX_DISKS],
+    /// What is in those that are CD drives.
+    discs: [Contents; MAX_DISKS],
+}
 
 impl Disks {
     fn add(&mut self, mut disk: Disk) {
@@ -119,12 +127,10 @@ impl Disks {
             Disk::Ram(_) => "memory",
         };
         let mib = disk.sectors() / 2048;
-        if let Some(number) = self.0.iter().position(Option::is_none) {
+        if let Some(number) = self.disks.iter().position(Option::is_none) {
             if disk.cd().is_some() {
                 // A drive that just woke up may answer only now.
-                if disk.sectors() == 0 {
-                    disk.refresh();
-                }
+                disk.refresh(&mut self.discs[number]);
                 let mib = disk.sectors() / 2048;
                 let empty = if disk.sectors() == 0 {
                     disk.cd().map(cd::why_empty)
@@ -143,16 +149,22 @@ impl Disks {
             } else {
                 println!("[disk]   Disk {number}: {name}, {mib} MiB");
             }
-            self.0[number] = Some(disk);
+            self.disks[number] = Some(disk);
         }
     }
 
     fn handle(&mut self, tag: u64, request: &mut SdIoPacket) -> Result<()> {
-        let disk = self.0.get_mut(request.status as usize);
+        let number = request.status as usize;
+        let disk = self.disks.get_mut(number);
         let disk = disk.and_then(Option::as_mut).ok_or(errno::ENODEV)?;
+        let contents = &mut self.discs[number];
         match tag {
+            MSG_SD_EJECT => {
+                cd::eject(disk.cd().ok_or(errno::EINVAL)?)?;
+                disk.refresh(contents);
+            }
             MSG_SD_INFO => {
-                disk.refresh();
+                disk.refresh(contents);
                 request.lba = disk.sectors();
                 request.count = if disk.cd().is_some() { SD_INFO_DISC } else { 0 };
                 // The name is for those who bring memory for it.
@@ -175,7 +187,7 @@ impl Disks {
                 for (i, part) in data.chunks_mut(MAX_SECTORS * SECTOR).enumerate() {
                     let lba = request.lba + (i * MAX_SECTORS) as u64;
                     if tag == MSG_SD_READ {
-                        disk.read(lba, part)?;
+                        disk.read(contents, lba, part)?;
                     } else {
                         disk.write(lba, part)?;
                     }
@@ -197,7 +209,10 @@ fn serve() -> Result<()> {
     // Early requests wait until all disks are known.
     service_register(SVC_BLK, port)?;
 
-    let mut disks = Disks::default();
+    let mut disks = Disks {
+        disks: [const { None }; MAX_DISKS],
+        discs: [const { Contents::EMPTY }; MAX_DISKS],
+    };
     let mut index = 0;
     while let Ok(controller) = disk_controller(index) {
         index += 1;

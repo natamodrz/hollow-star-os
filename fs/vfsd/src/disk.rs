@@ -3,8 +3,8 @@
 use core::cell::RefCell;
 
 use libdelta::delta_abi::{
-    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_DISC, SdIoPacket, pack_msg,
-    unpack_msg,
+    MSG_SD_EJECT, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_DISC, SdIoPacket,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Shm, port_call};
 use vfs_core::disk::{Disk, Error, Result, SECTOR};
@@ -45,6 +45,13 @@ impl<'a> RemoteDisk<'a> {
         let changed = sectors != self.sectors;
         self.sectors = sectors;
         changed
+    }
+
+    /// Opens the drive.
+    pub fn eject(&mut self) -> Result<()> {
+        self.request(MSG_SD_EJECT, 0, 0)?;
+        self.sectors = 0;
+        Ok(())
     }
 
     /// Its number on the server.

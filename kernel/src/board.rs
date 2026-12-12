@@ -49,12 +49,37 @@ pub fn reboot() -> ! {
     }
 }
 
-/// Returns only if the computer cannot be switched off.
+pub fn can_power_off() -> bool {
+    POWER_OFF.lock().is_some()
+}
+
+/// Takes the power button from the BIOS.
+pub fn take_power_button() {
+    if let Some(power) = *POWER_OFF.lock() {
+        power.take_over();
+        power.watch_button();
+    }
+}
+
+/// Whether the power button was pressed since the last call.
+pub fn power_button() -> bool {
+    let power = *POWER_OFF.lock();
+    power.is_some_and(|power| power.button())
+}
+
+/// Returns only if the computer cannot be switched off. Only for the first CPU while the others
+/// do nothing.
 pub fn power_off() {
     let power_off = *POWER_OFF.lock();
     if let Some(power_off) = power_off {
+        board_pc::pci::stop_devices(&crate::arch::map_device_page);
         power_off.run();
     }
+}
+
+/// About a microsecond.
+pub fn pause() {
+    PcBoard::pause();
 }
 
 /// Where chipsets put memory of the embedded controller (ThinkPads: the battery at `0xFE80_2000`).

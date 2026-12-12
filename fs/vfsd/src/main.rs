@@ -76,7 +76,10 @@ fn serve() -> Result<()> {
                 let result = match permitted(&files, &caller, msg.tag, &packet) {
                     Err(code) => Err(code),
                     Ok(()) if msg.tag == MSG_VFS_EJECT => {
-                        path(&packet).and_then(|path| usb.eject(&mut files, path))
+                        path(&packet).and_then(|path| match files.drive_of(path) {
+                            Some(drive) => eject_disc(&mut files, drive),
+                            None => usb.eject(&mut files, path),
+                        })
                     }
                     Ok(()) => handle(&mut files, msg.tag, &mut packet, &caller),
                 };
@@ -93,6 +96,13 @@ fn serve() -> Result<()> {
         };
         let _ = port_reply(&msg, &reply);
     }
+}
+
+fn eject_disc(files: &mut Files, drive: usize) -> Result<()> {
+    let disk = files.disk_mut(drive).ok_or(errno::ENOENT)?;
+    disk.disk_mut().eject().map_err(Error::errno)?;
+    files.change_disc(drive);
+    Ok(())
 }
 
 /// Mounts discs that were put into a CD drive and forgets those taken out.
@@ -136,7 +146,9 @@ fn path(packet: &VfsPacket) -> Result<&str> {
 fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Result<()> {
     let access = match tag {
         MSG_VFS_STAT | MSG_VFS_READ_FILE | MSG_VFS_READDIR | MSG_VFS_STATFS => Access::Read,
-        MSG_VFS_FORMAT | MSG_VFS_EJECT => Access::Disk,
+        // Anyone can also pull it out.
+        MSG_VFS_EJECT => Access::Read,
+        MSG_VFS_FORMAT => Access::Disk,
         MSG_VFS_LOGIN if *caller == Caller::System => return Ok(()),
         MSG_VFS_ACCOUNT if *caller != Caller::Nobody => return Ok(()),
         MSG_VFS_LOGIN | MSG_VFS_ACCOUNT => return Err(errno::EPERM),

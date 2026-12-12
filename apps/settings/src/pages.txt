@@ -35,6 +35,9 @@ pad_accel = Touchpad acceleration|Przyspieszenie touchpada; 0 Normal|Zwykłe; 1 
 [Keyboard|Klawiatura]
 icon = keyboard
 menu_key = F2 key|Klawisz F2; 1 ★ menu|Menu ★; 0 For programs|Dla programów
+[Power|Zasilanie]
+icon = power
+power_button = Power button|Przycisk zasilania; lock Lock|Zablokuj; off Switch off|Wyłącz; none Nothing|Nic
 [Sound|Dźwięk]
 icon = sound
 needs = svc.audio

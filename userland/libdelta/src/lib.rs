@@ -17,9 +17,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 pub use delta_abi;
 use delta_abi::{
     ClockPacket, ControllerInfo, DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_CLOCK_READ,
-    MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SERVICE_FOR_CHILDREN,
-    SVC_CLOCK, SVC_UART, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT, UartMmioInfo,
-    WAIT_NO_HANG, unpack_msg,
+    MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    SERVICE_FOR_CHILDREN, SVC_CLOCK, SVC_UART, ScreenInfo, SdMmioInfo, SysCaps, SyscallId,
+    UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG, unpack_msg,
 };
 pub use shm::Shm;
 
@@ -240,6 +240,11 @@ pub fn reboot() -> Result<usize> {
 /// Switches the computer off. Returns only if that is not possible.
 pub fn power_off() -> Result<usize> {
     call(SyscallId::PowerControl, [POWER_CMD_SHUTDOWN, 0, 0, 0])
+}
+
+/// Whether the power button was pressed since the last call. Only for the system.
+pub fn power_button() -> bool {
+    call(SyscallId::PowerControl, [POWER_CMD_BUTTON, 0, 0, 0]) == Ok(1)
 }
 
 /// Creates a port that queues up to `capacity` messages.

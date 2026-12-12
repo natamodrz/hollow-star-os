@@ -186,6 +186,11 @@ impl PcBoard {
         }
     }
 
+    /// Waits for about a microsecond.
+    pub fn pause() {
+        port::io_wait();
+    }
+
     /// Tells how the PC can be switched off, if it can.
     pub fn power_off(&self) -> Option<acpi::PowerOff> {
         self.power_off

@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal_core::{InterruptController, LocalIrq, Timer};
 
-use crate::{board, ipc, sched};
+use crate::{arch, board, ipc, power, sched};
 
 /// Timer of secondary CPUs. The boot CPU is driven by the board timer (IRQ 0).
 pub const VECTOR_LOCAL_TIMER: u8 = 240;
@@ -21,6 +21,7 @@ pub fn handle_vector(vector: u8) {
     match vector {
         VECTOR_LOCAL_TIMER => {
             acknowledge_local();
+            power::check(arch::cpu_index());
             sched::on_tick();
         }
         VECTOR_RESCHEDULE => {
@@ -43,6 +44,8 @@ fn handle_irq(irq: u8) {
         let now = KERNEL_TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
         board::timer_handle().on_irq();
         board::irq_handle().end_of_interrupt(irq);
+        power::watch_button(now);
+        power::check(arch::cpu_index());
         sched::ring_alarms(now);
         sched::on_tick();
     }

@@ -215,7 +215,10 @@ impl Packet for Disk {
     fn packet(&mut self, command: &[u8; 12], data: &mut [u8]) -> Result<()> {
         // PACKET. Data of reads comes by DMA (feature bit 0), other answers by PIO, as Linux does
         // it: QEMU never finishes failed commands that wanted DMA. The controller moves both.
-        let dma = u32::from(command[0] == crate::cd::READ);
+        let dma = u32::from(matches!(
+            command[0],
+            crate::cd::READ | crate::cd::READ_SOUND
+        ));
         self.set_control(
             TABLE_OFFSET,
             0x27 | 1 << 15 | u32::from(PACKET) << 16 | dma << 24,

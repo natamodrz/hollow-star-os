@@ -14,6 +14,7 @@ mod ipc;
 mod irq;
 mod log;
 mod mem;
+mod power;
 mod proc;
 mod sched;
 mod selftest;
@@ -228,6 +229,11 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
             core::mem::size_of::<delta_abi::IpcMessage>(),
             delta_abi::SVC_DESKTOP
         );
+    }
+
+    // Some computers may need the BIOS for the button.
+    if !boot_info.cmdline_str().contains("button=bios") {
+        board::take_power_button();
     }
 
     // M3: threads on the boot CPU, then the remaining CPUs.

@@ -14,8 +14,8 @@ use libdelta_ui::scroll::{self, ScrollBar};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::wallpaper::{Movement, Painted};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
-    menu, settings,
+    ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT,
+    Text, font, icons, menu, settings,
 };
 
 use crate::copy;
@@ -278,7 +278,7 @@ impl View {
             self.change_all();
         }
         let list = fs::list(&self.dir);
-        if list.is_err() && fs::is_removable(&self.dir) {
+        if list.is_err() && fs::can_eject(&self.dir) {
             // The disk is gone.
             self.dir = Path::from("/");
             (self.selected, self.scroll) = (None, 0);
@@ -303,9 +303,9 @@ impl View {
                     .places
                     .removable()
                     .nth(place)
-                    .map(|d| Text::<60>::from(d.1));
-                if let Some(name) = name {
-                    self.add(Kind::Disk, &name);
+                    .map(|d| (Text::<60>::from(d.1), d.2));
+                if let Some((name, kind)) = name {
+                    self.add(kind, &name);
                 }
             }
         }
@@ -361,8 +361,9 @@ impl View {
     /// Files and folders among the marked items.
     fn marked(&self) -> impl Iterator<Item = usize> {
         (0..self.count).filter(|i| {
-            let special =
-                |item: Item| matches!(item.kind, Kind::Computer | Kind::Disk | Kind::Trash);
+            let special = |item: Item| {
+                item.kind.is_disk() || matches!(item.kind, Kind::Computer | Kind::Trash)
+            };
             self.marks[*i] && self.items[*i].is_some_and(|item| !special(item))
         })
     }
@@ -497,7 +498,7 @@ impl View {
         let _ = match item.kind {
             Kind::Computer => write!(name, "/computer"),
             Kind::Trash => write!(name, "/trash"),
-            Kind::Disk => write!(name, "/disk/{}", &*item.name),
+            kind if kind.is_disk() => write!(name, "/disk/{}", &*item.name),
             _ => write!(name, "{}", &*item.name),
         };
         Some(name)
@@ -616,6 +617,7 @@ impl View {
             return match () {
                 () if in_trash => &[Restore, Delete],
                 () if &*self.dir == "/" => &[],
+                () if fs::is_disc(&self.dir) => &[Copy],
                 () if fs::is_removable(&self.dir) => &[Copy, Delete],
                 () => &[Copy, ToTrash],
             };
@@ -623,10 +625,12 @@ impl View {
         match self.item(index).map(|item| item.kind) {
             Some(Kind::Trash) => &[Open, EmptyTrash],
             Some(Kind::Computer) => &[Open],
-            Some(Kind::Disk) => &[Open, Eject, Info],
+            Some(kind) if kind.is_disk() => &[Open, Eject, Info],
             Some(_) if in_trash => &[Restore, Delete, Info],
             // Partitions stay where they are.
             Some(_) if &*self.dir == "/" => &[Open, Info],
+            Some(_) if fs::is_disc(&self.dir) => &[Open, Copy, Info],
+            None if fs::is_disc(&self.dir) => &[Info],
             // The Trash only has room for files of `/user`.
             Some(_) if fs::is_removable(&self.dir) => &[Open, Copy, Rename, Delete, Info],
             Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash, Info],
@@ -643,7 +647,7 @@ impl View {
 
     fn open_menu(&mut self, x: i32, y: i32) {
         let actions = match self.pinned {
-            Some(path) if fs::is_removable(&path) => &[Action::Eject],
+            Some(path) if fs::can_eject(&path) => &[Action::Eject],
             Some(_) => &[Action::Unpin],
             None => self.actions(self.selected),
         };
@@ -885,7 +889,7 @@ impl View {
                     Err(code) => self.report(Err(code)),
                 };
             }
-            if self.places.is_pinned(&path) || fs::is_removable(&path) {
+            if self.places.is_pinned(&path) || fs::can_eject(&path) {
                 self.pinned = Some(path);
                 self.open_menu(x, y);
             }
@@ -914,7 +918,11 @@ impl View {
 
     fn release(&mut self) {
         if let Some((index, right, down)) = self.shift.take() {
-            self.move_icons(&self.group(index), right, down);
+            let grip = self.grip.as_ref().map(|grip| (grip.x, grip.y));
+            let at = grip.map(|grip| (grip.0 + right, grip.1 + down));
+            if at.is_none_or(|at| !self.eject_into_trash(index, at)) {
+                self.move_icons(&self.group(index), right, down);
+            }
         }
         self.grip = None;
         if self.band.take().is_some() {
@@ -925,6 +933,44 @@ impl View {
             self.select(press.item);
             self.change_all();
         }
+    }
+
+    /// Ejects the disks that were dropped on the Trash. Returns whether there were any.
+    fn eject_into_trash(&mut self, item: usize, (x, y): (i32, i32)) -> bool {
+        let moving = self.group(item);
+        let is = |i: usize, test: fn(Kind) -> bool| {
+            self.item(Some(i)).is_some_and(|item| test(item.kind))
+        };
+        let trash = (0..self.count).find(|i| is(*i, |kind| kind == Kind::Trash));
+        // The pointer or the middle of the icon.
+        let grip = self.grip.as_ref().map_or((x, y), |grip| (grip.x, grip.y));
+        let icon = self.resting(item);
+        let middle = (
+            icon.x + icon.w / 2 + x - grip.0,
+            icon.y + icon.h / 2 + y - grip.1,
+        );
+        let on_trash = |i: usize| {
+            let area = self.resting(i);
+            !moving[i] && (area.contains(x, y) || area.contains(middle.0, middle.1))
+        };
+        if !trash.is_some_and(on_trash) {
+            return false;
+        }
+        let mut paths = [None; MAX_ITEMS];
+        for i in (0..self.count).filter(|i| moving[*i] && is(*i, Kind::is_disk)) {
+            paths[i] = self.path(i).ok();
+        }
+        self.change_all();
+        for path in paths.iter().flatten() {
+            self.eject(Ok(*path));
+        }
+        paths.iter().any(Option::is_some)
+    }
+
+    /// Whether the pointer moves a disk, which the Trash would eject.
+    fn moves_disk(&self) -> bool {
+        let item = self.shift.and_then(|shift| self.item(Some(shift.0)));
+        item.is_some_and(|item| item.kind.is_disk())
     }
 
     /// Lets the desktop move the item, so that it can leave this window.
@@ -955,12 +1001,14 @@ impl View {
         self.press = None;
         let kind = self.item(Some(index)).map(|item| item.kind);
         // These are no files, so only this window moves them.
-        if self.home && matches!(kind, Some(Kind::Computer | Kind::Disk | Kind::Trash)) {
+        let fixed = |kind: Kind| kind.is_disk() || matches!(kind, Kind::Computer | Kind::Trash);
+        if self.home && kind.is_some_and(fixed) {
             self.shift = Some((index, x - grip.x, y - grip.y));
             return self.change_all();
         }
         let kind = match kind {
-            None | Some(Kind::Computer | Kind::Disk | Kind::Trash) => return,
+            None => return,
+            Some(kind) if fixed(kind) => return,
             Some(Kind::Folder) => LAUNCH_FOLDER,
             Some(Kind::App) => LAUNCH_PROGRAM,
             Some(Kind::Text) => LAUNCH_TEXT,
@@ -968,7 +1016,7 @@ impl View {
             Some(Kind::Picture) => LAUNCH_PICTURE,
             Some(Kind::Font) => LAUNCH_FONT,
             Some(Kind::Package) => LAUNCH_PACKAGE,
-            Some(Kind::SoundTheme | Kind::File) => 0,
+            Some(_) => 0,
         };
         let mut buffer = [0; CLIPBOARD_SIZE];
         let result = if self.several() {
@@ -1011,12 +1059,20 @@ impl View {
         let dir = match self.item(target) {
             _ if place.is_some() => place.ok_or(errno::ENOENT),
             Some(item) if item.kind == Kind::Trash => Ok(Path::from(TRASH)),
-            Some(item) if item.kind == Kind::Disk => self.path(target.unwrap_or(0)),
+            Some(item) if item.kind.is_disk() => self.path(target.unwrap_or(0)),
             Some(item) if item.kind == Kind::Folder => items::join(&self.dir, &item.name),
             _ => Ok(self.dir),
         };
         if own && target.is_none() {
             return self.place_icons(x, y, paths);
+        }
+        // Folders of whole disks, from the window that shows all of them.
+        let disk = |path: &str| path.rfind('/') == Some(0) && fs::can_eject(path);
+        if dir.is_ok_and(|dir| &*dir == TRASH) && paths.lines().all(disk) {
+            for path in paths.lines() {
+                self.eject(Ok(Path::from(path)));
+            }
+            return;
         }
         let result = dir.and_then(|dir| {
             // Dropped where it was.
@@ -1044,7 +1100,7 @@ impl View {
 
     fn path(&self, index: usize) -> Result<Path> {
         let item = self.item(Some(index));
-        if let Some(item) = item.filter(|item| item.kind == Kind::Disk) {
+        if let Some(item) = item.filter(|item| item.kind.is_disk()) {
             let mut disks = self.places.removable();
             let disk = disks.find(|disk| *disk.1 == *item.name);
             return disk.map(|disk| *disk.0).ok_or(errno::ENOENT);
@@ -1161,9 +1217,11 @@ impl View {
     }
 
     fn eject(&mut self, path: Result<Path>) {
+        let disc = path.is_ok_and(|path| fs::is_disc(&path));
         let result = path.and_then(|path| fs::eject(&path));
         self.report(result);
-        if result.is_ok() {
+        // A drive that opens says it itself.
+        if result.is_ok() && !disc {
             let text = tr("You can unplug the disk now.", "Możesz już odłączyć dysk.");
             let _ = client::show_message(LAUNCH_NOTICE, text);
         }
@@ -1243,7 +1301,7 @@ impl View {
         let path = match item.kind {
             Kind::Computer => Path::from("/"),
             Kind::Trash => Path::from(TRASH),
-            Kind::Disk => self.path(self.selected.unwrap_or(0))?,
+            kind if kind.is_disk() => self.path(self.selected.unwrap_or(0))?,
             _ => items::join(&self.dir, &item.name)?,
         };
         match item.kind {
@@ -1251,9 +1309,12 @@ impl View {
                 self.go_to(path);
                 Ok(())
             }
-            Kind::Computer | Kind::Disk | Kind::Trash | Kind::Folder => {
-                open_path(LAUNCH_FOLDER, &path)
-            }
+            Kind::Computer
+            | Kind::Disk
+            | Kind::Disc
+            | Kind::AudioCd
+            | Kind::Trash
+            | Kind::Folder => open_path(LAUNCH_FOLDER, &path),
             Kind::App => open_path(LAUNCH_PROGRAM, &path),
             Kind::Sound => open_path(LAUNCH_SOUND, &path),
             Kind::Picture => open_path(LAUNCH_PICTURE, &path),
@@ -1349,7 +1410,12 @@ impl View {
             canvas.rounded(icon.grow(4), 7, TEXT, 36);
             canvas.outline(icon.grow(4), 7, MUTED);
         }
-        canvas.icon(item.icon(self.trash_full), icon.x, icon.y, ICON);
+        if item.kind == Kind::Trash && self.moves_disk() {
+            canvas.rounded(icon, 12, ACCENT_DIM, 235);
+            canvas.icon(&icons::EJECT, icon.x, icon.y, ICON);
+        } else {
+            canvas.icon(item.icon(self.trash_full), icon.x, icon.y, ICON);
+        }
         let label = Rect::new(cell.x + 4, cell.y + 59, cell.w - 8, 18);
         if let Some(new) = self.name.as_ref().filter(|_| selected) {
             let name = &new.text;

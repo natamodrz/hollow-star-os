@@ -1,8 +1,9 @@
 //! CD and DVD drives (ATAPI). They take SCSI commands in packets and read blocks of 2048 bytes;
 //! the rest of the system sees 512-byte sectors that can only be read.
 
-use libdelta::Result;
 use libdelta::delta_abi::errno;
+use libdelta::{Result, vm_allocate};
+use vfs_core::audio::{self, Tracks};
 
 use crate::{MAX_SECTORS, SECTOR};
 
@@ -13,6 +14,11 @@ const MAX_BLOCKS: usize = MAX_SECTORS * SECTOR / BLOCK;
 
 const READ_CAPACITY: u8 = 0x25;
 pub const READ: u8 = 0x28;
+/// For the samples of audio CDs, which have no error correction of their own.
+pub const READ_SOUND: u8 = 0xBE;
+const READ_CONTENTS: u8 = 0x43;
+const START_STOP: u8 = 0x1B;
+const ALLOW_REMOVAL: u8 = 0x1E;
 const REQUEST_SENSE: u8 = 0x03;
 /// The first commands after a disc was inserted or a reset fail ("unit attention", "not ready").
 const TRIES: usize = 3;
@@ -45,6 +51,152 @@ pub trait Packet {
     }
 }
 
+/// What is in a drive.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disc {
+    None,
+    /// Number of 512-byte sectors.
+    Files(u64),
+    /// The file server sees a list of the tracks and after it all samples in a row.
+    Sound(u64),
+}
+
+/// A disc and the part of it that was read last, because playing needs small pieces in a row.
+pub struct Contents {
+    disc: Disc,
+    /// What the drive said about its size. The list is only read again after it changes.
+    size: u64,
+    list: [u8; audio::LIST],
+    memory: Option<&'static mut [u8]>,
+    /// First frame in the memory.
+    first: Option<u32>,
+}
+
+impl Contents {
+    pub const EMPTY: Self = Self {
+        disc: Disc::None,
+        size: 0,
+        list: [0; _],
+        memory: None,
+        first: None,
+    };
+
+    pub fn sectors(&self) -> u64 {
+        match self.disc {
+            Disc::None => 0,
+            Disc::Files(sectors) | Disc::Sound(sectors) => sectors,
+        }
+    }
+
+    /// Looks at the drive again.
+    pub fn refresh(&mut self, drive: &mut dyn Packet) {
+        let size = sectors(drive);
+        if size == self.size && size != 0 {
+            return;
+        }
+        (self.size, self.first) = (size, None);
+        let tracks = read_contents(drive).unwrap_or_default();
+        self.disc = match tracks.bytes() {
+            // The first track decides, as the second part of such discs is only an extra.
+            0 if size == 0 => Disc::None,
+            0 => Disc::Files(size),
+            bytes => {
+                tracks.write(&mut self.list);
+                Disc::Sound((audio::LIST as u64 + bytes).div_ceil(SECTOR as u64))
+            }
+        };
+    }
+
+    pub fn read(&mut self, drive: &mut dyn Packet, lba: u64, data: &mut [u8]) -> Result<()> {
+        if !matches!(self.disc, Disc::Sound(_)) {
+            return read(drive, lba, data);
+        }
+        let mut at = lba * SECTOR as u64;
+        let mut data = data;
+        while !data.is_empty() {
+            let part;
+            if at < audio::LIST as u64 {
+                let list = &self.list[at as usize..];
+                part = list.len().min(data.len());
+                data[..part].copy_from_slice(&list[..part]);
+            } else {
+                let place = at - audio::LIST as u64;
+                let frame = (place / audio::FRAME as u64) as u32;
+                let first = frame / FRAMES * FRAMES;
+                let skip = (place - u64::from(first) * audio::FRAME as u64) as usize;
+                let sound = &self.frames(drive, first)?[skip..];
+                part = sound.len().min(data.len());
+                data[..part].copy_from_slice(&sound[..part]);
+            }
+            data = &mut data[part..];
+            at += part as u64;
+        }
+        Ok(())
+    }
+
+    /// The samples of [`FRAMES`] frames.
+    fn frames(&mut self, drive: &mut dyn Packet, first: u32) -> Result<&[u8]> {
+        const BYTES: usize = FRAMES as usize * audio::FRAME;
+        if self.memory.is_none() {
+            let start = vm_allocate(BYTES.div_ceil(4096))?;
+            // SAFETY: fresh memory of at least this size, used nowhere else and never freed.
+            self.memory = Some(unsafe { core::slice::from_raw_parts_mut(start, BYTES) });
+        }
+        let memory = self.memory.as_deref_mut().ok_or(errno::ENOMEM)?;
+        if self.first != Some(first) {
+            self.first = None;
+            let mut command = [0; 12];
+            command[0] = READ_SOUND;
+            // Only samples, of which each frame has 2352 bytes.
+            command[1] = 1 << 2;
+            command[2..6].copy_from_slice(&first.to_be_bytes());
+            command[6..9].copy_from_slice(&FRAMES.to_be_bytes()[1..]);
+            command[9] = 0xF8;
+            if drive.packet_again(&command, memory).is_err() {
+                // The end of the disc, or a scratch: what can be read, and silence for the rest.
+                for (i, frame) in memory.chunks_mut(audio::FRAME).enumerate() {
+                    command[2..6].copy_from_slice(&(first + i as u32).to_be_bytes());
+                    command[8] = 1;
+                    if drive.packet(&command, frame).is_err() {
+                        let (_, code) = drive.sense()?;
+                        if code == NO_DISC {
+                            return Err(errno::EIO);
+                        }
+                        frame.fill(0);
+                    }
+                }
+            }
+            self.first = Some(first);
+        }
+        Ok(memory)
+    }
+}
+
+/// Frames of sound that are read at once: the most that fit in the buffer of one command.
+const FRAMES: u32 = (MAX_SECTORS * SECTOR / audio::FRAME) as u32;
+/// Additional sense code of an empty drive.
+const NO_DISC: u8 = 0x3A;
+
+/// The tracks if the disc begins with sound.
+fn read_contents(drive: &mut dyn Packet) -> Result<Tracks> {
+    let mut command = [0; 12];
+    command[0] = READ_CONTENTS;
+    let mut data = [0; 4 + 100 * 8];
+    command[7..9].copy_from_slice(&(data.len() as u16).to_be_bytes());
+    drive.packet_again(&command, &mut data)?;
+    Ok(Tracks::from_drive(&data))
+}
+
+/// Opens the drive.
+pub fn eject(drive: &mut dyn Packet) -> Result<()> {
+    let mut command = [0; 12];
+    command[0] = ALLOW_REMOVAL;
+    let _ = drive.packet_again(&command, &mut []);
+    command[0] = START_STOP;
+    command[4] = 2;
+    drive.packet_again(&command, &mut [])
+}
+
 /// Size of the disc in 512-byte sectors, or `0` without a readable disc.
 pub fn sectors(drive: &mut dyn Packet) -> u64 {
     let mut command = [0; 12];
@@ -55,8 +207,8 @@ pub fn sectors(drive: &mut dyn Packet) -> u64 {
     }
     let last = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
     let size = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-    // Audio CDs report blocks of 2352 bytes, which hold no files.
-    if size as usize == BLOCK {
+    // Some drives report blocks of 2352 bytes for audio CDs.
+    if size as usize == BLOCK || size as usize == audio::FRAME {
         (u64::from(last) + 1) * SECTORS_PER_BLOCK
     } else {
         0
@@ -72,7 +224,7 @@ pub fn why_empty(drive: &mut dyn Packet) -> &'static str {
     }
     match drive.sense() {
         Err(_) => "no answer",
-        Ok((_, 0x3A)) => "no disc",
+        Ok((_, NO_DISC)) => "no disc",
         Ok((2, 4)) => "disc not ready yet",
         Ok(_) => "disc unreadable",
     }

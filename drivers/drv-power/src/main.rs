@@ -35,6 +35,9 @@ const HEADER: usize = 36;
 const PAGE: usize = 4096;
 /// How often the battery is asked.
 const CHECK_MS: u64 = 10_000;
+/// How often the embedded controller is asked for events, and how many are answered at once.
+const EVENT_MS: usize = 100;
+const EVENTS: usize = 8;
 
 /// Memory that is never freed.
 fn allocate<T: Copy>(count: usize, value: T) -> Result<&'static mut [T]> {
@@ -135,7 +138,7 @@ fn serve() -> Result<()> {
     report(&status);
     let mut checked = uptime_ms();
     loop {
-        if let Ok(msg) = port_recv_timeout(port, CHECK_MS as usize) {
+        if let Ok(msg) = port_recv_timeout(port, EVENT_MS) {
             let reply = match msg.tag {
                 MSG_POWER_STATUS => pack_msg(MSG_POWER_ACK, &packet(&status)),
                 MSG_KBD_DIAG => pack_msg(MSG_POWER_ACK, &problem(&status, aml.skipped)),
@@ -148,7 +151,15 @@ fn serve() -> Result<()> {
             };
             let _ = port_reply(&msg, &reply);
         }
-        if uptime_ms() - checked >= CHECK_MS {
+        let mut changed = false;
+        for _ in 0..EVENTS {
+            let Some(event) = aml.machine.event() else {
+                break;
+            };
+            aml.controller_event(event);
+            changed = true;
+        }
+        if changed || uptime_ms() - checked >= CHECK_MS {
             let old = core::mem::replace(&mut status, batteries.status(&mut aml));
             checked = uptime_ms();
             if packet(&old) != packet(&status) {

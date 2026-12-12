@@ -12,6 +12,11 @@ const HAS_DATA: u8 = 1 << 0;
 const BUSY: u8 = 1 << 1;
 const READ: u8 = 0x80;
 const WRITE: u8 = 0x81;
+const QUERY: u8 = 0x84;
+/// The controller wants to say something.
+const EVENT: u8 = 1 << 5;
+/// Answer of a port without hardware.
+const NO_CONTROLLER: u8 = 0xFF;
 /// Ports that ask the BIOS to do something.
 const BIOS: core::ops::Range<u64> = 0xB2..0xB4;
 
@@ -77,6 +82,23 @@ fn controller(address: u8, new: Option<u8>) -> Option<u8> {
 }
 
 impl Hardware {
+    /// What the embedded controller wants to say, such as a key or that the charger is gone. The
+    /// code of the BIOS does what is necessary.
+    pub fn event(&mut self) -> Option<u8> {
+        let state = input(COMMAND);
+        if state == NO_CONTROLLER || state & EVENT == 0 {
+            return None;
+        }
+        if state & HAS_DATA != 0 {
+            input(DATA);
+        }
+        wait(BUSY, 0)?;
+        output(COMMAND, QUERY);
+        wait(BUSY, 0)?;
+        wait(HAS_DATA, HAS_DATA)?;
+        Some(input(DATA)).filter(|event| *event != 0)
+    }
+
     fn memory(&mut self, address: u64) -> Option<*mut u8> {
         let page = address - address % PAGE;
         let known = self.pages.iter().find(|known| known.0 == page && page != 0);

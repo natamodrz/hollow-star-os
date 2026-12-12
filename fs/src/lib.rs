@@ -5,6 +5,7 @@
 //! `/proc`. Independent of hardware and covered by host tests.
 
 pub mod accounts;
+pub mod audio;
 pub mod deltafs;
 pub mod disk;
 pub mod ext2;
@@ -17,6 +18,8 @@ pub mod sha256;
 use core::fmt::{self, Write};
 
 use delta_abi::VfsPartitionStat;
+
+use audio::AudioCd;
 
 use accounts::{Caller, Change, Names, Refusal, Session};
 
@@ -56,6 +59,10 @@ pub type Visit<'a> = &'a mut dyn FnMut(&str, Entry);
 /// Paths are relative to the root of the file system.
 pub trait FileSystem {
     fn name(&self) -> &'static str;
+    /// What its maker called it, if that is known.
+    fn label(&self) -> &str {
+        ""
+    }
     fn writable(&self) -> bool;
     fn free_bytes(&mut self, disk: &mut dyn Disk) -> Result<u64>;
     fn stat(&mut self, disk: &mut dyn Disk, path: &str) -> Result<Entry>;
@@ -120,11 +127,16 @@ fn split_path(path: &str) -> Result<(&str, &str)> {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is no heap, and the list of tracks has to stay in memory"
+)]
 enum AnyFs {
     Delta(DeltaFs),
     Fat(Fat32),
     Ext(Ext2),
     Iso(Iso9660),
+    Audio(AudioCd),
 }
 
 impl AnyFs {
@@ -133,7 +145,10 @@ impl AnyFs {
             0x0B | PARTITION_FAT32 => Fat32::mount(disk).map(Self::Fat),
             PARTITION_DELTAFS => DeltaFs::mount(disk).map(Self::Delta),
             PARTITION_LINUX => Ext2::mount(disk).map(Self::Ext),
-            PARTITION_ISO9660 => Iso9660::mount(disk).map(Self::Iso),
+            PARTITION_ISO9660 => match AudioCd::mount(disk) {
+                Ok(cd) => Ok(Self::Audio(cd)),
+                Err(_) => Iso9660::mount(disk).map(Self::Iso),
+            },
             _ => Err(Error::Damaged),
         }
     }
@@ -151,7 +166,7 @@ impl AnyFs {
             },
             Self::Fat(_) => "boot",
             Self::Ext(_) => "ext2",
-            Self::Iso(_) => "cd",
+            Self::Iso(_) | Self::Audio(_) => "cd",
         }
     }
 
@@ -161,6 +176,7 @@ impl AnyFs {
             Self::Fat(fs) => fs,
             Self::Ext(fs) => fs,
             Self::Iso(fs) => fs,
+            Self::Audio(fs) => fs,
         }
     }
 }
@@ -348,6 +364,17 @@ impl<D: Disk> Vfs<D> {
                 fs,
             });
         }
+    }
+
+    /// Number of the CD drive whose disc is at `path`.
+    pub fn drive_of(&self, path: &str) -> Option<usize> {
+        let name = path.trim_matches('/');
+        let mount = self.mounts.iter().flatten().find(|m| m.name == name)?;
+        let disk = self.disks[mount.disk].as_ref()?;
+        // The system may run from the disc.
+        let mut others = self.mounts.iter().flatten();
+        let only = !others.any(|m| m.disk == mount.disk && m.name != name);
+        (disk.is_disc() && only).then_some(mount.disk)
     }
 
     /// Place of the removable disk that has a partition.
@@ -818,6 +845,7 @@ impl<D: Disk> Vfs<D> {
             "proc/disks" => {
                 for number in 0..ALL_DISKS {
                     let (mut total, mut free, mut folder, mut largest) = (0, 0, "", 0);
+                    let mut label = Path::default();
                     self.each_mount(|name, disk, fs, partition| {
                         if disk == number {
                             total += partition.sectors * SECTOR as u64;
@@ -826,12 +854,19 @@ impl<D: Disk> Vfs<D> {
                             let usual = matches!(name, "user" | "system");
                             if usual || partition.sectors > largest {
                                 folder = name;
+                                if partition.disk.is_disc() {
+                                    let _ = write!(label, "{}", fs.label());
+                                }
                                 largest = if usual { u64::MAX } else { partition.sectors };
                             }
                         }
                     });
                     if let Some(disk) = self.disks[number].as_ref().filter(|_| total > 0) {
-                        let _ = writeln!(text, "/{folder} {total} {free} {}", disk.name());
+                        let name = match label.as_str() {
+                            "" => disk.name(),
+                            label => label,
+                        };
+                        let _ = writeln!(text, "/{folder} {total} {free} {name}");
                     }
                 }
             }

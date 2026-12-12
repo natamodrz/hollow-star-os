@@ -342,6 +342,73 @@ pub fn enable_device(address: u32) {
 }
 
 /// Adds all disk controllers to `found`, and silences all other devices.
+/// Whether the bridge to the old devices, which also has the power management, is from Intel.
+pub fn has_intel_chipset() -> bool {
+    const BRIDGE: u32 = 0x0601;
+    let mut intel = false;
+    find(|device| {
+        intel = device.read(CLASS) >> 16 == BRIDGE && device.read(0) & 0xFFFF == INTEL;
+        intel
+    });
+    intel
+}
+
+/// Stops devices that work on their own, before the computer is switched off: the code of some
+/// BIOSes waits for them or hangs. `map` gives a place for a page of registers.
+pub fn stop_devices(map: &dyn Fn(u64) -> Option<usize>) {
+    const BRIDGES: u32 = 0x06;
+    find(|device| {
+        let class = device.read(CLASS) >> 8;
+        let registers = || {
+            let place = u64::from(device.bar(0) & !0xF);
+            let high = if device.bar(0) & 4 != 0 {
+                device.bar(1)
+            } else {
+                0
+            };
+            let page = map(place & !0xFFF | u64::from(high) << 32)?;
+            (place != 0).then_some(page + (place & 0xFFF) as usize)
+        };
+        match class {
+            _ if class >> 8 == HDA => {
+                const CONTROL: usize = 8;
+                if let Some(at) = registers() {
+                    // SAFETY: a register of this device, which no driver uses any more. 0 is the
+                    // reset of the controller and its codecs.
+                    unsafe { core::ptr::write_volatile((at + CONTROL) as *mut u32, 0) };
+                }
+            }
+            UHCI => {
+                const LEGACY: u8 = 0xC0;
+                let port = device.port_bar(4);
+                if port != 0 {
+                    // SAFETY: the command register of this device. 0 stops it.
+                    unsafe { crate::port::outw(port, 0) };
+                }
+                // The BIOS no longer looks for a keyboard. The ones only delete events.
+                device.write(LEGACY, 0x8F00);
+            }
+            EHCI => {
+                const CONFIGURED: usize = 0x40;
+                if let Some(at) = registers() {
+                    // SAFETY: registers of this device, which no driver uses any more. The first
+                    // byte tells where the commands begin; 0 stops it and gives its ports away.
+                    unsafe {
+                        let commands = at + usize::from(core::ptr::read_volatile(at as *const u8));
+                        core::ptr::write_volatile(commands as *mut u32, 0);
+                        core::ptr::write_volatile((commands + CONFIGURED) as *mut u32, 0);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if class >> 16 != BRIDGES {
+            device.command(NO_INTERRUPTS, BUS_MASTER);
+        }
+        false
+    });
+}
+
 pub fn disk_controllers(found: &mut DeviceList) {
     find(|device| {
         add(device, found);

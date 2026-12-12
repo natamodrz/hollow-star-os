@@ -51,6 +51,16 @@ pub fn is_removable(path: &str) -> bool {
     path.starts_with("/usb")
 }
 
+/// Whether a folder belongs to a disc in a CD or DVD drive.
+pub fn is_disc(path: &str) -> bool {
+    matches!(path.split('/').nth(1), Some("cd" | "cd2"))
+}
+
+/// Whether [`eject`] works with a folder: a disk that can be unplugged or a disc.
+pub fn can_eject(path: &str) -> bool {
+    is_removable(path) || is_disc(path)
+}
+
 pub fn stat(path: &str) -> Result<Stat> {
     let reply = request(MSG_VFS_STAT, path, None)?;
     Ok(Stat {

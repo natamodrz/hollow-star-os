@@ -31,6 +31,8 @@ pub enum Kind {
     Computer,
     /// Only those that can be unplugged.
     Disk,
+    Disc,
+    AudioCd,
     Folder,
     App,
     Text,
@@ -44,6 +46,27 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Of a disk whose files are in `path`.
+    pub fn of_disk(path: &str) -> Self {
+        let mut kind = match fs::is_disc(path) {
+            true => Self::Disc,
+            false => Self::Disk,
+        };
+        if kind == Self::Disc {
+            let _ = fs::partitions(|part| {
+                if part.path == path && part.kind == "CD-Audio" {
+                    kind = Self::AudioCd;
+                }
+            });
+        }
+        kind
+    }
+
+    /// Whether it is a disk that can be ejected.
+    pub fn is_disk(self) -> bool {
+        matches!(self, Self::Disk | Self::Disc | Self::AudioCd)
+    }
+
     pub fn of(name: &str, is_dir: bool) -> Self {
         match name.rsplit_once('.').map_or("", |n| n.1) {
             "hsapp" | "elf" => Self::App,
@@ -70,6 +93,8 @@ impl Item {
         match self.kind {
             Kind::Computer => &icons::COMPUTER,
             Kind::Disk => &icons::STICK,
+            Kind::Disc => &icons::DISC,
+            Kind::AudioCd => &icons::AUDIOCD,
             Kind::Folder => &icons::FOLDER,
             Kind::App if self.name.starts_with("Install.") => &icons::INSTALL,
             Kind::App => &icons::APP,

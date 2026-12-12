@@ -36,7 +36,7 @@ group = programs
 Double-click|Dwa kliknięcia = Open|Otwórz
 Tab = Menu of the chosen file|Menu wybranego pliku
 Mouse|Mysz = Drag files to any window|Przeciągaj pliki do okien
-Eject|Wysuń = Before you unplug a USB stick|Zanim odłączysz pendrive
+Eject|Wysuń = Before you unplug a USB stick, or drag its icon to the Trash|Zanim odłączysz pendrive, albo przeciągnij jego ikonę do Kosza
 .stheme = Double-click installs the sounds|Dwa kliknięcia instalują dźwięki
 .hspkg = Double-click shows the package and installs it|Dwa kliknięcia pokazują paczkę i ją instalują
 [Notes|Notatki]

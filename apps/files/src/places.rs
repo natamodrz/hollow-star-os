@@ -7,7 +7,7 @@ use libdelta_ui::{
     ACCENT_DIM, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, client, font, icons, settings,
 };
 
-use crate::items::{DESKTOP, Path};
+use crate::items::{DESKTOP, Kind, Path};
 
 pub const WIDTH: i32 = 172;
 /// Narrower windows have no list.
@@ -27,6 +27,7 @@ pub struct Places {
     pins: [Option<Path>; MAX_PINS],
     disks: [Option<Path>; MAX_DISKS],
     disk_names: [Text<40>; MAX_DISKS],
+    kinds: [Option<Kind>; MAX_DISKS],
 }
 
 /// Where a click next to the name of a disk ejects it.
@@ -56,15 +57,21 @@ impl Places {
             }
         });
         let changed = disks != self.disks || names != self.disk_names;
+        if changed {
+            let kind = |disk: Option<Path>| disk.map(|path| Kind::of_disk(&path));
+            self.kinds = disks.map(kind);
+        }
         (self.disks, self.disk_names) = (disks, names);
         changed
     }
 
-    /// Folders and names of the disks that can be unplugged.
-    pub fn removable(&self) -> impl Iterator<Item = (&Path, &str)> {
-        let disks = self.disks.iter().zip(&self.disk_names);
-        let disks = disks.filter_map(|(path, name)| Some((path.as_ref()?, &**name)));
-        disks.filter(|(path, _)| fs::is_removable(path))
+    /// Folders, names and kinds of the disks that can be ejected.
+    pub fn removable(&self) -> impl Iterator<Item = (&Path, &str, Kind)> {
+        let disks = self.disks.iter().zip(&self.disk_names).zip(&self.kinds);
+        let disks = disks.filter_map(|((path, name), kind)| {
+            Some((path.as_ref()?, &**name, kind.unwrap_or(Kind::Disk)))
+        });
+        disks.filter(|disk| fs::can_eject(disk.0))
     }
 
     /// Other windows may have changed them.
@@ -176,14 +183,18 @@ impl Places {
                 .position(|disk| disk.as_ref() == Some(path));
             let (icon, name) = match disk {
                 Some(disk) if titles == 2 => {
-                    let removable = fs::is_removable(path);
-                    let icon = if removable { "stick" } else { "disk" };
+                    let icon = match self.kinds[disk] {
+                        Some(Kind::Disc) => "disc",
+                        Some(Kind::AudioCd) => "audiocd",
+                        _ if fs::is_removable(path) => "stick",
+                        _ => "disk",
+                    };
                     (icon, &*self.disk_names[disk])
                 }
                 _ => describe(path),
             };
             let mut room = row.w - 42;
-            if titles == 2 && fs::is_removable(path) {
+            if titles == 2 && fs::can_eject(path) {
                 room -= EJECT;
                 let x = row.x + row.w - EJECT + 1;
                 canvas.icon(&icons::EJECT, x, row.y + 1, 24);

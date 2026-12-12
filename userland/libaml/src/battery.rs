@@ -139,6 +139,16 @@ impl Batteries {
 }
 
 impl<M: Machine> Aml<'_, M> {
+    /// Runs the code for an event of the embedded controller.
+    pub fn controller_event(&mut self, event: u8) {
+        let digit = |value: u8| b"0123456789ABCDEF"[usize::from(value & 0xF)];
+        let name = [b'_', b'Q', digit(event >> 4), digit(event)];
+        for controller in self.find_devices(CONTROLLER).into_iter().flatten() {
+            let _ = self.evaluate(controller, &name, &[]);
+        }
+        self.forget();
+    }
+
     fn find_devices(&mut self, id: (u64, &[u8])) -> [Option<u16>; 4] {
         let (mut found, mut last) = ([None; 4], 0);
         for place in &mut found {

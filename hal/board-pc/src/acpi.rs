@@ -4,7 +4,7 @@ use core::fmt;
 
 use hal_core::{CpuTopology, Device, DeviceKind, DeviceList, PortRange};
 
-use crate::port::{inw, io_wait, outb, outw};
+use crate::port::{inl, inw, io_wait, outb, outl, outw};
 
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
 
@@ -229,7 +229,15 @@ pub struct PowerOff {
     types: [u8; 2],
     /// Port and value that make the BIOS hand over the control ports.
     enable: (u16, u8),
+    /// Ports that tell what happened, such as the power button, and the bytes of each half.
+    events: [u16; 2],
+    half: u16,
+    /// The same for the other devices.
+    others: [(u16, u16); 2],
 }
+
+/// The power button, among the events and what the chipset reports.
+const PRESSED: u16 = 1 << 8;
 
 impl PowerOff {
     /// # Safety
@@ -246,25 +254,116 @@ impl PowerOff {
         let port = |at| Some(long(fadt, at)? as u16);
         let first = port(64)?;
         (first != 0).then_some(())?;
+        let half = |at: usize| Some(u16::from(*fadt.get(at)? / 2));
         Some(Self {
             ports: [first, port(68)?],
             types: off_types(dsdt)?,
             enable: (port(48)?, *fadt.get(52)?),
+            events: [port(56)?, port(60)?],
+            half: half(88)?,
+            others: [(port(80)?, half(92)?), (port(84)?, half(93)?)],
         })
     }
 
-    /// Returns only if the computer stays on.
-    pub fn run(self) {
-        const ACPI_ENABLED: u16 = 1;
-        const TYPE: u16 = 7 << 10;
-        const SLEEP: u16 = 1 << 13;
+    fn events(&self) -> impl Iterator<Item = u16> {
+        let usable = self.half >= 2;
+        self.events
+            .into_iter()
+            .filter(move |port| usable && *port != 0)
+    }
+
+    /// Takes the control ports from the BIOS, which otherwise switches the computer off when
+    /// someone presses the power button.
+    pub fn take_over(&self) {
+        const ENABLED: u16 = 1;
         // SAFETY: ACPI names these ports for exactly this purpose.
         unsafe {
-            let enabled = || inw(self.ports[0]) & ACPI_ENABLED != 0;
+            let enabled = || inw(self.ports[0]) & ENABLED != 0;
             if !enabled() && self.enable.0 != 0 && self.enable.1 != 0 {
                 outb(self.enable.0, self.enable.1);
                 pause_until(enabled);
             }
+        }
+        self.forget_events();
+    }
+
+    /// Nothing may cause an interrupt, which nobody would answer, or switch the computer on again.
+    fn forget_events(&self) {
+        // SAFETY: as in `take_over`. Writing ones to the first half deletes events.
+        unsafe {
+            for port in self.events() {
+                outw(port + self.half, 0);
+                outw(port, 0xFFFF);
+            }
+            for (port, half) in self.others.into_iter().filter(|other| other.0 != 0) {
+                for i in 0..half {
+                    outb(port + half + i, 0);
+                    outb(port + i, 0xFF);
+                }
+            }
+        }
+    }
+
+    /// Lets the chipset report the power button. Nobody listens to its interrupt: [`Self::button`]
+    /// has to look often, which also ends it on computers where others share the line.
+    pub fn watch_button(&self) {
+        for port in self.events() {
+            // SAFETY: as in `forget_events`.
+            unsafe { outw(port + self.half, PRESSED) };
+        }
+    }
+
+    /// Whether the power button was pressed since the last call.
+    pub fn button(&self) -> bool {
+        let mut pressed = false;
+        for port in self.events() {
+            // SAFETY: as in `forget_events`.
+            unsafe {
+                if inw(port) & PRESSED != 0 {
+                    outw(port, PRESSED);
+                    pressed = true;
+                }
+            }
+        }
+        pressed
+    }
+
+    /// Returns only if the computer stays on. Must run on the first CPU while the others wait:
+    /// the code of some BIOSes hangs otherwise.
+    pub fn run(self) {
+        self.take_over();
+        self.sleep();
+        pause_until(|| false);
+        // The BIOS may have caught the request and done nothing. Now it goes to the chipset.
+        if self.skip_bios() {
+            self.forget_events();
+            self.sleep();
+            pause_until(|| false);
+        }
+    }
+
+    /// Lets an Intel chipset switch off without asking the BIOS first.
+    fn skip_bios(&self) -> bool {
+        const SLEEP_ASKS_BIOS: u32 = 1 << 4;
+        /// Distance from the first event port, the same from ICH2 to Haswell.
+        const REQUESTS: u16 = 0x30;
+        if !crate::pci::has_intel_chipset() || self.events[0] & 0x7F != 0 || self.events[0] == 0 {
+            return false;
+        }
+        // SAFETY: the events are the first of the chipset's 128 power management ports. This one
+        // only says which events the BIOS wants to see.
+        unsafe {
+            let port = self.events[0] + REQUESTS;
+            outl(port, inl(port) & !SLEEP_ASKS_BIOS);
+        }
+        true
+    }
+
+    fn sleep(&self) {
+        const TYPE: u16 = 7 << 10;
+        const SLEEP: u16 = 1 << 13;
+        // SAFETY: ACPI names these ports for exactly this purpose.
+        unsafe {
             for sleep in [0, SLEEP] {
                 for (port, kind) in self.ports.into_iter().zip(self.types) {
                     if port != 0 {
@@ -274,7 +373,6 @@ impl PowerOff {
                 }
             }
         }
-        pause_until(|| false);
     }
 }
 
@@ -420,12 +518,17 @@ mod tests {
     fn finds_how_to_switch_off() {
         let mut fadt = [0; 116];
         (fadt[48], fadt[52]) = (0xB2, 0xA0);
+        (fadt[56], fadt[57], fadt[88]) = (0x00, 0x10, 4);
         (fadt[64], fadt[65]) = (0x04, 0x10);
+        (fadt[80], fadt[81], fadt[92]) = (0x28, 0x10, 8);
         let long = b"....\x08_S5_\x12\x0A\x04\x0A\x07\x01\x00\x00";
         let off = PowerOff {
             ports: [0x1004, 0],
             types: [7, 1],
             enable: (0xB2, 0xA0),
+            events: [0x1000, 0],
+            half: 2,
+            others: [(0x1028, 4), (0, 0)],
         };
         assert_eq!(PowerOff::parse(&fadt, long), Some(off));
         assert_eq!(off_types(b"_S5_\x12\x46\x00\x04\x00\x0A\x05"), Some([0, 5]));

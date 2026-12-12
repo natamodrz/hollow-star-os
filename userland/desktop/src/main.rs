@@ -30,8 +30,8 @@ use libdelta::delta_abi::{
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
-    power_off, println, reboot, service_lookup, service_register, spawn_elf, try_wait_pid,
-    uptime_ms,
+    power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf,
+    try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::i18n::tr;
@@ -123,6 +123,14 @@ enum Command {
     Off,
 }
 
+/// What the power button does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Button {
+    Lock,
+    Off,
+    Nothing,
+}
+
 /// How the account leaves the computer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leaving {
@@ -212,6 +220,8 @@ struct Desktop {
     setup: bool,
     /// Nobody is logged in, and the accounts are shown.
     login: bool,
+    /// What the power button does.
+    button: Button,
     /// The sound of the start was asked for. The login screen also does that.
     greeted: bool,
     /// The account that is logged in.
@@ -318,6 +328,7 @@ fn serve() -> Result<()> {
         last_sound: 0,
         setup: false,
         login: false,
+        button: Button::Lock,
         greeted: false,
         session: None,
         leaving: None,
@@ -383,6 +394,9 @@ fn serve() -> Result<()> {
             }
         } else if desktop.running {
             desktop.read_input();
+            if power_button() {
+                desktop.press_button();
+            }
         }
         if now - last_cleanup >= CLEANUP_MS {
             last_cleanup = now;
@@ -630,6 +644,11 @@ impl Desktop {
             }
         }
         self.effects = settings::get(&settings, "effects") != Some("0");
+        self.button = match settings::get(&settings, "power_button") {
+            Some("off") => Button::Off,
+            Some("none") => Button::Nothing,
+            _ => Button::Lock,
+        };
         let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
         let blur = blur.unwrap_or(30).min(100);
         self.dock_glass.set_blur(blur);
@@ -1644,6 +1663,15 @@ impl Desktop {
     }
 
     /// Switches off or restarts, after logging out without its sound.
+    /// The power button of the computer. Holding it for some seconds always switches it off.
+    fn press_button(&mut self) {
+        match self.button {
+            Button::Lock if self.session.is_some() => self.leave(Leaving::Lock),
+            Button::Off => self.end(End::Off),
+            Button::Lock | Button::Nothing => {}
+        }
+    }
+
     fn end(&mut self, end: End) {
         if self.end.is_some() || self.ends.is_some() {
             return;

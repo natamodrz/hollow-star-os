@@ -3,16 +3,16 @@
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
-    NET_RTL8169, PCI_DEVICE, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo, ProcessInfo,
-    SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI,
-    USB_XHCI, UartKind, UartMmioInfo, errno,
+    NET_RTL8169, PCI_DEVICE, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo,
+    ProcessInfo, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
+    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
 use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
-use crate::{board, extensions, hardware, ipc, irq, log, sched, shm, signal, smp};
+use crate::{board, extensions, hardware, ipc, irq, log, power, sched, shm, signal, smp};
 
 /// Runs system call `id` and returns its result or a negative error code.
 pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
@@ -58,10 +58,9 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         SyscallId::GetSysCaps => user::write_value(me.space, a, &system_info()).map(done),
         SyscallId::PowerControl => match a {
             POWER_CMD_REBOOT => board::reboot(),
-            POWER_CMD_SHUTDOWN => {
-                board::power_off();
-                Err(errno::ENODEV)
-            }
+            POWER_CMD_SHUTDOWN => Err(power::off()),
+            // Only the system hears of it, so that no program can hide it.
+            POWER_CMD_BUTTON if proc::user(me, me.pid) == Ok(0) => Ok(power::button().into()),
             _ => Err(errno::EINVAL),
         },
 

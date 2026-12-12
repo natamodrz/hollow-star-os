@@ -2,8 +2,10 @@
 //! inside the glass: the list, the chosen account with its password field, and the words below.
 
 use libdelta_ui::accounts;
+use libdelta_ui::aurora::lowest;
 use libdelta_ui::client::pixels;
 use libdelta_ui::i18n::tr;
+use libdelta_ui::wallpaper::Picture;
 use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, ease_out_cubic, font, lerp_color};
 
 use crate::Login;
@@ -46,7 +48,7 @@ pub struct Layout {
 impl Layout {
     pub fn new(login: &Login, screen: Rect, now: u64) -> Self {
         let (w, h) = FRAME;
-        let rise = (256 - login.shown(now)) * 28 / 256;
+        let rise = (256 - login.shown(now)) * 20 / 256;
         let y = screen.h * 53 / 100 - h / 2 + rise;
         // The star above stays on small screens.
         let frame = Rect::new((screen.w - w) / 2, y.max(STAR + 4), w, h);
@@ -99,8 +101,8 @@ impl Layout {
 
     /// Rows of the screen that change while only the light moves.
     pub fn lively(&self, screen: Rect) -> Rect {
-        let floor = libdelta_ui::aurora::horizon(screen.h) + screen.h / 50 + 10;
-        let bottom = floor.max(self.frame.y + self.frame.h + 20).min(screen.h);
+        let bottom = lowest(screen.h).max(self.frame.y + self.frame.h + 20);
+        let bottom = bottom.min(screen.h);
         Rect::new(0, 0, screen.w, bottom)
     }
 
@@ -155,15 +157,16 @@ fn word(index: i32) -> &'static str {
 /// Draws everything in front of the light.
 pub fn draw(login: &mut Login, canvas: &mut Canvas, layout: &Layout, screen: Rect, now: u64) {
     let frame = layout.frame;
-    let star = frame.y - STAR + 2;
-    // It appears over the light, and vanishes after logging in, when only the wallpaper stays.
+    emblem(canvas, login, frame.y - STAR + 2, screen, now);
+    // The frame appears below the star, and vanishes after logging in.
     let seen = login.shown(now).min(256 - login.left(now));
-    let all = Rect::new(frame.x, star, frame.w, frame.y + frame.h - star);
-    let all = all.grow(20).intersect(screen);
+    if seen == 0 {
+        return;
+    }
+    let all = frame.grow(20).intersect(screen);
     if seen < 256 {
         canvas.save(all, pixels(&mut login.below));
     }
-    login.star.draw(canvas, (screen.w - STAR) / 2, star);
     login.glass.draw(canvas, frame.x, frame.y);
 
     let saved = canvas.clip();
@@ -188,6 +191,46 @@ pub fn draw(login: &mut Login, canvas: &mut Canvas, layout: &Layout, screen: Rec
         menu(canvas, layout, entry);
     }
 
+    if seen < 256 {
+        canvas.fade(all, pixels(&mut login.below), seen.min(255) as u8);
+    }
+}
+
+/// The star. It begins in the middle of the screen and goes to its place above the frame. After
+/// logging in it comes back, with words below it that say what happens.
+fn emblem(canvas: &mut Canvas, login: &mut Login, place: i32, screen: Rect, now: u64) {
+    // The night sky has a large star in the middle. This one goes inside of it, and the words below.
+    let night = login.leaving.is_some() && login.picture == Picture::Night;
+    let (middle, words_at) = match night {
+        true => (screen.h / 2 - 47, 112),
+        false => (screen.h * 47 / 100 - STAR / 2, STAR + 8),
+    };
+    let y = middle + (place - middle) * login.risen(now) / 256;
+    let seen = login.star_seen(now);
+    if seen == 0 {
+        return;
+    }
+    let all = Rect::new((screen.w - 400) / 2, y, 400, STAR + 60).intersect(screen);
+    if seen < 256 {
+        canvas.save(all, pixels(&mut login.below));
+    }
+    login.star.draw(canvas, (screen.w - STAR) / 2, y);
+    if let Some(step) = login.stage(now) {
+        let words = tr(
+            [
+                "Loading your settings...",
+                "Loading the wallpaper...",
+                "Starting the desktop...",
+            ],
+            [
+                "Wczytywanie ustawień...",
+                "Wczytywanie tapety...",
+                "Uruchamianie pulpitu...",
+            ],
+        );
+        let line = Rect::new(all.x, y + words_at, all.w, 20);
+        canvas.text_centered(&font::TEXT, line, words[step], WHITE);
+    }
     if seen < 256 {
         canvas.fade(all, pixels(&mut login.below), seen.min(255) as u8);
     }

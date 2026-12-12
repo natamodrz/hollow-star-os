@@ -18,17 +18,23 @@ use libdelta_ui::aurora::{self, blend, sine};
 use libdelta_ui::client::{self, Event, Pointer, Window, pixels};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::wallpaper::Picture;
-use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, ease_out_cubic, settings};
+use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, settings};
 use look::ROW;
 
 /// Time between two pictures while something moves: about 22 a second, and 15 when only the rays
 /// do.
 const FRAME_MS: u64 = 45;
 const IDLE_MS: u64 = 66;
-/// How long the screen takes to appear, to shake after a wrong password and to fade out.
-const INTRO_MS: u64 = 700;
+/// How long the screen takes to appear, to shake after a wrong password, and from logging in to
+/// the desktop.
+const INTRO_MS: u64 = 1100;
 const SHAKE_MS: u64 = 500;
-const LEAVE_MS: u64 = 1100;
+const LEAVE_MS: u64 = 2300;
+/// After logging in: when the first words appear, how long each is shown, and when the star
+/// begins to vanish.
+const WORDS_MS: u64 = 500;
+const WORD_MS: u64 = 480;
+const VANISH_MS: u64 = LEAVE_MS - 380;
 /// How long the wallpaper of an account takes to appear.
 const SCENE_MS: i32 = 550;
 
@@ -129,7 +135,7 @@ fn delta_main() -> usize {
     loop {
         let now = uptime_ms();
         login.prepare(screen);
-        login.step(now - last);
+        login.step(now, now - last);
         last = now;
         login.draw(&mut window.canvas(), pixels(&mut base), screen, now);
         // While only the rays move, nothing changes below the horizon and the glass.
@@ -179,9 +185,9 @@ impl Login {
     fn settled(&self, now: u64) -> bool {
         let opened = self.opened == if self.open { 256 } else { 0 };
         let list = self.scrolled == self.scroll && self.marked == self.mark();
-        let intro = self.shown(now) < 256;
+        let intro = self.effects && now < self.started + INTRO_MS;
         let shaking = self.wrong.is_some_and(|start| now < start + SHAKE_MS);
-        let scene = self.scene == self.wanted_scene();
+        let scene = self.scene == self.wanted_scene(now);
         opened && list && scene && !intro && !shaking && self.leaving.is_none()
     }
 
@@ -214,8 +220,11 @@ impl Login {
     }
 
     /// The Aurora goes on moving until the desktop comes. Other wallpapers appear at once.
-    fn wanted_scene(&self) -> i32 {
-        let other = self.picture != Picture::Aurora || self.leaving.is_some();
+    fn wanted_scene(&self, now: u64) -> i32 {
+        let vanishes = self
+            .leaving
+            .is_some_and(|start| now >= start + VANISH_MS - 200);
+        let other = self.picture != Picture::Aurora || vanishes;
         match self.picked && other {
             true => 256,
             false => 0,
@@ -238,7 +247,7 @@ impl Login {
     }
 
     /// Moves everything a part of the way to where it should be, by the time that passed.
-    fn step(&mut self, ms: u64) {
+    fn step(&mut self, now: u64, ms: u64) {
         // Part of the rest that is done in this step, 0..=256: about 9/10 in 250 ms.
         let part = match self.effects {
             true => (ms as i32 * 256 / (ms as i32 + 70)).clamp(1, 256),
@@ -257,7 +266,7 @@ impl Login {
         toward(&mut self.scrolled, scroll);
         toward(&mut self.marked, mark);
         // The wallpaper takes longer, and goes the same way all the time.
-        let (scene, wanted) = (self.scene, self.wanted_scene());
+        let (scene, wanted) = (self.scene, self.wanted_scene(now));
         let way = if self.effects {
             (ms as i32 * 256 / SCENE_MS).max(1)
         } else {
@@ -419,13 +428,41 @@ impl Login {
         word || self.row_at(&layout, x, y).is_some() || self.button_at(&layout, x, y)
     }
 
-    /// How far the screen has appeared, `0..=256`, eased.
-    fn shown(&self, now: u64) -> i32 {
+    /// How far something is, `0..=256`, eased, that begins `from` ms after `start` and takes
+    /// `length` ms.
+    fn part(&self, now: u64, start: u64, from: u64, length: u64) -> i32 {
         if !self.effects {
             return 256;
         }
-        let part = ((now - self.started.min(now)) * 65536 / INTRO_MS).min(65536) as u32;
-        (ease_out_cubic(part) >> 8) as i32
+        let gone = now.saturating_sub(start + from).min(length);
+        (ease_in_out_quad((gone * 65536 / length) as u32) >> 8) as i32
+    }
+
+    /// How far the frame has appeared, `0..=256`.
+    fn shown(&self, now: u64) -> i32 {
+        self.part(now, self.started, 550, INTRO_MS - 550)
+    }
+
+    /// How far the star is on its way from the middle of the screen to its place above the frame.
+    fn risen(&self, now: u64) -> i32 {
+        match self.leaving {
+            Some(start) => 256 - self.part(now, start, 100, 450),
+            None => self.part(now, self.started, 350, 600),
+        }
+    }
+
+    /// How much of the star is seen, `0..=256`.
+    fn star_seen(&self, now: u64) -> i32 {
+        match self.leaving {
+            Some(start) => 256 - self.part(now, start, VANISH_MS, LEAVE_MS - VANISH_MS - 50),
+            None => self.part(now, self.started, 0, 250),
+        }
+    }
+
+    /// Which words are below the star after logging in.
+    fn stage(&self, now: u64) -> Option<usize> {
+        let gone = now.checked_sub(self.leaving? + WORDS_MS)?;
+        Some(((gone / WORD_MS) as usize).min(2))
     }
 
     /// Sideways movement of the password field after a wrong password.
@@ -442,13 +479,8 @@ impl Login {
 
     /// How far the frame has vanished after logging in, `0..=256`. The greeting is seen first.
     fn left(&self, now: u64) -> i32 {
-        match self.leaving {
-            Some(start) => {
-                let part = (now - start.min(now)) as i32 * 384 / LEAVE_MS as i32;
-                (part - 128).clamp(0, 256)
-            }
-            None => 0,
-        }
+        self.leaving
+            .map_or(0, |start| self.part(now, start, 0, 300))
     }
 
     fn draw(&mut self, canvas: &mut Canvas, base: &[u32], screen: Rect, now: u64) {

@@ -1,6 +1,6 @@
 //! Tree of everything that has a name.
 
-use crate::run::{Failure, Frame};
+use crate::run::{ANSWER_MS, Failure, Frame};
 use crate::value::Value;
 use crate::{Aml, Error, Machine, Memory, Problem, Result};
 
@@ -82,6 +82,8 @@ impl<'a, M: Machine> Aml<'a, M> {
             loading: false,
             depth: 0,
             steps: 0,
+            limit: ANSWER_MS,
+            end: u64::MAX,
             trouble: 0,
             skipped: 0,
             machine,

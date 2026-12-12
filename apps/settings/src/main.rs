@@ -427,6 +427,9 @@ fn delta_main() -> usize {
                 Event::Click { x, y, .. } if bar.hit(x, y).is_some() => {
                     next = bar.hit(x, y).unwrap_or(next)
                 }
+                Event::Scroll(steps) if window.place.0 < sidebar::WIDTH => {
+                    bar.scroll(-40 * i32::from(steps));
+                }
                 event => page.handle(event, area),
             }
             if next != bar.selected {
@@ -535,6 +538,10 @@ fn delta_main() -> usize {
                 KeyCode::Esc => return 0,
                 _ => None,
             },
+            Some(Event::Scroll(steps)) if window.place.0 < sidebar::WIDTH => {
+                bar.scroll(-40 * i32::from(steps));
+                None
+            }
             Some(Event::Scroll(steps)) => {
                 scrolled = (scrolled - 40 * i32::from(steps)).clamp(0, view.last());
                 None

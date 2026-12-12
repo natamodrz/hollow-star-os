@@ -124,6 +124,8 @@ pub struct Window {
     pub least: (usize, usize),
     pub most: (usize, usize),
     pub pointer: Pointer,
+    /// Where the pointer was last seen over the window, for [`Event::Scroll`].
+    pub place: (i32, i32),
     pub reports_close: bool,
 }
 
@@ -179,6 +181,7 @@ impl Window {
             least: (0, 0),
             most: (usize::MAX, usize::MAX),
             pointer: Pointer::Arrow,
+            place: (-1, -1),
             reports_close: false,
             menu_bar: MenuBar {
                 port,
@@ -294,7 +297,17 @@ impl Window {
         };
         let (x, y) = reply.pointer_xy();
         let (x, y, buttons) = (x as i32, y as i32, reply.key_ch);
-        match KeyCode::from_u8(reply.key_kind) {
+        let kind = KeyCode::from_u8(reply.key_kind);
+        if matches!(
+            kind,
+            KeyCode::PointerClick
+                | KeyCode::PointerDrag
+                | KeyCode::PointerRelease
+                | KeyCode::Scroll
+        ) {
+            self.place = (x, y);
+        }
+        match kind {
             KeyCode::None => None,
             KeyCode::SessionEnd if self.reports_close => Some(Event::Close),
             KeyCode::SessionEnd => exit(0),

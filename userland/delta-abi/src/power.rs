@@ -6,6 +6,9 @@
 
 /// Request / reply: current battery state ([`PowerStatusPacket`]).
 pub const MSG_POWER_STATUS: u64 = 0x801;
+/// Standard only: part of the ACPI code of the BIOS from [`PowerCodePacket::offset`] on, for the
+/// automatic tests. An empty part means the end.
+pub const MSG_POWER_CODE: u64 = 0x880;
 /// Reply tag from `drv-power`.
 pub const MSG_POWER_ACK: u64 = 0x8FF;
 
@@ -58,6 +61,27 @@ pub struct PowerStatusPacket {
     pub i2c_addr: u8,
     pub _pad: u8,
 }
+
+/// Request and reply of [`MSG_POWER_CODE`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerCodePacket {
+    pub offset: u32,
+    pub len: u32,
+    pub bytes: [u8; 80],
+}
+
+impl PowerCodePacket {
+    pub const fn at(offset: u32) -> Self {
+        Self {
+            offset,
+            len: 0,
+            bytes: [0; 80],
+        }
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<PowerCodePacket>() <= crate::IPC_MAX_DATA);
 
 /// MAX1704x `SOC` register (`0x04`, big-endian): high byte = whole percent.
 pub fn max1704x_percent(soc: u16) -> u8 {

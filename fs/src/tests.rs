@@ -378,6 +378,53 @@ fn one_tree_for_all_partitions() {
 }
 
 #[test]
+fn several_accounts_stay_logged_in() {
+    use crate::accounts::{Caller, Change, Refusal};
+
+    let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
+    let ola = crate::accounts::line("ola", true, "pies", 1);
+    let jan = crate::accounts::line("jan", false, "", 2);
+    let file = [ola.as_bytes(), b"\n", jan.as_bytes(), b"\n"].concat();
+    vfs.write("/user/accounts", &file).unwrap();
+    for name in ["ola", "jan"] {
+        vfs.make_dir(&format!("/user/{name}")).unwrap();
+        vfs.write(&format!("/user/{name}/who"), name.as_bytes())
+            .unwrap();
+    }
+    let mut out = [0; 100];
+    let mut who = |vfs: &mut Vfs<_>, user| {
+        vfs.select(user);
+        let len = vfs.read("/user/who", 0, &mut out).ok()?;
+        Some(String::from_utf8(out[..len].to_vec()).unwrap())
+    };
+    vfs.log_in("ola", "pies").unwrap();
+    vfs.lock();
+    assert_eq!(who(&mut vfs, 0), None);
+    // The programs of a locked account go on in its folder.
+    assert_eq!(who(&mut vfs, 1000).as_deref(), Some("ola"));
+    vfs.select(0);
+    assert_eq!(vfs.log_in("ola", "kot"), Err(Error::Denied));
+    vfs.log_in("jan", "").unwrap();
+    assert_eq!(vfs.session_user(), 1001);
+    assert_eq!(who(&mut vfs, 0).as_deref(), Some("jan"));
+    assert_eq!(who(&mut vfs, 1000).as_deref(), Some("ola"));
+    assert!(matches!(vfs.caller(1000), Caller::Account(s) if s.admin));
+    assert!(matches!(vfs.caller(1001), Caller::Account(s) if !s.admin));
+    vfs.select(1000);
+    let remove = vfs.change_account("jan", Change::Remove, 1);
+    assert_eq!(remove, Err(Error::Refused(Refusal::LoggedIn)));
+    vfs.select(0);
+    vfs.log_in("", "").unwrap();
+    assert_eq!(vfs.caller(1001), Caller::Nobody);
+    // Back to the programs from before.
+    vfs.log_in("ola", "pies").unwrap();
+    assert_eq!(vfs.session_user(), 1000);
+    vfs.log_out_all();
+    assert_eq!(vfs.caller(1000), Caller::Nobody);
+    assert_eq!(vfs.session_user(), 0);
+}
+
+#[test]
 fn user_is_the_folder_of_the_account_that_logged_in() {
     let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
     let line = crate::accounts::line("ola", false, "pies", 1);

@@ -26,6 +26,16 @@ pub fn reflection(x: i32, y: i32, width: i32, height: i32) -> i32 {
     46 + top * 58 / 256 + beam * (30 + top * 60 / 256) / 256
 }
 
+/// A key of clear glass on a panel: a little light in it, more in its upper half, and a thin rim.
+/// `color` is what shines through it, and `part` of 255 how much.
+pub fn tile(canvas: &mut Canvas, area: Rect, radius: i32, (color, part): (u32, u8)) {
+    canvas.rounded(area, radius, color, part);
+    let half = Rect::new(area.x + 1, area.y + 1, area.w - 2, area.h * 45 / 100);
+    canvas.rounded_parts(half, [radius - 1, radius / 2], 0x00FF_FFFF, 26);
+    let light = Rect::new(area.x + radius, area.y + 1, area.w - 2 * radius, 1);
+    canvas.tint(light, 0x00FF_FFFF, 90);
+}
+
 /// Puts reflections over what is in `area`. `part` of 256 is how strong they are.
 pub fn shine(canvas: &mut Canvas, area: Rect, radius: i32, part: i32) {
     let visible = area.intersect(canvas.clip());

@@ -145,6 +145,7 @@ pub struct Device {
 pub struct DeviceList([Option<Device>; Self::MAX]);
 
 impl DeviceList {
+    /// Lists are kept on the small stacks of the kernel.
     pub const MAX: usize = 10;
     pub const NONE: Self = Self([None; Self::MAX]);
 
@@ -186,7 +187,8 @@ pub trait Board {
     fn blitter(&self) -> Option<Device>;
     fn input_devices(&self) -> DeviceList;
     fn clock(&self) -> Device;
-    /// What is needed to run the code of the BIOS. Empty if there is none.
+    /// What is needed to run the code of the BIOS: two devices with ports, the main table, the
+    /// lists of all tables and as many others as fit. Empty if there is none.
     fn firmware(&self) -> DeviceList;
     /// Writes lines about the hardware for the user, see `kernel/src/hardware.rs`.
     fn describe(&self, out: &mut dyn Write) -> fmt::Result;

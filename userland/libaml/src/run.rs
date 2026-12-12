@@ -36,6 +36,8 @@ const HEADER: usize = 36;
 /// Each one needs some hundred bytes of the stack.
 const MAX_DEPTH: u32 = 100;
 const MAX_STEPS: u32 = 3_000_000;
+/// Batteries may take some seconds. Code that waits longer waits for something that never happens.
+pub(crate) const ANSWER_MS: u64 = 15_000;
 
 /// Names of systems that we claim to be, like all others do.
 const SYSTEMS: [&[u8]; 8] = [
@@ -60,6 +62,7 @@ impl<M: Machine> Aml<'_, M> {
             return Err(Error { problem, at });
         }
         self.loading = true;
+        self.end = u64::MAX;
         let mut frame = self.frame(at + HEADER, end, ROOT);
         let result = match &mut frame {
             Ok(frame) => self.block(frame, end),
@@ -87,6 +90,7 @@ impl<M: Machine> Aml<'_, M> {
     /// Value of an object below `parent`, for example the result of a method.
     pub fn evaluate(&mut self, parent: u16, name: &[u8; 4], args: &[u64]) -> Result<Value> {
         (self.depth, self.trouble) = (0, 0);
+        self.end = self.machine.uptime_ms().saturating_add(self.limit);
         let result = match self.child(parent, name) {
             Some(node) => self.evaluate_node(node, args),
             None => Err(Problem::Missing.into()),
@@ -681,6 +685,9 @@ impl<M: Machine> Aml<'_, M> {
             0x22 => {
                 let ms = self.term_number(f)?;
                 self.machine.sleep(ms.min(1000));
+                if self.machine.uptime_ms() > self.end {
+                    return Err(Problem::Endless.into());
+                }
             }
             // Nobody else runs this code, so locks are always free.
             0x23 => {

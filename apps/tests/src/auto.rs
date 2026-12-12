@@ -4,10 +4,17 @@
 
 use core::fmt::{self, Write};
 
-use libdelta::delta_abi::{IpcMessage, MSG_AUDIO_STATUS, ProcessInfo};
+use libdelta::delta_abi::power::{
+    MSG_POWER_CODE, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerCodePacket,
+    PowerStatusPacket,
+};
+use libdelta::delta_abi::{
+    IpcMessage, KbdDiagPacket, MSG_AUDIO_STATUS, MSG_KBD_DIAG, ProcessInfo, SVC_POWER, pack_msg,
+    unpack_msg,
+};
 use libdelta::{
-    Result, clock, fs, hardware_text, kernel_log, processes, serial_log, sys_caps, uptime_ms,
-    vm_allocate,
+    Result, clock, fs, hardware_text, kernel_log, port_call, processes, serial_log, service_lookup,
+    sys_caps, uptime_ms, vm_allocate,
 };
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::theme::{OK_GREEN, WARN_RED};
@@ -19,6 +26,10 @@ const PAGE: usize = 4096;
 const REPORT: usize = 64 * 1024;
 /// How long to wait for the stick after the start.
 const STICK_MS: u64 = 20_000;
+/// How long the battery driver may need after the start.
+const BATTERY_MS: u64 = 40_000;
+/// Enough for the ACPI code of all computers so far.
+const CODE: usize = 1 << 20;
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -28,7 +39,7 @@ enum State {
     Failed,
 }
 
-const STEPS: [&str; 10] = [
+const STEPS: [&str; 11] = [
     "Computer",
     "Programs",
     "Memory",
@@ -37,6 +48,7 @@ const STEPS: [&str; 10] = [
     "Disks",
     "Graphics",
     "Sound",
+    "Battery",
     "Stick",
     "Messages",
 ];
@@ -109,7 +121,8 @@ pub fn run(window: &mut Window) -> Result<()> {
             5 => disks(&mut run.report),
             6 => graphics_test(&mut run.report, window),
             7 => sound_test(&mut run.report),
-            8 => stick(&mut run),
+            8 => battery(&mut run.report),
+            9 => stick(&mut run),
             _ => true,
         };
         run.states[step] = if passed { State::Passed } else { State::Failed };
@@ -366,6 +379,56 @@ fn sound_test(report: &mut Report) -> bool {
     }
 }
 
+/// Never fails, because many computers have no battery.
+fn battery(report: &mut Report) -> bool {
+    let driver = loop {
+        match service_lookup(SVC_POWER) {
+            Ok(port) => break port,
+            Err(_) if uptime_ms() > BATTERY_MS => {
+                let _ = writeln!(report, "no battery driver");
+                return true;
+            }
+            Err(_) => libdelta::sleep(500),
+        }
+    };
+    let ask = |tag| port_call(driver, &IpcMessage::new(tag)).ok();
+    if let Some(status) = ask(MSG_POWER_STATUS).and_then(|m| unpack_msg::<PowerStatusPacket>(&m)) {
+        let _ = writeln!(
+            report,
+            "battery {}, {}%, {} mV, charging {}, mains {}",
+            status.present,
+            status.percent,
+            status.millivolts,
+            u8::from(status.flags & POWER_FLAG_CHARGING != 0),
+            u8::from(status.flags & POWER_FLAG_EXTERNAL != 0)
+        );
+    }
+    if let Some(line) = ask(MSG_KBD_DIAG).and_then(|m| unpack_msg::<KbdDiagPacket>(&m)) {
+        let _ = writeln!(report, "BIOS code: {}", line.text_str());
+    }
+    true
+}
+
+/// ACPI code of the BIOS, which shows why a battery is not found.
+fn bios_code() -> Result<Report> {
+    let driver = service_lookup(SVC_POWER)?;
+    let mut code = Report::new(CODE)?;
+    loop {
+        let ask = pack_msg(MSG_POWER_CODE, &PowerCodePacket::at(code.len as u32));
+        let reply = unpack_msg::<PowerCodePacket>(&port_call(driver, &ask)?);
+        let part = reply.unwrap_or(PowerCodePacket::at(0));
+        let count = (part.len as usize).min(part.bytes.len());
+        let Some(room) = code.bytes.get_mut(code.len..code.len + count) else {
+            return Ok(code);
+        };
+        if count == 0 {
+            return Ok(code);
+        }
+        room.copy_from_slice(&part.bytes[..count]);
+        code.len += count;
+    }
+}
+
 /// Finds the stick and checks that it can be written.
 fn stick(run: &mut Run) -> bool {
     let mut found: Option<Text<16>> = None;
@@ -434,6 +497,9 @@ fn save(run: &mut Run) -> Result<()> {
     }
     if let Ok(text) = serial_log(logs.bytes) {
         file("messages.txt", text)?;
+    }
+    if let Ok(code) = bios_code() {
+        file("acpi.aml", code.text())?;
     }
     Ok(())
 }

@@ -108,8 +108,8 @@ pub fn problem(code: isize) -> &'static str {
             "Nazwa ma tylko małe litery a-z i cyfry.",
         ),
         -16 => tr(
-            "The last administrator and your own account must stay.",
-            "Ostatni administrator i Twoje konto muszą zostać.",
+            "The last administrator and everybody logged in must stay.",
+            "Ostatni administrator i zalogowane konta muszą zostać.",
         ),
         -28 => tr("There are too many accounts.", "Kont jest za dużo."),
         _ => tr(

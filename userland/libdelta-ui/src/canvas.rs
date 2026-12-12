@@ -146,12 +146,22 @@ impl<'a> Canvas<'a> {
 
     /// Draws the picture of [`Self::frost`] with round corners.
     pub fn glass(&mut self, area: Rect, radius: i32, glass: &[u32]) {
+        self.glass_parts(area, [radius; 2], glass);
+    }
+
+    /// Like [`Self::glass`], with separate radii for the corners at the top and at the bottom.
+    pub fn glass_parts(&mut self, area: Rect, radii: [i32; 2], glass: &[u32]) {
         let visible = area.intersect(self.clip);
         if visible.is_empty() || glass.len() < (area.w * area.h) as usize {
             return;
         }
         for y in visible.y..visible.y + visible.h {
-            let distance = (y - area.y).min(area.y + area.h - 1 - y);
+            let (from_top, from_bottom) = (y - area.y, area.y + area.h - 1 - y);
+            let (distance, radius) = if from_top < radii[0] {
+                (from_top, radii[0])
+            } else {
+                (from_bottom, radii[1])
+            };
             let start = ((y - area.y) * area.w + visible.x - area.x) as usize;
             let (x0, row) = self.row(y, area.x, area.x + area.w);
             let source = &glass[start..start + row.len()];

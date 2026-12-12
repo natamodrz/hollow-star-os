@@ -13,19 +13,25 @@ use hardware::Hardware;
 use libaml::battery::{Batteries, Status};
 use libaml::{Aml, Memory, Node, Value};
 use libdelta::delta_abi::power::{
-    MSG_POWER_ACK, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
+    MSG_POWER_ACK, MSG_POWER_CODE, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL,
+    PowerCodePacket, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
     IpcMessage, KbdDiagPacket, MSG_KBD_DIAG, SVC_DESKTOP, SVC_POWER, SVC_SOUNDS, errno, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
-    Result, firmware_table, port_create, port_recv_timeout, port_reply, port_send, println,
-    service_lookup, service_register, sleep, uptime_ms, vm_allocate,
+    Result, firmware_table, firmware_table_at, port_create, port_recv_timeout, port_reply,
+    port_send, println, service_lookup, service_register, sleep, uptime_ms, vm_allocate,
 };
 
 const NODES: usize = 20_000;
 const BYTES: usize = 128 << 10;
 const VALUES: usize = 16_384;
+/// Most tables with code. Laptops have up to about 15.
+const MAX_TABLES: usize = 32;
+/// Of every table, before its contents.
+const HEADER: usize = 36;
 const PAGE: usize = 4096;
 /// How often the battery is asked.
 const CHECK_MS: u64 = 10_000;
@@ -49,11 +55,44 @@ fn delta_main() -> usize {
     serve().map_or(1, |()| 0)
 }
 
+/// All tables with code, the main one first, and their number.
+fn tables() -> ([&'static [u8]; MAX_TABLES], usize) {
+    let mut all: [&[u8]; MAX_TABLES] = [&[]; MAX_TABLES];
+    let mut count = 0;
+    let mut add = |table: &'static [u8]| {
+        // Most tables are in both lists, and the first ones also came from the kernel.
+        let code = table.starts_with(b"DSDT") || table.starts_with(b"SSDT");
+        if code && count < MAX_TABLES && !all[..count].contains(&table) {
+            all[count] = table;
+            count += 1;
+        }
+    };
+    let direct = || (0..).map_while(|index| firmware_table(index).ok());
+    direct().for_each(&mut add);
+    for list in direct() {
+        let size = match list.get(..4) {
+            Some(b"RSDT") => 4,
+            Some(b"XSDT") => 8,
+            _ => continue,
+        };
+        for entry in list[HEADER..].chunks_exact(size) {
+            let mut address = [0; 8];
+            address[..size].copy_from_slice(entry);
+            match firmware_table_at(u64::from_le_bytes(address)) {
+                Ok(table) => add(table),
+                Err(code) => println!("[power]  A table cannot be read: error {code}"),
+            }
+        }
+    }
+    (all, count)
+}
+
 fn serve() -> Result<()> {
-    let total = (0..).map_while(|index| firmware_table(index).ok().map(<[u8]>::len));
-    let code = allocate(total.sum(), 0)?;
+    let (tables, count) = tables();
+    let tables = &tables[..count];
+    let code = allocate(tables.iter().map(|table| table.len()).sum(), 0)?;
     let mut end = 0;
-    for table in (0..).map_while(|index| firmware_table(index).ok()) {
+    for table in tables {
         code[end..end + table.len()].copy_from_slice(table);
         end += table.len();
     }
@@ -63,18 +102,36 @@ fn serve() -> Result<()> {
         values: allocate(VALUES, Value::None)?,
     };
     let mut aml = Aml::new(code, memory, Hardware::default()).map_err(|_| errno::ENOMEM)?;
-    let mut start = 0;
+    let (mut start, mut broken) = (0, 0);
     while let Some(length) = code.get(start + 4..start + 8) {
         if let Err(error) = aml.load(start) {
             println!("[power]  Table at {start:#x}: {error:?}");
+            broken += 1;
         }
         start += u32::from_le_bytes([length[0], length[1], length[2], length[3]]).max(8) as usize;
     }
-    let batteries = Batteries::find(&mut aml).ok_or(errno::ENODEV)?;
+    let batteries = match Batteries::find(&mut aml) {
+        Some(batteries) => batteries,
+        // The battery may be in a part that was left out, which the tests must be able to tell.
+        None if broken + aml.skipped > 0 => Batteries::default(),
+        None => return Err(errno::ENODEV),
+    };
+    if let Some((name, error)) = batteries.trouble {
+        println!("[power]  {}: {error:x?}", name.escape_ascii());
+    }
 
     let port = port_create(8)?;
     service_register(SVC_POWER, port)?;
     let mut status = batteries.status(&mut aml);
+    println!(
+        "[power]  Battery: {}, {}%, {} mV ({} tables, {} names, {} parts left out)",
+        if status.present { "yes" } else { "no" },
+        status.percent,
+        status.millivolts,
+        count,
+        aml.nodes(),
+        aml.skipped
+    );
     report(&status);
     let mut checked = uptime_ms();
     loop {
@@ -82,6 +139,11 @@ fn serve() -> Result<()> {
             let reply = match msg.tag {
                 MSG_POWER_STATUS => pack_msg(MSG_POWER_ACK, &packet(&status)),
                 MSG_KBD_DIAG => pack_msg(MSG_POWER_ACK, &problem(&status, aml.skipped)),
+                MSG_POWER_CODE => {
+                    let offset =
+                        unpack_msg(&msg).map_or(u32::MAX, |ask: PowerCodePacket| ask.offset);
+                    pack_msg(MSG_POWER_ACK, &part(code, offset))
+                }
                 _ => IpcMessage::new(MSG_POWER_ACK),
             };
             let _ = port_reply(&msg, &reply);
@@ -114,6 +176,17 @@ fn packet(status: &Status) -> PowerStatusPacket {
         millivolts: status.millivolts,
         ..PowerStatusPacket::default()
     }
+}
+
+/// Part of the code of the BIOS.
+fn part(code: &[u8], offset: u32) -> PowerCodePacket {
+    let mut part = PowerCodePacket::at(offset);
+    let rest = code.get(offset as usize..).unwrap_or(&[]);
+    for (to, from) in part.bytes.iter_mut().zip(rest) {
+        *to = *from;
+        part.len += 1;
+    }
+    part
 }
 
 /// Tells the desktop, which must not wait for slow hardware.

@@ -125,9 +125,16 @@ pub const MSG_VFS_WRITE_AT: u64 = 0x383;
 /// `offset` is `PARTITION_FAT32` (`0x0C`) or `PARTITION_DELTAFS` (`0xDF`). Standard edition.
 pub const MSG_VFS_FORMAT: u64 = 0x384;
 /// Logs in to the account `path` with the password in the `Shm` (`size` bytes, none without a
-/// password). Then `/user` is the folder of the account. An empty `path` logs out. `EACCES` for a
-/// wrong password. Standard edition.
+/// password). Then `/user` is the folder of the account. `EACCES` for a wrong password. With an
+/// empty `path`, `offset` is one of `LOGIN_*`. Standard edition.
 pub const MSG_VFS_LOGIN: u64 = 0x385;
+/// Logs out.
+pub const LOGIN_OUT: u64 = 0;
+/// Nobody uses the computer until the next login, but the account stays logged in with its
+/// programs. Logging in to it goes back to them.
+pub const LOGIN_LOCK: u64 = 1;
+/// Logs out all accounts.
+pub const LOGIN_ALL_OUT: u64 = 2;
 /// Changes the account `path` for the account that is logged in: `offset` has the change in its
 /// low byte (1 add, 2 remove, 3 password, 4 kind) and bit 8 for an administrator; the `Shm` has
 /// the password, or the old and the new one separated by a zero byte. `EPERM` when only an

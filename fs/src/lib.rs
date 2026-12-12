@@ -18,7 +18,7 @@ use core::fmt::{self, Write};
 
 use delta_abi::VfsPartitionStat;
 
-use accounts::{Caller, Change, Names, Session};
+use accounts::{Caller, Change, Names, Refusal, Session};
 
 use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
 use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
@@ -179,11 +179,15 @@ pub const FIRST_USER: u32 = 1000;
 pub struct Vfs<D> {
     disks: [Option<D>; ALL_DISKS],
     mounts: [Option<Mount>; MAX_MOUNTS],
-    /// The account that is logged in, whose folder `/user` shows.
-    session: Option<Session>,
-    /// User number of the programs of that account, new for every login, and the last one.
-    user: u32,
+    /// Accounts that are logged in, with the user numbers of their programs, which are new for
+    /// every login. All but `current` wait behind the login screen.
+    logins: [Option<(Session, u32)>; accounts::MAX],
+    /// User number of the account that uses the computer now, or 0.
+    current: u32,
     last_user: u32,
+    /// The account of the present request, whose folder `/user` shows, and its user number.
+    session: Option<Session>,
+    user: u32,
     names: Names,
 }
 
@@ -200,9 +204,11 @@ impl<D: Disk> Vfs<D> {
         let mut vfs = Self {
             disks: all_disks,
             mounts: [const { None }; MAX_MOUNTS],
+            logins: [None; accounts::MAX],
+            current: 0,
+            last_user: FIRST_USER - 1,
             session: None,
             user: 0,
-            last_user: FIRST_USER - 1,
             names: Names::default(),
         };
         let mut other_names = OTHER_NAMES.iter();
@@ -429,12 +435,44 @@ impl<D: Disk> Vfs<D> {
         self.names = Names::read(text);
     }
 
-    /// Logs in to the account `name`, whose folder then is `/user`. An empty name logs out.
+    /// Chooses the account whose folder `/user` is for the next requests: the one of the
+    /// program with the user number `user`, or for the system the one that uses the computer.
+    pub fn select(&mut self, user: u32) {
+        let user = if user == 0 { self.current } else { user };
+        let login = self.logins.iter().flatten().find(|login| login.1 == user);
+        self.session = login.map(|login| login.0);
+        self.user = login.map_or(0, |login| login.1);
+    }
+
+    fn set_current(&mut self, user: u32) {
+        self.current = user;
+        self.select(0);
+    }
+
+    /// Logs out the account that uses the computer. Its programs lose their rights.
+    pub fn log_out(&mut self) {
+        let current = self.current;
+        for login in &mut self.logins {
+            login.take_if(|login| login.1 == current);
+        }
+        self.set_current(0);
+    }
+
+    pub fn log_out_all(&mut self) {
+        self.logins = [None; accounts::MAX];
+        self.set_current(0);
+    }
+
+    /// Nobody uses the computer until the next login, but the programs of the account go on.
+    pub fn lock(&mut self) {
+        self.set_current(0);
+    }
+
+    /// Logs in to the account `name`, whose folder then is `/user`, or goes back to it if it is
+    /// still logged in. An empty name logs out.
     pub fn log_in(&mut self, name: &str, password: &str) -> Result<()> {
-        self.session = None;
-        // Programs of the account before lose their rights.
-        self.user = 0;
         if name.is_empty() {
+            self.log_out();
             return Ok(());
         }
         let mut text = [0; 4096];
@@ -449,9 +487,22 @@ impl<D: Disk> Vfs<D> {
         if !folder.is_ok_and(|entry| entry.is_dir) {
             return Err(Error::NotFound);
         }
-        self.session = Session::new(name, account.admin);
-        self.last_user = self.last_user.wrapping_add(1).max(FIRST_USER);
-        self.user = self.last_user;
+        let session = Session::new(name, account.admin).ok_or(Error::NotFound)?;
+        let mut logins = self.logins.iter_mut().flatten();
+        let user = match logins.find(|login| login.0.name() == name) {
+            Some(login) => {
+                login.0 = session;
+                login.1
+            }
+            None => {
+                let free = self.logins.iter_mut().find(|login| login.is_none());
+                let free = free.ok_or(Error::NoSpace)?;
+                self.last_user = self.last_user.wrapping_add(1).max(FIRST_USER);
+                *free = Some((session, self.last_user));
+                self.last_user
+            }
+        };
+        self.set_current(user);
         Ok(())
     }
 
@@ -466,10 +517,11 @@ impl<D: Disk> Vfs<D> {
 
     /// Who a program with the user number `user` (from the kernel) is.
     pub fn caller(&self, user: u32) -> Caller {
-        match self.session {
+        let mut logins = self.logins.iter().flatten();
+        match logins.find(|login| login.1 == user) {
             _ if user == 0 => Caller::System,
-            Some(session) if user == self.user => Caller::Account(session),
-            _ => Caller::Nobody,
+            Some(login) => Caller::Account(login.0),
+            None => Caller::Nobody,
         }
     }
 
@@ -520,7 +572,7 @@ impl<D: Disk> Vfs<D> {
             }
             Some("proc") => {
                 let _ = write!(text, "[PROC] version\n[PROC] mounts\n[PROC] disks\n");
-                let _ = writeln!(text, "[PROC] session");
+                let _ = write!(text, "[PROC] session\n[PROC] logins\n");
             }
             Some(_) => return Err(Error::NotDir),
             None => {
@@ -617,6 +669,14 @@ impl<D: Disk> Vfs<D> {
         let mut new = [0; 4096];
         let len = accounts::apply(old, self.session.as_ref(), name, change, seed, &mut new)
             .map_err(Error::Refused)?;
+        let mut logins = self.logins.iter_mut().flatten();
+        let login = logins.find(|login| login.0.name() == name);
+        match (change, login) {
+            // Its programs are still running.
+            (Change::Remove, Some(_)) => return Err(Error::Refused(Refusal::LoggedIn)),
+            (Change::Kind { admin }, Some(login)) => login.0.admin = admin,
+            _ => {}
+        }
         let mut folder = Path::default();
         let _ = write!(folder, "/user/{name}");
         if change == Change::Remove {
@@ -738,6 +798,12 @@ impl<D: Disk> Vfs<D> {
                 if let Some(session) = self.session {
                     let kind = if session.admin { "admin" } else { "user" };
                     let _ = writeln!(text, "{} {kind} {}", session.name(), self.user);
+                }
+            }
+            // All accounts that are logged in, one name in each line.
+            "proc/logins" => {
+                for (session, _) in self.logins.iter().flatten() {
+                    let _ = writeln!(text, "{}", session.name());
                 }
             }
             "proc/mounts" => {

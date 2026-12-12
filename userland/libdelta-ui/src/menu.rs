@@ -43,15 +43,29 @@ pub fn draw(canvas: &mut Canvas, area: Rect, items: &[&str], selected: usize) {
         canvas.rounded(area, 8, PANEL, 245);
         canvas.outline(area, 8, BORDER);
     }
+    rows(canvas, area, items, selected);
+}
+
+/// The items without the panel behind them.
+pub fn rows(canvas: &mut Canvas, area: Rect, items: &[&str], selected: usize) {
     for (i, item) in items.iter().enumerate() {
         let row = row(area, i);
         if i == selected {
-            canvas.rounded(row, 5, PANEL_ALT, 255);
+            if theme::aurora() {
+                glass::tile(canvas, row, 5, (ACCENT, 120));
+            } else {
+                canvas.rounded(row, 5, PANEL_ALT, 255);
+            }
             canvas.rounded(Rect::new(row.x, row.y + 6, 3, ROW - 12), 1, ACCENT, 255);
         }
         let y = row.y + (ROW - font::TEXT.capitals) / 2;
         let (text, key) = parts(item);
-        canvas.text(&font::TEXT, row.x + 14, y, text, TEXT);
+        // Bright things may shine through the glass.
+        if theme::aurora() {
+            canvas.shadowed(&font::TEXT, row.x + 14, y, text, TEXT);
+        } else {
+            canvas.text(&font::TEXT, row.x + 14, y, text, TEXT);
+        }
         let x = row.x + row.w - 12 - font::TEXT.width(key);
         canvas.text(&font::TEXT, x, y, key, MUTED);
     }

@@ -20,6 +20,7 @@ use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::wallpaper::Picture;
 use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, settings};
 use look::ROW;
+use vfs_core::accounts::MAX;
 
 /// Time between two pictures while something moves: about 30 a second, and 15 when only the rays
 /// do.
@@ -30,16 +31,22 @@ const IDLE_MS: u64 = 66;
 const INTRO_MS: u64 = 1100;
 const SHAKE_MS: u64 = 500;
 const LEAVE_MS: u64 = 2300;
-/// After logging in: when the first words appear, how long each is shown, and when the star
-/// begins to vanish.
+/// After logging in: when the first words appear, how long each is shown, and how long the star
+/// takes to vanish.
 const WORDS_MS: u64 = 500;
 const WORD_MS: u64 = 480;
-const VANISH_MS: u64 = LEAVE_MS - 380;
+const VANISH_MS: u64 = 380;
+/// From logging in to an account whose programs are still running.
+const RETURN_MS: u64 = 750;
 /// How long the wallpaper of an account takes to appear.
 const SCENE_MS: i32 = 550;
 
 pub struct Login {
     people: People,
+    /// Accounts whose programs are still running.
+    online: [bool; MAX],
+    /// The account that has locked the screen, if it has.
+    locked: Option<usize>,
     chosen: usize,
     password: Text<64>,
     /// The chosen account has taken the place of the list, and how far, `0..=256`.
@@ -100,6 +107,8 @@ fn delta_main() -> usize {
     };
     let mut login = Login {
         people: people(),
+        online: [false; MAX],
+        locked: None,
         chosen: 0,
         password: Text::default(),
         open: false,
@@ -129,6 +138,22 @@ fn delta_main() -> usize {
     if login.people.count == 1 {
         (login.open, login.opened) = (true, 256);
     }
+    let logins = fs::read_part("/proc/logins", 0, 1024);
+    let logins = logins.as_deref().map(core::str::from_utf8);
+    if let Ok(Ok(names)) = logins {
+        for name in names.lines() {
+            if let Some(index) = login.people.iter().position(|p| &*p.name == name) {
+                login.online[index] = true;
+            }
+        }
+    }
+    // The desktop tells who has locked the screen.
+    let locked = Window::argument().unwrap_or_default();
+    login.locked = login.people.iter().position(|p| *p.name == *locked);
+    if let Some(index) = login.locked {
+        login.choose_quietly(index);
+        (login.open, login.opened, login.picked) = (true, 256, true);
+    }
     let mut last = uptime_ms();
     let mut was_settled = false;
     let place = Cell::new((-1, -1));
@@ -147,7 +172,7 @@ fn delta_main() -> usize {
         }
         was_settled = settled;
         if let Some(start) = login.leaving
-            && (now >= start + LEAVE_MS || !login.effects)
+            && (now >= start + login.leave_ms() || !login.effects)
         {
             let _ = client::settings_changed();
             return 0;
@@ -172,6 +197,16 @@ fn delta_main() -> usize {
 }
 
 impl Login {
+    /// Whether the chosen account is logged in already, with its programs.
+    fn is_back(&self) -> bool {
+        self.online[self.chosen]
+    }
+
+    /// From logging in to the desktop.
+    fn leave_ms(&self) -> u64 {
+        if self.is_back() { RETURN_MS } else { LEAVE_MS }
+    }
+
     fn needs_password(&self) -> bool {
         self.people.all[self.chosen].password
     }
@@ -223,7 +258,7 @@ impl Login {
     fn wanted_scene(&self, now: u64) -> i32 {
         let vanishes = self
             .leaving
-            .is_some_and(|start| now >= start + VANISH_MS - 200);
+            .is_some_and(|start| now + VANISH_MS + 200 >= start + self.leave_ms());
         let other = self.picture != Picture::Aurora || vanishes;
         match self.picked && other {
             true => 256,
@@ -390,6 +425,10 @@ impl Login {
             self.wrong = None;
             sound::play(Sound::Menu);
         }
+        self.choose_quietly(index);
+    }
+
+    fn choose_quietly(&mut self, index: usize) {
         self.chosen = index;
         // The whole row can be seen.
         let height = glass::panel(Rect::new(0, 0, 0, look::FRAME.1)).h;
@@ -402,7 +441,10 @@ impl Login {
         let person = self.people.all[self.chosen];
         match fs::log_in(&person.name, &self.password) {
             Ok(()) => {
-                sound::play(Sound::Logon);
+                sound::play(match self.is_back() {
+                    true => Sound::Open,
+                    false => Sound::Logon,
+                });
                 self.open = true;
                 self.picked = true;
                 self.leaving = Some(uptime_ms());
@@ -454,7 +496,7 @@ impl Login {
     /// How much of the star is seen, `0..=256`.
     fn star_seen(&self, now: u64) -> i32 {
         match self.leaving {
-            Some(start) => 256 - self.part(now, start, VANISH_MS, LEAVE_MS - VANISH_MS - 50),
+            Some(start) => 256 - self.part(now, start, self.leave_ms() - VANISH_MS, VANISH_MS - 50),
             None => self.part(now, self.started, 0, 250),
         }
     }
@@ -462,6 +504,9 @@ impl Login {
     /// Which words are below the star after logging in.
     fn stage(&self, now: u64) -> Option<usize> {
         let gone = now.checked_sub(self.leaving? + WORDS_MS)?;
+        if self.is_back() {
+            return None;
+        }
         Some(((gone / WORD_MS) as usize).min(2))
     }
 

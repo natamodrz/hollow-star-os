@@ -27,7 +27,7 @@ pub const SHADOW: i32 = 7;
 
 /// Round corners of windows of glass, and how wide the glass is around their content.
 const GLASS_RADIUS: i32 = 9;
-const GLASS_BORDER: i32 = 6;
+const GLASS_BORDER: i32 = 8;
 
 /// Whether windows are of glass, as in the Aurora theme.
 static GLASS: AtomicBool = AtomicBool::new(false);
@@ -43,6 +43,22 @@ pub fn set_glassy(on: bool) {
 /// Width of the border at the sides of the content and below it.
 pub fn border() -> i32 {
     if glassy() { GLASS_BORDER } else { 1 }
+}
+
+/// How much of its own color the glass of a title bar has, of 255, when the window is active and
+/// when not, and without blur, when the text needs more of it.
+const TINT: [u8; 2] = [96, 72];
+const PLAIN_TINT: [u8; 2] = [165, 135];
+
+/// More blur than this would make a low bar the same everywhere.
+pub const MAX_BLUR: usize = 10;
+
+/// Memory for the blurred background of title bars.
+pub struct Frost<'a> {
+    pub pixels: &'a mut [u32],
+    pub scratch: &'a mut [u32],
+    /// In pixels, or 0 without blur.
+    pub radius: usize,
 }
 
 /// How far outside a window its edges can be held.
@@ -96,6 +112,8 @@ pub struct Window {
     /// The program has drawn something.
     pub ready: bool,
     pub minimized: bool,
+    /// It belongs to an account that does not use the computer now.
+    pub away: bool,
     /// The program was told to end.
     pub closing: bool,
     events: Queue,
@@ -145,6 +163,7 @@ impl Window {
             content,
             ready: false,
             minimized: false,
+            away: false,
             closing: false,
             events: Queue::new(),
             reader: None,
@@ -199,7 +218,7 @@ impl Window {
     }
 
     pub fn open(&self) -> bool {
-        self.ready && !self.closing
+        self.ready && !self.closing && !self.away
     }
 
     pub fn visible(&self) -> bool {
@@ -207,7 +226,7 @@ impl Window {
     }
 
     pub fn drawn(&self) -> bool {
-        self.visible() || self.ready && matches!(self.motion, Some((_, true)))
+        self.visible() || self.ready && !self.away && matches!(self.motion, Some((_, true)))
     }
 
     /// Everything that a window covers while it moves.
@@ -383,7 +402,21 @@ impl Window {
         true
     }
 
-    pub fn draw(&mut self, canvas: &mut Canvas, focused: bool, hovered: Option<Part>) {
+    /// Title bar of glass on a screen. What is below it is blurred, so it is drawn as a whole.
+    pub fn glass_bar(&self, screen: Rect) -> Option<Rect> {
+        let outer = self.outer();
+        let bar = Rect::new(outer.x, outer.y, outer.w, TITLE_HEIGHT);
+        let bar = bar.intersect(screen);
+        (glassy() && !self.borderless && !bar.is_empty()).then_some(bar)
+    }
+
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        focused: bool,
+        hovered: Option<Part>,
+        frost: Frost,
+    ) {
         let outer = self.outer();
         for ring in 1..=SHADOW {
             let area = outer.grow(ring);
@@ -394,7 +427,7 @@ impl Window {
             return self.draw_content(canvas);
         }
         if glassy() {
-            self.draw_glass(canvas, focused, hovered);
+            self.draw_glass(canvas, focused, hovered, frost);
             return self.draw_content(canvas);
         }
         canvas.fill(outer, EDGE);
@@ -439,13 +472,25 @@ impl Window {
     }
 
     /// The frame of clear glass with the title. The content covers its middle.
-    fn draw_glass(&self, canvas: &mut Canvas, focused: bool, hovered: Option<Part>) {
+    fn draw_glass(&self, canvas: &mut Canvas, focused: bool, hovered: Option<Part>, frost: Frost) {
         let outer = self.outer();
         let clip = canvas.clip();
         let sides = outer.h - TITLE_HEIGHT - GLASS_BORDER;
         let top = Rect::new(outer.x, outer.y, outer.w, TITLE_HEIGHT);
         let bottom = outer.y + outer.h - GLASS_BORDER;
         let right = outer.x + outer.w - GLASS_BORDER;
+        let inactive = usize::from(!focused);
+        let all = Rect::new(0, 0, canvas.width(), canvas.height());
+        let bar = self.glass_bar(all).unwrap_or(top);
+        // Only a whole bar can be blurred, because of what is next to the edge of a part.
+        let Frost {
+            pixels,
+            scratch,
+            radius,
+        } = frost;
+        let blurred = radius > 0
+            && bar.intersect(clip) == bar
+            && canvas.frost(bar, PANEL, (TINT[inactive], radius), pixels, scratch);
         for part in [
             top,
             Rect::new(outer.x, self.content.y, GLASS_BORDER, sides),
@@ -453,9 +498,15 @@ impl Window {
             Rect::new(outer.x, bottom, outer.w, GLASS_BORDER),
         ] {
             canvas.set_clip(clip.intersect(part));
-            let alpha = if focused { 165 } else { 135 };
-            canvas.rounded(outer, GLASS_RADIUS, PANEL, alpha);
-            glass::shine(canvas, outer, GLASS_RADIUS, if focused { 230 } else { 140 });
+            let tint = if radius > 0 { TINT } else { PLAIN_TINT };
+            if part == top && blurred {
+                // Where the bar goes over the edge of the screen it has no corners.
+                let corners = if bar == top { GLASS_RADIUS } else { 0 };
+                canvas.glass_parts(bar, [corners, 0], pixels);
+            } else {
+                canvas.rounded(outer, GLASS_RADIUS, PANEL, tint[inactive]);
+            }
+            glass::shine(canvas, outer, GLASS_RADIUS, if focused { 256 } else { 150 });
             glass::rim(canvas, outer, GLASS_RADIUS);
         }
         canvas.set_clip(clip.intersect(top));

@@ -44,10 +44,10 @@ use screen::Screen;
 use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
-const MAX_WINDOWS: usize = 12;
+const MAX_WINDOWS: usize = 24;
 /// How long the last step of the start is shown at most.
 const BOOT_MAX_MS: u64 = 10_000;
-const MAX_CHILDREN: usize = 16;
+const MAX_CHILDREN: usize = 32;
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
 /// The sound has started after the first time, and is cut off after the second one.
@@ -106,6 +106,32 @@ struct Child {
     /// What it shall open, and the `LAUNCH_*` value.
     argument: Text<64>,
     kind: u64,
+    /// User number of the account that started it, or 0.
+    user: u32,
+}
+
+/// Entries of the ★ menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    About,
+    Settings,
+    Help,
+    Lock,
+    Switch,
+    LogOut,
+    Restart,
+    Off,
+}
+
+/// How the account leaves the computer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    /// All its programs end.
+    LogOut,
+    /// Its programs go on. The login screen asks for its password.
+    Lock,
+    /// As above, but the login screen shows all accounts.
+    Switch,
 }
 
 /// Open menu and its selected entry.
@@ -160,7 +186,8 @@ enum Grab {
 struct Desktop {
     screen: Screen,
     /// From the lowest to the top one.
-    windows: [Option<Window>; MAX_WINDOWS],
+    /// In their own memory, because they are too large for the stack.
+    windows: &'static mut [Option<Window>; MAX_WINDOWS],
     last_number: u32,
     last_used: u32,
     /// Picture behind all windows, with the icons.
@@ -187,8 +214,14 @@ struct Desktop {
     login: bool,
     /// The account that is logged in.
     session: Option<fs::Session>,
-    /// Since when the programs are asked to end, because the user logs out.
-    leaving: Option<u64>,
+    /// How the account leaves the computer, and since when the programs are asked to end.
+    leaving: Option<(Leaving, u64)>,
+    /// Account whose password the login screen asks for first.
+    waiting: Text<64>,
+    /// There are other accounts to switch to.
+    others: bool,
+    /// User number of the account that has filled the clipboard.
+    clip_user: u32,
     /// Whether the boot menu asked for the automatic tests, and whether they have started.
     autotest: Option<bool>,
     time: Option<ClockPacket>,
@@ -199,6 +232,9 @@ struct Desktop {
     now: u64,
     /// For effects: as many pixels as the screen.
     scratch: Shm,
+    /// For the blurred background of title bars, and how much they are blurred.
+    bars: Shm,
+    bar_blur: usize,
     dock_glass: Glass,
     /// Size of its icons.
     dock_icon: i32,
@@ -244,6 +280,17 @@ fn delta_main() -> usize {
     serve().map_or(1, |()| 0)
 }
 
+/// Memory for the windows, which is never freed.
+fn no_windows() -> Result<&'static mut [Option<Window>; MAX_WINDOWS]> {
+    let pages = size_of::<[Option<Window>; MAX_WINDOWS]>().div_ceil(4096);
+    let start = libdelta::vm_allocate(pages)?.cast::<Option<Window>>();
+    // SAFETY: the memory is new, large enough and starts at a page. All places are written first.
+    unsafe {
+        (0..MAX_WINDOWS).for_each(|i| start.add(i).write(None));
+        Ok(&mut *start.cast())
+    }
+}
+
 fn serve() -> Result<()> {
     let port = port_create(16)?;
     service_register(SVC_DESKTOP, port)?;
@@ -251,7 +298,7 @@ fn serve() -> Result<()> {
     let area = screen.area;
     let mut desktop = Desktop {
         screen,
-        windows: [const { None }; MAX_WINDOWS],
+        windows: no_windows()?,
         last_number: 0,
         last_used: 0,
         home: None,
@@ -269,12 +316,17 @@ fn serve() -> Result<()> {
         login: false,
         session: None,
         leaving: None,
+        waiting: Text::default(),
+        others: false,
+        clip_user: 0,
         autotest: autotest().then_some(false),
         time: None,
         menu: Menu::None,
         menu_start: None,
         now: 0,
         scratch: Shm::new((area.w * area.h * 4) as usize)?,
+        bars: Shm::new((area.w * TITLE_HEIGHT * 2 * 4) as usize)?,
+        bar_blur: 0,
         dock_glass: Glass::new(Rect::new(0, 0, area.w, 2 * settings::DOCK_ICON + 20))?,
         dock_icon: settings::DOCK_ICON,
         dock_hides: true,
@@ -383,6 +435,20 @@ impl Desktop {
         let packet = unpack_msg::<DesktopPacket>(msg).unwrap_or(DesktopPacket::empty());
         let sender = msg.sender_pid;
         let clip = usize::from(msg.flags & CLIP_DRAGGED != 0);
+        // Programs behind the login screen only wait for their account.
+        let asks = matches!(
+            msg.tag,
+            MSG_DESKTOP_CLIP_SET
+                | MSG_DESKTOP_CLIP_GET
+                | MSG_DESKTOP_DRAG
+                | MSG_DESKTOP_MOVE
+                | MSG_DESKTOP_LAUNCH
+                | MSG_DESKTOP_POWER
+                | MSG_DESKTOP_REFRESH_CFG
+        );
+        if asks && self.is_away(sender) {
+            return answer(msg, Err(errno::EPERM));
+        }
         let result = match msg.tag {
             MSG_POWER_STATUS => {
                 self.battery = unpack_msg(msg).filter(|battery: &Battery| battery.present != 0);
@@ -408,7 +474,7 @@ impl Desktop {
                         }
                         let Rect { x, y, w, h } = window.content;
                         let whole = !core::mem::replace(&mut window.ready, true);
-                        if whole && window.number > 0 {
+                        if whole && window.number > 0 && !window.away {
                             window.motion = Some((uptime_ms(), false));
                             sound::play(Sound::Open);
                         }
@@ -522,6 +588,17 @@ impl Desktop {
         answer(msg, result);
     }
 
+    /// User number of the account that uses the computer, or 0.
+    fn user(&self) -> u32 {
+        self.session.map_or(0, |session| session.user)
+    }
+
+    /// Whether a program belongs to an account that does not use the computer now.
+    fn is_away(&self, pid: u64) -> bool {
+        let user = libdelta::process_user(pid as usize).unwrap_or(u32::MAX);
+        user != 0 && user != self.user()
+    }
+
     /// Reads the settings again, and shows the first start, the accounts or the icons.
     fn reload(&mut self, sender: u64) {
         if !core::mem::replace(&mut self.running, true) {
@@ -541,7 +618,7 @@ impl Desktop {
         window::set_glassy(theme::aurora());
         let new_rooms = [false, true].map(|b| self.full_room(b));
         let windows = self.windows.iter_mut().flatten();
-        for window in windows {
+        for window in windows.filter(|window| !window.away) {
             let [old, new] = [old_rooms, new_rooms].map(|r| r[usize::from(window.borderless)]);
             if window.content == old && old != new {
                 window.refill(new);
@@ -552,13 +629,31 @@ impl Desktop {
         let blur = blur.unwrap_or(30).min(100);
         self.dock_glass.set_blur(blur);
         self.start_glass.set_blur(blur);
+        self.bar_blur = shell::blur_pixels(blur).min(window::MAX_BLUR);
         let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
         self.session = fs::session();
         // Programs started from now on work for the account, which the file server checks.
         if let Err(code) = libdelta::set_child_user(self.session.map_or(0, |s| s.user)) {
             println!("[screen] Programs cannot get the account: error {code}");
         }
-        let accounts = accounts_exist();
+        let user = self.user();
+        if user != 0 {
+            self.waiting = Text::default();
+            // What one person has copied is not for the next one.
+            if core::mem::replace(&mut self.clip_user, user) != user {
+                self.clips.iter_mut().for_each(|clip| clip.1 = 0);
+            }
+        }
+        for i in 0..MAX_WINDOWS {
+            let Some(pid) = self.windows[i].as_ref().map(|window| window.pid) else {
+                continue;
+            };
+            let away = self.is_away(pid);
+            if let Some(window) = &mut self.windows[i] {
+                window.away = away;
+            }
+        }
+        let accounts = count_accounts() > 0;
         // Without a place for the settings, the questions would come back every time.
         // Systems from before the accounts are asked for the first one.
         self.setup = !finished
@@ -653,6 +748,10 @@ impl Desktop {
             Some(_) => self.full_room(borderless),
             None => self.room(borderless),
         };
+        let argument = match &*argument {
+            LOGIN => self.waiting,
+            _ => argument,
+        };
         let mut reply = DesktopPacket::with_text(argument.as_bytes());
         reply.arg = kind;
         let fit = |wanted: u32, most: i32| match wanted {
@@ -690,7 +789,8 @@ impl Desktop {
             self.home = Some(Window::new(pid, 0, request, frame, screen));
             return Ok(reply);
         }
-        self.home_active = false;
+        let away = self.is_away(pid);
+        self.home_active &= away;
         self.last_number += 1;
         self.last_used += 1;
         let free = self.windows.iter().position(Option::is_none);
@@ -710,6 +810,7 @@ impl Desktop {
         window.borderless = borderless;
         window.flags = flags;
         window.used = self.last_used;
+        window.away = away;
         self.windows[free] = Some(window);
         self.arrange(free);
         Ok(reply)
@@ -775,12 +876,14 @@ impl Desktop {
             }
             return Err(errno::EPERM);
         }
+        let user = self.user();
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
             pid: spawn_elf(name, program)?,
             app: APPS.iter().position(|app| app.name == name),
             argument: Text::from(argument),
             kind,
+            user,
         });
         Ok(())
     }
@@ -806,6 +909,7 @@ impl Desktop {
             app: None,
             argument: Text::from("auto"),
             kind: 0,
+            user: 0,
         });
         Ok(())
     }
@@ -818,7 +922,6 @@ impl Desktop {
                 println!("[screen] The automatic tests did not start: error {code}");
             }
         }
-        let mut children = self.children.iter().flatten();
         if self.leaving.is_some() || self.end.is_some() {
             return;
         }
@@ -827,6 +930,7 @@ impl Desktop {
             (false, true) => ("Login", LOGIN),
             (false, false) => ("Files", HOME),
         };
+        let mut children = self.children.iter().flatten();
         if !children.any(|c| &*c.argument == argument)
             && let Err(code) = self.launch(name, argument)
         {
@@ -947,6 +1051,7 @@ impl Desktop {
                 .app
                 .filter(|_| code.is_ok_and(|code| code >= FAULT && code != KILLED_EXIT_CODE))
                 && child.kind == 0
+                && child.user == self.user()
                 && &*child.argument != HOME
             {
                 let mut text = Text::<64>::default();
@@ -1195,21 +1300,38 @@ impl Desktop {
         own.nth(bar).ok_or(bar.saturating_sub(count) + others)
     }
 
+    /// Entries of the ★ menu. Without an account there is nothing to leave.
+    fn commands(&self) -> impl Iterator<Item = Command> + use<> {
+        use Command::*;
+        let (session, others) = (self.session.is_some(), self.others);
+        let all = [About, Settings, Help, Lock, Switch, LogOut, Restart, Off];
+        all.into_iter().filter(move |command| match command {
+            Lock | LogOut => session,
+            Switch => session && others,
+            _ => true,
+        })
+    }
+
     fn labels(&self, menu: Menu) -> Labels {
         let mut labels = Labels::default();
         match menu {
             Menu::System(_) => {
-                let [about, settings, help, restart, off] = shell::system_menu();
-                for label in [about, settings, help] {
-                    labels.add(label);
+                for command in self.commands() {
+                    match command {
+                        Command::About => labels.add(tr("About this computer", "O tym komputerze")),
+                        Command::Settings => labels.add(tr("Settings", "Ustawienia")),
+                        Command::Help => labels.add(tr("Help", "Pomoc")),
+                        Command::Lock => labels.add(tr("Lock", "Zablokuj")),
+                        Command::Switch => labels.add(tr("Switch user", "Przełącz użytkownika")),
+                        Command::LogOut => {
+                            let mut text = Text::<40>::from(tr("Log out ", "Wyloguj "));
+                            text.push_str(self.session.as_ref().map_or("", |s| s.name()));
+                            labels.add(&text);
+                        }
+                        Command::Restart => labels.add(tr("Restart", "Uruchom ponownie")),
+                        Command::Off => labels.add(tr("Switch off", "Wyłącz komputer")),
+                    }
                 }
-                if let Some(session) = self.session {
-                    let mut text = Text::<40>::from(tr("Log out ", "Wyloguj "));
-                    text.push_str(session.name());
-                    labels.add(&text);
-                }
-                labels.add(restart);
-                labels.add(off);
             }
             Menu::Bar(bar, _) => match self.bar_menu(bar) {
                 Ok(own) => own.items[..own.count].iter().for_each(|i| labels.add(&i.1)),
@@ -1355,6 +1477,9 @@ impl Desktop {
         if menu == Menu::None {
             shell::open_folder(false);
         }
+        if matches!(menu, Menu::System(_)) && !matches!(self.menu, Menu::System(_)) {
+            self.others = count_accounts() > 1;
+        }
         self.start_glass.forget();
         self.screen.change_top(self.menu_area(self.menu));
         self.screen.change_top(self.menu_area(menu));
@@ -1408,9 +1533,6 @@ impl Desktop {
                 }
                 self.open(APPS[app].name)
             }
-            Menu::System(0) => self.open("System"),
-            Menu::System(1) => self.open("Settings"),
-            Menu::System(2) => self.open("Help"),
             Menu::Bar(bar, item) => self.choose_bar(bar, item),
             Menu::Dock(slot, 0) => self.open_or_close(slot),
             Menu::Dock(slot, _) => {
@@ -1418,42 +1540,57 @@ impl Desktop {
                     self.pin(app);
                 }
             }
-            Menu::System(item) => {
-                // Without an account there is nothing to log out of.
-                let item = item + usize::from(self.session.is_none());
-                match item {
-                    3 => self.log_out(),
-                    4 => self.end(End::Restart),
-                    _ => self.end(End::Off),
+            Menu::System(item) => match self.commands().nth(item) {
+                Some(Command::About) => self.open("System"),
+                Some(Command::Settings) => self.open("Settings"),
+                Some(Command::Help) => self.open("Help"),
+                Some(Command::Lock) => self.leave(Leaving::Lock),
+                Some(Command::Switch) => self.leave(Leaving::Switch),
+                Some(Command::LogOut) => {
+                    sound::play(Sound::Logoff);
+                    self.leave(Leaving::LogOut);
                 }
-            }
+                Some(Command::Restart) => self.end(End::Restart),
+                Some(Command::Off) => self.end(End::Off),
+                None => {}
+            },
             Menu::None => {}
         }
     }
 
-    /// Logs out. Then the accounts are shown.
-    fn log_out(&mut self) {
-        sound::play(Sound::Logoff);
-        self.leave();
-    }
-
-    /// Asks all programs with a window to end.
-    fn leave(&mut self) {
+    /// Asks the programs of the account to end, or only the one with the icons if the others go
+    /// on. Then the accounts are shown. Before the computer is switched off, all programs end.
+    fn leave(&mut self, how: Leaving) {
+        if self.leaving.is_some() {
+            return;
+        }
         self.set_menu(Menu::None);
-        self.leaving = Some(uptime_ms());
-        for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
-            window.close();
+        self.grab = Grab::None;
+        self.leaving = Some((how, uptime_ms()));
+        self.waiting = match (how, &self.session) {
+            (Leaving::Lock, Some(session)) => Text::from(session.name()),
+            _ => Text::default(),
+        };
+        for window in self.windows.iter_mut().flatten() {
+            if how != Leaving::LogOut {
+                window.away = true;
+            } else if !window.away || self.ends.is_some() {
+                window.close();
+            }
+        }
+        if let Some(home) = &mut self.home {
+            home.close();
         }
         self.screen.change(self.screen.area);
     }
 
-    /// Ends the programs that are still running, and logs out.
+    /// Ends the programs that were asked and are still running, and logs out.
     fn finish_leaving(&mut self, now: u64) {
-        let Some(start) = self.leaving else {
+        let Some((how, start)) = self.leaving else {
             return;
         };
         let windows = self.windows.iter().chain([&self.home]).flatten();
-        let pids = windows.map(|w| w.pid as usize);
+        let pids = windows.filter(|w| w.closing).map(|w| w.pid as usize);
         let mut remaining = [0; MAX_WINDOWS + 1];
         let mut count = 0;
         for pid in pids {
@@ -1467,7 +1604,12 @@ impl Desktop {
             let _ = libdelta::end_process(*pid);
             self.remove(*pid as u64);
         }
-        if let Err(code) = fs::log_out() {
+        let left = match how {
+            _ if self.ends.is_some() => fs::log_out_all(),
+            Leaving::LogOut => fs::log_out(),
+            Leaving::Lock | Leaving::Switch => fs::lock(),
+        };
+        if let Err(code) = left {
             println!("[screen] Logging out failed: error {code}");
         }
         self.leaving = None;
@@ -1486,13 +1628,15 @@ impl Desktop {
         if self.end.is_some() || self.ends.is_some() {
             return;
         }
-        if self.session.is_none() && self.leaving.is_none() {
+        // Accounts behind the login screen may still have programs.
+        let alone = self.session.is_none() && self.windows.iter().flatten().next().is_none();
+        if alone && self.leaving.is_none() {
             return self.play_end(end);
         }
         self.ends = Some(end);
-        if self.leaving.is_none() {
-            self.leave();
-        }
+        // The way out may have been chosen for another reason, which is not enough now.
+        self.leaving = None;
+        self.leave(Leaving::LogOut);
     }
 
     fn play_end(&mut self, end: End) {
@@ -1597,6 +1741,15 @@ impl Desktop {
                 KeyCode::Up | KeyCode::Left => selected.checked_sub(1).unwrap_or(count - 1),
                 KeyCode::Down | KeyCode::Right | KeyCode::Tab => (selected + 1) % count,
                 KeyCode::Enter => return self.choose(self.menu),
+                // The key of the menu and L, as on other systems.
+                KeyCode::Char
+                    if matches!(self.menu, Menu::Start(_)) && matches!(ch, b'l' | b'L') =>
+                {
+                    if self.session.is_some() {
+                        self.leave(Leaving::Lock);
+                    }
+                    return;
+                }
                 // Out of the folder first.
                 KeyCode::Esc | KeyCode::Backspace
                     if matches!(self.menu, Menu::Start(_)) && shell::in_folder() =>
@@ -1700,7 +1853,12 @@ impl Desktop {
                 None => self.home.as_mut(),
             }
         {
-            window.send(Event::key(KeyCode::Scroll, report.wheel as u8));
+            window.send(Event {
+                kind: KeyCode::Scroll,
+                ch: report.wheel as u8,
+                x: x - window.content.x,
+                y: y - window.content.y,
+            });
         }
         self.hover(x, y);
     }
@@ -2020,8 +2178,13 @@ impl Desktop {
             }
             self.dock = dock;
         }
-        if !self.screen.take_below().intersect(dock.area()).is_empty() {
+        let below = self.screen.take_below();
+        if !below.intersect(dock.area()).is_empty() {
             self.dock_glass.forget();
+        }
+        let popup = !matches!(self.menu, Menu::None | Menu::Start(_));
+        if popup && !below.intersect(self.menu_area(self.menu)).is_empty() {
+            self.start_glass.forget();
         }
         let mut areas = self.screen.take_changes();
         let visible = self.running && self.boot.is_none() && self.end.is_none();
@@ -2062,14 +2225,29 @@ impl Desktop {
     /// all that is below them.
     fn with_glass(&self, mut area: Rect) -> Rect {
         let dock = self.dock.area();
-        let start = match self.menu {
-            Menu::Start(_) => self.menu_area(self.menu),
-            _ => Rect::new(0, 0, 0, 0),
-        };
+        let start = self.menu_area(self.menu);
         let panels = [(dock, &self.dock_glass), (start, &self.start_glass)];
         for (panel, glass) in panels.iter().chain(&panels) {
             if !glass.fits(*panel) && !panel.intersect(area).is_empty() {
                 area = area.union(*panel);
+            }
+        }
+        // Title bars too, but not those below a window that covers everything here.
+        for _ in 0..MAX_WINDOWS {
+            let before = area;
+            let windows = self.windows.iter().flatten().filter(|w| w.drawn());
+            for window in windows.filter(|_| self.bar_blur > 0) {
+                if window.visible() && window.content.intersect(area) == area {
+                    area = before;
+                }
+                if let Some(bar) = window.glass_bar(self.screen.area)
+                    && !bar.intersect(area).is_empty()
+                {
+                    area = area.union(bar);
+                }
+            }
+            if area == before {
+                break;
             }
         }
         area.intersect(self.screen.area)
@@ -2116,6 +2294,9 @@ impl Desktop {
         let menu_place = self.menu_area(self.menu);
         let tabs = self.tabs();
         let scratch = pixels(&mut self.scratch);
+        let half = (screen.w * TITLE_HEIGHT) as usize;
+        let (bar, bar_scratch) = pixels(&mut self.bars).split_at_mut(half);
+        let radius = self.bar_blur;
         let mut canvas = self.screen.canvas();
         canvas.set_clip(area);
         if let Some((step, _)) = self.boot {
@@ -2138,14 +2319,19 @@ impl Desktop {
                 continue;
             };
             let hovered = self.hovered.filter(|h| h.0 == window.pid).map(|h| h.1);
+            let frost = window::Frost {
+                pixels: &mut *bar,
+                scratch: &mut *bar_scratch,
+                radius,
+            };
             let Some((down, alpha)) = window.motion_at(self.now) else {
-                window.draw(&mut canvas, focus == Some(i), hovered);
+                window.draw(&mut canvas, focus == Some(i), hovered, frost);
                 continue;
             };
             let covered = window.motion_area().intersect(area);
             canvas.save(covered, scratch);
             window.content.y += down;
-            window.draw(&mut canvas, focus == Some(i), hovered);
+            window.draw(&mut canvas, focus == Some(i), hovered, frost);
             window.content.y -= down;
             canvas.fade(covered, scratch, alpha);
         }
@@ -2210,7 +2396,14 @@ impl Desktop {
             }
             Menu::System(selected) | Menu::Bar(_, selected) | Menu::Dock(_, selected) => {
                 let labels = &labels.all()[..labels.1];
-                menu::draw(&mut canvas, menu_place, labels, selected);
+                shell::popup(
+                    &mut canvas,
+                    menu_place,
+                    labels,
+                    selected,
+                    &mut self.start_glass,
+                    scratch,
+                );
             }
         }
         if let Some(start) = self.menu_start {
@@ -2223,11 +2416,11 @@ impl Desktop {
     }
 }
 
-/// Whether `/user/accounts` has an account.
-fn accounts_exist() -> bool {
+/// How many accounts `/user/accounts` has.
+fn count_accounts() -> usize {
     let Ok(file) = fs::read(vfs_core::accounts::FILE) else {
-        return false;
+        return 0;
     };
     let text = core::str::from_utf8(&file).unwrap_or("");
-    vfs_core::accounts::all(text).next().is_some()
+    vfs_core::accounts::all(text).count()
 }

@@ -372,6 +372,8 @@ pub enum Refusal {
     LastAdmin,
     /// Nobody removes their own account or changes its kind.
     Yourself,
+    /// Programs of the account are still running.
+    LoggedIn,
     /// There are [`MAX`] accounts.
     Full,
 }
@@ -385,7 +387,7 @@ impl Refusal {
             Self::Exists => -17,
             Self::NotFound => -2,
             Self::BadName | Self::TooLong => -22,
-            Self::LastAdmin | Self::Yourself => -16,
+            Self::LastAdmin | Self::Yourself | Self::LoggedIn => -16,
             Self::Full => -28,
         }
     }

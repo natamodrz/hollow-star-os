@@ -475,7 +475,9 @@ pub fn net_controller(index: usize) -> Result<ControllerInfo> {
     controller(SyscallId::GetUsbMmioInfo, index)
 }
 
-/// Table `index` with ACPI code. Only for drivers that run it.
+/// Table `index` of the BIOS: the main one with ACPI code (`DSDT`), the lists of all tables
+/// (`RSDT`, `XSDT`), then others with code (`SSDT`) as far as the kernel has room for them. Only
+/// for drivers that run the code.
 pub fn firmware_table(index: usize) -> Result<&'static [u8]> {
     /// The first two devices only have ports.
     const FIRST: usize = 2;
@@ -486,6 +488,21 @@ pub fn firmware_table(index: usize) -> Result<&'static [u8]> {
         let length = start.add(4).cast::<u32>().read_unaligned();
         Ok(core::slice::from_raw_parts(start, length as usize))
     }
+}
+
+/// The ACPI table at a physical address from one of the lists (see [`firmware_table`]).
+pub fn firmware_table_at(physical: u64) -> Result<&'static [u8]> {
+    const HEADER: usize = 36;
+    const MOST: usize = 1 << 20;
+    let start = map_firmware(physical, HEADER)? as *const u8;
+    // SAFETY: the kernel mapped the header, which has the length of the table in bytes 4 to 7.
+    let length = unsafe { start.add(4).cast::<u32>().read_unaligned() } as usize;
+    if !(HEADER..=MOST).contains(&length) {
+        return Err(delta_abi::errno::EINVAL);
+    }
+    let start = map_firmware(physical, length)? as *const u8;
+    // SAFETY: the kernel mapped the whole table, which nobody changes.
+    Ok(unsafe { core::slice::from_raw_parts(start, length) })
 }
 
 /// Maps memory of the BIOS. Only for drivers that run ACPI code.

@@ -71,6 +71,9 @@ pub struct Aml<'a, M> {
     loading: bool,
     depth: u32,
     steps: u32,
+    /// Milliseconds for one question, and the time when the current one must be answered.
+    limit: u64,
+    end: u64,
     /// Where the last problem was.
     trouble: usize,
     /// Definitions that were left out while loading.

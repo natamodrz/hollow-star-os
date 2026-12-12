@@ -26,6 +26,9 @@ Settings, Accounts|Ustawienia, Konta = Add accounts, change passwords|Dodawaj ko
 Administrator = Adds and removes accounts, may change the system|Dodaje i usuwa konta, może zmieniać system
 User|Użytkownik = Own files and settings only|Tylko własne pliki i ustawienia
 Removed account|Usunięte konto = Its files go to your Trash|Jego pliki trafiają do Twojego Kosza
+★ menu, Lock|Menu ★, Zablokuj = Asks for your password, programs go on|Pyta o hasło, programy działają dalej
+Menu key, then L|Klawisz menu, potem L = Lock|Zablokuj
+★ menu, Switch user|Menu ★, Przełącz użytkownika = Another account, yours stays logged in|Inne konto, Twoje zostaje zalogowane
 ★ menu, Log out|Menu ★, Wyloguj = Back to the login screen|Powrót do ekranu logowania
 [Files|Pliki]
 icon = files

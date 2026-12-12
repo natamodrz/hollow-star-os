@@ -78,12 +78,17 @@ pub fn table(values: Option<[u32; 3]>) -> Code {
             &list(METHOD, &[b"_PSR\x00", RETURN, b"\x7BFLAG\x01\x00"]),
         ],
     );
+    // Waits for an answer of the BIOS that never comes, as a ThinkPad does.
+    let wait = list(&[0xA2], &[b"WAIT\x5B\x22\x01"]);
+    let start = list(METHOD, &[b"_INI\x00", &wait]);
     let controller = list(
         DEVICE,
         &[
             b"EC0_",
             &name(b"_HID", &number(0x090C_D041)),
             &name(b"ECON", &[0]),
+            &name(b"WAIT", &[1]),
+            &start,
             &state,
             &ready,
             &battery,

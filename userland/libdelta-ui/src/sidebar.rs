@@ -4,7 +4,7 @@
 
 use crate::icons::{self, Icon};
 use crate::scroll::{self, View};
-use crate::{ACCENT_DIM, BORDER, Canvas, PANEL, Rect, TEXT, font, pages};
+use crate::{ACCENT, ACCENT_DIM, BORDER, Canvas, PANEL, Rect, TEXT, font, glass, pages, theme};
 
 pub const WIDTH: i32 = 176;
 const ROW: i32 = 34;
@@ -96,12 +96,20 @@ impl<'a> Sidebar<'a> {
     /// `held`: the bar of [`Self::view`] is being dragged.
     pub fn draw(&self, canvas: &mut Canvas, held: bool) {
         canvas.fill(Rect::new(0, 0, WIDTH, self.height), PANEL);
+        let clear = theme::aurora();
+        if clear {
+            glass::shine(canvas, Rect::new(0, 0, WIDTH, self.height), 0, 130);
+        }
         canvas.fill(Rect::new(WIDTH - 1, 0, 1, self.height), BORDER);
         let whole = canvas.clip();
         canvas.set_clip(Rect::new(0, 0, WIDTH - 1, self.height));
         for (i, (page, row)) in self.rows().enumerate() {
             if i == self.selected {
-                canvas.rounded(row, 7, ACCENT_DIM, 255);
+                if clear {
+                    glass::tile(canvas, row, 7, (ACCENT, 120));
+                } else {
+                    canvas.rounded(row, 7, ACCENT_DIM, 255);
+                }
             }
             let name = pages::property(self.pages, page, "icon").unwrap_or("app");
             let icon: Option<&Icon> = icons::small(name).or(icons::small("app"));

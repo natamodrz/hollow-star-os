@@ -1,10 +1,10 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    MSG_VFS_ACCOUNT, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
-    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket,
-    VfsPartitionStat, errno, pack_msg, unpack_msg,
+    LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
+    MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
+    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_VFS,
+    VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -161,6 +161,16 @@ pub fn change_account(name: &str, change: u64, secret: &[u8]) -> Result<()> {
 /// Logs out: `/user` shows all folders again.
 pub fn log_out() -> Result<()> {
     request(MSG_VFS_LOGIN, "", None).map(drop)
+}
+
+/// Leaves the computer to the login screen. The programs of the account go on.
+pub fn lock() -> Result<()> {
+    request_at(MSG_VFS_LOGIN, "", LOGIN_LOCK, None).map(drop)
+}
+
+/// Logs out all accounts.
+pub fn log_out_all() -> Result<()> {
+    request_at(MSG_VFS_LOGIN, "", LOGIN_ALL_OUT, None).map(drop)
 }
 
 /// The account that is logged in.

@@ -11,6 +11,7 @@ use libdelta_ui::client::{self, pixels};
 use libdelta_ui::glass as clear;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
+use libdelta_ui::menu;
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT,
     Rect, TEXT, Text, WARN_RED, font, settings, theme,
@@ -217,25 +218,6 @@ impl Pins {
     }
 }
 
-pub fn system_menu() -> [&'static str; 5] {
-    tr(
-        [
-            "About this computer",
-            "Settings",
-            "Help",
-            "Restart",
-            "Switch off",
-        ],
-        [
-            "O tym komputerze",
-            "Ustawienia",
-            "Pomoc",
-            "Uruchom ponownie",
-            "Wyłącz komputer",
-        ],
-    )
-}
-
 pub fn topbar_area(screen: Rect) -> Rect {
     Rect::new(0, 0, screen.w, TOPBAR_HEIGHT)
 }
@@ -403,7 +385,7 @@ pub fn dock(
     scratch: &mut [u32],
 ) {
     let area = dock.area();
-    panel(canvas, area, glass, scratch);
+    panel(canvas, area, RADIUS, glass, scratch);
     let divider = dock.slot(1).x - (DIVIDER + DOCK_GAP) / 2;
     if !programs.is_empty() {
         canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
@@ -462,7 +444,7 @@ pub fn start(
     scratch: &mut [u32],
 ) {
     let area = start_area(screen);
-    panel(canvas, area, glass, scratch);
+    panel(canvas, area, RADIUS, glass, scratch);
     canvas.text(&font::TITLE, area.x + 16, area.y + 14, "★", ACCENT);
     let x = area.x + 44;
     canvas.text(
@@ -474,7 +456,7 @@ pub fn start(
         } else {
             tr("Start - Applications", "Start - Programy")
         },
-        ACCENT_AMBER,
+        if theme::aurora() { TEXT } else { ACCENT_AMBER },
     );
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
     for (i, app) in APPS[start_apps()].iter().enumerate() {
@@ -483,8 +465,19 @@ pub fn start(
             continue;
         }
         let chosen = i == selected;
-        canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, 220);
-        canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
+        if theme::aurora() {
+            let color = if chosen {
+                (ACCENT, 130)
+            } else {
+                (0x00FF_FFFF, 18)
+            };
+            clear::tile(canvas, tile, 8, color);
+            canvas.outline(tile, 8, if chosen { 0x00E4_DAFF } else { 0x0086_78C4 });
+        } else {
+            let clear = if glass.blur > 0 { 150 } else { 220 };
+            canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, clear);
+            canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
+        }
         canvas.icon(app.icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
         let label = Rect::new(tile.x, tile.y + 62, tile.w, 18);
         canvas.text_centered(&font::TEXT, label, app.label(), TEXT);
@@ -578,7 +571,14 @@ pub fn inside(panel: Rect) -> Rect {
 const MAX_BLUR: usize = 24;
 /// How much of the panel's own color is in its glass, of 255.
 const TINT: u8 = 165;
-const AURORA_TINT: u8 = 120;
+const AURORA_TINT: u8 = 92;
+/// Menus have small text, which must be easy to read.
+const POPUP_TINT: u8 = 140;
+
+/// The setting of the blur, from 0 to 100, in pixels.
+pub fn blur_pixels(percent: usize) -> usize {
+    (percent * MAX_BLUR).div_ceil(100)
+}
 
 /// Blurred background of a panel. Making it takes long, so it is kept.
 pub struct Glass {
@@ -599,7 +599,7 @@ impl Glass {
 
     /// Changes the blur, from 0 to 100.
     pub fn set_blur(&mut self, percent: usize) {
-        self.blur = (percent * MAX_BLUR).div_ceil(100);
+        self.blur = blur_pixels(percent);
         self.forget();
     }
 
@@ -613,31 +613,48 @@ impl Glass {
     }
 }
 
-fn panel(canvas: &mut Canvas, area: Rect, glass: &mut Glass, scratch: &mut [u32]) {
+fn panel(canvas: &mut Canvas, area: Rect, radius: i32, glass: &mut Glass, scratch: &mut [u32]) {
     let picture = pixels(&mut glass.pixels);
     if glass.blur == 0 {
         glass.area = area;
     }
     let aurora = theme::aurora();
-    let tint = if aurora { AURORA_TINT } else { TINT };
+    let tint = match aurora {
+        true if radius < RADIUS => POPUP_TINT,
+        true => AURORA_TINT,
+        false => TINT,
+    };
     if glass.area != area && canvas.frost(area, PANEL, (tint, glass.blur), picture, scratch) {
         glass.area = area;
         if aurora {
             let size = (area.w * area.h) as usize;
             let mut picture = Canvas::new(&mut picture[..size], area.w as usize);
-            clear::shine(&mut picture, Rect::new(0, 0, area.w, area.h), 0, 110);
+            clear::shine(&mut picture, Rect::new(0, 0, area.w, area.h), 0, 190);
         }
     }
     if glass.blur > 0 && glass.area == area {
-        canvas.glass(area, RADIUS, picture);
+        canvas.glass(area, radius, picture);
     } else {
-        canvas.rounded(area, RADIUS, PANEL, 255);
+        canvas.rounded(area, radius, PANEL, 255);
     }
     if aurora {
-        clear::rim(canvas, area, RADIUS);
+        clear::rim(canvas, area, radius);
     } else {
-        canvas.outline(area, RADIUS, ACCENT);
+        canvas.outline(area, radius, ACCENT);
     }
+}
+
+/// A menu of glass like Start.
+pub fn popup(
+    canvas: &mut Canvas,
+    area: Rect,
+    labels: &[&str],
+    selected: usize,
+    glass: &mut Glass,
+    scratch: &mut [u32],
+) {
+    panel(canvas, area, 8, glass, scratch);
+    menu::rows(canvas, area, labels, selected);
 }
 
 /// Place of the icon of a file that is being dragged.

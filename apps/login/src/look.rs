@@ -14,6 +14,8 @@ use crate::glass::{self, PAPER, STAR};
 const WHITE: u32 = 0x00FF_FEFF;
 /// Text on the light panel, and quiet text.
 const INK: u32 = 0x0018_1428;
+/// Of accounts whose programs are still running.
+const ONLINE: u32 = 0x0024_8A28;
 const QUIET: u32 = 0x0086_8298;
 const WRONG: u32 = 0x00C8_2838;
 /// The chosen row of the list.
@@ -268,7 +270,11 @@ fn list(canvas: &mut Canvas, login: &Login, layout: &Layout) {
         }
         let x = row.x + 12 + PICTURE + 16;
         let y = row.y + row.h / 2 + 8;
-        canvas.text(&font::TEXT, x, y, kind(person.admin), QUIET);
+        let end = canvas.text(&font::TEXT, x, y, kind(person.admin), QUIET);
+        if login.online[i] {
+            let text = tr(", logged in", ", konto zalogowane");
+            canvas.text(&font::TEXT, end, y, text, ONLINE);
+        }
     }
     let furthest = login.furthest(layout.panel.h);
     if furthest > 0 {
@@ -313,7 +319,10 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
         return;
     }
     if !person.password {
-        let hint = tr("Press Enter to log in", "Naciśnij Enter, aby się zalogować");
+        let hint = match login.locked == Some(login.chosen) {
+            true => tr("Press Enter to unlock", "Naciśnij Enter, aby odblokować"),
+            false => tr("Press Enter to log in", "Naciśnij Enter, aby się zalogować"),
+        };
         canvas.text(&font::TEXT, x, line, hint, ink(QUIET));
         return;
     }
@@ -363,6 +372,9 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
     if wrong {
         let text = tr("The password is wrong.", "Hasło jest złe.");
         canvas.text(&font::TEXT, x, field.y + field.h + 12, text, WRONG);
+    } else if login.locked == Some(login.chosen) {
+        let text = tr("The screen is locked.", "Ekran jest zablokowany.");
+        canvas.text(&font::TEXT, x, field.y + field.h + 12, text, ink(QUIET));
     }
 }
 

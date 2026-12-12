@@ -11,10 +11,11 @@ use core::cell::RefCell;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    IpcMessage, MSG_VFS_ACCOUNT, MSG_VFS_ACK, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
-    MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
-    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK,
-    SVC_VFS, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK, MSG_VFS_CREATE,
+    MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
+    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
+    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket, VfsPartitionStat, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_register, uptime_ms, vm_allocate,
@@ -71,6 +72,7 @@ fn serve() -> Result<()> {
                 // The kernel says whose program asks; ended ones are nobody.
                 let user = libdelta::process_user(msg.sender_pid as usize).unwrap_or(u32::MAX);
                 let caller = files.caller(user);
+                files.select(user);
                 let result = match permitted(&files, &caller, msg.tag, &packet) {
                     Err(code) => Err(code),
                     Ok(()) if msg.tag == MSG_VFS_EJECT => {
@@ -190,7 +192,11 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) 
             let password = memory.as_deref().unwrap_or(&[]);
             let password = password.get(..size).ok_or(errno::EINVAL)?;
             let password = core::str::from_utf8(password).map_err(|_| errno::EINVAL)?;
-            files.log_in(path, password).map_err(Error::errno)?;
+            match packet.offset {
+                LOGIN_LOCK if path.is_empty() => files.lock(),
+                LOGIN_ALL_OUT if path.is_empty() => files.log_out_all(),
+                _ => files.log_in(path, password).map_err(Error::errno)?,
+            }
             packet.offset = files.session_user().into();
         }
         MSG_VFS_ACCOUNT => {

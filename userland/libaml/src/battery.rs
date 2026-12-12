@@ -10,6 +10,9 @@ const POWER_SUPPLY: (u64, &[u8]) = (0, b"ACPI0003");
 const PRESENT: u64 = 1 << 4;
 const CHARGING: u64 = 1 << 1;
 const UNKNOWN: u64 = 0xFFFF_FFFF;
+/// For code that prepares the hardware. Some BIOSes (ThinkPad) wait there for an answer that they
+/// only give in ACPI mode, and the battery works without it.
+const PREPARE_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Status {
@@ -28,14 +31,17 @@ pub struct Status {
 pub struct Batteries {
     batteries: [Option<u16>; 4],
     supplies: [Option<u16>; 4],
+    /// Code for the start that did not work, and why.
+    pub trouble: Option<(&'static [u8; 4], Error)>,
 }
 
 impl Batteries {
     /// Finds them and prepares the code for questions. `None` if this computer has no battery.
     pub fn find(aml: &mut Aml<impl Machine>) -> Option<Self> {
-        let found = Self {
+        let mut found = Self {
             batteries: aml.find_devices(BATTERY),
             supplies: aml.find_devices(POWER_SUPPLY),
+            trouble: None,
         };
         let mut node = found.batteries[0]?;
         // Code for the parents comes first.
@@ -44,13 +50,28 @@ impl Batteries {
             node = aml.parent(node);
             *parent = node;
         }
+        let controllers = aml.find_devices(CONTROLLER);
+        let answer = core::mem::replace(&mut aml.limit, PREPARE_MS);
+        // Tells that the controller can be used. Before the other code, which otherwise asks the
+        // BIOS instead, and after it, because it may start from the beginning.
+        let ready = |aml: &mut Aml<_>| {
+            for controller in controllers.into_iter().flatten() {
+                let _ = aml.evaluate(controller, b"_REG", &[EMBEDDED_CONTROLLER.into(), 1]);
+            }
+        };
+        ready(aml);
         for parent in parents.into_iter().rev().filter(|parent| *parent != 0) {
-            let _ = aml.evaluate(parent, b"_INI", &[]);
+            match aml.evaluate(parent, b"_INI", &[]) {
+                Err(Error {
+                    problem: Problem::Missing,
+                    at: 0,
+                })
+                | Ok(_) => {}
+                Err(error) => found.trouble = Some((b"_INI", error)),
+            }
         }
-        for controller in aml.find_devices(CONTROLLER).into_iter().flatten() {
-            // Tells that the controller can be used.
-            let _ = aml.evaluate(controller, b"_REG", &[EMBEDDED_CONTROLLER.into(), 1]);
-        }
+        ready(aml);
+        aml.limit = answer;
         aml.forget();
         Some(found)
     }
@@ -161,7 +182,7 @@ mod tests {
     use crate::{Memory, Node, sample};
 
     /// Memory of the embedded controller.
-    struct Laptop([u8; 256]);
+    struct Laptop([u8; 256], u64);
 
     impl Machine for Laptop {
         fn read(&mut self, space: u8, address: u64) -> u8 {
@@ -171,9 +192,11 @@ mod tests {
         fn write(&mut self, _space: u8, address: u64, value: u8) {
             self.0[address as usize] = value;
         }
-        fn sleep(&mut self, _ms: u64) {}
+        fn sleep(&mut self, ms: u64) {
+            self.1 += ms;
+        }
         fn uptime_ms(&mut self) -> u64 {
-            0
+            self.1
         }
     }
 
@@ -185,13 +208,17 @@ mod tests {
             bytes: &mut [0; 1000],
             values: &mut [Value::None; 400],
         };
-        let mut laptop = Laptop([0; 256]);
+        let mut laptop = Laptop([0; 256], 0);
         // 3000 of 4000 mAh, 11.1 V, charging.
         laptop.0[0x40..0x45].copy_from_slice(&[0xB8, 0x0B, 0x5C, 0x2B, 0b111]);
         let mut aml = Aml::new(&table, memory, laptop).unwrap();
         aml.load(0).unwrap();
         assert_eq!(aml.skipped, 0);
         let batteries = Batteries::find(&mut aml).unwrap();
+        // The code for the start waits forever, which must not stop the battery.
+        let (name, error) = batteries.trouble.unwrap();
+        assert_eq!((name, error.problem), (b"_INI", Problem::Endless));
+        assert!(aml.machine.1 < 2 * PREPARE_MS);
         let full = Status {
             present: true,
             percent: 75,

@@ -110,12 +110,12 @@ pub unsafe fn find_table(rsdp_phys: u64, signature: &[u8; 4]) -> Option<&'static
     found
 }
 
-/// Calls `visit` for every table until it returns `true`. Some are in both lists.
+/// Places of the two lists of tables, or 0: the RSDT with short addresses, the XSDT with long ones.
 ///
 /// # Safety
 ///
 /// As for [`find_table`].
-unsafe fn visit_tables(rsdp_phys: u64, mut visit: impl FnMut(&'static [u8]) -> bool) {
+unsafe fn roots(rsdp_phys: u64) -> [u64; 2] {
     let rsdp = rsdp_phys as usize as *const u8;
     // SAFETY: `find_rsdp` validated the RSDP; the XSDT field exists from revision 2 on.
     let (rsdt, xsdt) = unsafe {
@@ -127,7 +127,18 @@ unsafe fn visit_tables(rsdp_phys: u64, mut visit: impl FnMut(&'static [u8]) -> b
         };
         (u64::from(rsdt), xsdt)
     };
-    for (root, entry_len) in [(rsdt, 4), (xsdt, 8)] {
+    [rsdt, xsdt]
+}
+
+/// Calls `visit` for every table until it returns `true`. Some are in both lists.
+///
+/// # Safety
+///
+/// As for [`find_table`].
+unsafe fn visit_tables(rsdp_phys: u64, mut visit: impl FnMut(&'static [u8]) -> bool) {
+    // SAFETY: guaranteed by the caller.
+    let roots = unsafe { roots(rsdp_phys) };
+    for (root, entry_len) in roots.into_iter().zip([4, 8]) {
         // SAFETY: guaranteed by the caller.
         let Some(root) = (unsafe { read_sdt(root) }) else {
             continue;
@@ -180,6 +191,12 @@ pub unsafe fn code(rsdp_phys: u64) -> DeviceList {
             return DeviceList::NONE;
         };
         add(dsdt);
+        // Some laptops have a dozen tables, which do not all fit here.
+        for root in roots(rsdp_phys) {
+            if let Some(root) = read_sdt(root) {
+                add(root);
+            }
+        }
         visit_tables(rsdp_phys, |table| {
             if table.starts_with(b"SSDT") {
                 add(table);

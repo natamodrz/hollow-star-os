@@ -21,9 +21,9 @@ use libdelta_ui::wallpaper::Picture;
 use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, settings};
 use look::ROW;
 
-/// Time between two pictures while something moves: about 22 a second, and 15 when only the rays
+/// Time between two pictures while something moves: about 30 a second, and 15 when only the rays
 /// do.
-const FRAME_MS: u64 = 45;
+const FRAME_MS: u64 = 28;
 const IDLE_MS: u64 = 66;
 /// How long the screen takes to appear, to shake after a wrong password, and from logging in to
 /// the desktop.

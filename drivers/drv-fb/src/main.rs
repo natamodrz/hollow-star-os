@@ -50,6 +50,11 @@ impl Screen {
         };
         let (mut right, mut bottom) = ((x + w).min(width), (y + h).min(height));
         if x >= right || y >= bottom {
+            if request._pad[0] & FB_MORE == 0
+                && let Some(flip) = &mut self.flip
+            {
+                flip.show();
+            }
             return Ok(());
         }
         let area = Area {

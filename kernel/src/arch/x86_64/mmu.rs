@@ -191,3 +191,9 @@ pub unsafe fn load_root(root: usize) {
     // SAFETY: guaranteed by the caller.
     unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
 }
+
+/// Maps pixels for the panic handler. The physmap covers them already.
+pub fn map_screen(phys: u64, bytes: usize, _slot: usize) -> Option<usize> {
+    let end = phys.checked_add(bytes as u64)?;
+    (end <= crate::mem::direct_map_bytes()).then(|| phys_to_virt(phys as usize))
+}

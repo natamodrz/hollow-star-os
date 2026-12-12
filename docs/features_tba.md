@@ -332,7 +332,7 @@ Ikony i czcionki są już zapisane jako kształty (`icons.txt`, `glyphs.txt`), a
 
 Netbook testowy (eMachines eM250) ma dwie karty:
 
-- **Ethernet** Atheros `1969:1062`: sterownik jest od 0.7.71, czeka na test.
+- **Ethernet** Atheros `1969:1062`: w 0.7.71 nie działał na netbooku; 0.7.72 budzi kartę i PHY (D0, oszczędzanie energii, zegary) i zapisuje stan karty w raporcie testów; czeka na ponowny test.
 - **Wi-Fi** Broadcom `14e4:4315` (BCM4312): potrzebuje zamkniętego firmware, którego nie można dołączyć do systemu. Użytkownik musi dodać go sam. Do tego skanowanie sieci i WPA2.
 - Przyciski i ustawienia sieci pojawiają się dopiero, gdy działa sterownik.
 

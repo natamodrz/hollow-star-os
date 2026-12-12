@@ -36,7 +36,8 @@ fn serve() -> Result<()> {
     service_register(SVC_SOUNDS, port)?;
     let audio = find_audio()?;
     let mut theme = load(audio, None);
-    play(audio, &theme, Sound::Startup);
+    // The sound of the start belongs to the first account that logs in.
+    let mut started = false;
     let mut last = Sound::Startup;
     loop {
         let msg = port_recv(port)?;
@@ -47,6 +48,14 @@ fn serve() -> Result<()> {
         let number = msg.payload().first().copied();
         let mut sounds = Sound::ALL.iter().map(|s| s.0);
         if let Some(sound) = sounds.find(|s| Some(*s as u8) == number) {
+            let sound = match sound {
+                Sound::Startup if started => continue,
+                Sound::Startup | Sound::Logon if !started => {
+                    started = true;
+                    Sound::Startup
+                }
+                sound => sound,
+            };
             // Many copies of a sound at once would be very loud.
             if sound == last {
                 let _ = port_call(audio, &IpcMessage::new(MSG_AUDIO_STOP));

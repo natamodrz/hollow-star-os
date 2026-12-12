@@ -102,6 +102,10 @@ impl LocalIrq for LocalApic {
         self.command(hw_id, ICR_ASSERT | DELIVERY_INIT);
     }
 
+    fn interrupt_always(&self, hw_id: u32) {
+        self.command(hw_id, ICR_ASSERT | DELIVERY_NMI);
+    }
+
     fn start_cpu(&self, hw_id: u32, entry_phys: u32) {
         self.command(hw_id, ICR_ASSERT | DELIVERY_STARTUP | (entry_phys >> 12));
     }

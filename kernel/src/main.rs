@@ -6,6 +6,7 @@
 
 mod arch;
 mod board;
+mod crash;
 mod extensions;
 mod fault;
 mod hardware;
@@ -24,6 +25,7 @@ mod syscall;
 
 use core::fmt::Write;
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal_core::{
     Board, BootInfo, BootProtocol, DeviceList, InterruptController, MemoryKind, SerialConsole,
@@ -169,6 +171,9 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     arch::paging::init_memory_types();
 
     board::set_phys_window(HIGHER_HALF_OFFSET);
+    if boot_info.framebuffer.is_some() {
+        crash::use_screen(active_board.screen(), active_board.blitter());
+    }
 
     {
         let mut tee = log::Tee(active_board.console());
@@ -256,6 +261,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     start("serial driver", DRV_SERIAL, Priority::URGENT, serial);
     // The screen comes first, because it shows how far the start is.
     let screen = active_board.screen();
+    crash::use_screen(screen, active_board.blitter());
     // Before the desktop, which reads it. What does not fit is missing, which does no harm.
     let options = boot_info.cmdline_str();
     let _ = hardware::describe(&active_board, screen.map(|device| device.kind), options);
@@ -308,12 +314,18 @@ fn start(name: &str, program: &[u8], priority: Priority, devices: DeviceList) {
     }
 }
 
+static CRASHED: AtomicBool = AtomicBool::new(false);
+
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
     let _ = arch::save_flags_disable_irqs();
-    let mut console = board::emergency_console();
-    let mut out = console.writer();
-    let _ = writeln!(out, "\nKERNEL PANIC: {info}");
+    // The other CPUs also come here, when the first one stops them.
+    if !CRASHED.swap(true, Ordering::AcqRel) {
+        smp::stop_others();
+        let mut console = board::emergency_console();
+        let _ = writeln!(console.writer(), "\nKERNEL PANIC: {info}");
+        crash::show(info);
+    }
     loop {
         core::hint::spin_loop();
     }

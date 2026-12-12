@@ -13,8 +13,8 @@ use libdelta::delta_abi::{
     unpack_msg,
 };
 use libdelta::{
-    Result, clock, fs, hardware_text, kernel_log, port_call, processes, serial_log, service_lookup,
-    sys_caps, uptime_ms, vm_allocate,
+    Result, clock, fs, hardware_text, kernel_log, net, port_call, processes, serial_log,
+    service_lookup, sys_caps, uptime_ms, vm_allocate,
 };
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::theme::{OK_GREEN, WARN_RED};
@@ -39,7 +39,7 @@ enum State {
     Failed,
 }
 
-const STEPS: [&str; 11] = [
+const STEPS: [&str; 12] = [
     "Computer",
     "Programs",
     "Memory",
@@ -49,6 +49,7 @@ const STEPS: [&str; 11] = [
     "Graphics",
     "Sound",
     "Battery",
+    "Network",
     "Stick",
     "Messages",
 ];
@@ -122,7 +123,8 @@ pub fn run(window: &mut Window) -> Result<()> {
             6 => graphics_test(&mut run.report, window),
             7 => sound_test(&mut run.report),
             8 => battery(&mut run.report),
-            9 => stick(&mut run),
+            9 => network(&mut run.report),
+            10 => stick(&mut run),
             _ => true,
         };
         run.states[step] = if passed { State::Passed } else { State::Failed };
@@ -407,6 +409,49 @@ fn battery(report: &mut Report) -> bool {
         let _ = writeln!(report, "BIOS code: {}", line.text_str());
     }
     true
+}
+
+/// Fails only if there is a cable but no address or no answer.
+fn network(report: &mut Report) -> bool {
+    const LINK_MS: u64 = 12_000;
+    const ADDRESS_MS: u64 = 15_000;
+    let start = uptime_ms();
+    let status = loop {
+        match net::status() {
+            Err(_) => {
+                let _ = writeln!(report, "no network driver");
+                return true;
+            }
+            Ok(status) if status.link != 0 || uptime_ms() > start + LINK_MS => break status,
+            Ok(_) => libdelta::sleep(500),
+        }
+    };
+    let _ = writeln!(report, "card {}, cable {}", status.card, status.link);
+    if status.link == 0 {
+        return true;
+    }
+    let status = match net::wait_for_address(ADDRESS_MS) {
+        Ok(status) => status,
+        Err(code) => {
+            let _ = writeln!(report, "no address: error {code}");
+            return false;
+        }
+    };
+    let ping = |sequence| {
+        let socket = net::Socket::icmp()?;
+        net::ping(&socket, status.gateway, sequence, 2000)
+    };
+    match (1..4).find_map(|sequence| ping(sequence).ok()) {
+        Some(ms) => {
+            let _ = writeln!(report, "address from DHCP, the gateway answers in {ms} ms");
+            true
+        }
+        None => {
+            let _ = writeln!(report, "address from DHCP, the gateway does not answer");
+            // Some never do.
+            true
+        }
+    }
 }
 
 /// ACPI code of the BIOS, which shows why a battery is not found.

@@ -10,9 +10,9 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::KeyCode;
+use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT};
 use libdelta::{Result, fs, net, println, reboot};
-use libdelta_ui::client::{Event, Window};
+use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{OK_GREEN, WARN_RED};
@@ -290,7 +290,10 @@ fn run() -> Result<()> {
                 });
             }
             State::Done => {
-                let _ = reboot();
+                // Logs out first. Without the desktop it restarts at once.
+                if client::power(POWER_CMD_REBOOT).is_err() {
+                    let _ = reboot();
+                }
             }
             State::Failed(_) => update.look(),
             _ => return Ok(()),

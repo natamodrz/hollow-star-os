@@ -212,6 +212,8 @@ struct Desktop {
     setup: bool,
     /// Nobody is logged in, and the accounts are shown.
     login: bool,
+    /// The sound of the start was asked for. The login screen also does that.
+    greeted: bool,
     /// The account that is logged in.
     session: Option<fs::Session>,
     /// How the account leaves the computer, and since when the programs are asked to end.
@@ -316,6 +318,7 @@ fn serve() -> Result<()> {
         last_sound: 0,
         setup: false,
         login: false,
+        greeted: false,
         session: None,
         leaving: None,
         waiting: Text::default(),
@@ -970,6 +973,15 @@ impl Desktop {
                     window.motion = None;
                 }
             }
+        }
+        if self.running
+            && !self.greeted
+            && !self.setup
+            && !self.login
+            && service_lookup(SVC_SOUNDS).is_ok()
+        {
+            self.greeted = true;
+            sound::play(Sound::Startup);
         }
         // In case the icons do not start.
         if self.running
@@ -1636,6 +1648,8 @@ impl Desktop {
         if self.end.is_some() || self.ends.is_some() {
             return;
         }
+        // The first start may have chosen a language that is new here.
+        settings::load();
         // Accounts behind the login screen may still have programs.
         let alone = self.session.is_none() && self.windows.iter().flatten().next().is_none();
         if alone && self.leaving.is_none() {

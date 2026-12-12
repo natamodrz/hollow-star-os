@@ -52,3 +52,24 @@ pub fn read(me: Current, to: usize, len: usize, offset: usize) -> Result<usize, 
     user::write(me.space, to, &part[..count])?;
     Ok(count)
 }
+
+/// Gives the last `lines` lines to `show`, byte by byte. For the panic handler.
+pub fn last_lines(lines: usize, mut show: impl FnMut(u8)) {
+    let Some(log) = LOG.try_lock() else {
+        return;
+    };
+    let first = log.written - log.written.min(SIZE);
+    let byte = |at: usize| log.bytes[at % SIZE];
+    let mut start = log.written;
+    let mut left = lines;
+    while start > first {
+        if byte(start - 1) == b'\n' && start < log.written {
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        }
+        start -= 1;
+    }
+    (start..log.written).for_each(|at| show(byte(at)));
+}

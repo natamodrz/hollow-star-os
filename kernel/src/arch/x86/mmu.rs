@@ -144,3 +144,31 @@ pub unsafe fn load_root(root: usize) {
     // SAFETY: guaranteed by the caller.
     unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
 }
+
+/// Maps pixels for the panic handler, on the calling CPU only. Such memory is larger than the
+/// device window, so this uses the 4 MiB pages after it. `slot`: which 16 MiB of them.
+pub fn map_screen(phys: u64, bytes: usize, slot: usize) -> Option<usize> {
+    const LARGE_PAGE: u32 = 1 << 7;
+    const PAGES: usize = 4;
+    let first = u32::try_from(phys).ok()? & !(SPAN_4M as u32 - 1);
+    let inside = (phys - u64::from(first)) as usize;
+    let count = (inside + bytes).div_ceil(SPAN_4M as usize);
+    let index = (DEVICE_WINDOW >> 22) + 1 + slot * PAGES;
+    if count > PAGES || Space::kernel().as_raw() == 0 {
+        return None;
+    }
+    let directory = phys_to_virt(Space::kernel().as_raw()) as *mut u32;
+    for i in 0..count {
+        let page = first.checked_add((i * SPAN_4M as usize) as u32)?;
+        // SAFETY: nothing else uses these entries of the kernel's page directory.
+        unsafe {
+            directory
+                .add(index + i)
+                .write_volatile(page | PRESENT | WRITABLE | LARGE_PAGE | UNCACHED);
+        }
+    }
+    // SAFETY: all spaces share the kernel half, where the code and the stack are, and the panic
+    // handler never returns to the space before.
+    unsafe { Space::kernel().activate() };
+    Some((index << 22) + inside)
+}

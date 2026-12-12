@@ -71,23 +71,54 @@ impl Function {
         self.write(COMMAND, self.read(COMMAND) & 0xFFFF & !clear | set);
     }
 
-    /// Forbids the PCI Express link of the device to save power.
-    fn keep_link_awake(&self) {
+    /// Place of a capability in the configuration registers.
+    fn capability(&self, wanted: u32) -> Option<u8> {
         const CAPABILITIES: u8 = 0x34;
-        const EXPRESS: u32 = 0x10;
-        const LINK: u8 = 0x10;
         let mut at = self.read(CAPABILITIES) as u8 & 0xFC;
         for _ in 0..48 {
             if at < 0x40 {
-                return;
+                return None;
             }
             let head = self.read(at);
-            if head & 0xFF == EXPRESS && at < 0xF0 {
-                // The upper half has bits that writing a 1 deletes.
-                self.write(at + LINK, self.read(at + LINK) & 0xFFFC);
-                return;
+            if head & 0xFF == wanted && at < 0xF0 {
+                return Some(at);
             }
             at = (head >> 8) as u8 & 0xFC;
+        }
+        None
+    }
+
+    /// Forbids the PCI Express link of the device to save power.
+    fn keep_link_awake(&self) {
+        const EXPRESS: u32 = 0x10;
+        const LINK: u8 = 0x10;
+        if let Some(at) = self.capability(EXPRESS) {
+            // The upper half has bits that writing a 1 deletes.
+            self.write(at + LINK, self.read(at + LINK) & 0xFFFC);
+        }
+    }
+
+    /// Switches the device on if the system before has left it asleep.
+    fn wake(&self) {
+        const POWER: u32 = 0x01;
+        const STATE: u32 = 3;
+        let Some(at) = self.capability(POWER).map(|at| at + 4) else {
+            return;
+        };
+        let state = self.read(at);
+        if state & STATE == 0 {
+            return;
+        }
+        // Some forget their settings while they wake up.
+        let settings = [0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x30, INTERRUPT];
+        let saved = settings.map(|place| self.read(place));
+        self.write(at, state & 0xFFFF & !STATE);
+        // At least 10 ms. Each of these takes about a microsecond.
+        for _ in 0..20_000 {
+            self.read(at);
+        }
+        for (place, value) in settings.into_iter().zip(saved) {
+            self.write(place, value);
         }
     }
 
@@ -384,6 +415,7 @@ pub fn network_controllers() -> DeviceList {
         }
         let id = device.read(0);
         let (vendor, product) = (id & 0xFFFF, id >> 16);
+        device.wake();
         // A memory BAR below 4 GiB.
         let memory = |index: u8, bytes: usize| {
             let low = device.bar(index);

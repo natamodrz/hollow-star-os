@@ -100,6 +100,18 @@ pub fn kick(cpu: Option<usize>) {
     }
 }
 
+/// Stops all other CPUs for good, whatever they do. They come to the panic handler, which lets
+/// only the first one write.
+pub fn stop_others() {
+    let Some(local) = board::local_irq() else {
+        return;
+    };
+    let me = arch::cpu_index();
+    for cpu in (0..online()).filter(|cpu| *cpu != me) {
+        local.interrupt_always(HW_IDS[cpu].load(Ordering::Relaxed));
+    }
+}
+
 /// Keeps an interrupt handler's own [`kick`] out of a half-written command.
 fn with_irqs_off(action: impl FnOnce()) {
     let flags = arch::save_flags_disable_irqs();

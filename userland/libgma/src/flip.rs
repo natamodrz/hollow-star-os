@@ -106,8 +106,11 @@ impl<R: Registers> Flipper<R> {
         others
     }
 
-    /// Shows the hidden picture from the next refresh on.
+    /// Shows the hidden picture from the next refresh on, if something was drawn to it.
     pub fn flip(&mut self) {
+        if self.drawn.0.iter().all(Option::is_none) {
+            return;
+        }
         self.shown = self.hidden();
         self.missing = core::mem::take(&mut self.drawn);
         self.show(self.places[self.shown]);
@@ -235,5 +238,10 @@ mod tests {
         flipper.flip();
         let others: Vec<_> = flipper.draw(area(50, 50, 2, 2)).collect();
         assert_eq!(others, [area(5, 5, 2, 2)]);
+        flipper.flip();
+        // Nothing was drawn, so the hidden picture is older.
+        let hidden = flipper.hidden();
+        flipper.flip();
+        assert_eq!(flipper.hidden(), hidden);
     }
 }

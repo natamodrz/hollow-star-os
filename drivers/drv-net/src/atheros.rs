@@ -6,10 +6,16 @@
 
 use core::sync::atomic::{Ordering, fence};
 
-use libdelta::{Result, sleep, uptime_ms};
+use libdelta::{Result, println, sleep, uptime_ms};
 
 use crate::card::{Card, FRAME, Mmio, Page};
 
+const MAC_FROM_MEMORY: usize = 0x0218;
+const BAD_FRAMES: usize = 0x010C;
+const PCIE: usize = 0x1000;
+const CLOCK_OPTIONS: usize = 0x12F0;
+const POWER: usize = 0x12F8;
+const LINK_STATE: usize = 0x12FC;
 const MASTER: usize = 0x1400;
 const PHY_CONTROL: usize = 0x140C;
 const BUSY_PARTS: usize = 0x1410;
@@ -42,6 +48,10 @@ const FREE_LIMIT: usize = 0x15A4;
 const PAUSE_LIMIT: usize = 0x15A8;
 const SPREAD_CPU: usize = 0x15B8;
 const MEMORY_ACCESS: usize = 0x15C0;
+const COUNTERS_HIGH: usize = 0x1548;
+const COUNTERS: usize = 0x154C;
+const SEND_COUNTER: usize = 0x1588;
+const MODERATION: usize = 0x1408;
 const COUNTER_TIMER: usize = 0x15C4;
 const SEND_TIMER: usize = 0x15CC;
 const BUFFERS_GIVEN: usize = 0x15E0;
@@ -55,6 +65,10 @@ const CLOCKS: usize = 0x1814;
 
 const RESET: u32 = 1;
 const OUT_OF_BAND_OFF: u32 = 1 << 6;
+/// Left over from saving power.
+const CLOCK_OFF: u32 = 1 << 12;
+/// For the register [`MODERATION`], and one of its own.
+const TIMERS: u32 = 1 << 10 | 1 << 11 | 1 << 7;
 /// The four parts that work on frames.
 const FRAME_PARTS: u32 = 0xF;
 
@@ -65,6 +79,9 @@ const PHY_BUSY: u32 = 1 << 27;
 
 /// Register of the PHY with the result of the talk about the speed.
 const PHY_STATE: u32 = 0x11;
+const PHY_CONTROL_2: u32 = 0x10;
+/// The speed is known.
+const PHY_RESOLVED: u32 = 1 << 11;
 const PHY_SPEED: u32 = 3 << 14;
 const PHY_GIGABIT: u32 = 2 << 14;
 const PHY_FULL_DUPLEX: u32 = 1 << 13;
@@ -91,6 +108,8 @@ const SEND_BUFFERS: usize = 8;
 const BUFFER: usize = 2048;
 
 const LINK_CHECK_MS: u64 = 500;
+/// After this time with a cable, and at the latest after three times as long.
+const REPORT_MS: u64 = 10_000;
 
 pub struct Atheros {
     io: Mmio,
@@ -106,18 +125,27 @@ pub struct Atheros {
     send_ring: Page,
     send_buffers: [Page; SEND_BUFFERS / 2],
     next_sent: usize,
+    /// The card gets a place for its counters, which nobody reads.
+    counters: Page,
+    /// Frames that were received, and when the state is written to the messages.
+    received: u32,
+    report: Option<u64>,
+}
+
+fn read_mac(io: Mmio) -> [u8; 6] {
+    let [_, _, a, b] = io.read32(ADDRESS_HIGH).to_be_bytes();
+    let [c, d, e, f] = io.read32(ADDRESS_LOW).to_be_bytes();
+    [a, b, c, d, e, f]
 }
 
 impl Atheros {
     pub fn new(registers: usize, gigabit: bool) -> Result<Self> {
         let io = Mmio(registers);
         // The BIOS or the card itself has put it there.
-        let [e, f, _, _] = io.read32(ADDRESS_HIGH).to_le_bytes();
-        let [d, c, b, a] = io.read32(ADDRESS_LOW).to_le_bytes();
         let mut card = Self {
             io,
             gigabit,
-            mac: [f, e, a, b, c, d],
+            mac: read_mac(io),
             connected: false,
             checked: 0,
             free_ring: Page::new()?,
@@ -127,17 +155,29 @@ impl Atheros {
             send_ring: Page::new()?,
             send_buffers: [Page::new()?; SEND_BUFFERS / 2],
             next_sent: 0,
+            counters: Page::new()?,
+            received: 0,
+            report: Some(uptime_ms() + REPORT_MS),
         };
         for page in card.buffers.iter_mut().chain(&mut card.send_buffers) {
             *page = Page::new()?;
         }
+        card.wake();
         card.reset_phy();
         card.stop();
         io.write32(MASTER, io.read32(MASTER) | OUT_OF_BAND_OFF | RESET);
         card.wait(|| io.read32(MASTER) & RESET == 0);
         card.wait(|| io.read32(BUSY_PARTS) & FRAME_PARTS == 0);
+        if matches!(card.mac, [0, 0, 0, 0, 0, 0] | [0xFF, ..]) {
+            card.load_mac();
+        }
         card.set_up_rings();
         card.set_up_queues();
+        // Switches on the rest of the PHY, which also finds out which wires are crossed.
+        card.write_phy(0x1D, 0x29);
+        card.write_phy(0x1E, 0);
+        let control = card.read_phy(PHY_CONTROL_2) & !(1 << 3);
+        card.write_phy(PHY_CONTROL_2, control | 3 << 5 | 1 << 11 | 1 << 1);
         // Asks the other side for the speed again. Those for 100 Mbit/s would promise more.
         card.write_phy(4, 0x01E1);
         card.write_phy(9, if gigabit { 0x0200 } else { 0 });
@@ -151,6 +191,37 @@ impl Atheros {
                 return;
             }
             sleep(1);
+        }
+    }
+
+    /// Undoes what the system before has done to save power, and keeps the card awake.
+    fn wake(&self) {
+        let io = self.io;
+        let change = |register: usize, off: u32, on: u32| {
+            io.write32(register, io.read32(register) & !off | on);
+        };
+        change(BAD_FRAMES, 1 << 4 | 1 << 13, 0);
+        change(LINK_STATE, 1 << 12, 0);
+        change(PCIE, 0, 1 << 2);
+        change(MASTER, CLOCK_OFF, 0);
+        // No L0s and L1, the states of PCI Express for saving power.
+        let states = 0xF << 16 | 1 << 13 | 1 << 12 | 1 << 3 | 1 << 30 | 1 << 6;
+        change(POWER, states, 1 << 7 | 1 << 5 | 1 << 4);
+    }
+
+    /// Lets the card read its address from its own memory again.
+    fn load_mac(&mut self) {
+        let io = self.io;
+        io.write32(CLOCK_OPTIONS, io.read32(CLOCK_OPTIONS) | 2);
+        sleep(1);
+        io.write32(WAKE, 0);
+        io.write32(MAC_FROM_MEMORY, io.read32(MAC_FROM_MEMORY) | 1 << 11);
+        self.wait(|| io.read32(MAC_FROM_MEMORY) & 1 << 11 == 0);
+        io.write32(CLOCK_OPTIONS, io.read32(CLOCK_OPTIONS) & !2);
+        self.mac = read_mac(io);
+        if matches!(self.mac, [0, 0, 0, 0, 0, 0] | [0xFF, ..]) {
+            // One for own use, which no other card has.
+            self.mac = [0x02, 0x48, 0x53, 0x4F, 0x53, 0x01];
         }
     }
 
@@ -227,8 +298,14 @@ impl Atheros {
             io.write32(DONE_RING + 4 * i, 0);
         }
         io.write32(DONE_COUNT, RING as u32);
+        io.write32(SEND_COUNTER, self.counters.phys as u32 + 2048);
+        io.write32(COUNTERS_HIGH, (self.counters.phys >> 32) as u32);
+        io.write32(COUNTERS, self.counters.phys as u32);
         fence(Ordering::SeqCst);
         io.write32(LOAD, 1);
+        // Times for interrupts, in steps of 2 microseconds. Received frames may wait for them, too.
+        io.write32(MODERATION, 50 << 16 | 500);
+        io.write32(MASTER, io.read32(MASTER) | TIMERS);
     }
 
     fn set_up_queues(&self) {
@@ -287,6 +364,30 @@ impl Atheros {
         io.write32(MAC_CONTROL, mac);
     }
 
+    /// One line for finding problems on computers that are not here.
+    fn tell(&self) {
+        let io = self.io;
+        let phy = [0, 1, 4, 5, PHY_CONTROL_2, PHY_STATE].map(|register| self.read_phy(register));
+        println!(
+            "[net]    Atheros PHY {phy:04x?}, received {}",
+            self.received
+        );
+        let card = [
+            MASTER,
+            BUSY_PARTS,
+            MAC_CONTROL,
+            POWER,
+            SEND_QUEUE,
+            RECEIVE_QUEUE,
+            MEMORY_ACCESS,
+            SEND_GIVEN,
+            SEND_DONE,
+            BUFFERS_GIVEN,
+            INTERRUPT_STATUS,
+        ];
+        println!("[net]    Atheros card {:x?}", card.map(|r| io.read32(r)));
+    }
+
     fn check_link(&mut self) {
         let now = uptime_ms();
         if now < self.checked + LINK_CHECK_MS {
@@ -295,13 +396,19 @@ impl Atheros {
         self.checked = now;
         // The first answer may be older. Bits: link, and that both sides agree.
         self.read_phy(1);
-        let connected = self.read_phy(1) & 0x24 == 0x24;
+        let connected =
+            self.read_phy(1) & 0x24 == 0x24 && self.read_phy(PHY_STATE) & PHY_RESOLVED != 0;
         if connected != self.connected {
             self.connected = connected;
             self.stop();
             if connected {
                 self.start();
+                self.report = self.report.map(|_| now + REPORT_MS);
             }
+        }
+        if self.report.is_some_and(|time| now >= time) {
+            self.report = None;
+            self.tell();
         }
     }
 }
@@ -354,6 +461,7 @@ impl Card for Atheros {
             // With the checksum of the frame.
             let length = ((state & 0x3FFF) as usize).saturating_sub(4).min(FRAME);
             let good = state & ERRORS == 0;
+            self.received += 1;
             if good {
                 self.buffers[buffer / 2].copy_out(buffer % 2 * BUFFER, &mut out[..length]);
             }

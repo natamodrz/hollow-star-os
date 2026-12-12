@@ -24,6 +24,22 @@ impl<T> IrqSpinLock<T> {
         }
     }
 
+    /// For the panic handler, whose own CPU may hold the lock.
+    pub fn try_lock(&self) -> Option<IrqSpinGuard<'_, T>> {
+        let saved_flags = arch::save_flags_disable_irqs();
+        let free = self
+            .locked
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed);
+        if free.is_err() {
+            arch::restore_flags(saved_flags);
+            return None;
+        }
+        Some(IrqSpinGuard {
+            lock: self,
+            saved_flags,
+        })
+    }
+
     pub fn lock(&self) -> IrqSpinGuard<'_, T> {
         let saved_flags = arch::save_flags_disable_irqs();
         while self

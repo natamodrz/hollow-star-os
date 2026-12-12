@@ -46,6 +46,8 @@ pub trait LocalIrq {
     fn send_ipi(&self, hw_id: u32, vector: u8);
     /// Puts CPU `hw_id` into its "wait for start" state.
     fn reset_cpu(&self, hw_id: u32);
+    /// Interrupts CPU `hw_id` even if it accepts no interrupts (NMI).
+    fn interrupt_always(&self, hw_id: u32);
     /// Starts CPU `hw_id` in real mode at `entry_phys` (page-aligned, below 1 MiB).
     fn start_cpu(&self, hw_id: u32, entry_phys: u32);
     /// Starts the one-shot, interrupt-free countdown used to calibrate the timer.

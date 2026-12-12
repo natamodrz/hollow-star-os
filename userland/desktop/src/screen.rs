@@ -2,9 +2,12 @@
 
 use libdelta::delta_abi::{FB_MORE, FbPacket, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, errno};
 use libdelta::delta_abi::{pack_msg, unpack_msg};
-use libdelta::{Result, Shm, port_call, service_lookup, yield_now};
+use libdelta::{Result, Shm, port_call, service_lookup, sleep, uptime_ms};
 use libdelta_ui::client::pixels;
 use libdelta_ui::{Canvas, Rect};
+
+/// Longer than all tests of the display driver.
+const DRIVER_MS: u64 = 10_000;
 
 pub struct Screen {
     port: usize,
@@ -33,12 +36,18 @@ pub fn add(areas: &mut [Rect; 4], area: Rect) {
 
 impl Screen {
     pub fn open() -> Result<Self> {
-        // The driver has the same priority. It ends at once if it does not know the pixel format.
-        let find = |_| {
-            yield_now();
-            service_lookup(SVC_FB).ok()
+        // The driver tests the graphics adapter first, which waits for several refreshes. It never
+        // comes if it does not know the pixel format.
+        let end = uptime_ms() + DRIVER_MS;
+        let port = loop {
+            if let Ok(port) = service_lookup(SVC_FB) {
+                break port;
+            }
+            if uptime_ms() > end {
+                return Err(errno::ENODEV);
+            }
+            sleep(1);
         };
-        let port = (0..10_000).find_map(find).ok_or(errno::ENODEV)?;
         let reply = port_call(port, &pack_msg(MSG_FB_GET_INFO, &FbPacket::empty()))?;
         let info: FbPacket = unpack_msg(&reply).ok_or(errno::EIO)?;
         let frame = Shm::new((info.width * info.height * 4) as usize)?;

@@ -11,9 +11,9 @@ use core::cell::RefCell;
 use core::fmt::Write;
 
 use disk::{BUFFER, RemoteDisk};
-use libdelta::delta_abi::{KeyCode, SVC_BLK};
+use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT, SVC_BLK};
 use libdelta::{Shm, fs, println, reboot, service_lookup, vm_allocate};
-use libdelta_ui::client::{Event, Window};
+use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::WARN_RED;
 use libdelta_ui::{
@@ -226,7 +226,10 @@ impl Installer {
                 };
             }
             (Page::Done, Action::Next) => {
-                let _ = reboot();
+                // Logs out first. Without the desktop it restarts at once.
+                if client::power(POWER_CMD_REBOOT).is_err() {
+                    let _ = reboot();
+                }
             }
             _ => {}
         }

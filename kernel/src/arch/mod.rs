@@ -23,7 +23,7 @@ pub use imp::ap::control_regs;
 pub use imp::context::{UserState, enter_user, prepare_stack, resume_user, switch_context};
 pub use imp::gdt::cpu_index;
 pub use imp::init_secondary_tables;
-pub use imp::mmu::map_device_page;
+pub use imp::mmu::{map_device_page, map_screen};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ArchTableInfo {

@@ -146,7 +146,8 @@ pub fn frame(width: i32, height: i32) -> Result<Overlay> {
 pub const STAR: i32 = 84;
 
 /// The Hollow Star as a piece of glass: a bright outline with clear glass inside.
-pub fn star() -> Result<Overlay> {
+/// `colors`: of the outline at the top and at the bottom, and of the light around it.
+pub fn star(colors: [u32; 3]) -> Result<Overlay> {
     const TIPS: [(i32, i32); 5] = [(0, -256), (243, -79), (150, 207), (-150, 207), (-243, -79)];
     const CURVES: [(i32, i32); 5] = [(58, -80), (94, 31), (0, 98), (-94, 31), (-58, -80)];
     const STEPS: i32 = 12;
@@ -190,14 +191,14 @@ pub fn star() -> Result<Overlay> {
             let far = (nearest as u32).isqrt() as i32;
             // Light around it.
             let glow = (256 - far * 256 / (10 * SUB)).max(0);
-            over(pixel, 0x00E8_D8FF, 70 * glow / 256 * glow / 256);
+            over(pixel, colors[2], 70 * glow / 256 * glow / 256);
             if inside {
                 let top = (STAR - y).clamp(0, STAR) * 70 / STAR;
                 let shine = if x + y / 2 < STAR * 3 / 5 { 34 } else { 0 };
                 over(pixel, 0x00FF_FFFF, 24 + top + shine);
             }
             let down = (y * 255 / STAR) as u8;
-            let color = lerp_color(0x00FF_FFFF, 0x00FF_CF70, down);
+            let color = lerp_color(colors[0], colors[1], down);
             over(pixel, color, (cover(far - 2 * SUB) * 255) >> 8);
         }
     }

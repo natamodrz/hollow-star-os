@@ -19,8 +19,8 @@ use libdelta::delta_abi::{
     DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
     DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
     KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE,
-    LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WARNING,
-    MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
+    LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER,
+    LAUNCH_WARNING, MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
     MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
     MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
     MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
@@ -38,7 +38,7 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::{Rect, Text, menu, settings, shadow, theme, wallpaper};
+use libdelta_ui::{Rect, Text, accounts, menu, settings, shadow, theme, wallpaper};
 use queue::Event;
 use screen::Screen;
 use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
@@ -200,6 +200,8 @@ struct Desktop {
     last_used: u32,
     /// Picture behind all windows, with the icons.
     home: Option<Window>,
+    /// The wallpaper, until the program that shows it is ready.
+    painted: wallpaper::Painted,
     /// The icons get the keys, not the top window.
     home_active: bool,
     children: [Option<Child>; MAX_CHILDREN],
@@ -316,6 +318,7 @@ fn serve() -> Result<()> {
         last_number: 0,
         last_used: 0,
         home: None,
+        painted: wallpaper::Painted::default(),
         home_active: false,
         children: [None; MAX_CHILDREN],
         running: false,
@@ -567,7 +570,9 @@ impl Desktop {
                         self.launch(name, argument)
                     }
                     LAUNCH_FOLDER => self.launch("Files", text),
-                    LAUNCH_INFO..=LAUNCH_NOTICE | LAUNCH_COPY => self.message(packet.arg, text),
+                    LAUNCH_INFO..=LAUNCH_NOTICE | LAUNCH_COPY | LAUNCH_WALLPAPER => {
+                        self.message(packet.arg, text)
+                    }
                     LAUNCH_TEXT => self.launch("Notes", text),
                     LAUNCH_PROGRAM => self.launch("Terminal", text),
                     LAUNCH_SOUND => self.launch("Player", text),
@@ -688,7 +693,8 @@ impl Desktop {
         self.login = !self.setup && accounts && self.session.is_none() && self.autotest.is_none();
         if self.login {
             // The login screen begins with the same picture.
-            wallpaper::use_picture(wallpaper::Picture::Aurora);
+            let settings = accounts::login_settings(&self.waiting);
+            wallpaper::use_picture(wallpaper::Picture::of_login(&settings));
         }
         for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
             window.send(Event::key(KeyCode::Settings, 0));
@@ -1223,7 +1229,7 @@ impl Desktop {
         })
     }
 
-    /// A volume key: 10% steps, mute and back. Saved like the slider in Settings.
+    /// A volume key: 5% steps, mute and back. Saved like the slider in Settings.
     fn volume_key(&mut self, which: u8) {
         let old = settings::load();
         let volume = settings::get(&old, "vol").and_then(|v| v.parse::<i32>().ok());
@@ -1234,8 +1240,8 @@ impl Desktop {
                 0
             }
             VOLUME_MUTE => self.unmuted,
-            VOLUME_DOWN => (volume - 10).max(0),
-            VOLUME_UP => (volume + 10).min(100),
+            VOLUME_DOWN => (volume - 5).max(0),
+            VOLUME_UP => (volume + 5).min(100),
             _ => return,
         };
         let mut request = AudioPacket::EMPTY;
@@ -2368,8 +2374,14 @@ impl Desktop {
         }
         if lowest.is_none() && !hidden {
             match self.home.as_mut().filter(|home| home.ready) {
-                Some(home) => home.draw_content(&mut canvas),
-                None => wallpaper::draw(&mut canvas, screen),
+                Some(home) => {
+                    self.painted = wallpaper::Painted::default();
+                    home.draw_content(&mut canvas);
+                }
+                None => {
+                    self.painted.renew(screen, false);
+                    self.painted.draw(&mut canvas, screen, None);
+                }
             }
         }
         let windows = self.windows.iter_mut().enumerate();

@@ -5,14 +5,14 @@ use core::fmt::Write;
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO,
     LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
-    errno, pointer_btn,
+    LAUNCH_WALLPAPER, errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::wallpaper::{Movement, Painted};
+use libdelta_ui::wallpaper::{self, Movement, Painted};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT,
     Text, font, icons, menu, settings,
@@ -55,6 +55,7 @@ enum Action {
     Unpin,
     Eject,
     Info,
+    Wallpaper,
     Keep,
     DeleteAll,
     Arrange,
@@ -79,6 +80,7 @@ impl Action {
             Self::Unpin => tr("Unpin", "Odepnij"),
             Self::Eject => tr("Eject", "Wysuń"),
             Self::Info => tr("Information", "Informacje"),
+            Self::Wallpaper => tr("Set as wallpaper", "Ustaw jako tapetę"),
             Self::Keep => tr("Keep", "Zostaw"),
             Self::DeleteAll => tr("Yes, delete forever", "Tak, usuń na zawsze"),
             Self::Arrange => tr("Arrange icons", "Uporządkuj ikony"),
@@ -102,7 +104,7 @@ struct Grip {
 const MOST_ACTIONS: usize = 6;
 
 /// In the order of their numbers.
-const ACTIONS: [Action; 14] = [
+const ACTIONS: [Action; 15] = [
     Action::Open,
     Action::Copy,
     Action::Paste,
@@ -117,6 +119,7 @@ const ACTIONS: [Action; 14] = [
     Action::Unpin,
     Action::Eject,
     Action::Info,
+    Action::Wallpaper,
 ];
 
 /// Menus in the top bar.
@@ -264,6 +267,13 @@ impl View {
             let minute = |t: Option<ClockPacket>| t.map(|t| (t.day, t.hour, t.minute));
             if minute(time) != minute(self.time) {
                 self.change(self.clock_area());
+                // The sky gets dark in the evening.
+                let old = wallpaper::picture();
+                settings::load();
+                if wallpaper::picture() != old {
+                    self.start_movement();
+                    self.change_all();
+                }
             }
             self.time = time;
             let full = !items::is_empty(TRASH) && fs::stat(TRASH).is_ok();
@@ -629,11 +639,16 @@ impl View {
             Some(_) if in_trash => &[Restore, Delete, Info],
             // Partitions stay where they are.
             Some(_) if &*self.dir == "/" => &[Open, Info],
+            Some(Kind::Picture) if fs::is_disc(&self.dir) => &[Open, Wallpaper, Copy, Info],
             Some(_) if fs::is_disc(&self.dir) => &[Open, Copy, Info],
             None if fs::is_disc(&self.dir) => &[Info],
             // The Trash only has room for files of `/user`.
+            Some(Kind::Picture) if fs::is_removable(&self.dir) => {
+                &[Open, Wallpaper, Copy, Rename, Delete, Info]
+            }
             Some(_) if fs::is_removable(&self.dir) => &[Open, Copy, Rename, Delete, Info],
             Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash, Info],
+            Some(Kind::Picture) => &[Open, Wallpaper, Copy, Rename, ToTrash, Info],
             Some(_) => &[Open, Copy, Rename, ToTrash, Info],
             None if in_trash => &[EmptyTrash],
             None if &*self.dir == "/" => &[],
@@ -698,8 +713,9 @@ impl View {
             let mut area = self.screen;
             area.y = HOME_TOP;
             area.h -= HOME_TOP + HOME_BOTTOM + self.dock_icon;
-            self.movement = Movement::new(&settings::load(), area);
-            self.painted.renew(self.screen);
+            self.movement = Movement::new(&settings::load(), area).after(&self.movement);
+            self.painted
+                .renew(self.screen, self.movement.rays().is_some());
         }
     }
 
@@ -1156,6 +1172,8 @@ impl View {
                 };
                 path.and_then(|path| open_path(LAUNCH_INFO, &path))
             }
+            // Another window, because large photos take some time.
+            Action::Wallpaper => path.and_then(|path| open_path(LAUNCH_WALLPAPER, &path)),
             Action::NewFolder => self.create(tr("New folder", "Nowy folder"), fs::make_dir),
             Action::NewText => self.create(tr("New text.txt", "Nowy tekst.txt"), |path| {
                 fs::write(path, b"")
@@ -1345,7 +1363,8 @@ impl View {
 
     pub fn draw(&mut self, canvas: &mut Canvas) {
         if self.home {
-            self.painted.draw(canvas, self.screen);
+            let rays = self.movement.rays();
+            self.painted.draw(canvas, self.screen, rays);
             self.movement.draw(canvas);
             self.draw_clock(canvas);
         } else {

@@ -1,25 +1,109 @@
 //! Where the parts of the login screen are, and how the accounts are drawn on the light panel
 //! inside the glass: the list, the chosen account with its password field, and the words below.
 
+use core::fmt::Write;
+
 use libdelta_ui::accounts;
 use libdelta_ui::aurora::lowest;
 use libdelta_ui::client::pixels;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::wallpaper::Picture;
-use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, ease_out_cubic, font, lerp_color};
+use libdelta_ui::{
+    ACCENT, ACCENT_AMBER, ACCENT_DIM, BORDER, Canvas, MUTED, OK_GREEN, PANEL, Rect, TEXT, Text,
+    ease_in_out_quad, ease_out_cubic, font, lerp_color,
+};
 
 use crate::Login;
 use crate::glass::{self, PAPER, STAR};
 
 const WHITE: u32 = 0x00FF_FEFF;
-/// Text on the light panel, and quiet text.
-const INK: u32 = 0x0018_1428;
-/// Of accounts whose programs are still running.
-const ONLINE: u32 = 0x0024_8A28;
-const QUIET: u32 = 0x0086_8298;
-const WRONG: u32 = 0x00C8_2838;
-/// The chosen row of the list.
-const MARK: u32 = 0x00DC_D6FA;
+
+/// Colors of a login screen.
+pub struct Colors {
+    /// The panel with the accounts.
+    paper: u32,
+    /// Text on the panel, and quiet text.
+    ink: u32,
+    quiet: u32,
+    /// Of accounts whose programs are still running.
+    online: u32,
+    wrong: u32,
+    /// The chosen row of the list: from its top to its bottom, and its edge.
+    mark: [u32; 3],
+    /// The password field: its edge, what is in it, and the hint.
+    field: [u32; 3],
+    /// The round button: its edge, its ring, around the inner part, and that from top to bottom.
+    button: [u32; 5],
+    /// Dots that light up, and the others.
+    dots: [u32; 2],
+    /// Words below the panel that do nothing now.
+    idle: u32,
+    /// The small menu: its color, its edge, and the chosen entry.
+    menu: [u32; 4],
+    /// The bar of the list and its handle.
+    bar: [u32; 2],
+    pub star: [u32; 3],
+}
+
+const AURORA: Colors = Colors {
+    paper: PAPER,
+    ink: 0x0018_1428,
+    quiet: 0x0086_8298,
+    online: 0x0024_8A28,
+    wrong: 0x00C8_2838,
+    mark: [0x00F0_EDFC, 0x00DC_D6FA, 0x00B4_A8E8],
+    field: [0x008C_84C0, 0x00FF_FFFF, 0x00B4_B0C4],
+    button: [
+        0x008C_84C0,
+        0x00FF_FFFF,
+        0x0018_7A1C,
+        0x0078_D868,
+        0x0024_A028,
+    ],
+    dots: [0x0070_50D0, 0x00D4_CEEC],
+    idle: 0x00B4_A6E0,
+    menu: [0x0040_2C98, 0x00C0_B0F4, 0x0098_80EC, 0x0070_54CC],
+    bar: [0x00E6_E2F2, 0x00A8_9ED8],
+    star: [0x00FF_FFFF, 0x00FF_CF70, 0x00E8_D8FF],
+};
+
+/// Dark slate and the color that the user has chosen, like windows of the classic theme.
+const CLASSIC: Colors = Colors {
+    paper: PANEL,
+    ink: TEXT,
+    quiet: MUTED,
+    online: OK_GREEN,
+    wrong: 0x00FF_6B7E,
+    mark: [0x002C_3853, 0x0024_2E46, 0x004A_5A80],
+    field: [0x004A_5A80, 0x0011_1724, 0x006E_7C96],
+    button: [BORDER, PANEL, ACCENT_DIM, 0, 0],
+    dots: [ACCENT, BORDER],
+    idle: 0x0058_6580,
+    menu: [0x0022_2C43, 0x004A_5A80, 0x0034_4260, 0x002C_3853],
+    bar: [0x0011_1724, 0x004A_5A80],
+    star: [0x00FF_F2D0, 0x00F4_B41A, 0x00FF_D166],
+};
+
+impl Colors {
+    pub fn of(aurora: bool) -> &'static Self {
+        if aurora { &AURORA } else { &CLASSIC }
+    }
+}
+
+/// The card of the classic theme: its size, and the part at its left with the star and the clock.
+const CARD: (i32, i32) = (640, 300);
+const BRAND: i32 = 222;
+/// Space around the list in the card, and below it for the words.
+const AROUND: i32 = 10;
+const WORDS: i32 = 40;
+
+/// Height of the panel with the accounts.
+pub fn panel_height(aurora: bool) -> i32 {
+    match aurora {
+        true => glass::panel(Rect::new(0, 0, 0, FRAME.1)).h,
+        false => CARD.1 - AROUND - WORDS,
+    }
+}
 
 /// Size of the glass frame, in pixels.
 pub const FRAME: (i32, i32) = (534, 278);
@@ -49,18 +133,28 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(login: &Login, screen: Rect, now: u64) -> Self {
-        let (w, h) = FRAME;
+        let aurora = login.is_aurora();
+        let (w, h) = if aurora { FRAME } else { CARD };
         let rise = (256 - login.shown(now)) * 20 / 256;
-        let y = screen.h * 53 / 100 - h / 2 + rise;
-        // The star above stays on small screens.
-        let frame = Rect::new((screen.w - w) / 2, y.max(STAR + 4), w, h);
-        let panel = glass::panel(frame);
+        // The star above the glass stays on small screens.
+        let (middle, least) = if aurora { (53, STAR + 4) } else { (50, 4) };
+        let y = screen.h * middle / 100 - h / 2 + rise;
+        let frame = Rect::new((screen.w - w) / 2, y.max(least), w, h);
+        let panel = match aurora {
+            true => glass::panel(frame),
+            false => Rect::new(
+                frame.x + BRAND + AROUND,
+                frame.y + AROUND,
+                w - BRAND - 2 * AROUND,
+                panel_height(false),
+            ),
+        };
         let opened = (ease_in_out_quad((login.opened as u32) << 8) >> 8) as i32;
         let between = |from: i32, to: i32| from + (to - from) * opened / 256;
 
         let size = between(PICTURE, PICTURE_GROWN);
         let own = Rect::new(
-            panel.x + 42,
+            panel.x + if aurora { 42 } else { 20 },
             panel.y + (panel.h - PICTURE_GROWN) / 2,
             PICTURE_GROWN,
             PICTURE_GROWN,
@@ -128,7 +222,7 @@ impl Layout {
     /// Words on the glass: 0 switches off, 1 goes back to the list.
     pub fn word(&self, index: i32) -> Rect {
         let width = font::TEXT.width(word(index)) + 20;
-        let middle = self.frame.x + self.frame.w / 2 + if index == 0 { -66 } else { 66 };
+        let middle = self.panel.x + self.panel.w / 2 + if index == 0 { -66 } else { 66 };
         let top = self.panel.y + self.panel.h;
         let height = self.frame.y + self.frame.h - top;
         Rect::new(middle - width / 2, top + 2, width, height - 4)
@@ -159,64 +253,155 @@ fn word(index: i32) -> &'static str {
 /// Draws everything in front of the light.
 pub fn draw(login: &mut Login, canvas: &mut Canvas, layout: &Layout, screen: Rect, now: u64) {
     let frame = layout.frame;
-    emblem(canvas, login, frame.y - STAR + 2, screen, now);
+    let aurora = login.is_aurora();
+    let colors = Colors::of(aurora);
+    if aurora {
+        let place = (screen.w / 2, frame.y - STAR + 2);
+        emblem(canvas, login, place, screen, now);
+    }
     // The frame appears below the star, and vanishes after logging in.
     let seen = login.shown(now).min(256 - login.left(now));
     if seen == 0 {
+        if !aurora {
+            emblem(canvas, login, brand_star(frame), screen, now);
+        }
         return;
     }
     let all = frame.grow(20).intersect(screen);
     if seen < 256 {
         canvas.save(all, pixels(&mut login.below));
     }
-    login.glass.draw(canvas, frame.x, frame.y);
+    match aurora {
+        true => login.glass.draw(canvas, frame.x, frame.y),
+        false => card(canvas, login, frame),
+    }
 
     let saved = canvas.clip();
     canvas.set_clip(layout.panel);
     if layout.opened < 256 {
         list(canvas, login, layout);
         // The others make place for the chosen one.
-        canvas.rounded(layout.panel, 7, PAPER, layout.opened.min(255) as u8);
+        canvas.rounded(layout.panel, 7, colors.paper, layout.opened.min(255) as u8);
     }
     chosen(canvas, login, layout, now);
     canvas.set_clip(saved);
 
     for index in 0..2 {
         let active = index == 0 || login.can_cancel();
-        let color = if active { WHITE } else { 0x00B4_A6E0 };
+        let color = if active { WHITE } else { colors.idle };
         let area = layout.word(index);
         let x = area.x + 10;
         let y = area.y + (area.h - font::TEXT.capitals) / 2;
         canvas.text(&font::TEXT, x, y, word(index), color);
     }
     if let Some(entry) = login.menu {
-        menu(canvas, layout, entry);
+        menu(canvas, layout, colors, entry);
     }
 
     if seen < 256 {
         canvas.fade(all, pixels(&mut login.below), seen.min(255) as u8);
     }
+    // The star is in front of the card.
+    if !aurora {
+        emblem(canvas, login, brand_star(frame), screen, now);
+    }
 }
 
-/// The star. It begins in the middle of the screen and goes to its place above the frame. After
+/// Middle and top of the star on the card.
+fn brand_star(frame: Rect) -> (i32, i32) {
+    (frame.x + BRAND / 2, frame.y + 26)
+}
+
+/// The card of the classic theme with the name of the system, the time and the date.
+fn card(canvas: &mut Canvas, login: &Login, frame: Rect) {
+    for (grow, light) in [(12, 18), (8, 26), (4, 38), (1, 60)] {
+        let shadow = frame.grow(grow);
+        let shadow = Rect::new(shadow.x, shadow.y + 4, shadow.w, shadow.h);
+        canvas.rounded(shadow, 10 + grow, 0x0002_040A, light);
+    }
+    canvas.rounded(frame, 10, BORDER, 255);
+    let inner = inset(frame, 1);
+    canvas.rounded(inner, 9, PANEL, 255);
+    // The part at the left is darker toward the bottom.
+    let saved = canvas.clip();
+    let brand = Rect::new(inner.x, inner.y, BRAND, inner.h);
+    canvas.set_clip(brand.intersect(saved));
+    let whole = Rect::new(brand.x, brand.y, inner.w, brand.h);
+    gradient(canvas, whole, 9, 0x0024_2F4A, 0x0012_1828);
+    canvas.set_clip(saved);
+    // A line of light between both parts, which fades at its ends.
+    for y in 0..inner.h {
+        let end = y.min(inner.h - 1 - y);
+        let light = (end * 4).min(230) as u8;
+        canvas.tint(
+            Rect::new(brand.x + brand.w, brand.y + y, 1, 1),
+            ACCENT,
+            light,
+        );
+    }
+    let row = |y: i32, h: i32| Rect::new(brand.x, frame.y + y, brand.w, h);
+    canvas.text_centered(&font::TITLE, row(118, 20), "Hollow Star OS", TEXT);
+    let Some(time) = login.time else { return };
+    let mut text = Text::<24>::default();
+    let _ = write!(text, "{:02}:{:02}", time.hour, time.minute);
+    canvas.text_centered(&font::CLOCK, row(164, 60), &text, TEXT);
+    let months = tr(
+        [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ],
+        [
+            "stycznia",
+            "lutego",
+            "marca",
+            "kwietnia",
+            "maja",
+            "czerwca",
+            "lipca",
+            "sierpnia",
+            "września",
+            "października",
+            "listopada",
+            "grudnia",
+        ],
+    );
+    let month = months[usize::from(time.month.max(1) - 1) % 12];
+    let mut text = Text::<32>::default();
+    let _ = write!(text, "{} {month} {}", time.day, time.year);
+    canvas.text_centered(&font::TEXT, row(238, 20), &text, ACCENT_AMBER);
+}
+
+/// The star. It begins in the middle of the screen and goes to its place, whose middle and top are
+/// given. After
 /// logging in it comes back, with words below it that say what happens.
-fn emblem(canvas: &mut Canvas, login: &mut Login, place: i32, screen: Rect, now: u64) {
+fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rect, now: u64) {
     // The night sky has a large star in the middle. This one goes inside of it, and the words below.
     let night = login.leaving.is_some() && login.picture == Picture::Night;
     let (middle, words_at) = match night {
         true => (screen.h / 2 - 47, 112),
         false => (screen.h * 47 / 100 - STAR / 2, STAR + 8),
     };
-    let y = middle + (place - middle) * login.risen(now) / 256;
+    let y = middle + (place.1 - middle) * login.risen(now) / 256;
+    let x = screen.w / 2 + (place.0 - screen.w / 2) * login.risen(now) / 256;
     let seen = login.star_seen(now);
     if seen == 0 {
         return;
     }
-    let all = Rect::new((screen.w - 400) / 2, y, 400, STAR + 60).intersect(screen);
+    let all = Rect::new(x - 200, y, 400, STAR + 60).intersect(screen);
     if seen < 256 {
         canvas.save(all, pixels(&mut login.below));
     }
-    login.star.draw(canvas, (screen.w - STAR) / 2, y);
+    login.star.draw(canvas, x - STAR / 2, y);
     if let Some(step) = login.stage(now) {
         let words = tr(
             [
@@ -250,11 +435,20 @@ fn kind(admin: bool) -> &'static str {
 }
 
 fn list(canvas: &mut Canvas, login: &Login, layout: &Layout) {
+    let colors = Colors::of(login.is_aurora());
     let first = layout.row(login, 0);
     // The mark glides from row to row.
     let mark = Rect::new(first.x, first.y + login.marked / 16, first.w, first.h);
-    gradient(canvas, mark, 6, lerp_color(MARK, 0x00FF_FFFF, 150), MARK);
-    canvas.outline(mark, 6, 0x00B4_A8E8);
+    gradient(canvas, mark, 6, colors.mark[0], colors.mark[1]);
+    canvas.outline(mark, 6, colors.mark[2]);
+    if !login.is_aurora() {
+        canvas.rounded(
+            Rect::new(mark.x, mark.y + 10, 3, mark.h - 20),
+            1,
+            ACCENT,
+            255,
+        );
+    }
     for (i, person) in login.people.iter().enumerate() {
         let row = layout.row(login, i);
         if row.intersect(layout.panel).h == 0 {
@@ -263,17 +457,17 @@ fn list(canvas: &mut Canvas, login: &Login, layout: &Layout) {
         // The chosen one is drawn on its way while the account opens.
         if i != login.chosen || layout.opened == 0 {
             let area = layout.row_picture(row);
-            picture(canvas, area, &person.name);
+            picture(canvas, login, area, &person.name);
             let x = area.x + area.w + 16;
             let y = row.y + (row.h - font::TITLE.capitals) / 2 - 8;
-            canvas.text(&font::TITLE, x, y, &person.name, INK);
+            canvas.text(&font::TITLE, x, y, &person.name, colors.ink);
         }
         let x = row.x + 12 + PICTURE + 16;
         let y = row.y + row.h / 2 + 8;
-        let end = canvas.text(&font::TEXT, x, y, kind(person.admin), QUIET);
+        let end = canvas.text(&font::TEXT, x, y, kind(person.admin), colors.quiet);
         if login.online[i] {
             let text = tr(", logged in", ", konto zalogowane");
-            canvas.text(&font::TEXT, end, y, text, ONLINE);
+            canvas.text(&font::TEXT, end, y, text, colors.online);
         }
     }
     let furthest = login.furthest(layout.panel.h);
@@ -284,10 +478,10 @@ fn list(canvas: &mut Canvas, login: &Login, layout: &Layout) {
             8,
             layout.panel.h - 16,
         );
-        canvas.rounded(bar, 4, 0x00E6_E2F2, 255);
+        canvas.rounded(bar, 4, colors.bar[0], 255);
         let length = (bar.h * layout.panel.h / (layout.panel.h + furthest)).max(24);
         let y = bar.y + (bar.h - length) * (login.scrolled / 16) / furthest;
-        canvas.rounded(Rect::new(bar.x, y, bar.w, length), 4, 0x00A8_9ED8, 255);
+        canvas.rounded(Rect::new(bar.x, y, bar.w, length), 4, colors.bar[1], 255);
     }
 }
 
@@ -296,24 +490,26 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
     if layout.opened == 0 {
         return;
     }
+    let colors = Colors::of(login.is_aurora());
     let person = &login.people.all[login.chosen];
-    picture(canvas, layout.picture, &person.name);
+    picture(canvas, login, layout.picture, &person.name);
     let (x, y) = layout.name;
-    canvas.text(&font::TITLE, x, y, &person.name, INK);
+    canvas.text(&font::TITLE, x, y, &person.name, colors.ink);
     // The rest appears in the second half of the way.
     let shown = ((layout.opened - 128) * 2).clamp(0, 255);
     if shown == 0 {
         return;
     }
-    let ink = |color: u32| lerp_color(PAPER, color, shown as u8);
+    let ink = |color: u32| lerp_color(colors.paper, color, shown as u8);
     let field = layout.field;
     let line = field.y + (field.h - font::TEXT.capitals) / 2;
     if login.leaving.is_some() {
-        canvas.text(&font::TEXT, x, line, tr("Welcome", "Witaj"), QUIET);
+        canvas.text(&font::TEXT, x, line, tr("Welcome", "Witaj"), colors.quiet);
         dots(
             canvas,
             x + font::TEXT.width(tr("Welcome", "Witaj")) + 14,
             line,
+            colors.dots,
             now,
         );
         return;
@@ -323,23 +519,23 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
             true => tr("Press Enter to unlock", "Naciśnij Enter, aby odblokować"),
             false => tr("Press Enter to log in", "Naciśnij Enter, aby się zalogować"),
         };
-        canvas.text(&font::TEXT, x, line, hint, ink(QUIET));
+        canvas.text(&font::TEXT, x, line, hint, ink(colors.quiet));
         return;
     }
     let wrong = login.wrong.is_some();
-    let edge = if wrong { WRONG } else { 0x008C_84C0 };
+    let edge = if wrong { colors.wrong } else { colors.field[0] };
     // The field unrolls from the picture.
     let part = (ease_out_cubic((shown as u32 + 1) << 8) >> 8) as i32;
     let width = field.w * part / 256;
     canvas.rounded(Rect::new(field.x, field.y, width, field.h), 3, edge, 255);
     let paper = inset(Rect::new(field.x, field.y, width, field.h), 1);
-    canvas.rounded(paper, 2, 0x00FF_FFFF, 255);
+    canvas.rounded(paper, 2, colors.field[1], 255);
     let saved = canvas.clip();
     canvas.set_clip(
         Rect::new(field.x + 4, field.y, width - BUTTON / 2 - 8, field.h).intersect(saved),
     );
     let hint = tr("Password", "Hasło");
-    let start = canvas.text(&font::TEXT, field.x + 8, line, hint, ink(0x00B4_B0C4)) + 7;
+    let start = canvas.text(&font::TEXT, field.x + 8, line, hint, ink(colors.field[2])) + 7;
     // Long passwords move to the left, so that the end can be seen.
     let mut typed = Text::<192>::default();
     for _ in login.password.chars() {
@@ -348,16 +544,16 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
     let room = field.x + field.w - BUTTON / 2 - 12;
     let length = font::BOLD.width(&typed);
     let start = if start + length > room {
-        canvas.fill(inset(paper, 2), 0x00FF_FFFF);
+        canvas.fill(inset(paper, 2), colors.field[1]);
         (room - length).min(field.x + 8)
     } else {
         start
     };
-    let end = canvas.text(&font::BOLD, start, line, &typed, INK);
+    let end = canvas.text(&font::BOLD, start, line, &typed, colors.ink);
     if !login.effects || (now / 530).is_multiple_of(2) {
         canvas.fill(
             Rect::new(end + 1, line - 3, 1, font::TEXT.capitals + 6),
-            INK,
+            colors.ink,
         );
     }
     canvas.set_clip(saved);
@@ -368,27 +564,36 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
         BUTTON,
         BUTTON,
     );
-    round_button(canvas, ball, edge);
+    round_button(canvas, ball, edge, colors);
     if wrong {
         let text = tr("The password is wrong.", "Hasło jest złe.");
-        canvas.text(&font::TEXT, x, field.y + field.h + 12, text, WRONG);
+        canvas.text(&font::TEXT, x, field.y + field.h + 12, text, colors.wrong);
     } else if login.locked == Some(login.chosen) {
         let text = tr("The screen is locked.", "Ekran jest zablokowany.");
-        canvas.text(&font::TEXT, x, field.y + field.h + 12, text, ink(QUIET));
+        canvas.text(
+            &font::TEXT,
+            x,
+            field.y + field.h + 12,
+            text,
+            ink(colors.quiet),
+        );
     }
 }
 
 /// Three dots that light up one after another, while the desktop starts.
-fn dots(canvas: &mut Canvas, x: i32, y: i32, now: u64) {
+fn dots(canvas: &mut Canvas, x: i32, y: i32, colors: [u32; 2], now: u64) {
     for i in 0..3 {
         let on = now / 160 % 3 == i as u64;
         let area = Rect::new(x + i * 12, y + 3, 6, 6);
-        canvas.rounded(area, 3, if on { 0x0070_50D0 } else { 0x00D4_CEEC }, 255);
+        canvas.rounded(area, 3, if on { colors[0] } else { colors[1] }, 255);
     }
 }
 
 /// The picture of an account in a thin frame: its color with its first letter, and a shine.
-fn picture(canvas: &mut Canvas, area: Rect, name: &str) {
+fn picture(canvas: &mut Canvas, login: &Login, area: Rect, name: &str) {
+    if !login.is_aurora() {
+        return accounts::picture(canvas, area, name);
+    }
     let shadow = Rect::new(area.x, area.y + 1, area.w + 1, area.h + 1);
     canvas.rounded(shadow, 5, 0x0030_2860, 60);
     canvas.rounded(area, 4, 0x00A8_A4B8, 255);
@@ -425,15 +630,19 @@ fn gradient(canvas: &mut Canvas, area: Rect, radius: i32, top: u32, bottom: u32)
     canvas.set_clip(saved);
 }
 
-/// The green button with an arrow, in a white ring at the end of the field.
-fn round_button(canvas: &mut Canvas, ball: Rect, edge: u32) {
+/// The button with an arrow, in a ring at the end of the field.
+fn round_button(canvas: &mut Canvas, ball: Rect, edge: u32, colors: &Colors) {
     canvas.rounded(ball, ball.w / 2, edge, 255);
     let ring = inset(ball, 1);
-    canvas.rounded(ring, ring.w / 2, 0x00FF_FFFF, 255);
+    canvas.rounded(ring, ring.w / 2, colors.button[1], 255);
     let green = inset(ball, 4);
-    canvas.rounded(green, green.w / 2, 0x0018_7A1C, 255);
+    canvas.rounded(green, green.w / 2, colors.button[2], 255);
     let inner = inset(green, 1);
-    gradient(canvas, inner, inner.w / 2, 0x0078_D868, 0x0024_A028);
+    match colors.button[3] {
+        // The color that the user has chosen.
+        0 => canvas.rounded(inner, inner.w / 2, ACCENT, 255),
+        top => gradient(canvas, inner, inner.w / 2, top, colors.button[4]),
+    }
     let shine = Rect::new(inner.x + 4, inner.y + 1, inner.w - 8, inner.h * 4 / 10);
     canvas.rounded(shine, shine.h / 2, 0x00FF_FFFF, 80);
     let middle = (inner.x + inner.w / 2, inner.y + inner.h / 2);
@@ -445,17 +654,17 @@ fn round_button(canvas: &mut Canvas, ball: Rect, edge: u32) {
     }
 }
 
-fn menu(canvas: &mut Canvas, layout: &Layout, chosen: usize) {
+fn menu(canvas: &mut Canvas, layout: &Layout, colors: &Colors, chosen: usize) {
     let area = layout.menu();
     let shadow = Rect::new(area.x + 1, area.y + 3, area.w, area.h);
     canvas.rounded(shadow, 7, 0x000A_0430, 90);
-    canvas.rounded(area, 6, 0x0040_2C98, 244);
-    canvas.outline(area, 6, 0x00C0_B0F4);
+    canvas.rounded(area, 6, colors.menu[0], 244);
+    canvas.outline(area, 6, colors.menu[1]);
     let names = tr(["Switch off", "Restart"], ["Wyłącz", "Uruchom ponownie"]);
     for (i, name) in names.into_iter().enumerate() {
         let entry = layout.entry(i);
         if i == chosen {
-            gradient(canvas, entry, 4, 0x0098_80EC, 0x0070_54CC);
+            gradient(canvas, entry, 4, colors.menu[2], colors.menu[3]);
         }
         let y = entry.y + (entry.h - font::TEXT.capitals) / 2;
         canvas.text(&font::TEXT, entry.x + 10, y, name, WHITE);

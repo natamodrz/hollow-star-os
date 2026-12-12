@@ -9,7 +9,7 @@ use crate::bits::Bits;
 pub const MAX_SIDE: usize = 512;
 
 #[derive(Clone, Copy)]
-struct Codes {
+pub(crate) struct Codes {
     /// For each length: first code behind those of this length (left-aligned), and the distance
     /// from a code to its place in `symbols`.
     ends: [u32; 17],
@@ -18,13 +18,13 @@ struct Codes {
 }
 
 impl Codes {
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         ends: [0; 17],
         offsets: [0; 17],
         symbols: [0; 256],
     };
 
-    fn parse(data: &[u8]) -> Option<(Self, usize)> {
+    pub(crate) fn parse(data: &[u8]) -> Option<(Self, usize)> {
         let counts = data.get(..16)?;
         let total = counts.iter().map(|count| usize::from(*count)).sum();
         let mut codes = Self::NONE;
@@ -42,7 +42,7 @@ impl Codes {
         Some((codes, 16 + total))
     }
 
-    fn read(&self, bits: &mut Bits) -> Option<u8> {
+    pub(crate) fn read(&self, bits: &mut Bits) -> Option<u8> {
         let window = bits.peek() >> 16;
         let length = (1..=16).find(|length| window < self.ends[*length])?;
         bits.skip(length);
@@ -52,7 +52,7 @@ impl Codes {
 }
 
 /// Number of `size` bits, where the lower half of all values is negative.
-fn value(bits: &mut Bits, size: u8) -> i32 {
+pub(crate) fn value(bits: &mut Bits, size: u8) -> i32 {
     if size == 0 {
         return 0;
     }

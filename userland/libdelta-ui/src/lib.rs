@@ -23,6 +23,8 @@ pub mod icons;
 pub mod menu;
 pub mod motion;
 pub mod pages;
+#[cfg(target_os = "none")]
+pub mod photo;
 pub mod scroll;
 pub mod settings;
 pub mod shadow;

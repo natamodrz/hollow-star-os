@@ -473,7 +473,8 @@ pub fn start(
                 (0x00FF_FFFF, 18)
             };
             clear::tile(canvas, tile, 8, color);
-            canvas.outline(tile, 8, if chosen { 0x00E4_DAFF } else { 0x0086_78C4 });
+            let edge = if chosen { 0x00E4_DAFF } else { 0x0086_78C4 };
+            canvas.outline(tile, 8, theme::tinted(edge));
         } else {
             let clear = if glass.blur > 0 { 150 } else { 220 };
             canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, clear);

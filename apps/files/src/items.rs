@@ -73,7 +73,7 @@ impl Kind {
             _ if is_dir => Self::Folder,
             "wav" | "WAV" | "m4a" => Self::Sound,
             "stheme" => Self::SoundTheme,
-            "png" | "PNG" => Self::Picture,
+            "png" | "PNG" | "jpg" | "JPG" | "jpeg" | "JPEG" => Self::Picture,
             "ttf" | "TTF" => Self::Font,
             "hspkg" => Self::Package,
             "txt" | "md" | "cfg" | "log" | "toml" | "plist" | "" => Self::Text,

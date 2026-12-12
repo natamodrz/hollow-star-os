@@ -55,6 +55,7 @@ mod file {
         let color = get(&settings, "accent").and_then(|color| color.parse().ok());
         theme::set_scheme(color.unwrap_or(0));
         theme::set_aurora(get(&settings, "theme") == Some("aurora"));
+        theme::set_aurora_color(wallpaper::color(&settings).into());
         wallpaper::use_picture(wallpaper::Picture::new(&settings));
         settings
     }

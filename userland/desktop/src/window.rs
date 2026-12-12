@@ -7,7 +7,9 @@ use libdelta::{Shm, port_reply};
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::flight::Pose;
 use libdelta_ui::shadow::Shadow;
-use libdelta_ui::{Canvas, PANEL, Rect, TEXT, Text, ease_in_out_quad, ease_out_cubic, font, glass};
+use libdelta_ui::{
+    Canvas, PANEL, Rect, TEXT, Text, ease_in_out_quad, ease_out_cubic, font, glass, theme,
+};
 
 use crate::queue::{Event, Queue};
 
@@ -634,7 +636,12 @@ impl Window {
             count * BUTTON_WIDTH,
             BUTTON_HEIGHT - 2,
         );
-        canvas.rounded(all, 5, 0x006A_52C8, if focused { 225 } else { 90 });
+        canvas.rounded(
+            all,
+            5,
+            theme::tinted(0x006A_52C8),
+            if focused { 225 } else { 90 },
+        );
         for (index, part) in (1..).zip(self.buttons()) {
             let button = Self::button(outer, index);
             let area = Rect::new(button.x, all.y, button.w, all.h);
@@ -642,7 +649,7 @@ impl Window {
                 canvas.set_clip(clip.intersect(area));
                 let (color, alpha) = match part {
                     Part::Close => (0x00E4_2A44, 255),
-                    _ => (0x00B4_A2FF, 130),
+                    _ => (theme::tinted(0x00B4_A2FF), 130),
                 };
                 canvas.rounded(all, 5, color, alpha);
                 canvas.set_clip(clip.intersect(top));
@@ -653,7 +660,8 @@ impl Window {
         }
         let half = Rect::new(all.x + 1, all.y + 1, all.w - 2, all.h / 2 - 1);
         canvas.rounded_parts(half, [4, 2], 0x00FF_FFFF, 62);
-        canvas.outline(all, 5, if focused { 0x00D8_CCFF } else { 0x009C_8CD0 });
+        let edge = if focused { 0x00D8_CCFF } else { 0x009C_8CD0 };
+        canvas.outline(all, 5, theme::tinted(edge));
         for (index, part) in (1..).zip(self.buttons()) {
             let button = Self::button(outer, index);
             let area = Rect::new(button.x, all.y, button.w, all.h);
@@ -661,7 +669,11 @@ impl Window {
         }
         let room = Rect::new(outer.x + 10, outer.y, all.x - outer.x - 18, top.h);
         canvas.set_clip(clip.intersect(room));
-        let color = if focused { 0x00FF_FFFF } else { 0x00D0_C6EC };
+        let color = if focused {
+            0x00FF_FFFF
+        } else {
+            theme::tinted(0x00D0_C6EC)
+        };
         canvas.shadowed(&font::TEXT, room.x, outer.y + 8, self.title(), color);
         canvas.set_clip(clip);
     }

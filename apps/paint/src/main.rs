@@ -291,7 +291,9 @@ impl Paint {
     }
 
     fn save(&mut self) -> bool {
-        if self.path.is_empty() {
+        // Only PNG can be written.
+        let is_png = self.path.ends_with(".png") || self.path.ends_with(".PNG");
+        if !is_png {
             let name = tr("Picture", "Obrazek");
             let free = (1..1000).find_map(|number| {
                 let mut path = Text::<64>::default();
@@ -327,8 +329,8 @@ impl Paint {
             }
             Err(_) => {
                 self.say(tr(
-                    "No PNG picture, or too large",
-                    "To nie obrazek PNG albo jest za duży",
+                    "No PNG or JPEG picture, or too large",
+                    "To nie obrazek PNG ani JPEG albo jest za duży",
                 ));
             }
         }

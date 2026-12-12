@@ -3,7 +3,7 @@
 use libdelta::delta_abi::errno;
 use libdelta::{Result, Shm, fs};
 use libdelta_ui::client::pixels;
-use libdelta_ui::{Rect, lerp_color};
+use libdelta_ui::{Rect, lerp_color, photo};
 use libmedia::png;
 use libvector::{Mask, ONE, Pen, Point, Transform};
 
@@ -60,10 +60,14 @@ impl Picture {
 
     pub fn open(path: &str) -> Result<Self> {
         let file = fs::read(path)?;
-        let info = png::Info::read(&file).ok_or(errno::EINVAL)?;
-        let mut picture = Self::new(info.width, info.height)?;
-        let mut scratch = Shm::new(info.scratch())?;
-        png::decode(&file, &info, &mut scratch, picture.pixels()).ok_or(errno::EINVAL)?;
+        let mut found = photo::open(&file, (1280, 800))?;
+        let (mut width, mut height) = (found.width, found.height);
+        while width * height > LARGEST {
+            (width, height) = (width / 2, height / 2);
+        }
+        let mut picture = Self::new(width, height)?;
+        let size = (found.width, found.height);
+        photo::fill(found.pixels(), size, picture.pixels(), width);
         Ok(picture)
     }
 

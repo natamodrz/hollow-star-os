@@ -1,8 +1,9 @@
 #![no_std]
 #![no_main]
 
-//! The login screen. Rays of light sway behind a glass frame with a light panel. The panel lists
-//! the accounts; the chosen one takes the place of the list and asks for its password, and its
+//! The login screen. With the Aurora theme, rays of light sway behind a glass frame with a light
+//! panel. With the classic one, stars twinkle behind a dark card with a clock. The panel lists the
+//! accounts; the chosen one takes the place of the list and asks for its password, and its
 //! wallpaper appears.
 
 mod glass;
@@ -11,14 +12,14 @@ mod look;
 use core::cell::Cell;
 use glass::Overlay;
 
-use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, errno};
-use libdelta::{Shm, fs, println, uptime_ms};
-use libdelta_ui::accounts::{People, people};
-use libdelta_ui::aurora::{self, blend, sine};
+use libdelta::delta_abi::{ClockPacket, KeyCode, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, errno};
+use libdelta::{Shm, clock, fs, println, uptime_ms};
+use libdelta_ui::accounts::{People, login_settings, people};
+use libdelta_ui::aurora::{self, Look, blend, sine};
 use libdelta_ui::client::{self, Event, Pointer, Window, pixels};
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::wallpaper::Picture;
-use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, settings};
+use libdelta_ui::wallpaper::{self, Movement, Picture};
+use libdelta_ui::{Canvas, Rect, Text, ease_in_out_quad, settings, theme};
 use look::ROW;
 use vfs_core::accounts::MAX;
 
@@ -68,6 +69,10 @@ pub struct Login {
     effects: bool,
     glass: Overlay,
     star: Overlay,
+    /// What is behind everything, and the stars that twinkle there.
+    base: Picture,
+    sky: Movement,
+    time: Option<ClockPacket>,
     /// What the frame covers, while it vanishes.
     below: Shm,
     /// An account was picked, so that its wallpaper is wanted.
@@ -76,6 +81,8 @@ pub struct Login {
     wallpaper: Shm,
     painted: Option<usize>,
     picture: Picture,
+    /// Theme of that account.
+    theme: Text<16>,
     scene: i32,
 }
 
@@ -97,13 +104,34 @@ fn delta_main() -> usize {
         return 1;
     };
     let size = (width * height) as usize;
+    // The desktop tells who has locked the screen.
+    let locked = Window::argument().unwrap_or_default();
+    settings::load();
+    let settings = login_settings(&locked);
+    let behind = Picture::of_login(&settings);
+    let is_aurora = behind != Picture::Night;
+    let effects = settings::get(&settings, "effects") != Some("0");
+    theme::set_aurora(false);
+    theme::set_scheme(match settings::get(&settings, "accent") {
+        Some(number) if !is_aurora => number.parse().unwrap_or(0),
+        _ => 0,
+    });
     let mut painted = Canvas::new(&mut pixels(&mut base)[..size], width as usize);
-    aurora::paint(&mut painted, screen);
+    match is_aurora {
+        true => aurora::paint(&mut painted, screen, Look::default()),
+        false => behind.draw(&mut painted, screen),
+    }
     let (Ok(below), Ok(wallpaper)) = (Shm::new(size * 4), Shm::new(size * 4)) else {
         return 1;
     };
-    let (Ok(glass), Ok(star)) = (glass::frame(look::FRAME.0, look::FRAME.1), glass::star()) else {
+    let (w, h) = look::FRAME;
+    let colors = look::Colors::of(is_aurora);
+    let (Ok(glass), Ok(star)) = (glass::frame(w, h), glass::star(colors.star)) else {
         return 1;
+    };
+    let sky = match effects && !is_aurora {
+        true => Movement::new("wallpaper=stars\n", screen),
+        false => Movement::NONE,
     };
     let mut login = Login {
         people: people(),
@@ -120,14 +148,18 @@ fn delta_main() -> usize {
         wrong: None,
         started: uptime_ms(),
         leaving: None,
-        effects: settings::get(&settings::load(), "effects") != Some("0"),
+        effects,
         glass,
         star,
+        base: behind,
+        sky,
+        time: None,
         below,
         picked: false,
         wallpaper,
         painted: None,
-        picture: Picture::Aurora,
+        picture: behind,
+        theme: Text::default(),
         scene: 0,
     };
     if login.people.count == 0 {
@@ -147,8 +179,6 @@ fn delta_main() -> usize {
             }
         }
     }
-    // The desktop tells who has locked the screen.
-    let locked = Window::argument().unwrap_or_default();
     login.locked = login.people.iter().position(|p| *p.name == *locked);
     if let Some(index) = login.locked {
         login.choose_quietly(index);
@@ -165,7 +195,7 @@ fn delta_main() -> usize {
         login.draw(&mut window.canvas(), pixels(&mut base), screen, now);
         // While only the rays move, nothing changes below the horizon and the glass.
         let settled = login.settled(now);
-        if settled && was_settled {
+        if settled && was_settled && login.is_aurora() {
             window.present_part(look::Layout::new(&login, screen, now).lively(screen));
         } else {
             window.present();
@@ -197,6 +227,10 @@ fn delta_main() -> usize {
 }
 
 impl Login {
+    fn is_aurora(&self) -> bool {
+        self.base != Picture::Night
+    }
+
     /// Whether the chosen account is logged in already, with its programs.
     fn is_back(&self) -> bool {
         self.online[self.chosen]
@@ -234,32 +268,41 @@ impl Login {
         self.painted = Some(self.chosen);
         self.scene = 0;
         let mut path = Text::<96>::default();
-        for part in [
-            "/user/",
-            &self.people.all[self.chosen].name,
-            "/config/os.cfg",
-        ] {
+        for part in ["/user/", &self.people.all[self.chosen].name, "/config/"] {
             path.push_str(part);
         }
+        let mut image = path;
+        image.push_str("wallpaper");
+        path.push_str("os.cfg");
         // Accounts that have never logged in have no settings yet.
         let file = fs::read(&path);
         let text = file.as_deref().map(core::str::from_utf8);
         self.picture = match text {
-            Ok(Ok(text)) => Picture::new(text),
+            Ok(Ok(text)) => {
+                self.theme = Text::from(settings::get(text, "theme").unwrap_or("classic"));
+                Picture::new(text)
+            }
             _ => Picture::Night,
         };
         let size = (screen.w * screen.h) as usize;
         let pixels = &mut pixels(&mut self.wallpaper)[..size];
         let mut canvas = Canvas::new(pixels, screen.w as usize);
+        if matches!(self.picture, Picture::File(_)) {
+            if wallpaper::file::draw(&image, &mut canvas, screen).is_ok() {
+                return;
+            }
+            self.picture = Picture::Night;
+        }
         self.picture.draw(&mut canvas, screen);
     }
 
-    /// The Aurora goes on moving until the desktop comes. Other wallpapers appear at once.
+    /// What is behind the login screen goes on moving until the desktop comes. Other wallpapers
+    /// appear at once.
     fn wanted_scene(&self, now: u64) -> i32 {
         let vanishes = self
             .leaving
             .is_some_and(|start| now + VANISH_MS + 200 >= start + self.leave_ms());
-        let other = self.picture != Picture::Aurora || vanishes;
+        let other = self.picture != self.base || vanishes;
         match self.picked && other {
             true => 256,
             false => 0,
@@ -283,6 +326,12 @@ impl Login {
 
     /// Moves everything a part of the way to where it should be, by the time that passed.
     fn step(&mut self, now: u64, ms: u64) {
+        if !self.is_aurora() {
+            self.sky.step(now);
+            if self.time.is_none() || now / 1000 != now.saturating_sub(ms) / 1000 {
+                self.time = clock();
+            }
+        }
         // Part of the rest that is done in this step, 0..=256: about 9/10 in 250 ms.
         let part = match self.effects {
             true => (ms as i32 * 256 / (ms as i32 + 70)).clamp(1, 256),
@@ -339,7 +388,7 @@ impl Login {
                 self.wrong = None;
             }
             Event::Scroll(steps) if !self.open => {
-                let furthest = self.furthest(glass::panel(Rect::new(0, 0, 0, look::FRAME.1)).h);
+                let furthest = self.furthest(look::panel_height(self.is_aurora()));
                 let scroll = self.scroll - i32::from(steps) * ROW * 16;
                 self.scroll = scroll.clamp(0, furthest * 16);
             }
@@ -431,7 +480,7 @@ impl Login {
     fn choose_quietly(&mut self, index: usize) {
         self.chosen = index;
         // The whole row can be seen.
-        let height = glass::panel(Rect::new(0, 0, 0, look::FRAME.1)).h;
+        let height = look::panel_height(self.is_aurora());
         let top = index as i32 * ROW;
         let least = (top + ROW - height).max(0) * 16;
         self.scroll = self.scroll.clamp(least, top * 16);
@@ -439,6 +488,7 @@ impl Login {
 
     fn log_in(&mut self) {
         let person = self.people.all[self.chosen];
+        self.keep_theme();
         match fs::log_in(&person.name, &self.password) {
             Ok(()) => {
                 sound::play(match self.is_back() {
@@ -457,6 +507,16 @@ impl Login {
                 self.wrong = Some(uptime_ms());
                 self.password = Text::default();
             }
+        }
+    }
+
+    /// The next login screen looks like the theme of this account. Nobody is logged in yet, so
+    /// these are the settings of the login screen.
+    fn keep_theme(&self) {
+        let all = login_settings("");
+        let old = settings::get(&all, "theme").unwrap_or("classic");
+        if !self.theme.is_empty() && *self.theme != *old && self.locked.is_none() {
+            let _ = settings::save(&settings::set(&all, "theme", &self.theme));
         }
     }
 
@@ -537,7 +597,10 @@ impl Login {
             } else {
                 0
             };
-            aurora::rays(canvas, screen, time);
+            match self.is_aurora() {
+                true => aurora::rays(canvas, screen, time, Look::default(), aurora::NOWHERE),
+                false => self.sky.draw(canvas),
+            }
         }
         let wallpaper = pixels(&mut self.wallpaper);
         match (ease_in_out_quad((self.scene as u32) << 8) >> 8).min(256) {

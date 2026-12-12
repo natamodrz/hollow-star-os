@@ -9,6 +9,7 @@ mod bits;
 mod codes;
 pub mod jpeg;
 pub mod mp4;
+pub mod photo;
 pub mod png;
 mod transform;
 pub mod wav;

@@ -54,7 +54,7 @@ hollow-star-os/
 │   ├── desktop/              # Windows, top bar, dock, Start and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
-│   ├── libmedia/             # AAC music, MP4 files, texts of WAV files and JPEG covers without a heap
+│   ├── libmedia/             # AAC music, MP4 files, texts of WAV files, JPEG covers and photos without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Commands for the graphics of Intel netbooks, two pictures for Intel HD
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
@@ -74,7 +74,7 @@ hollow-star-os/
 │   └── cc-hello/             # The smallest one, run by the smoke test
 ├── apps/
 │   ├── calculator/           # Calculator with exact decimals
-│   ├── files/                # Icons on the desktop, file windows, messages and the Trash
+│   ├── files/                # Icons on the desktop, file windows, messages, wallpapers from files and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── hello-c/              # The first program in C (hello.c), built with libdelta-posix
 │   ├── hello-window/         # The smallest program with a window; template of tools/new-app.sh
@@ -90,7 +90,7 @@ hollow-star-os/
 │   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player
 │   ├── settings/             # Pages with the settings of the system and its programs (accounts.rs: the Accounts page)
 │   ├── setup/                # First start: language, the first account and first steps
-│   ├── login/                # Login screen: accounts, password, Restart and Switch off (glass.rs: frame and star, look.rs: accounts)
+│   ├── login/                # Login screen: accounts, password, Restart and Switch off (glass.rs: frame and star, look.rs: accounts, both themes)
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds)
 │   ├── system/               # Window with facts about the computer
 │   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)

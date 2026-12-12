@@ -26,6 +26,69 @@ pub fn blend(pixel: u32, color: u32, alpha: u32) -> u32 {
     (rb & 0x00FF_00FF) | (g & 0x0000_FF00)
 }
 
+/// How the Aurora looks: its color, and how dark the sky is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Look {
+    /// Place in [`COLORS`].
+    pub color: u8,
+    /// `0..=16`, from day to night.
+    pub dark: u8,
+}
+
+/// Names of the colors, in both languages.
+pub const COLORS: [(&str, &str); 5] = [
+    ("Violet", "Fiolet"),
+    ("Ocean", "Ocean"),
+    ("Emerald", "Szmaragd"),
+    ("Rose", "Róż"),
+    ("Sunset", "Zachód"),
+];
+
+/// Parts of red, green and blue (of 256) that make red, green and blue of each color out of the
+/// violet one. White stays white.
+const MIXES: [[[u32; 3]; 3]; COLORS.len()] = [
+    [[256, 0, 0], [0, 256, 0], [0, 0, 256]],
+    [[77, 179, 0], [77, 102, 77], [0, 0, 256]],
+    [[128, 128, 0], [0, 102, 154], [77, 128, 51]],
+    [[0, 0, 256], [51, 205, 0], [128, 0, 128]],
+    [[0, 0, 256], [154, 102, 0], [51, 205, 0]],
+];
+
+/// A violet color of the Aurora in one of its other colors.
+pub fn recolor(color: u32, to: usize) -> u32 {
+    let parts = [16, 8, 0].map(|shift| color >> shift & 0xFF);
+    let mixed = MIXES[if to < MIXES.len() { to } else { 0 }].map(|mix| {
+        let sum: u32 = mix
+            .iter()
+            .zip(parts)
+            .map(|(part, light)| part * light)
+            .sum();
+        (sum + 128) >> 8
+    });
+    mixed[0] << 16 | mixed[1] << 8 | mixed[2]
+}
+
+impl Look {
+    /// A color of the violet sky by day, where `night` is what is left of white at night.
+    fn shade(self, color: u32, night: u32) -> u32 {
+        let dark = [16, 8, 0].map(|shift| {
+            let [light, left] = [color, night].map(|c| c >> shift & 0xFF);
+            (light * left / 255) << shift
+        });
+        let dark = dark[0] | dark[1] | dark[2];
+        let part = u32::from(self.dark.min(16)) * 16;
+        recolor(blend(color, dark, part), self.color.into())
+    }
+}
+
+/// How dark the sky is at a time of the day, `0..=16`. It changes from 6 to 8 and from 18 to 20
+/// o'clock.
+pub fn darkness(hour: u8, minute: u8) -> u8 {
+    let minutes = i32::from(hour) * 60 + i32::from(minute);
+    let day = (minutes - 6 * 60).min(20 * 60 - minutes);
+    (16 - day * 16 / 120).clamp(0, 16) as u8
+}
+
 /// Thresholds of a 4 x 4 ordered dither, 0..16.
 const BAYER: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
@@ -59,16 +122,17 @@ pub fn lowest(height: i32) -> i32 {
 }
 
 /// Paints the still part: the sky, the horizon and the floor that reflects it.
-pub fn paint(canvas: &mut Canvas, area: Rect) {
+pub fn paint(canvas: &mut Canvas, area: Rect, look: Look) {
+    let sky = SKY.map(|(place, color)| (place, look.shade(color, 0x006C_4EA0)));
     let visible = area.intersect(canvas.clip());
     let width = canvas.width();
     let pixels = canvas.pixels_mut();
     for y in visible.y..visible.y + visible.h {
         // In 1/64 of a thousandth.
         let at = (y - area.y) * 64_000 / area.h.max(1);
-        let next = SKY.iter().position(|stop| stop.0 * 64 > at);
+        let next = sky.iter().position(|stop| stop.0 * 64 > at);
         let next = next.unwrap_or(SKY.len() - 1).max(1);
-        let [(from, above), (to, below)] = [SKY[next - 1], SKY[next]];
+        let [(from, above), (to, below)] = [sky[next - 1], sky[next]];
         let part = ((at - from * 64) * 4 / (to - from)).clamp(0, 256);
         // In 1/256 of a level, for the dither.
         let color = [16, 8, 0].map(|shift| {
@@ -81,6 +145,28 @@ pub fn paint(canvas: &mut Canvas, area: Rect) {
             pixels[(y * width + x) as usize] =
                 channel(color[0]) << 16 | channel(color[1]) << 8 | channel(color[2]);
         }
+    }
+    if look.dark > 4 {
+        stars(canvas, area, u32::from(look.dark.min(16)) * 11);
+    }
+}
+
+/// Small stars in the upper part of the night sky.
+fn stars(canvas: &mut Canvas, area: Rect, light: u32) {
+    let mut random = 0x3A51_77C3_u32;
+    let mut next = |limit: i32| {
+        random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (random >> 16) as i32 % limit.max(1)
+    };
+    for _ in 0..if area.h < 240 { 16 } else { 80 } {
+        let (x, y) = (next(area.w), next(area.h * 7 / 10));
+        // Fainter toward the light of the horizon.
+        let high = (256 - y * 256 / area.h.max(1)) as u32;
+        let alpha = (light * high / 256 * (next(160) as u32 + 96) / 256).min(255) as u8;
+        let (x, y) = (area.x + x, area.y + y);
+        canvas.tint(Rect::new(x, y, 1, 1), 0x00FF_FAFF, alpha);
+        canvas.tint(Rect::new(x - 1, y, 3, 1), 0x00FF_FAFF, alpha / 4);
+        canvas.tint(Rect::new(x, y - 1, 1, 3), 0x00FF_FAFF, alpha / 4);
     }
 }
 
@@ -176,8 +262,11 @@ const RIBBONS: [Ribbon; 10] = [
     },
 ];
 
-/// Draws the ribbons at time `ms`.
-pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64) {
+/// `calm` for [`rays`] that move everywhere.
+pub const NOWHERE: i32 = i32::MAX;
+
+/// Draws the ribbons at time `ms`. Rows below `calm` look as at the beginning.
+pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
     /// Sixteenths of a pixel.
     const SUB: i32 = 16;
     let visible = area.intersect(canvas.clip());
@@ -190,7 +279,10 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64) {
     // A whole circle of the slowest movement takes about a minute.
     let time = (ms / 25 % (1024 * 64)) as i32;
     let part = |value: i32| value * width * SUB / 1000;
+    let bright = look.shade(0x00FF_F6FF, 0x00B4_96E6);
+    let seen = 256 - i32::from(look.dark.min(16)) * 5;
     for ribbon in &RIBBONS {
+        let tone = look.shade(ribbon.color, 0x00B4_96E6);
         let [way, speed, start] = ribbon.sway;
         let moved = |shift: i32| {
             let angle = time * speed / 4 + start + shift;
@@ -201,7 +293,7 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64) {
             let [top, foot, bend, light] = ribbon.sides[i];
             // The sides move a little apart and together again.
             let sway = moved(i as i32 * 90);
-            (part(top) + sway, part(foot) + sway / 8, part(bend), light)
+            (part(top), part(foot), part(bend), light, sway)
         });
         let [from, to, appears, vanishes] = ribbon.reach;
         let rows = (height * from / 1000).max(above)..(height * to / 1000).min(below);
@@ -212,12 +304,17 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64) {
             let strength = strength[0] * strength[1] / 256;
             // 4096 at the horizon.
             let down = y * 4096 / (height * HORIZON / 1000).max(1);
-            let [a, b] = sides.map(|(top, foot, bend, _)| {
+            let [a, b] = sides.map(|(top, foot, bend, _, sway)| {
+                let sway = match calm {
+                    NOWHERE => sway,
+                    _ => sway * (calm - y).clamp(0, calm) / calm.max(1),
+                };
+                let (top, foot) = (top + sway, foot + sway / 8);
                 top + (foot - top) * (down >> 2) / 1024 + sine(down / 8) * bend / 256
             });
             // White from the place where the sky gets light.
             let white = ((down - 300) / 12).clamp(0, 256);
-            let color = blend(ribbon.color, 0x00FF_F6FF, (white * white / 256) as u32);
+            let color = blend(tone, bright, (white * white / 256) as u32);
             let first = (a.min(b) - line).div_euclid(SUB).max(left);
             let last = ((a.max(b) + line).div_euclid(SUB) + 1).min(right);
             let inner = (b - a).max(1);
@@ -239,7 +336,7 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64) {
                 }
                 // Brighter toward the horizon.
                 let alpha = alpha * (235 + (down / 32).min(90)) / 256;
-                let alpha = alpha.min(250) * strength / 256;
+                let alpha = alpha.min(250) * strength / 256 * seen / 256;
                 if alpha > 1 {
                     let pixel = &mut pixels[((area.y + y) * row + area.x + x) as usize];
                     *pixel = blend(*pixel, color, alpha as u32);
@@ -264,8 +361,9 @@ mod tests {
             let mut canvas = Canvas::new(&mut pixels, width as usize);
             for clip in clips {
                 canvas.set_clip(*clip);
-                paint(&mut canvas, screen);
-                rays(&mut canvas, screen, ms);
+                let look = Look { color: 2, dark: 9 };
+                paint(&mut canvas, screen, look);
+                rays(&mut canvas, screen, ms, look, 90);
             }
             pixels
         };
@@ -274,5 +372,28 @@ mod tests {
             assert!(draw(&[screen], ms) == draw(&halves, ms));
         }
         assert!(draw(&[screen], 0) != draw(&[screen], 12_345));
+        // Nothing moves below the line.
+        let below = (90 * width) as usize;
+        assert!(draw(&[screen], 0)[below..] == draw(&[screen], 12_345)[below..]);
+    }
+
+    #[test]
+    fn days_are_bright_and_nights_are_dark() {
+        let times = [
+            (0, 0),
+            (5, 59),
+            (7, 0),
+            (8, 0),
+            (12, 0),
+            (18, 0),
+            (19, 0),
+            (23, 59),
+        ];
+        let found = times.map(|(hour, minute)| darkness(hour, minute));
+        assert_eq!(found, [16, 16, 8, 0, 0, 0, 8, 16]);
+        for color in 0..COLORS.len() {
+            assert_eq!(recolor(0x00FF_FFFF, color), 0x00FF_FFFF);
+        }
+        assert_eq!(recolor(0x0028_1170, 0), 0x0028_1170);
     }
 }

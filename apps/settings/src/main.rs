@@ -12,17 +12,17 @@ use libdelta::delta_abi::{
     AudioPacket, IpcMessage, KeyCode, MSG_AUDIO_SET_VOL, MSG_SOUND_SETTINGS, SVC_AUDIO, SVC_SOUNDS,
     pack_msg,
 };
-use libdelta::{Result, port_call, port_send, println, service_lookup};
+use libdelta::{Result, fs, port_call, port_send, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::{self, tr};
 use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::sidebar::{self, Sidebar};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{self, SCHEMES};
-use libdelta_ui::wallpaper::Picture;
+use libdelta_ui::wallpaper::{self, Picture};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
-    glass, pages, settings,
+    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, aurora,
+    font, glass, pages, settings,
 };
 
 const WIDTH: i32 = 660;
@@ -103,15 +103,35 @@ impl<'a> Row<'a> {
                 }
                 row.add("off", tr("Off", "Wyłączone"));
             }
+            "aurora_color" => {
+                for ((name, polish), number) in aurora::COLORS.into_iter().zip(DIGITS) {
+                    row.add(number, tr(name, polish));
+                }
+            }
             _ => {
                 for choice in choices.split(';') {
-                    if let Some((value, name)) = choice.trim().split_once(' ') {
+                    if let Some((value, name)) = choice.trim().split_once(' ')
+                        && (value != "rays" || Self::useful("aurora_time"))
+                    {
                         row.add(value, pages::local(name));
                     }
+                }
+                if key == "picture" && fs::stat(wallpaper::file::PATH).is_ok() {
+                    row.add("file", tr("Your own", "Własna"));
                 }
             }
         }
         row
+    }
+
+    /// Whether it changes something now. Only the Aurora has colors and times of the day.
+    fn useful(key: &str) -> bool {
+        let shown = matches!(wallpaper::picture(), Picture::Aurora(_));
+        match key {
+            "aurora_color" => shown || theme::aurora(),
+            "aurora_time" => shown,
+            _ => true,
+        }
     }
 
     fn add(&mut self, value: &str, name: &str) {
@@ -151,6 +171,9 @@ impl<'a> Row<'a> {
         match self.key {
             "sounds" => value = settings::sounds(all),
             "accent" => return theme::scheme(),
+            "aurora_color" => return theme::aurora_color(),
+            // The number behind it only says when it was chosen.
+            "picture" if value.starts_with("file") => value = Text::from("file"),
             "lang" => return usize::from(i18n::polish()),
             _ => {}
         }
@@ -173,7 +196,7 @@ impl<'a> Row<'a> {
 
     fn choice_height(&self) -> i32 {
         match self.key {
-            "accent" => 62,
+            "accent" | "aurora_color" => 62,
             "theme" | "picture" => 118,
             _ => 34,
         }
@@ -204,11 +227,15 @@ impl<'a> Row<'a> {
         if self.key == "theme" {
             // A theme brings its color and its wallpaper, which can be changed afterwards.
             let (accent, picture) = match value {
-                "aurora" => (DIGITS[theme::VIOLET], "aurora"),
-                _ => (DIGITS[0], "night"),
+                "aurora" => (theme::AURORA_SCHEMES[theme::aurora_color()], "aurora"),
+                _ => (0, "night"),
             };
-            new = settings::set(&new, "accent", accent);
+            new = settings::set(&new, "accent", DIGITS[accent]);
             new = settings::set(&new, "picture", picture);
+        }
+        if self.key == "aurora_color" && theme::aurora() {
+            let color = DIGITS.iter().position(|digit| *digit == value).unwrap_or(0);
+            new = settings::set(&new, "accent", DIGITS[theme::AURORA_SCHEMES[color]]);
         }
         settings::save(&new)?;
         if self.key == "vol" {
@@ -264,15 +291,25 @@ impl<'a> Row<'a> {
             canvas.rounded(area, 8, if filled { PANEL_ALT } else { PANEL }, 255);
             canvas.outline(area, 8, if filled { ACCENT } else { BORDER });
             let mut place = area;
-            if self.key == "accent" {
+            if matches!(self.key, "accent" | "aurora_color") {
                 let dot = Rect::new(area.x + area.w / 2 - 12, area.y + 10, 24, 24);
                 // One bit off, because the canvas replaces exact accent colors.
-                canvas.rounded(dot, 12, SCHEMES[i].primary ^ 1, 255);
+                let color = match self.key {
+                    "accent" => SCHEMES[i].primary,
+                    _ => aurora::recolor(0x008A_5CF0, i),
+                };
+                canvas.rounded(dot, 12, color ^ 1, 255);
                 place = Rect::new(area.x, area.y + 40, area.w, 18);
             }
             if matches!(self.key, "theme" | "picture") {
                 let preview = Rect::new(area.x + 5, area.y + 5, area.w - 10, 84);
-                draw_preview(canvas, preview, &self.choices[i].0, self.key == "theme");
+                draw_preview(
+                    canvas,
+                    preview,
+                    &self.choices[i].0,
+                    all,
+                    self.key == "theme",
+                );
                 place = Rect::new(area.x, area.y + 94, area.w, 18);
             }
             let name = font::TEXT.shorten(name, area.w - 6);
@@ -282,14 +319,14 @@ impl<'a> Row<'a> {
 }
 
 /// Small picture of a wallpaper, and for a theme of a window and the dock in front of it.
-fn draw_preview(canvas: &mut Canvas, area: Rect, value: &str, with_window: bool) {
+fn draw_preview(canvas: &mut Canvas, area: Rect, value: &str, all: &str, with_window: bool) {
     let clip = canvas.clip();
     canvas.set_clip(clip.intersect(area));
     let aurora = value == "aurora";
-    let picture = if aurora {
-        Picture::Aurora
-    } else {
-        Picture::Night
+    let picture = match value {
+        "aurora" => Picture::Aurora(wallpaper::look(all)),
+        "file" => Picture::File(0),
+        _ => Picture::Night,
     };
     picture.draw(canvas, area);
     if with_window {
@@ -298,15 +335,15 @@ fn draw_preview(canvas: &mut Canvas, area: Rect, value: &str, with_window: bool)
         // Fixed colors, because this is not always the theme that is used now.
         if aurora {
             for (part, radius) in [(outer, 5), (dock, 4)] {
-                canvas.rounded(part, radius, 0x0026_1B55, 140);
+                canvas.rounded(part, radius, theme::tinted(0x0026_1B55), 140);
                 glass::shine(canvas, part, radius, 230);
                 glass::rim(canvas, part, radius);
             }
             let buttons = Rect::new(outer.x + outer.w - 25, outer.y + 3, 20, 6);
-            canvas.rounded(buttons, 2, 0x006A_52C8, 255);
-            canvas.outline(buttons, 2, 0x00D8_CCFF);
+            canvas.rounded(buttons, 2, theme::tinted(0x006A_52C8), 255);
+            canvas.outline(buttons, 2, theme::tinted(0x00D8_CCFF));
             let content = Rect::new(outer.x + 4, outer.y + 12, outer.w - 8, outer.h - 16);
-            canvas.fill(content, 0x001A_1239);
+            canvas.fill(content, theme::tinted(0x001A_1239));
         } else {
             canvas.fill(outer, 0x0046_5370);
             let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, 10);
@@ -318,7 +355,10 @@ fn draw_preview(canvas: &mut Canvas, area: Rect, value: &str, with_window: bool)
             canvas.rounded(dock, 4, 0x001B_2337, 255);
             canvas.outline(dock, 4, 0x00F4_B41B);
         }
-        let color = if aurora { 0x009D_6BFE } else { 0x00F4_B41B };
+        let color = match aurora {
+            true => SCHEMES[theme::AURORA_SCHEMES[theme::aurora_color()]].primary ^ 1,
+            false => 0x00F4_B41B,
+        };
         let line = Rect::new(outer.x + 12, outer.y + 20, 34, 4);
         canvas.rounded(line, 2, color, 255);
         let line = Rect::new(line.x, line.y + 10, 62, 4);
@@ -341,7 +381,7 @@ fn rows<'a>(bar: &Sidebar<'a>, width: i32, scrolled: i32) -> [Option<Row<'a>>; M
     let mut rows = [None; MAX_ROWS];
     let width = (width - LEFT - 24).min(WIDEST);
     let mut y = TOP - scrolled;
-    let entries = pages::visible(bar.pages, bar.page());
+    let entries = pages::visible(bar.pages, bar.page()).filter(|entry| Row::useful(entry.0));
     for (row, (key, text)) in rows.iter_mut().zip(entries) {
         let new = Row::new(key, text, y, width);
         y = new.end();

@@ -9,8 +9,9 @@ mod items;
 mod places;
 mod spots;
 mod view;
+mod wallpaper;
 
-use libdelta::delta_abi::{LAUNCH_COPY, LAUNCH_INFO};
+use libdelta::delta_abi::{LAUNCH_COPY, LAUNCH_INFO, LAUNCH_WALLPAPER};
 use libdelta::{println, uptime_ms};
 use libdelta_ui::client::{Event, Window};
 use view::View;
@@ -22,6 +23,8 @@ const MOVE_MS: u64 = 80;
 const HIDDEN_MS: u64 = 1000;
 /// Longest time between two pictures of a moving wallpaper.
 const SLOWEST_MS: u64 = 400;
+/// The same for the rays of the Aurora, whose steps would be seen.
+const RAYS_MS: u64 = 160;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -30,6 +33,9 @@ fn delta_main() -> usize {
         && launch & 0xFFFF_FFFF == LAUNCH_COPY
     {
         return usize::from(copy::run(text).is_err());
+    }
+    if let Ok((LAUNCH_WALLPAPER, text)) = &purpose {
+        return usize::from(wallpaper::run(text).is_err());
     }
     if let Ok((launch, text)) = &purpose
         && launch & 0xFFFF_FFFF >= LAUNCH_INFO
@@ -90,7 +96,11 @@ fn delta_main() -> usize {
             let spent = uptime_ms() - started;
             next_move = now
                 + if visible {
-                    MOVE_MS.max(spent * 5).min(SLOWEST_MS)
+                    let slowest = match view.movement.rays() {
+                        Some(_) => RAYS_MS,
+                        None => SLOWEST_MS,
+                    };
+                    MOVE_MS.max(spent * 5).min(slowest).max(spent * 2)
                 } else {
                     HIDDEN_MS
                 };

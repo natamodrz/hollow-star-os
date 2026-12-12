@@ -125,6 +125,23 @@ mod requests {
     use vfs_core::accounts::{self, Change, PASSWORD_MAX};
 
     use super::People;
+    use crate::{Text, settings::Settings};
+
+    /// Settings for the login screen: those of the account that has locked the screen, or the ones
+    /// that the login screen has kept of the last account.
+    pub fn login_settings(locked: &str) -> Settings {
+        let mut path = Text::<96>::from("/user");
+        for part in [
+            if locked.is_empty() { "" } else { "/" },
+            locked,
+            "/config/os.cfg",
+        ] {
+            path.push_str(part);
+        }
+        let file = fs::read(&path);
+        let text = file.as_deref().map_or(Ok(""), core::str::from_utf8);
+        Settings::from(text.unwrap_or(""))
+    }
 
     /// Asks the file server to change the account `name`.
     pub fn change(name: &str, change: Change) -> Result<()> {
@@ -142,7 +159,7 @@ mod requests {
 }
 
 #[cfg(target_os = "none")]
-pub use requests::{change, people};
+pub use requests::{change, login_settings, people};
 
 /// The parts of a [`Form`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

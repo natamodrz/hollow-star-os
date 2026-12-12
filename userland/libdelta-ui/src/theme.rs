@@ -2,6 +2,8 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::aurora::{self, recolor};
+
 /// Lightened deep-slate canvas background (`#131926`, replacing near-black `#0A0E14`).
 pub const BG: u32 = 0x0013_1926;
 /// Primary elevated desktop window / card surface (`#1B2336`).
@@ -115,15 +117,35 @@ pub fn set_aurora(on: bool) {
     AURORA.store(on, Ordering::Relaxed);
 }
 
+/// Place in [`aurora::COLORS`].
+static AURORA_COLOR: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of the color scheme that belongs to each color of the Aurora.
+pub const AURORA_SCHEMES: [usize; aurora::COLORS.len()] = [VIOLET, 1, 2, 3, 0];
+
+pub fn aurora_color() -> usize {
+    AURORA_COLOR.load(Ordering::Relaxed)
+}
+
+pub fn set_aurora_color(color: usize) {
+    let known = color < aurora::COLORS.len();
+    AURORA_COLOR.store(if known { color } else { 0 }, Ordering::Relaxed);
+}
+
+/// A violet color of the Aurora theme in the color that the user has chosen.
+pub fn tinted(color: u32) -> u32 {
+    recolor(color, aurora_color())
+}
+
 /// Replaces the accent colors by those of the chosen scheme, and the others by those of the theme.
 pub fn chosen(color: u32) -> u32 {
     if aurora() {
         match color {
-            BG => return 0x001A_1238,
-            PANEL => return 0x0026_1B54,
-            PANEL_ALT => return 0x0038_2A76,
-            BORDER => return 0x005C_4A9E,
-            MUTED => return 0x00AD_A3D2,
+            BG => return tinted(0x001A_1238),
+            PANEL => return tinted(0x0026_1B54),
+            PANEL_ALT => return tinted(0x0038_2A76),
+            BORDER => return tinted(0x005C_4A9E),
+            MUTED => return tinted(0x00AD_A3D2),
             _ => {}
         }
     }

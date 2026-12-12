@@ -432,6 +432,8 @@ pub const LAUNCH_FONT: u64 = 11;
 pub const LAUNCH_COPY: u64 = 12;
 /// Shows a package (`.hspkg`) and offers to install it (Standard edition).
 pub const LAUNCH_PACKAGE: u64 = 13;
+/// Uses a picture as the wallpaper (Standard edition).
+pub const LAUNCH_WALLPAPER: u64 = 14;
 
 /// Plays a sound of the desktop, whose number is in the first byte. No reply.
 pub const MSG_SOUND_PLAY: u64 = 0xB01;

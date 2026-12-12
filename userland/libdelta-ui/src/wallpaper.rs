@@ -1,22 +1,68 @@
 //! Pictures behind the windows, and what moves in them.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{ACCENT_AMBER, Canvas, Rect, TEXT, aurora, font, lerp_color, settings};
+use crate::aurora::{self, Look, NOWHERE};
+use crate::{ACCENT_AMBER, Canvas, Rect, TEXT, font, lerp_color, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Picture {
     /// Night sky with the Hollow Star.
     Night,
     /// The light behind the login screen.
-    Aurora,
+    Aurora(Look),
+    /// A picture of the user. The number changes with it.
+    File(u32),
+}
+
+/// Color of the Aurora that the user has chosen.
+pub fn color(settings: &str) -> u8 {
+    let color = settings::get(settings, "aurora_color").and_then(|color| color.parse().ok());
+    color
+        .filter(|c| usize::from(*c) < aurora::COLORS.len())
+        .unwrap_or(0)
+}
+
+/// The Aurora as the user wants it at this time of the day.
+pub fn look(settings: &str) -> Look {
+    let dark = match settings::get(settings, "aurora_time") {
+        Some("light") => 0,
+        Some("dark") => 16,
+        _ => darkness_now(),
+    };
+    Look {
+        color: color(settings),
+        dark,
+    }
+}
+
+#[cfg(target_os = "none")]
+fn darkness_now() -> u8 {
+    libdelta::clock().map_or(0, |time| aurora::darkness(time.hour, time.minute))
+}
+
+#[cfg(not(target_os = "none"))]
+fn darkness_now() -> u8 {
+    0
 }
 
 impl Picture {
     /// The choice of the user.
     pub fn new(settings: &str) -> Self {
         match settings::get(settings, "picture") {
-            Some("aurora") => Self::Aurora,
+            Some("aurora") => Self::Aurora(look(settings)),
+            Some(name) if name.starts_with("file") => {
+                let number = name.split_once(':').and_then(|part| part.1.parse().ok());
+                Self::File(number.unwrap_or(0) & !FILE)
+            }
+            _ => Self::Night,
+        }
+    }
+
+    /// What is behind the login screen of someone with these settings.
+    pub fn of_login(settings: &str) -> Self {
+        match settings::get(settings, "theme") {
+            Some("aurora") => Self::Aurora(Look::default()),
             _ => Self::Night,
         }
     }
@@ -25,60 +71,190 @@ impl Picture {
     pub fn draw(self, canvas: &mut Canvas, area: Rect) {
         match self {
             Self::Night => night(canvas, area),
-            Self::Aurora => {
-                aurora::paint(canvas, area);
-                aurora::rays(canvas, area, 0);
+            Self::Aurora(look) => {
+                aurora::paint(canvas, area, look);
+                aurora::rays(canvas, area, 0, look, NOWHERE);
+            }
+            Self::File(_) => {
+                #[cfg(target_os = "none")]
+                if file::draw(file::PATH, canvas, area).is_ok() {
+                    return;
+                }
+                night(canvas, area);
             }
         }
     }
 }
 
-static AURORA: AtomicBool = AtomicBool::new(false);
+/// In [`PICTURE`]: the rest is the number of a [`Picture::File`].
+const FILE: u32 = 1 << 31;
+
+static PICTURE: AtomicU32 = AtomicU32::new(0);
 
 /// The picture that this program uses.
 pub fn picture() -> Picture {
-    match AURORA.load(Ordering::Relaxed) {
-        true => Picture::Aurora,
-        false => Picture::Night,
+    match PICTURE.load(Ordering::Relaxed) {
+        0 => Picture::Night,
+        file if file & FILE != 0 => Picture::File(file & !FILE),
+        number => Picture::Aurora(Look {
+            color: (number >> 8) as u8,
+            dark: (number >> 16) as u8,
+        }),
     }
 }
 
 pub fn use_picture(picture: Picture) {
-    AURORA.store(picture == Picture::Aurora, Ordering::Relaxed);
+    let number = match picture {
+        Picture::Night => 0,
+        Picture::Aurora(look) => 1 | u32::from(look.color) << 8 | u32::from(look.dark) << 16,
+        Picture::File(number) => number | FILE,
+    };
+    PICTURE.store(number, Ordering::Relaxed);
 }
 
-pub fn draw(canvas: &mut Canvas, screen: Rect) {
-    picture().draw(canvas, screen);
+/// The picture of the user: a copy in the size of the screen, and a small one for Settings.
+#[cfg(target_os = "none")]
+pub mod file {
+    use libdelta::delta_abi::errno;
+    use libdelta::{Result, Shm, fs};
+    use libmedia::photo::fill;
+
+    use crate::client::pixels;
+    use crate::{Canvas, Rect};
+
+    pub const PATH: &str = "/user/config/wallpaper";
+    const MAGIC: &[u8] = b"HSWALL1\0";
+    const HEADER: usize = 16;
+    const SMALL: (usize, usize) = (256, 144);
+    const SMALL_END: usize = HEADER + SMALL.0 * SMALL.1 * 3;
+    /// Points of the largest copy, because files are read at once.
+    const MOST: usize = 5_000_000;
+
+    fn pack(points: &[u32], out: &mut [u8]) {
+        for (point, bytes) in points.iter().zip(out.as_chunks_mut::<3>().0) {
+            *bytes = [(point >> 16) as u8, (point >> 8) as u8, *point as u8];
+        }
+    }
+
+    fn unpack(bytes: &[u8], points: &mut [u32]) {
+        for (point, [red, green, blue]) in points.iter_mut().zip(bytes.as_chunks::<3>().0) {
+            *point = u32::from(*red) << 16 | u32::from(*green) << 8 | u32::from(*blue);
+        }
+    }
+
+    /// Saves a picture for a screen of this size.
+    pub fn save(picture: &[u32], size: (usize, usize), mut screen: (usize, usize)) -> Result<()> {
+        while screen.0 * screen.1 > MOST {
+            screen = (screen.0 / 2, screen.1 / 2);
+        }
+        let count = screen.0 * screen.1;
+        let mut points = Shm::new(count.max(SMALL.0 * SMALL.1) * 4)?;
+        let mut data = Shm::new(SMALL_END + count * 3)?;
+        data[..8].copy_from_slice(MAGIC);
+        data[8..12].copy_from_slice(&(screen.0 as u32).to_le_bytes());
+        data[12..16].copy_from_slice(&(screen.1 as u32).to_le_bytes());
+        let small = &mut pixels(&mut points)[..SMALL.0 * SMALL.1];
+        fill(picture, size, small, SMALL.0);
+        pack(small, &mut data[HEADER..SMALL_END]);
+        let large = &mut pixels(&mut points)[..count];
+        fill(picture, size, large, screen.0);
+        pack(large, &mut data[SMALL_END..]);
+        let _ = fs::make_dir("/user/config");
+        fs::write(PATH, &data)
+    }
+
+    /// Fills `area` with the copy in the file `path`.
+    pub fn draw(path: &str, canvas: &mut Canvas, area: Rect) -> Result<()> {
+        if area.is_empty() {
+            return Ok(());
+        }
+        let (width, height) = (area.w as usize, area.h as usize);
+        let is_small = width <= SMALL.0 && height <= SMALL.1;
+        let data = match is_small {
+            true => fs::read_part(path, 0, SMALL_END)?,
+            false => fs::read(path)?,
+        };
+        if data.len() < SMALL_END || !data.starts_with(MAGIC) {
+            return Err(errno::EINVAL);
+        }
+        let number =
+            |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+        let (size, bytes) = match is_small {
+            true => (SMALL, &data[HEADER..SMALL_END]),
+            false => (
+                (number(8) as usize, number(12) as usize),
+                &data[SMALL_END..],
+            ),
+        };
+        let count = size
+            .0
+            .checked_mul(size.1)
+            .filter(|count| (1..=MOST).contains(count));
+        let count = count
+            .filter(|count| bytes.len() >= count * 3)
+            .ok_or(errno::EINVAL)?;
+        let mut points = Shm::new(count * 4)?;
+        let points = &mut pixels(&mut points)[..count];
+        unpack(bytes, points);
+        if size == (width, height) {
+            canvas.image(area.x, area.y, points, width);
+        } else {
+            let mut fitting = Shm::new(width * height * 4)?;
+            let fitting = &mut pixels(&mut fitting)[..width * height];
+            fill(points, size, fitting, width);
+            canvas.image(area.x, area.y, fitting, width);
+        }
+        Ok(())
+    }
 }
 
 /// A copy of the picture, if it would take long to paint it each time.
 #[cfg(target_os = "none")]
 #[derive(Default)]
-pub struct Painted(Option<libdelta::Shm>);
+pub struct Painted {
+    copy: Option<libdelta::Shm>,
+    /// What it shows, how large, and whether the rays of the Aurora are left out.
+    content: Option<(Picture, Rect, bool)>,
+}
 
 #[cfg(target_os = "none")]
 impl Painted {
     /// Paints the picture that is used now. Without memory for it, it is painted each time.
-    pub fn renew(&mut self, screen: Rect) {
-        if picture() == Picture::Night {
-            self.0 = None;
-        } else if self.0.is_none() {
-            self.0 = libdelta::Shm::new((screen.w * screen.h * 4) as usize).ok();
-            if let Some(copy) = &mut self.0 {
-                let pixels = crate::client::pixels(copy);
-                let size = (screen.w * screen.h) as usize;
-                draw(
-                    &mut Canvas::new(&mut pixels[..size], screen.w as usize),
-                    screen,
-                );
+    /// `moves`: the rays of the Aurora are drawn later.
+    pub fn renew(&mut self, screen: Rect, moves: bool) {
+        let content = (picture(), screen, moves);
+        if self.content == Some(content) {
+            return;
+        }
+        *self = Self::default();
+        if content.0 == Picture::Night {
+            return;
+        }
+        let size = (screen.w * screen.h) as usize;
+        if let Ok(mut copy) = libdelta::Shm::new(size * 4) {
+            let pixels = &mut crate::client::pixels(&mut copy)[..size];
+            let mut canvas = Canvas::new(pixels, screen.w as usize);
+            match content.0 {
+                Picture::Aurora(look) if moves => aurora::paint(&mut canvas, screen, look),
+                picture => picture.draw(&mut canvas, screen),
             }
+            (self.copy, self.content) = (Some(copy), Some(content));
         }
     }
 
-    pub fn draw(&mut self, canvas: &mut Canvas, screen: Rect) {
-        match &mut self.0 {
-            Some(copy) => canvas.image(0, 0, crate::client::pixels(copy), screen.w as usize),
-            None => draw(canvas, screen),
+    /// `rays`: time and calm rows of the rays, if they move.
+    pub fn draw(&mut self, canvas: &mut Canvas, screen: Rect, rays: Option<(u64, i32)>) {
+        match (&mut self.copy, picture()) {
+            (Some(copy), _) => {
+                canvas.image(0, 0, crate::client::pixels(copy), screen.w as usize);
+            }
+            (None, Picture::Aurora(look)) if rays.is_some() => aurora::paint(canvas, screen, look),
+            // Reading the file each time would be too slow.
+            (None, Picture::File(_)) => night(canvas, screen),
+            (None, picture) => picture.draw(canvas, screen),
+        }
+        if let (Some((ms, calm)), Picture::Aurora(look)) = (rays, picture()) {
+            aurora::rays(canvas, screen, ms, look, calm);
         }
     }
 }
@@ -123,6 +299,8 @@ enum Kind {
     Stars,
     Snow,
     Fireflies,
+    /// The ribbons of the Aurora sway.
+    Rays,
 }
 
 /// Something small that moves. Positions are in parts of a pixel.
@@ -146,6 +324,8 @@ pub struct Movement {
     dots: [Dot; DOTS],
     random: u32,
     last: u64,
+    /// How long the rays have moved.
+    time: u64,
 }
 
 impl Movement {
@@ -163,12 +343,14 @@ impl Movement {
         }; DOTS],
         random: 0x1357_9BDF,
         last: 0,
+        time: 0,
     };
 
     /// Uses the choice of the user. Everything stays inside `area`.
     pub fn new(settings: &str, area: Rect) -> Self {
         let kind = match settings::get(settings, "wallpaper") {
             _ if settings::get(settings, "effects") == Some("0") => Kind::Still,
+            Some("rays") if matches!(Picture::new(settings), Picture::Aurora(_)) => Kind::Rays,
             Some("stars") => Kind::Stars,
             Some("snow") => Kind::Snow,
             Some("fireflies") => Kind::Fireflies,
@@ -179,7 +361,11 @@ impl Movement {
             area,
             ..Self::NONE
         };
-        if new.exists() {
+        if kind == Kind::Rays {
+            // Below the top bar too, which lets the light through.
+            (new.area.y, new.area.h) = (0, area.y + area.h);
+        }
+        if new.exists() && kind != Kind::Rays {
             for i in 0..DOTS {
                 new.start(i);
                 let dot = &mut new.dots[i];
@@ -191,6 +377,17 @@ impl Movement {
             }
         }
         new
+    }
+
+    /// Goes on where `old` was.
+    pub fn after(mut self, old: &Self) -> Self {
+        (self.time, self.last) = (old.time, old.last);
+        self
+    }
+
+    /// Time of the rays and the first row that is still, for [`Painted::draw`].
+    pub fn rays(&self) -> Option<(u64, i32)> {
+        (self.kind == Kind::Rays && self.exists()).then_some((self.time, self.area.y + self.area.h))
     }
 
     pub fn exists(&self) -> bool {
@@ -268,6 +465,12 @@ impl Movement {
     pub fn step(&mut self, now: u64) -> [Rect; DOTS] {
         let ms = now.saturating_sub(self.last).min(200) as i32;
         self.last = now;
+        if self.kind == Kind::Rays {
+            self.time += ms as u64;
+            let mut areas = [Rect::new(0, 0, 0, 0); DOTS];
+            areas[0] = self.area;
+            return areas;
+        }
         core::array::from_fn(|i| {
             let mut dot = self.dots[i];
             dot.age += ms;
@@ -304,6 +507,9 @@ impl Movement {
     }
 
     pub fn draw(&self, canvas: &mut Canvas) {
+        if self.kind == Kind::Rays {
+            return;
+        }
         for (i, dot) in self.dots.iter().enumerate() {
             let area = dot.area.intersect(canvas.clip());
             let light = self.light(dot);
@@ -358,4 +564,33 @@ fn tail(across: i32, down: i32) -> i32 {
     let rest = (TAIL * ONE - behind.max(0)).max(0) / TAIL;
     let edge = (ONE + ONE / 2 - aside - (-behind).max(0)).clamp(0, ONE);
     rest * edge / ONE * rest / ONE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_kept() {
+        let look = Look { color: 3, dark: 16 };
+        for picture in [
+            Picture::Night,
+            Picture::Aurora(Look::default()),
+            Picture::Aurora(look),
+            Picture::File(0),
+            Picture::File(1234),
+        ] {
+            use_picture(picture);
+            assert_eq!(super::picture(), picture);
+        }
+        let new = Picture::new;
+        assert_eq!(new("picture=file:1234\n"), Picture::File(1234));
+        assert_eq!(new("picture=file\n"), Picture::File(0));
+        assert_eq!(
+            new("picture=aurora\naurora_color=9\n"),
+            Picture::Aurora(Look::default())
+        );
+        let dark = "picture=aurora\naurora_color=3\naurora_time=dark\n";
+        assert_eq!(new(dark), Picture::Aurora(look));
+    }
 }

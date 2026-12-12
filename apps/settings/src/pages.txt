@@ -11,13 +11,16 @@ lang = Language|Język; en English|English; pl Polski|Polski
 [Appearance|Wygląd]
 icon = appearance
 theme = Theme|Motyw; classic Classic|Klasyczny; aurora Aurora|Aurora
+aurora_color = Color of the Aurora|Kolor Aurory
 accent = Color|Kolor
 blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 % 30
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
 [Wallpaper|Tapeta]
 icon = picture
 picture = Picture|Obraz; night Night sky|Nocne niebo; aurora Aurora|Aurora
-wallpaper = Movement|Ruch; still None|Brak; stars Stars|Gwiazdy; snow Snow|Śnieg; fireflies Fireflies|Świetliki
+aurora_time = Time of the day|Pora dnia; auto With the clock|Według zegara; light Day|Dzień; dark Night|Noc
+wallpaper = Movement|Ruch; still None|Brak; rays Light|Światło; stars Stars|Gwiazdy; snow Snow|Śnieg; fireflies Fireflies|Świetliki
+open = Your own picture: right-click a JPG or PNG file|Własny obraz: kliknij prawym przyciskiem plik JPG lub PNG; Files Open Files|Otwórz Pliki
 [Dock|Dock]
 icon = dock
 dock_size = Size|Wielkość; 100..200 % 100

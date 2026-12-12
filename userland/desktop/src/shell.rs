@@ -512,8 +512,8 @@ pub fn boot(canvas: &mut Canvas, screen: Rect, step: i32) {
     let (name, star) = (font::LOGO.width(NAME), font::EMBLEM.width("★"));
     let x = area.x + (area.w - name - GAP - star) / 2;
     let row = |x, w| Rect::new(x, area.y, w, 110);
-    canvas.text_centered(&font::LOGO, row(x, name), NAME, TEXT);
-    canvas.text_centered(&font::EMBLEM, row(x + name + GAP, star), "★", ACCENT);
+    canvas.text_centered(&font::EMBLEM, row(x, star), "★", ACCENT);
+    canvas.text_centered(&font::LOGO, row(x + star + GAP, name), NAME, TEXT);
     let steps = tr(
         [
             "Starting the drivers",

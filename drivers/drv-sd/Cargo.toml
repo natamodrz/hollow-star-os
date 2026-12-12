@@ -1,0 +1,15 @@
+[package]
+name = "drv-sd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 driver for memory card readers on Hollow Star OS"
+
+[[bin]]
+name = "drv-sd"
+test = false
+bench = false
+
+[dependencies]
+libdelta-ui = { path = "../../userland/libdelta-ui" }
+libdelta = { path = "../../userland/libdelta" }

@@ -48,7 +48,13 @@ impl DiskInfo<'_> {
 
 /// Whether a folder belongs to a disk that can be unplugged.
 pub fn is_removable(path: &str) -> bool {
-    path.starts_with("/usb")
+    path.starts_with("/usb") || is_card(path)
+}
+
+/// Whether a folder belongs to a memory card.
+pub fn is_card(path: &str) -> bool {
+    let name = path.split('/').nth(1).unwrap_or("");
+    matches!(name, "sd1" | "sd2" | "sd3" | "sd4")
 }
 
 /// Whether a folder belongs to a disc in a CD or DVD drive.

@@ -13,6 +13,7 @@ members = [
     "drivers/drv-audio",
     "drivers/drv-usb",
     "drivers/drv-net",
+    "drivers/drv-sd",
     "drivers/drv-rtc",
     "drivers/drv-power",
     "drivers/drv-serial",
@@ -67,7 +68,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.78"
+version = "0.7.79"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

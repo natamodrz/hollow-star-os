@@ -757,6 +757,34 @@ fn disks_come_and_go() {
     assert_eq!(vfs.read("/usb1/a", 0, &mut out), Ok(5));
 }
 
+#[test]
+fn cards_have_their_own_names() {
+    struct Card(Ram);
+    impl Disk for Card {
+        fn sectors(&self) -> u64 {
+            self.0.sectors()
+        }
+        fn is_card(&self) -> bool {
+            true
+        }
+        fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+            self.0.read(lba, data)
+        }
+        fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+            self.0.write(lba, data)
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let mut vfs = Vfs::mount([None, None, None, None]);
+    let mut card = Card(partitioned());
+    Fat32::format(&mut card, "PHOTOS").unwrap();
+    vfs.attach(2, card);
+    vfs.write("/sd1/a", b"photo").unwrap();
+    assert_eq!(vfs.place_of("/sd1"), Ok(2));
+}
+
 /// Writes a directory record of ISO 9660 at `at` and returns its length.
 fn iso_record(
     block: &mut [u8],

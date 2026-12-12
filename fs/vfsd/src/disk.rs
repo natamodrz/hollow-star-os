@@ -3,8 +3,8 @@
 use core::cell::RefCell;
 
 use libdelta::delta_abi::{
-    MSG_SD_EJECT, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_DISC, SdIoPacket,
-    pack_msg, unpack_msg,
+    MSG_SD_EJECT, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_CARD, SD_INFO_DISC,
+    SdIoPacket, pack_msg, unpack_msg,
 };
 use libdelta::{Shm, port_call};
 use vfs_core::disk::{Disk, Error, Result, SECTOR};
@@ -19,6 +19,8 @@ pub struct RemoteDisk<'a> {
     name: [u8; 40],
     /// A CD or DVD drive, whose disc can change.
     pub disc: bool,
+    /// A memory card.
+    card: bool,
     buffer: &'a RefCell<Shm>,
 }
 
@@ -30,11 +32,13 @@ impl<'a> RemoteDisk<'a> {
             sectors: 0,
             name: [0; _],
             disc: false,
+            card: false,
             buffer,
         };
         let info = disk.request(MSG_SD_INFO, 0, 0)?;
         disk.sectors = info.lba;
         disk.disc = info.count == SD_INFO_DISC;
+        disk.card = info.count == SD_INFO_CARD;
         disk.name.copy_from_slice(&buffer.borrow()[..40]);
         Ok(disk)
     }
@@ -54,9 +58,9 @@ impl<'a> RemoteDisk<'a> {
         Ok(())
     }
 
-    /// Its number on the server.
-    pub fn number(&self) -> usize {
-        self.number
+    /// The server, and its number there.
+    pub fn place(&self) -> (usize, usize) {
+        (self.server, self.number)
     }
 
     fn request(&self, tag: u64, lba: u64, sectors: usize) -> Result<SdIoPacket> {
@@ -83,6 +87,10 @@ impl Disk for RemoteDisk<'_> {
 
     fn is_disc(&self) -> bool {
         self.disc
+    }
+
+    fn is_card(&self) -> bool {
+        self.card
     }
 
     fn name(&self) -> &str {

@@ -4,7 +4,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use libdelta::delta_abi::{
-    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SdIoPacket, errno,
+    MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_CARD, SdIoPacket, errno,
 };
 use libdelta::{Result, Shm, println, sleep, uptime_ms};
 use libdelta_ui::sound::{self, Sound};
@@ -529,6 +529,7 @@ fn answer(
     match tag {
         MSG_SD_INFO => {
             request.lba = disk.sectors;
+            request.count = if disk.is_reader() { SD_INFO_CARD } else { 0 };
             // The name is for those who bring memory for it.
             if request.shm_id != 0
                 && let Ok(mut memory) = Shm::open(request.shm_id as usize)

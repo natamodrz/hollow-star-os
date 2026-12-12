@@ -31,7 +31,7 @@ use iso9660::Iso9660;
 
 pub const MAX_DISKS: usize = 4;
 /// Disks that can be plugged in later. Their numbers follow those of the others.
-pub const MAX_REMOVABLE: usize = 2;
+pub const MAX_REMOVABLE: usize = 3;
 const ALL_DISKS: usize = MAX_DISKS + MAX_REMOVABLE;
 pub const MAX_MOUNTS: usize = 12;
 
@@ -274,10 +274,13 @@ impl<D: Disk> Vfs<D> {
         self.disks[MAX_DISKS + place].as_ref()
     }
 
-    /// Mounts a disk that was plugged in. Its partitions are `usb1` and so on, so that they never
-    /// take the place of those that the system needs.
+    /// Mounts a disk that was plugged in. Its partitions are `usb1` and so on, or `sd1` on
+    /// memory cards, so that they never take the place of those that the system needs.
     pub fn attach(&mut self, place: usize, mut disk: D) {
-        const NAMES: [&str; 4] = ["usb1", "usb2", "usb3", "usb4"];
+        let names = match disk.is_card() {
+            true => ["sd1", "sd2", "sd3", "sd4"],
+            false => ["usb1", "usb2", "usb3", "usb4"],
+        };
         let index = MAX_DISKS + place;
         let table = partitions(&mut disk);
         // Some disks have no partitions.
@@ -302,7 +305,7 @@ impl<D: Disk> Vfs<D> {
                 continue;
             };
             let taken = |name: &&str| self.mounts.iter().flatten().any(|m| m.name == *name);
-            let name = NAMES.into_iter().find(|name| !taken(name));
+            let name = names.into_iter().find(|name| !taken(name));
             let free = self.mounts.iter_mut().find(|m| m.is_none());
             if let (Some(name), Some(free)) = (name, free) {
                 *free = Some(Mount {

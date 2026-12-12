@@ -186,6 +186,7 @@ impl Places {
                     let icon = match self.kinds[disk] {
                         Some(Kind::Disc) => "disc",
                         Some(Kind::AudioCd) => "audiocd",
+                        Some(Kind::Card) => "sdcard",
                         _ if fs::is_removable(path) => "stick",
                         _ => "disk",
                     };

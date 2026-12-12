@@ -110,6 +110,9 @@ pub enum DeviceKind {
     E100,
     Atheros,
     AtherosFast,
+    /// Readers for memory cards: those of the SD Association's standard, and Realtek RTS5227.
+    CardReader,
+    RealtekReader,
     /// A PCI device without a built-in driver, for drivers from `/system/Library/Extensions`.
     /// Memory: its first memory BAR. Ports: its first two port BARs.
     Pci(PciId),
@@ -195,6 +198,7 @@ pub trait Board {
     fn usb_controllers(&self) -> DeviceList;
     /// Wired network cards.
     fn network_controllers(&self) -> DeviceList;
+    fn card_readers(&self) -> DeviceList;
     /// Switches to a graphics mode if needed and possible.
     fn screen(&self) -> Option<Device>;
     /// Graphics that can copy pictures to the screen.

@@ -876,6 +876,8 @@ pub const DISK_RAM: u32 = 3;
 /// `MSG_SD_INFO` reply of `svc.blk` (Standard only), in [`SdIoPacket::count`]: a CD or DVD drive.
 /// Its size is that of the disc in it, `0` without one, and it can only be read.
 pub const SD_INFO_DISC: u32 = 1;
+/// The same of `svc.usb` and `svc.sd`: a memory card in a reader.
+pub const SD_INFO_CARD: u32 = 2;
 
 /// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).
 #[repr(C, align(8))]
@@ -1005,6 +1007,10 @@ pub const NET_IGB: u32 = 12;
 pub const NET_E100: u32 = 13;
 pub const NET_ATHEROS: u32 = 14;
 pub const NET_ATHEROS_FAST: u32 = 15;
+/// Readers for memory cards (Standard edition): those of the SD Association's standard, and
+/// Realtek RTS5227.
+pub const SD_STANDARD: u32 = 16;
+pub const SD_REALTEK: u32 = 17;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]
@@ -1482,7 +1488,8 @@ const _: () = assert!(core::mem::size_of::<VfsPartitionStat>() <= 64);
 ///
 /// Requests on the Standard edition carry the disk number in `status`; `0` is the first disk.
 /// `svc.usb` gives each plugged in disk a new number. `MSG_SD_INFO` with the status `-1` asks for
-/// the number of its first disk, `-2` for the second one; the answer has it in `count`.
+/// the number of its first disk, `-2` for the second one; the answer has it in `count`. `svc.sd`
+/// does the same with memory cards.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SdIoPacket {

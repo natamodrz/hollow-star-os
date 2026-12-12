@@ -13,8 +13,8 @@ use core::fmt::Write;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    KeyCode, LAUNCH_FOLDER, LAUNCH_NOTICE, MSG_SD_INFO, SVC_BLK, SVC_USB, SdIoPacket, pack_msg,
-    unpack_msg,
+    KeyCode, LAUNCH_FOLDER, LAUNCH_NOTICE, MSG_SD_INFO, SVC_BLK, SVC_SD, SVC_USB, SdIoPacket,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Shm, fs, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Window};
@@ -34,7 +34,7 @@ const MOST_MOUNTS: usize = 12;
 /// Height of the page tabs.
 const TABS: i32 = 40;
 const MOST_USB: usize = 2;
-const MOST_FOUND: usize = MAX_DISKS + MOST_USB;
+const MOST_FOUND: usize = MAX_DISKS + 2 * MOST_USB;
 /// Disks that fit into the window.
 const SEEN: usize = 4;
 
@@ -429,15 +429,19 @@ fn find_disks(found: &mut [Option<Found>; MOST_FOUND], buffer: &RefCell<Shm>) {
     {
         (0..MAX_DISKS).for_each(|number| add(server, number));
     }
-    if let Ok(server) = service_lookup(SVC_USB)
-        && buffer.borrow().allow(server).is_ok()
-    {
+    for service in [SVC_USB, SVC_SD] {
+        let Ok(server) = service_lookup(service) else {
+            continue;
+        };
+        if buffer.borrow().allow(server).is_err() {
+            continue;
+        }
         let numbers = (0..MOST_USB).filter_map(|index| usb_number(server, index));
         numbers.for_each(|number| add(server, number));
     }
 }
 
-/// Number of a disk in the list of the USB driver.
+/// Number of a disk in the list of the USB or card driver.
 fn usb_number(server: usize, index: usize) -> Option<usize> {
     let request = SdIoPacket {
         lba: 0,

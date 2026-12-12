@@ -82,6 +82,8 @@ pub struct Login {
     painted: Option<usize>,
     picture: Picture,
     scene: i32,
+    /// The account that has just used the desktop, until its wallpaper is painted.
+    desktop: Option<usize>,
     /// The computer is switched off or the user is logged out (0) and only words are shown: 1
     /// restarts, 2 switches off, and 3 says that the user must do that.
     farewell: Option<u64>,
@@ -103,22 +105,27 @@ fn delta_main() -> usize {
         (canvas.width(), canvas.height())
     };
     let screen = Rect::new(0, 0, width, height);
-    let mut continued = false;
+    let mut before = None;
     loop {
-        match show(&mut window, screen, continued) {
-            Some(code) => return code,
-            None => continued = true,
+        match show(&mut window, screen, before) {
+            Ok(wallpaper) => before = Some(wallpaper),
+            Err(code) => return code,
         }
     }
 }
 
 /// Shows the accounts, or words while the computer is switched off or the user is logged out.
-/// Returns the exit code, or `None` when the desktop wants the other one. `continued`: the star is
-/// on the screen already.
-fn show(window: &mut Window, screen: Rect, continued: bool) -> Option<usize> {
+/// Returns whether the wallpaper of an account is on the screen when the desktop wants the other
+/// one, or the exit code as an error. `before`: the same about what was shown before, if there was
+/// something.
+fn show(
+    window: &mut Window,
+    screen: Rect,
+    before: Option<bool>,
+) -> core::result::Result<bool, usize> {
     let (width, height) = (screen.w, screen.h);
     let Ok(mut base) = Shm::new((width * height * 4) as usize) else {
-        return Some(1);
+        return Err(1);
     };
     let size = (width * height) as usize;
     // The desktop tells who has locked the screen.
@@ -130,7 +137,7 @@ fn show(window: &mut Window, screen: Rect, continued: bool) -> Option<usize> {
     } else {
         locked
     };
-    settings::load();
+    let shared = settings::load();
     let settings = login_settings(&locked);
     let behind = Picture::of_login(&settings);
     let is_aurora = behind != Picture::Night;
@@ -143,12 +150,12 @@ fn show(window: &mut Window, screen: Rect, continued: bool) -> Option<usize> {
         false => behind.draw(&mut painted, screen),
     }
     let (Ok(below), Ok(wallpaper)) = (Shm::new(size * 4), Shm::new(size * 4)) else {
-        return Some(1);
+        return Err(1);
     };
     let (w, h) = look::FRAME;
     let colors = look::Colors::of(is_aurora);
     let (Ok(glass), Ok(star)) = (glass::frame(w, h), glass::star(colors.star)) else {
-        return Some(1);
+        return Err(1);
     };
     let sky = match effects && !is_aurora {
         true => Movement::new("wallpaper=stars\n", screen),
@@ -181,12 +188,26 @@ fn show(window: &mut Window, screen: Rect, continued: bool) -> Option<usize> {
         painted: None,
         picture: behind,
         scene: 0,
+        desktop: None,
         farewell,
-        continued,
+        continued: before.is_some(),
     };
     if login.people.count == 0 && farewell.is_none() {
         println!("[login]  There are no accounts");
-        return Some(1);
+        return Err(1);
+    }
+    // The farewell after work has the wallpaper of the desktop, which vanishes before the accounts
+    // come. Whoever switches the computer off on the login screen only sees that one.
+    if before.unwrap_or(farewell.is_some()) {
+        // Until the account is logged out, the settings are its own and do not tell its name.
+        let session = fs::read_part("/proc/session", 0, 128);
+        let session = session.as_deref().map(core::str::from_utf8);
+        let session = session.ok().and_then(Result::ok).unwrap_or("");
+        let last = match session.split_whitespace().next() {
+            Some(name) => name,
+            None => settings::get(&shared, "last_account").unwrap_or(""),
+        };
+        login.desktop = login.people.iter().position(|p| *p.name == *last);
     }
     // A single account needs no list.
     if login.people.count == 1 {
@@ -227,7 +248,7 @@ fn show(window: &mut Window, screen: Rect, continued: bool) -> Option<usize> {
             && (now >= start + login.leave_ms() || !login.effects)
         {
             let _ = client::settings_changed();
-            return Some(0);
+            return Err(0);
         }
         let spent = uptime_ms() - now;
         let frame = if settled { IDLE_MS } else { FRAME_MS };
@@ -247,7 +268,7 @@ fn show(window: &mut Window, screen: Rect, continued: bool) -> Option<usize> {
                 && login.leaving.is_none()
                 && Window::purpose().is_ok_and(|new| (new.0, &*new.1) != (purpose.0, &*purpose.1))
             {
-                return None;
+                return Ok(login.scene > 0);
             }
             login.handle(event, screen);
         }
@@ -288,15 +309,23 @@ impl Login {
         opened && list && scene && !intro && !shaking && self.leaving.is_none()
     }
 
-    /// Paints the wallpaper of the picked account when it is needed for the first time.
+    /// Paints the wallpaper of the picked account, or of the desktop that was just left, when it is
+    /// needed for the first time.
     fn prepare(&mut self, screen: Rect) {
-        if !self.picked || self.painted == Some(self.chosen) {
-            return;
-        }
-        self.painted = Some(self.chosen);
-        self.scene = 0;
+        let index = match self.desktop.take() {
+            Some(index) => {
+                self.scene = 256;
+                index
+            }
+            None if self.picked && self.painted != Some(self.chosen) => {
+                self.scene = 0;
+                self.chosen
+            }
+            None => return,
+        };
+        self.painted = Some(index);
         let mut path = Text::<96>::default();
-        for part in ["/user/", &self.people.all[self.chosen].name, "/config/"] {
+        for part in ["/user/", &self.people.all[index].name, "/config/"] {
             path.push_str(part);
         }
         let mut image = path;
@@ -327,8 +356,12 @@ impl Login {
         let vanishes = self
             .leaving
             .is_some_and(|start| now + VANISH_MS + 200 >= start + self.leave_ms());
-        let other = self.picture != self.base || vanishes;
-        match self.picked && other {
+        let wanted = match self.farewell {
+            // It stays as the desktop was, also with the same picture in another color.
+            Some(_) => self.painted.is_some(),
+            None => self.picked && (self.picture != self.base || vanishes),
+        };
+        match wanted {
             true => 256,
             false => 0,
         }

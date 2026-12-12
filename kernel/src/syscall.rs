@@ -4,8 +4,8 @@ use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
     NET_RTL8169, PCI_DEVICE, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo,
-    ProcessInfo, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
-    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
+    ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps,
+    SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -319,6 +319,8 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
                 DeviceKind::E100 => NET_E100,
                 DeviceKind::Atheros => NET_ATHEROS,
                 DeviceKind::AtherosFast => NET_ATHEROS_FAST,
+                DeviceKind::CardReader => SD_STANDARD,
+                DeviceKind::RealtekReader => SD_REALTEK,
                 _ => return Err(errno::ENODEV),
             };
             (kind, proc::map_device(me, phys, bytes, Access::Device)?)

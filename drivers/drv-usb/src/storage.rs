@@ -82,6 +82,25 @@ impl Storage {
         Ok(())
     }
 
+    /// Whether this is a reader for memory cards, by its name.
+    pub fn is_reader(&self) -> bool {
+        const NAMES: [&[u8]; 8] = [
+            b"CARD",
+            b"READER",
+            b"SD/MMC",
+            b"SD-MMC",
+            b"STORAGE DEVICE",
+            b"MICROSD",
+            b"USB SD",
+            b"CRW",
+        ];
+        let has = |name: &&[u8]| {
+            let mut parts = self.name.windows(name.len());
+            parts.any(|part| part.eq_ignore_ascii_case(name))
+        };
+        self.exchangeable && NAMES.iter().any(has)
+    }
+
     /// Looks for a card from time to time. Returns whether there is a new one.
     pub fn check(&mut self, host: &mut impl Host) -> bool {
         if uptime_ms() < self.next_check {

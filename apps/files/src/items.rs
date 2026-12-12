@@ -31,6 +31,8 @@ pub enum Kind {
     Computer,
     /// Only those that can be unplugged.
     Disk,
+    /// Memory card.
+    Card,
     Disc,
     AudioCd,
     Folder,
@@ -48,9 +50,10 @@ pub enum Kind {
 impl Kind {
     /// Of a disk whose files are in `path`.
     pub fn of_disk(path: &str) -> Self {
-        let mut kind = match fs::is_disc(path) {
-            true => Self::Disc,
-            false => Self::Disk,
+        let mut kind = match path {
+            _ if fs::is_disc(path) => Self::Disc,
+            _ if fs::is_card(path) => Self::Card,
+            _ => Self::Disk,
         };
         if kind == Self::Disc {
             let _ = fs::partitions(|part| {
@@ -64,7 +67,7 @@ impl Kind {
 
     /// Whether it is a disk that can be ejected.
     pub fn is_disk(self) -> bool {
-        matches!(self, Self::Disk | Self::Disc | Self::AudioCd)
+        matches!(self, Self::Disk | Self::Card | Self::Disc | Self::AudioCd)
     }
 
     pub fn of(name: &str, is_dir: bool) -> Self {
@@ -93,6 +96,7 @@ impl Item {
         match self.kind {
             Kind::Computer => &icons::COMPUTER,
             Kind::Disk => &icons::STICK,
+            Kind::Card => &icons::SDCARD,
             Kind::Disc => &icons::DISC,
             Kind::AudioCd => &icons::AUDIOCD,
             Kind::Folder => &icons::FOLDER,

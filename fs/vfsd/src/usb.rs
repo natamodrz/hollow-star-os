@@ -2,7 +2,7 @@
 
 use core::cell::RefCell;
 
-use libdelta::delta_abi::{MSG_SD_INFO, SVC_USB, SdIoPacket, pack_msg, unpack_msg};
+use libdelta::delta_abi::{MSG_SD_INFO, SVC_SD, SVC_USB, SdIoPacket, pack_msg, unpack_msg};
 use libdelta::{Result, Shm, port_call, service_lookup, uptime_ms};
 use vfs_core::MAX_REMOVABLE;
 use vfs_core::disk::{Cached, Error};
@@ -16,7 +16,7 @@ pub struct Usb<'a> {
     buffer: &'a RefCell<Shm>,
     memory: [Option<&'static mut [u8]>; MAX_REMOVABLE],
     /// Disks that the user is about to unplug.
-    ejected: [usize; MAX_REMOVABLE],
+    ejected: [(usize, usize); MAX_REMOVABLE],
     next_check: u64,
 }
 
@@ -30,7 +30,7 @@ impl<'a> Usb<'a> {
         Ok(Self {
             buffer,
             memory,
-            ejected: [0; MAX_REMOVABLE],
+            ejected: [(0, 0); MAX_REMOVABLE],
             next_check: 0,
         })
     }
@@ -41,24 +41,28 @@ impl<'a> Usb<'a> {
             return;
         }
         self.next_check = uptime_ms() + CHECK_MS;
-        let Ok(server) = service_lookup(SVC_USB) else {
-            return;
-        };
-        let present: [_; MAX_REMOVABLE] = core::array::from_fn(|i| number(server, i));
+        // Disks of the USB driver, and memory cards of the driver for card readers.
+        let mut present = [None; 2 * MAX_REMOVABLE];
+        for (list, service) in present.chunks_mut(MAX_REMOVABLE).zip([SVC_USB, SVC_SD]) {
+            if let Ok(server) = service_lookup(service) {
+                for (i, disk) in list.iter_mut().enumerate() {
+                    *disk = number(server, i).map(|number| (server, number));
+                }
+            }
+        }
         for place in 0..MAX_REMOVABLE {
-            let known = files.removable(place).map(|disk| disk.disk().number());
+            let known = files.removable(place).map(|disk| disk.disk().place());
             if known.is_some_and(|known| !present.contains(&Some(known))) {
                 self.detach(files, place);
             }
         }
-        for number in present.into_iter().flatten() {
-            let known = |place| {
-                let disk = files.removable(place).map(|disk| disk.disk().number());
-                disk == Some(number)
-            };
-            if self.ejected.contains(&number) || (0..MAX_REMOVABLE).any(known) {
+        for disk in present.into_iter().flatten() {
+            let known =
+                |place| files.removable(place).map(|disk| disk.disk().place()) == Some(disk);
+            if self.ejected.contains(&disk) || (0..MAX_REMOVABLE).any(known) {
                 continue;
             }
+            let (server, number) = disk;
             let free = |place: &usize| files.removable(*place).is_none();
             if let Some(place) = (0..MAX_REMOVABLE).find(free)
                 && self.buffer.borrow().allow(server).is_ok()
@@ -81,7 +85,7 @@ impl<'a> Usb<'a> {
         let place = files.place_of(path).map_err(Error::errno)?;
         if let Some(disk) = files.removable(place) {
             self.ejected.rotate_right(1);
-            self.ejected[0] = disk.disk().number();
+            self.ejected[0] = disk.disk().place();
         }
         self.detach(files, place);
         Ok(())

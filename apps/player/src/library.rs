@@ -16,11 +16,13 @@ pub type Name = Text<24>;
 pub const FOLDER: &str = "/user/music";
 const DESKTOP: &str = "/user/desktop";
 /// The same folder on disks that can be unplugged.
-const PLUGGED: [&str; 6] = [
+const PLUGGED: [&str; 8] = [
     "/usb1/music",
     "/usb2/music",
     "/usb3/music",
     "/usb4/music",
+    "/sd1/music",
+    "/sd2/music",
     "/cd/music",
     "/cd2/music",
 ];

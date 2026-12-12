@@ -25,17 +25,19 @@ open = Your own picture: right-click a JPG or PNG file|Własny obraz: kliknij pr
 icon = computer
 screen_x = Move the picture sideways|Przesunięcie obrazu w poziomie; -100..100 px 0
 screen_y = Move the picture down|Przesunięcie obrazu w pionie; -100..100 px 0
+[Clock|Zegar]
+icon = clock
+clock_x = On the desktop, sideways|Położenie na pulpicie w poziomie; 0..100 % 50
+clock_y = On the desktop, up or down|Położenie na pulpicie w pionie; 0..100 % 10
 [Dock|Dock]
 icon = dock
 dock_size = Size|Wielkość; 100..200 % 100
 dock_hide = When a window fills the screen|Gdy okno wypełnia ekran; 1 Hide the dock|Schowaj dock; 0 Keep the dock|Zostaw dock
-[Pointer|Kursor]
+[Mouse and pointer|Mysz i kursor]
 icon = mouse
-cursor = Color|Kolor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy
-cursor = Glass|Szkło; 4 Clear|Jasne; 5 Blue|Niebieskie; 6 Cyan|Turkusowe; 7 Green|Zielone; 8 Amber|Złote; 9 Red|Czerwone; 10 Pink|Różowe; 11 Violet|Fioletowe; 12 Dark|Ciemne
-cursor_size = Size|Wielkość; 1 Normal|Zwykła; 2 Large|Duża; 3 Huge|Ogromna
-[Mouse|Mysz]
-icon = mouse
+cursor = Pointer|Kursor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy
+cursor = Glass pointer|Kursor ze szkła; 4 Clear|Jasne; 5 Blue|Niebieskie; 6 Cyan|Turkusowe; 7 Green|Zielone; 8 Amber|Złote; 9 Red|Czerwone; 10 Pink|Różowe; 11 Violet|Fioletowe; 12 Dark|Ciemne
+cursor_size = Size of the pointer|Wielkość kursora; 1 Normal|Zwykła; 2 Large|Duża; 3 Huge|Ogromna
 mouse_speed = Mouse speed|Szybkość myszy; 25..300 % 100
 mouse_accel = Mouse acceleration|Przyspieszenie myszy; 1 On|Włączone; 2 Strong|Mocne; 0 Off|Wyłączone
 pad_speed = Touchpad speed|Szybkość touchpada; 25..300 % 100
@@ -46,19 +48,15 @@ menu_key = F2 key|Klawisz F2; 1 ★ menu|Menu ★; 0 For programs|Dla programów
 [Power|Zasilanie]
 icon = power
 power_button = Power button|Przycisk zasilania; lock Lock|Zablokuj; off Switch off|Wyłącz; none Nothing|Nic
-[Sound|Dźwięk]
+[Sounds|Dźwięki]
 icon = sound
 needs = svc.audio
-sounds = Sounds|Dźwięki
 vol = Volume|Głośność; 0..100 % 50
-[Sound test|Test dźwięków]
-icon = player
-needs = svc.audio
-test = Click to listen|Kliknij, żeby posłuchać; startup Start|Uruchomienie; shutdown Switching off|Wyłączanie; error Error|Błąd; default Notice|Powiadomienie; exclamation Exclamation|Ostrzeżenie; asterisk Asterisk|Informacja; question Question|Pytanie; menu Menu|Menu; command Menu entry|Wybór z menu; open Open|Otwarcie okna; close Close|Zamknięcie okna; minimize Minimize|Minimalizacja; maximize Maximize|Maksymalizacja; restore Restore|Przywrócenie; folder Folder|Folder; trash Trash|Kosz; connect Device in|Podłączenie; disconnect Device out|Odłączenie; logon Logging in|Logowanie; logoff Logging out|Wylogowanie
-[Chosen sounds|Wybór dźwięków]
-icon = sound
-needs = svc.audio
-sounds_off = Sounds that are played|Odtwarzane dźwięki; startup Start|Uruchomienie; shutdown Switching off|Wyłączanie; error Error|Błąd; default Notice|Powiadomienie; exclamation Exclamation|Ostrzeżenie; asterisk Asterisk|Informacja; question Question|Pytanie; menu Menu|Menu; command Menu entry|Wybór z menu; open Open|Otwarcie okna; close Close|Zamknięcie okna; minimize Minimize|Minimalizacja; maximize Maximize|Maksymalizacja; restore Restore|Przywrócenie; folder Folder|Folder; trash Trash|Kosz; connect Device in|Podłączenie; disconnect Device out|Odłączenie; logon Logging in|Logowanie; logoff Logging out|Wylogowanie
+sounds = Sound theme|Zestaw dźwięków
+sounds_off = Computer|Komputer; startup Start|Uruchomienie; shutdown Switching off|Wyłączanie; logon Logging in|Logowanie; logoff Logging out|Wylogowanie; connect Device in|Podłączenie; disconnect Device out|Odłączenie
+sounds_off = Messages|Komunikaty; default Notice|Powiadomienie; asterisk Asterisk|Informacja; question Question|Pytanie; exclamation Exclamation|Ostrzeżenie; error Error|Błąd
+sounds_off = Windows|Okna; open Open|Otwarcie okna; close Close|Zamknięcie okna; minimize Minimize|Minimalizacja; maximize Maximize|Maksymalizacja; restore Restore|Przywrócenie
+sounds_off = Menus and files|Menu i pliki; menu Menu|Menu; command Menu entry|Wybór z menu; folder Folder|Folder; trash Trash|Kosz
 [Notes|Notatki]
 icon = notes
 group = programs

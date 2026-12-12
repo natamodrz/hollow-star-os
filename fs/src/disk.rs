@@ -54,6 +54,10 @@ pub trait Disk {
     fn is_disc(&self) -> bool {
         false
     }
+    /// A memory card in a reader.
+    fn is_card(&self) -> bool {
+        false
+    }
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()>;
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<()>;
     /// Returns when everything written so far survives a power failure.
@@ -180,6 +184,10 @@ impl<D: Disk> Disk for Cached<'_, D> {
 
     fn is_disc(&self) -> bool {
         self.disk.is_disc()
+    }
+
+    fn is_card(&self) -> bool {
+        self.disk.is_card()
     }
 
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {

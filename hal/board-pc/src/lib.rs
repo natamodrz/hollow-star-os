@@ -301,6 +301,10 @@ impl Board for PcBoard {
         pci::network_controllers()
     }
 
+    fn card_readers(&self) -> DeviceList {
+        pci::card_readers()
+    }
+
     fn screen(&self) -> Option<Device> {
         let screen = self.boot_info.framebuffer.or_else(bochs::set_mode)?;
         Some(Device {

@@ -13,6 +13,7 @@ fn main() {
         "drv-audio",
         "drv-usb",
         "drv-net",
+        "drv-sd",
         "drv-fb",
         "drv-ps2",
         "drv-rtc",

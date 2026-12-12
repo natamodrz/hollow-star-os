@@ -386,7 +386,7 @@ fn card(canvas: &mut Canvas, login: &Login, frame: Rect) {
 /// logging in it comes back, with words below it that say what happens.
 fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rect, now: u64) {
     // The night sky has a large star in the middle. This one goes inside of it, and the words below.
-    let ends = login.farewell.is_some() && login.base == Picture::Night;
+    let ends = login.farewell.is_some() && login.picture == Picture::Night;
     let night = ends || login.leaving.is_some() && login.picture == Picture::Night;
     let (middle, words_at) = match night {
         true => (screen.h / 2 - 47, 112),

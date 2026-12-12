@@ -37,6 +37,11 @@ const OHCI_BYTES: usize = 0x100;
 const EHCI_BYTES: usize = 0x100;
 const XHCI_BYTES: usize = 0x1_0000;
 
+/// Class and subclass.
+const CARD_READER: u32 = 0x0805;
+/// Vendor and product of a reader that does not follow the standard.
+const RTS5227: (u32, u32) = (0x10EC, 0x5227);
+
 const INTEL: u32 = 0x8086;
 const ATHEROS: u32 = 0x1969;
 const AMD: u32 = 0x1022;
@@ -262,6 +267,8 @@ fn built_in(class: u32, vendor: u32, product: u32) -> bool {
         // Disks, sound, USB.
         0x0101 | 0x0106 | 0x0401 | 0x0403 | 0x0C03 => true,
         0x0200 => known_network,
+        CARD_READER => true,
+        _ if (vendor, product) == RTS5227 => true,
         // Intel graphics copy pictures for the display driver.
         0x0300 | 0x0380 => vendor == INTEL,
         // Bridges belong to the board.
@@ -593,6 +600,50 @@ pub fn network_controllers() -> DeviceList {
             memory,
             irq: 0,
         });
+        false
+    });
+    found
+}
+
+/// Readers for memory cards.
+pub fn card_readers() -> DeviceList {
+    /// First memory BAR, and how many follow it.
+    const SLOTS: u8 = 0x40;
+    let mut found = DeviceList::default();
+    find(|device| {
+        let id = device.read(0);
+        let realtek = (id & 0xFFFF, id >> 16) == RTS5227;
+        if !realtek && device.read(CLASS) >> 16 != CARD_READER {
+            return false;
+        }
+        device.wake();
+        let (kind, first, count, bytes) = if realtek {
+            // The link may stop answering while it sleeps.
+            device.keep_link_awake();
+            (DeviceKind::RealtekReader, 0, 1, 0x1000)
+        } else {
+            let slots = device.read(SLOTS);
+            let (first, count) = ((slots & 7) as u8, (slots >> 4 & 7) as u8 + 1);
+            (DeviceKind::CardReader, first, count, 0x100)
+        };
+        for index in first..(first + count).min(6) {
+            let low = device.bar(index);
+            let wide = low & 4 != 0 && index < 5;
+            let high = if wide { device.bar(index + 1) } else { 0 };
+            if low & 1 != 0 || low & !0xF == 0 || high != 0 {
+                continue;
+            }
+            device.command(USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);
+            found.add(Device {
+                kind,
+                ports: [PortRange::NONE; 2],
+                memory: Some((u64::from(low & !0xF), bytes)),
+                irq: 0,
+            });
+            if wide {
+                break;
+            }
+        }
         false
     });
     found

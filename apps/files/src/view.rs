@@ -193,6 +193,8 @@ pub struct View {
     grip: Option<Grip>,
     last_click: (usize, u64),
     time: Option<ClockPacket>,
+    /// Where the clock of the desktop is, in percent of the free space.
+    clock_place: [i32; 2],
     change: Rect,
     /// Of the wallpaper.
     pub movement: Movement,
@@ -204,6 +206,18 @@ pub struct View {
 /// Whether two icons would hide each other. Cells next to each other may share their edges.
 fn overlaps(a: Rect, b: Rect) -> bool {
     !a.grow(-8).intersect(b.grow(-8)).is_empty()
+}
+
+/// Size of the clock on the desktop.
+const CLOCK: (i32, i32) = (220, 110);
+
+fn clock_place() -> [i32; 2] {
+    let all = settings::load();
+    let percent = |key, standard: i32| {
+        let value = settings::get(&all, key).and_then(|value| value.parse().ok());
+        value.unwrap_or(standard).clamp(0, 100)
+    };
+    [percent("clock_x", 50), percent("clock_y", 10)]
 }
 
 impl View {
@@ -240,6 +254,7 @@ impl View {
             grip: None,
             last_click: (0, 0),
             time: None,
+            clock_place: clock_place(),
             change: Rect::new(0, 0, 0, 0),
             movement: Movement::NONE,
             painted: Painted::default(),
@@ -754,6 +769,7 @@ impl View {
             }
             Event::Settings => {
                 self.dock_icon = settings::dock_icon(&settings::load());
+                self.clock_place = clock_place();
                 self.start_movement();
                 self.change_all();
                 if !self.home {
@@ -1333,6 +1349,7 @@ impl View {
             }
             Kind::Computer
             | Kind::Disk
+            | Kind::Card
             | Kind::Disc
             | Kind::AudioCd
             | Kind::Trash
@@ -1362,7 +1379,16 @@ impl View {
     }
 
     fn clock_area(&self) -> Rect {
-        Rect::new(self.screen.w / 2 - 150, 44 + self.screen.h / 24, 300, 110)
+        let [across, down] = self.clock_place;
+        let free = [self.screen.w - CLOCK.0, self.screen.h - CLOCK.1];
+        // Below the bar at the top, and above the dock.
+        let top = 34;
+        Rect::new(
+            free[0] * across / 100,
+            top + (free[1] - top - 60).max(0) * down / 100,
+            CLOCK.0,
+            CLOCK.1,
+        )
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas) {

@@ -7,7 +7,7 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
-use hal_core::{BlitterInfo, Device, DeviceKind, FramebufferInfo, PortRange};
+use hal_core::{BLITTER_EXTRA, BlitterInfo, Device, DeviceKind, FramebufferInfo, PortRange};
 
 use crate::gma::Report;
 use crate::pci::{self, IntelHd};
@@ -95,17 +95,20 @@ fn find(
         return Err("other table");
     }
     let place = (start + bytes).next_multiple_of(ALIGNMENT);
-    let end = place + bytes;
+    // The memory for commands comes after the picture.
+    let extra = if hd.haswell { BLITTER_EXTRA as u32 } else { 0 };
+    let end = place + bytes + extra;
     if end > WINDOW || memory + (end - start) > hd.reserved.end {
         return Err("too little memory");
     }
     let info = BlitterInfo {
         addr: u64::from(hd.memory + place),
-        bytes: bytes as usize,
+        bytes: (bytes + extra) as usize,
         place,
         screen: start,
         pipe: planes,
         flips: true,
+        engine: if hd.haswell { hd.registers.into() } else { 0 },
     };
     Ok((info, first + (place - start)))
 }
@@ -189,6 +192,7 @@ mod tests {
         planes: 3,
         reserved: 0xDD00_0000..0xDEE0_0000,
         control: 1 << 3,
+        haswell: false,
     };
     const BYTES: u32 = (7680u32 * 1080).next_multiple_of(PAGE);
 
@@ -212,6 +216,17 @@ mod tests {
         assert_eq!(info.addr, 0xE080_0000);
         assert_eq!(info.bytes, BYTES as usize);
         assert_eq!(first, 0xDD80_0000 | VALID);
+    }
+
+    #[test]
+    fn has_room_for_commands() {
+        let hd = IntelHd {
+            haswell: true,
+            ..HD
+        };
+        let (info, _) = find(read, &SCREEN, &hd).unwrap();
+        assert_eq!(info.bytes, BYTES as usize + BLITTER_EXTRA);
+        assert_eq!(info.engine, 0xF000_0000);
     }
 
     #[test]

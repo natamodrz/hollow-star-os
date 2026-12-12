@@ -144,10 +144,7 @@ impl History {
             }
             Kind::Processor => tr("One processor", "Jeden procesor"),
             Kind::Memory => tr("Memory in use", "Używana pamięć"),
-            Kind::Graphics => tr(
-                "Drawing the screen (done by the processor)",
-                "Rysowanie ekranu (wykonuje procesor)",
-            ),
+            Kind::Graphics => crate::info::graphics(),
         }
     }
 }

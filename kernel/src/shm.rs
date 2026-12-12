@@ -8,7 +8,7 @@ use crate::mem::{phys_to_virt, pmm};
 use crate::proc::{Current, SHM_AREA};
 use crate::sync::IrqSpinLock;
 
-const MAX_REGIONS: usize = 96;
+const MAX_REGIONS: usize = 160;
 /// Processes per region.
 const MAX_PEERS: usize = 8;
 /// 128 MiB, enough to unpack photos of 24 million points.
@@ -181,6 +181,13 @@ pub fn unmap(me: Current, id: usize) -> Result<(), isize> {
         frames.free(frames.len);
     }
     Ok(())
+}
+
+/// Bytes of the regions that a process has made.
+pub fn made_by(pid: u64) -> usize {
+    let table = TABLE.lock();
+    let own = table.regions.iter().filter(|r| r.id != 0 && r.owner == pid);
+    own.map(|region| region.bytes).sum()
 }
 
 /// Unmaps all regions of an exiting process.

@@ -202,7 +202,8 @@ fn map_firmware(me: Current, phys: usize, bytes: usize) -> Result<usize, isize> 
 fn process_list(me: Current, to: usize, most: usize) -> Result<usize, isize> {
     let mut all = [ProcessInfo::default(); 32];
     let count = proc::list(&mut all).min(most);
-    for (i, info) in all[..count].iter().enumerate() {
+    for (i, info) in all[..count].iter_mut().enumerate() {
+        info.memory_kib += (shm::made_by(info.pid.into()) / 1024) as u32;
         user::write_value(me.space, to + i * size_of::<ProcessInfo>(), info)?;
     }
     Ok(count)
@@ -256,6 +257,15 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
     let mut blitter = delta_abi::BlitterInfo::default();
     for device in devices.iter() {
         if let (DeviceKind::Blitter(info), Some((phys, bytes))) = (device.kind, device.memory) {
+            // Pages of the blitter's ring, and for waking it.
+            const PAGES: [u64; 3] = [0x2_2000, 0xA000, 0x13_0000];
+            let mut engine = [0; 3];
+            if info.engine != 0 {
+                for (place, page) in engine.iter_mut().zip(PAGES) {
+                    let phys = info.engine + page;
+                    *place = proc::map_device(me, phys, PAGE_SIZE, Access::Device)?;
+                }
+            }
             blitter = delta_abi::BlitterInfo {
                 registers: proc::map_device(me, phys, bytes, Access::Device)?,
                 memory: proc::map_device(me, info.addr, info.bytes, Access::Screen)?,
@@ -264,6 +274,7 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
                 screen: info.screen,
                 pipe: info.pipe,
                 flips: info.flips.into(),
+                engine,
             };
         }
     }

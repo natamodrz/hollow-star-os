@@ -1,33 +1,48 @@
 #![no_std]
 #![no_main]
 
-//! Disk management: the disks with their partitions, and how full the open partitions are.
+//! Disk management. One page has the disks with their partitions, and tools that test them. The
+//! other one shows how full the open partitions are, what takes the space, and formats them.
 
 #[path = "../../../install/src/disk.rs"]
 mod disk;
+mod tools;
 
 use core::cell::RefCell;
 use core::fmt::Write;
 
 use disk::{BUFFER, RemoteDisk};
-use libdelta::delta_abi::{KeyCode, LAUNCH_FOLDER, SVC_BLK};
-use libdelta::{Shm, fs, println, service_lookup};
+use libdelta::delta_abi::{
+    KeyCode, LAUNCH_FOLDER, LAUNCH_NOTICE, MSG_SD_INFO, SVC_BLK, SVC_USB, SdIoPacket, pack_msg,
+    unpack_msg,
+};
+use libdelta::{Shm, fs, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::{CYAN, OK_GREEN, WARN_RED};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
 };
+use tools::{Job, Report};
 use vfs_core::disk::{Disk, SECTOR};
 use vfs_core::{MAX_DISKS, PARTITION_DELTAFS, PARTITION_FAT32, PARTITION_LINUX, partitions};
 
-const WIDTH: i32 = 600;
-const HEIGHT: i32 = 440;
+const WIDTH: i32 = 640;
+const HEIGHT: i32 = 460;
 const MARGIN: i32 = 16;
 const MOST_MOUNTS: usize = 12;
+/// Height of the page tabs.
+const TABS: i32 = 40;
+const MOST_USB: usize = 2;
+const MOST_FOUND: usize = MAX_DISKS + MOST_USB;
+/// Disks that fit into the window.
+const SEEN: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Found {
+    /// Its driver, and its number there.
+    server: usize,
+    number: usize,
     name: Text<40>,
     sectors: u64,
     parts: [Option<(u8, u64, u64)>; 4],
@@ -42,8 +57,17 @@ struct Mount {
     writable: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Disks,
+    Partitions,
+}
+
 struct Disks {
-    disks: [Option<Found>; MAX_DISKS],
+    page: Page,
+    disks: [Option<Found>; MOST_FOUND],
+    /// A disk, for the tools.
+    disk: usize,
     mounts: [Mount; MOST_MOUNTS],
     count: usize,
     /// A mounted partition.
@@ -55,6 +79,52 @@ struct Disks {
 /// File systems that can be made, with the names shown.
 const SYSTEMS: [(u8, &str); 2] = [(PARTITION_FAT32, "FAT32"), (PARTITION_DELTAFS, "DeltaFS")];
 
+/// Buttons of the two pages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Speed,
+    Surface,
+    Details,
+    Files,
+    Usage,
+    Eject,
+    Format,
+}
+
+impl Page {
+    fn tools(self) -> &'static [Tool] {
+        match self {
+            Self::Disks => &[Tool::Speed, Tool::Surface, Tool::Details],
+            Self::Partitions => &[Tool::Files, Tool::Usage, Tool::Eject, Tool::Format],
+        }
+    }
+}
+
+impl Tool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Speed => tr("Speed test", "Test szybkości"),
+            Self::Surface => tr("Check surface", "Sprawdź powierzchnię"),
+            Self::Details => tr("Details", "Szczegóły"),
+            Self::Files => tr("Show files", "Pokaż pliki"),
+            Self::Usage => tr("What takes space", "Co zajmuje miejsce"),
+            Self::Eject => tr("Eject", "Wysuń"),
+            Self::Format => tr("Format...", "Formatuj..."),
+        }
+    }
+}
+
+/// What is above the pages.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is only one, without a heap"
+)]
+enum Over<'a> {
+    Nothing,
+    Job(Job<'a>),
+    Report(Report),
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let mut window = match Window::open(tr("Disks", "Dyski"), WIDTH as usize, HEIGHT as usize) {
@@ -64,33 +134,64 @@ fn delta_main() -> usize {
             return 1;
         }
     };
+    let Ok(buffer) = Shm::new(BUFFER) else {
+        return 1;
+    };
+    let buffer = RefCell::new(buffer);
     let mut disks = Disks {
-        disks: [None; MAX_DISKS],
+        page: Page::Disks,
+        disks: [None; MOST_FOUND],
+        disk: 0,
         mounts: [Mount::default(); MOST_MOUNTS],
         count: 0,
         selected: 0,
         format: None,
     };
-    find_disks(&mut disks.disks);
+    find_disks(&mut disks.disks, &buffer);
+    let mut over = Over::Nothing;
     loop {
-        read_mounts(&mut disks);
-        draw(&mut window.canvas(), &disks);
+        if let Over::Job(job) = &mut over {
+            job.step();
+        } else {
+            read_mounts(&mut disks);
+        }
+        let canvas = &mut window.canvas();
+        draw(canvas, &disks);
+        match &over {
+            Over::Job(job) => draw_report(canvas, &job.report),
+            Over::Report(report) => draw_report(canvas, report),
+            Over::Nothing => {}
+        }
         window.present();
-        let count = disks.count.max(1);
-        let event = window.event(2000);
+        let busy = matches!(&over, Over::Job(job) if !job.report.done);
+        let event = window.event(if busy { 1 } else { 2000 });
+        if !matches!(over, Over::Nothing) {
+            match event {
+                Some(Event::Key(KeyCode::Esc | KeyCode::Enter, _)) => over = Over::Nothing,
+                Some(Event::Click { x, y, .. }) if dialog_buttons()[1].contains(x, y) => {
+                    over = Over::Nothing;
+                }
+                _ => {}
+            }
+            continue;
+        }
         if let Some(kind) = disks.format {
             disks.format = match event {
                 Some(Event::Key(KeyCode::Esc, _)) => None,
                 Some(Event::Key(KeyCode::Left | KeyCode::Right | KeyCode::Tab, _)) => {
                     Some(SYSTEMS[usize::from(kind == SYSTEMS[0].0)].0)
                 }
-                Some(Event::Key(KeyCode::Enter, _)) => format(&mut window, &mut disks, kind),
+                Some(Event::Key(KeyCode::Enter, _)) => {
+                    format(&mut window, &mut disks, kind, &buffer)
+                }
                 Some(Event::Click { x, y, .. }) => {
                     let [cancel, erase] = dialog_buttons();
                     let picked = (0..SYSTEMS.len()).find(|i| system_button(*i).contains(x, y));
                     match picked {
                         Some(i) => Some(SYSTEMS[i].0),
-                        None if erase.contains(x, y) => format(&mut window, &mut disks, kind),
+                        None if erase.contains(x, y) => {
+                            format(&mut window, &mut disks, kind, &buffer)
+                        }
                         None if cancel.contains(x, y) => None,
                         None => Some(kind),
                     }
@@ -99,46 +200,187 @@ fn delta_main() -> usize {
             };
             continue;
         }
+        let (chosen, count) = match disks.page {
+            Page::Disks => {
+                let count = disks.disks.iter().flatten().count();
+                (&mut disks.disk, count.min(SEEN))
+            }
+            Page::Partitions => (&mut disks.selected, disks.count),
+        };
+        let count = count.max(1);
         match event {
             Some(Event::Key(KeyCode::Esc, _)) => return 0,
-            Some(Event::Key(KeyCode::Down | KeyCode::Tab, _)) => {
-                disks.selected = (disks.selected + 1) % count;
+            Some(Event::Key(KeyCode::Down | KeyCode::Tab, _)) => *chosen = (*chosen + 1) % count,
+            Some(Event::Key(KeyCode::Up, _)) => *chosen = (*chosen + count - 1) % count,
+            Some(Event::Key(KeyCode::Left | KeyCode::Right, _)) => {
+                disks.turn(match disks.page {
+                    Page::Disks => Page::Partitions,
+                    Page::Partitions => Page::Disks,
+                });
             }
-            Some(Event::Key(KeyCode::Up, _)) => {
-                disks.selected = (disks.selected + count - 1) % count;
+            Some(Event::Key(KeyCode::Enter, _)) => {
+                let tool = match disks.page {
+                    Page::Disks => Tool::Details,
+                    Page::Partitions => Tool::Files,
+                };
+                over = disks.use_tool(tool, &buffer);
             }
-            Some(Event::Key(KeyCode::Enter, _)) => open(&disks),
             Some(Event::Click { x, y, .. }) => {
-                if open_button().contains(x, y) {
-                    open(&disks);
+                if let Some(page) = [Page::Disks, Page::Partitions]
+                    .into_iter()
+                    .enumerate()
+                    .find(|(i, _)| tab(*i).contains(x, y))
+                {
+                    disks.turn(page.1);
                 }
-                if format_button().contains(x, y) && can_format(&disks) {
-                    disks.format = Some(PARTITION_FAT32);
+                let tools = disks.page.tools();
+                if let Some(i) =
+                    (0..tools.len()).find(|i| tool_button(*i, tools.len()).contains(x, y))
+                {
+                    over = disks.use_tool(tools[i], &buffer);
                 }
-                if let Some(i) = (0..disks.count).find(|i| mount_row(*i).contains(x, y)) {
-                    disks.selected = i;
+                match disks.page {
+                    Page::Disks => {
+                        let places = disks.disks.iter().flatten().count().min(SEEN);
+                        if let Some(i) = (0..places).find(|i| disk_row(*i).contains(x, y)) {
+                            disks.disk = i;
+                        }
+                    }
+                    Page::Partitions => {
+                        if let Some(i) = (0..disks.count).find(|i| mount_row(*i).contains(x, y)) {
+                            disks.selected = i;
+                        }
+                    }
                 }
             }
             _ => {}
         }
+        // Disks come and go.
+        if event.is_none() && disks.page == Page::Disks {
+            find_disks(&mut disks.disks, &buffer);
+        }
     }
+}
+
+impl Disks {
+    fn turn(&mut self, page: Page) {
+        self.page = page;
+    }
+
+    fn found(&self) -> Option<&Found> {
+        self.disks.iter().flatten().nth(self.disk)
+    }
+
+    fn mount(&self) -> Option<&Mount> {
+        self.mounts[..self.count].get(self.selected)
+    }
+
+    /// Whether a button does something for what is chosen.
+    fn usable(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::Speed | Tool::Surface | Tool::Details => self.found().is_some(),
+            Tool::Files | Tool::Usage => self.mount().is_some(),
+            Tool::Eject => self.mount().is_some_and(|m| fs::can_eject(&m.path)),
+            Tool::Format => can_format(self),
+        }
+    }
+
+    fn use_tool<'a>(&mut self, tool: Tool, buffer: &'a RefCell<Shm>) -> Over<'a> {
+        if !self.usable(tool) {
+            return Over::Nothing;
+        }
+        let disk = || {
+            let found = self.found()?;
+            RemoteDisk::open(found.server, found.number, buffer).ok()
+        };
+        match tool {
+            Tool::Speed => disk().map_or(Over::Nothing, |disk| Over::Job(Job::speed(disk))),
+            Tool::Surface => disk().map_or(Over::Nothing, |disk| Over::Job(Job::surface(disk))),
+            Tool::Details => self
+                .found()
+                .map_or(Over::Nothing, |f| Over::Report(details(f))),
+            Tool::Usage => self
+                .mount()
+                .map_or(Over::Nothing, |mount| Over::Job(Job::usage(&mount.path))),
+            Tool::Files => {
+                open(self);
+                Over::Nothing
+            }
+            Tool::Eject => {
+                if let Some(mount) = self.mount() {
+                    match fs::eject(&mount.path) {
+                        Ok(()) => {
+                            let text =
+                                tr("You can unplug the disk now.", "Możesz już odłączyć dysk.");
+                            let _ = client::show_message(LAUNCH_NOTICE, text);
+                        }
+                        Err(code) => drop(client::show_error(&mount.path, code)),
+                    }
+                }
+                Over::Nothing
+            }
+            Tool::Format => {
+                self.format = Some(PARTITION_FAT32);
+                Over::Nothing
+            }
+        }
+    }
+}
+
+/// Numbers of a disk and of its partitions.
+fn details(found: &Found) -> Report {
+    let mut report = Report::new(tr("Details of the disk", "Szczegóły dysku"));
+    report.line("Model", &found.name);
+    let mut text = Text::<96>::default();
+    let bytes = found.sectors * SECTOR as u64;
+    let _ = write!(text, "{} ({bytes} B)", &*size(bytes));
+    report.line(tr("Size", "Pojemność"), &text);
+    text = Text::default();
+    let _ = write!(text, "{} x {SECTOR} B", found.sectors);
+    report.line(tr("Sectors", "Sektory"), &text);
+    let table = match found.parts.iter().flatten().next() {
+        Some((0xEE, ..)) => "GPT",
+        Some(_) => "MBR",
+        None => tr("none", "brak"),
+    };
+    report.line(tr("Partition table", "Tablica partycji"), table);
+    for (number, part) in (1..).zip(&found.parts) {
+        let Some((code, start, sectors)) = *part else {
+            continue;
+        };
+        let mut label = Text::<24>::default();
+        let _ = write!(label, "{} {number}", tr("Part", "Część"));
+        text = Text::default();
+        let bytes = size(sectors * SECTOR as u64);
+        let from = tr("from sector", "od sektora");
+        let _ = write!(
+            text,
+            "{} ({code:02X}), {}, {from} {start}",
+            kind(code).0,
+            &*bytes
+        );
+        report.line(&label, &text);
+    }
+    report.done = true;
+    report
 }
 
 /// Shows the files of the chosen partition.
 fn open(disks: &Disks) {
-    if let Some(mount) = disks.mounts.get(disks.selected).filter(|_| disks.count > 0) {
+    if let Some(mount) = disks.mount() {
         let _ = client::open_path(LAUNCH_FOLDER, &mount.path);
     }
 }
 
 /// The chosen partition, unless the system needs it.
 fn can_format(disks: &Disks) -> bool {
-    let mount = disks.mounts.get(disks.selected).filter(|_| disks.count > 0);
-    mount.is_some_and(|m| !matches!(m.path.trim_matches('/'), "system" | "user" | "boot"))
+    disks
+        .mount()
+        .is_some_and(|m| !matches!(m.path.trim_matches('/'), "system" | "user" | "boot"))
 }
 
 /// Erases the chosen partition. Asks no more afterwards.
-fn format(window: &mut Window, disks: &mut Disks, kind: u8) -> Option<u8> {
+fn format(window: &mut Window, disks: &mut Disks, kind: u8, buffer: &RefCell<Shm>) -> Option<u8> {
     let path = disks.mounts[disks.selected].path;
     let mut canvas = window.canvas();
     let area = dialog_area();
@@ -155,34 +397,57 @@ fn format(window: &mut Window, disks: &mut Disks, kind: u8) -> Option<u8> {
         let _ = client::show_error(&path, code);
     }
     // The table may say something else now.
-    find_disks(&mut disks.disks);
+    find_disks(&mut disks.disks, buffer);
     None
 }
 
-/// Fixed disks of `svc.blk`, with their partition tables.
-fn find_disks(found: &mut [Option<Found>; MAX_DISKS]) {
-    let Ok(server) = service_lookup(SVC_BLK) else {
-        return;
-    };
-    let Ok(buffer) = Shm::new(BUFFER) else { return };
-    if buffer.allow(server).is_err() {
-        return;
-    }
-    let buffer = RefCell::new(buffer);
-    for (number, place) in found.iter_mut().enumerate() {
-        let Ok(mut disk) = RemoteDisk::open(server, number, &buffer) else {
-            continue;
+/// Fixed disks and those at USB ports, with their partition tables.
+fn find_disks(found: &mut [Option<Found>; MOST_FOUND], buffer: &RefCell<Shm>) {
+    *found = [None; MOST_FOUND];
+    let mut places = found.iter_mut();
+    let mut add = |server, number| {
+        let Ok(mut disk) = RemoteDisk::open(server, number, buffer) else {
+            return;
         };
         let name = match disk.name() {
             "RAM disk" => tr("Live system (memory)", "System live (pamięć)"),
+            "" => tr("USB disk", "Dysk USB"),
             name => name,
         };
-        *place = Some(Found {
-            name: Text::from(name),
-            sectors: disk.sectors(),
-            parts: partitions(&mut disk),
-        });
+        if let Some(place) = places.next() {
+            *place = Some(Found {
+                server,
+                number,
+                name: Text::from(name),
+                sectors: disk.sectors(),
+                parts: partitions(&mut disk),
+            });
+        }
+    };
+    if let Ok(server) = service_lookup(SVC_BLK)
+        && buffer.borrow().allow(server).is_ok()
+    {
+        (0..MAX_DISKS).for_each(|number| add(server, number));
     }
+    if let Ok(server) = service_lookup(SVC_USB)
+        && buffer.borrow().allow(server).is_ok()
+    {
+        let numbers = (0..MOST_USB).filter_map(|index| usb_number(server, index));
+        numbers.for_each(|number| add(server, number));
+    }
+}
+
+/// Number of a disk in the list of the USB driver.
+fn usb_number(server: usize, index: usize) -> Option<usize> {
+    let request = SdIoPacket {
+        lba: 0,
+        shm_id: 0,
+        count: 0,
+        status: -1 - index as i32,
+    };
+    let reply = port_call(server, &pack_msg(MSG_SD_INFO, &request)).ok()?;
+    let reply = unpack_msg::<SdIoPacket>(&reply)?;
+    (reply.status == 0).then_some(reply.count as usize)
 }
 
 fn read_mounts(disks: &mut Disks) {
@@ -225,21 +490,30 @@ fn kind(kind: u8) -> (&'static str, u32) {
     }
 }
 
+fn tab(i: usize) -> Rect {
+    Rect::new(MARGIN + i as i32 * 130, 8, 122, 28)
+}
+
+fn disk_row(i: usize) -> Rect {
+    let y = TABS + 12 + i as i32 * 84;
+    Rect::new(MARGIN - 6, y, WIDTH - 2 * MARGIN + 12, 80)
+}
+
 fn mount_row(i: usize) -> Rect {
-    Rect::new(MARGIN, 260 + i as i32 * 26, WIDTH - 2 * MARGIN, 24)
+    let y = TABS + 14 + i as i32 * 28;
+    Rect::new(MARGIN, y, WIDTH - 2 * MARGIN, 24)
 }
 
-fn open_button() -> Rect {
-    Rect::new(WIDTH - MARGIN - 130, HEIGHT - MARGIN - 32, 130, 32)
-}
-
-fn format_button() -> Rect {
-    let open = open_button();
-    Rect::new(open.x - 140, open.y, 130, open.h)
+/// Buttons at the lower edge, of the same width.
+fn tool_button(i: usize, count: usize) -> Rect {
+    const GAP: i32 = 10;
+    let count = count as i32;
+    let w = (WIDTH - 2 * MARGIN - GAP * (count - 1)) / count;
+    Rect::new(MARGIN + i as i32 * (w + GAP), HEIGHT - MARGIN - 32, w, 32)
 }
 
 fn dialog_area() -> Rect {
-    Rect::new(MARGIN + 40, 90, WIDTH - 2 * MARGIN - 80, 230)
+    Rect::new(MARGIN + 20, 64, WIDTH - 2 * MARGIN - 40, 320)
 }
 
 fn system_button(i: usize) -> Rect {
@@ -293,11 +567,75 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, kind: u8) {
     canvas.text_centered(&font::BOLD, erase, tr("Format", "Formatuj"), TEXT);
 }
 
+/// What a tool has found out until now.
+fn draw_report(canvas: &mut Canvas, report: &Report) {
+    let area = dialog_area();
+    canvas.rounded(area, 12, PANEL, 255);
+    canvas.outline(area, 12, ACCENT);
+    canvas.text(&font::TITLE, area.x + 20, area.y + 16, report.title, TEXT);
+    for (i, line) in (0..).zip(&report.lines[..report.count]) {
+        let y = area.y + 54 + i * 20;
+        canvas.text(&font::TEXT, area.x + 20, y, line, TEXT);
+    }
+    let [_, button] = dialog_buttons();
+    if !report.done {
+        let bar = Rect::new(area.x + 20, button.y + 14, button.x - area.x - 40, 8);
+        canvas.rounded(bar, 4, PANEL_ALT, 255);
+        let part = (bar.w as i64 * i64::from(report.part) / 1000) as i32;
+        canvas.rounded(Rect::new(bar.x, bar.y, part.max(8), bar.h), 4, ACCENT, 255);
+    }
+    let label = match report.done {
+        true => tr("Close", "Zamknij"),
+        false => tr("Stop", "Zatrzymaj"),
+    };
+    canvas.rounded(button, 8, PANEL_ALT, 255);
+    canvas.outline(button, 8, BORDER);
+    canvas.text_centered(&font::BOLD, button, label, TEXT);
+}
+
 fn draw(canvas: &mut Canvas, disks: &Disks) {
     canvas.fill(canvas.clip(), BG);
-    canvas.text(&font::BOLD, MARGIN, 14, tr("Disks", "Dyski"), ACCENT_AMBER);
-    let mut y = 40;
-    for found in disks.disks.iter().flatten() {
+    for (i, (page, label)) in [
+        (Page::Disks, tr("Disks", "Dyski")),
+        (Page::Partitions, tr("Partitions", "Partycje")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let chosen = page == disks.page;
+        canvas.rounded(tab(i), 8, if chosen { PANEL_ALT } else { BG }, 255);
+        if chosen {
+            canvas.outline(tab(i), 8, ACCENT);
+        }
+        let color = if chosen { ACCENT_AMBER } else { MUTED };
+        canvas.text_centered(&font::BOLD, tab(i), label, color);
+    }
+    canvas.fill(Rect::new(MARGIN, TABS + 2, WIDTH - 2 * MARGIN, 1), BORDER);
+    match disks.page {
+        Page::Disks => draw_disks(canvas, disks),
+        Page::Partitions => draw_mounts(canvas, disks),
+    }
+    let tools = disks.page.tools();
+    for (i, tool) in tools.iter().enumerate() {
+        let button = tool_button(i, tools.len());
+        canvas.rounded(button, 8, PANEL_ALT, 255);
+        canvas.outline(button, 8, BORDER);
+        let color = if disks.usable(*tool) { TEXT } else { MUTED };
+        canvas.text_centered(&font::BOLD, button, tool.label(), color);
+    }
+    if let Some(kind) = disks.format {
+        draw_dialog(canvas, disks, kind);
+    }
+}
+
+fn draw_disks(canvas: &mut Canvas, disks: &Disks) {
+    for (i, found) in disks.disks.iter().flatten().take(SEEN).enumerate() {
+        let row = disk_row(i);
+        let y = row.y + 6;
+        if i == disks.disk {
+            canvas.rounded(row, 8, PANEL_ALT, 120);
+            canvas.outline(row, 8, ACCENT);
+        }
         let mut title: Text<64> = Text::default();
         let bytes = found.sectors * SECTOR as u64;
         let _ = write!(title, "{}   {}", &*found.name, &*size(bytes));
@@ -335,21 +673,13 @@ fn draw(canvas: &mut Canvas, disks: &Disks) {
                 MUTED,
             );
         }
-        y += 82;
-        if y > 200 {
-            break;
-        }
     }
-    canvas.text(
-        &font::BOLD,
-        MARGIN,
-        236,
-        tr("Open partitions", "Otwarte partycje"),
-        ACCENT_AMBER,
-    );
+}
+
+fn draw_mounts(canvas: &mut Canvas, disks: &Disks) {
     for (i, mount) in disks.mounts[..disks.count].iter().enumerate() {
         let row = mount_row(i);
-        if row.y + row.h > open_button().y - 4 {
+        if row.y + row.h > tool_button(0, 1).y - 4 {
             break;
         }
         let chosen = i == disks.selected;
@@ -384,22 +714,5 @@ fn draw(canvas: &mut Canvas, disks: &Disks) {
             let _ = write!(text, ", {}", tr("read only", "tylko odczyt"));
         }
         canvas.text(&font::TEXT, bar.x + bar.w + 12, row.y + 4, &text, MUTED);
-    }
-    let button = open_button();
-    canvas.rounded(button, 8, ACCENT, 255);
-    canvas.text_centered(&font::BOLD, button, tr("Show files", "Pokaż pliki"), BG);
-    let button = format_button();
-    let usable = can_format(disks);
-    canvas.rounded(button, 8, PANEL_ALT, 255);
-    canvas.outline(button, 8, BORDER);
-    let label = tr("Format...", "Formatuj...");
-    canvas.text_centered(
-        &font::BOLD,
-        button,
-        label,
-        if usable { TEXT } else { MUTED },
-    );
-    if let Some(kind) = disks.format {
-        draw_dialog(canvas, disks, kind);
     }
 }

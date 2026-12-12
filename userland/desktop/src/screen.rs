@@ -1,6 +1,8 @@
 //! Picture of the whole screen, and which parts of it have changed.
 
-use libdelta::delta_abi::{FB_MORE, FbPacket, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, errno};
+use libdelta::delta_abi::{
+    FB_MORE, FbPacket, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, errno,
+};
 use libdelta::delta_abi::{pack_msg, unpack_msg};
 use libdelta::{Result, Shm, port_call, service_lookup, sleep, uptime_ms};
 use libdelta_ui::client::pixels;
@@ -82,6 +84,13 @@ impl Screen {
 
     pub fn take_changes(&mut self) -> [Rect; 4] {
         core::mem::replace(&mut self.changes, [Rect::new(0, 0, 0, 0); 4])
+    }
+
+    /// Moves everything on the screen to the right and down.
+    pub fn set_position(&self, right: i32, down: i32) {
+        let mut request = FbPacket::empty();
+        request.dirty = [right as i16 as u16, down as i16 as u16, 0, 0];
+        let _ = port_call(self.port, &pack_msg(MSG_FB_SET_POSITION, &request));
     }
 
     /// Shows an area that was drawn. `more`: other areas of the same picture follow.

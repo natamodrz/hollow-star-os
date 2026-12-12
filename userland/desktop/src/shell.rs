@@ -1,6 +1,5 @@
 //! Top bar, dock, Start and pointer.
 
-use core::cmp::Ordering;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering as Atomic};
 
@@ -500,45 +499,42 @@ pub fn start(
 const START_STEPS: i32 = 4;
 
 pub fn boot_area(screen: Rect) -> Rect {
-    Rect::new((screen.w - 360) / 2, (screen.h - 300) / 2, 360, 300)
+    let w = 460.min(screen.w);
+    Rect::new((screen.w - w) / 2, (screen.h - 200) / 2, w, 200)
 }
 
-/// Shows how far the start of the system is.
+/// The name of the system with its star, what happens now, and how far the start is.
 pub fn boot(canvas: &mut Canvas, screen: Rect, step: i32) {
-    canvas.fill(screen, BG);
+    const NAME: &str = "Hollow Star OS";
+    const GAP: i32 = 18;
+    canvas.fill(screen, 0);
     let area = boot_area(screen);
-    let star = Rect::new(area.x, area.y, area.w, 110);
-    canvas.text_centered(&font::EMBLEM, star, "★", ACCENT);
-    let name = Rect::new(area.x, area.y + 110, area.w, 30);
-    canvas.text_centered(&font::TITLE, name, "Hollow Star OS", TEXT);
-    let bar = Rect::new(area.x + 30, area.y + 154, area.w - 60, 6);
-    canvas.rounded(bar, 3, PANEL_ALT, 255);
-    let part = (bar.w * (step + 1) / (START_STEPS + 1)).min(bar.w);
-    canvas.rounded(Rect::new(bar.x, bar.y, part, bar.h), 3, ACCENT, 255);
+    let (name, star) = (font::LOGO.width(NAME), font::EMBLEM.width("★"));
+    let x = area.x + (area.w - name - GAP - star) / 2;
+    let row = |x, w| Rect::new(x, area.y, w, 110);
+    canvas.text_centered(&font::LOGO, row(x, name), NAME, TEXT);
+    canvas.text_centered(&font::EMBLEM, row(x + name + GAP, star), "★", ACCENT);
     let steps = tr(
         [
             "Starting the drivers",
-            "Reading the disks",
+            "Checking the disks",
             "Checking the protection of programs",
             "Starting the desktop",
         ],
         [
             "Uruchamianie sterowników",
-            "Odczytywanie dysków",
+            "Sprawdzanie dysków",
             "Sprawdzanie ochrony programów",
             "Uruchamianie pulpitu",
         ],
     );
-    for (i, text) in (0..).zip(steps) {
-        let y = area.y + 178 + i * 26;
-        let (dot, color) = match i.cmp(&step) {
-            Ordering::Less => (OK_GREEN, MUTED),
-            Ordering::Equal => (ACCENT, TEXT),
-            Ordering::Greater => (BORDER, MUTED),
-        };
-        canvas.rounded(Rect::new(area.x + 34, y + 3, 8, 8), 4, dot, 255);
-        canvas.text(&font::TEXT, area.x + 54, y, text, color);
-    }
+    let text = steps[step.clamp(0, START_STEPS - 1) as usize];
+    let line = Rect::new(area.x, area.y + 124, area.w, 22);
+    canvas.text_centered(&font::TEXT, line, text, MUTED);
+    let bar = Rect::new(area.x + 70, area.y + 160, area.w - 140, 6);
+    canvas.rounded(bar, 3, PANEL_ALT, 255);
+    let part = (bar.w * (step + 1) / (START_STEPS + 1)).min(bar.w);
+    canvas.rounded(Rect::new(bar.x, bar.y, part, bar.h), 3, ACCENT, 255);
 }
 
 /// How the work with the computer ends.

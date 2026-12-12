@@ -10,7 +10,7 @@ use std::{env, fs};
 
 use font::{Size, distance};
 
-const SIZES: [Size; 7] = [
+const SIZES: [Size; 8] = [
     Size {
         name: "TEXT",
         capitals: 10.0,
@@ -37,6 +37,13 @@ const SIZES: [Size; 7] = [
         capitals: 24.0,
         small_letters: 17.0,
         pen: 2.6,
+        cell: None,
+    },
+    Size {
+        name: "LOGO",
+        capitals: 36.0,
+        small_letters: 25.5,
+        pen: 3.8,
         cell: None,
     },
     Size {

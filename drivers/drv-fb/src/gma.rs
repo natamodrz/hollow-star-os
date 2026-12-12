@@ -15,9 +15,9 @@ const PAGE: usize = 4096;
 /// Longer than any copy, which can wait for the next picture.
 const TIMEOUT_MS: u64 = 150;
 
-struct Registers {
-    registers: usize,
-    ring: usize,
+pub struct Registers {
+    pub registers: usize,
+    pub ring: usize,
 }
 
 impl Hardware for Registers {
@@ -68,7 +68,7 @@ impl Gma {
             registers: info.registers,
             ring: info.memory + ring,
         };
-        let blitter = Blitter::new(hardware, info.place + ring as u32).ok_or(FB_BAD_START)?;
+        let blitter = Blitter::new(hardware, info.place + ring as u32, None).ok_or(FB_BAD_START)?;
         let mut gma = Self {
             blitter,
             info,

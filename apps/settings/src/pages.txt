@@ -21,6 +21,10 @@ picture = Picture|Obraz; night Night sky|Nocne niebo; aurora Aurora|Aurora; curt
 aurora_time = Time of the day|Pora dnia; auto With the clock|Według zegara; light Day|Dzień; dark Night|Noc
 wallpaper = Movement|Ruch; still None|Brak; rays Light|Światło; stars Stars|Gwiazdy; snow Snow|Śnieg; fireflies Fireflies|Świetliki
 open = Your own picture: right-click a JPG or PNG file|Własny obraz: kliknij prawym przyciskiem plik JPG lub PNG; Files Open Files|Otwórz Pliki
+[Screen|Ekran]
+icon = computer
+screen_x = Move the picture sideways|Przesunięcie obrazu w poziomie; -100..100 px 0
+screen_y = Move the picture down|Przesunięcie obrazu w pionie; -100..100 px 0
 [Dock|Dock]
 icon = dock
 dock_size = Size|Wielkość; 100..200 % 100

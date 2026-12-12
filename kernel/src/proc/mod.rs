@@ -55,6 +55,8 @@ struct Process {
     /// The account the process works for (`0` = the system), and the one its new programs get.
     user: u32,
     child_user: u32,
+    /// Pages of memory of its own.
+    pages: usize,
 }
 
 impl Process {
@@ -69,6 +71,7 @@ impl Process {
         resume: None,
         user: 0,
         child_user: 0,
+        pages: 0,
     };
 }
 
@@ -205,6 +208,8 @@ fn start_process(
         true => signals,
         false => signals.without_handlers(),
     };
+    // SAFETY: no thread has run in this space yet.
+    let pages = unsafe { space.private_pages() };
     let slot = table.get(0).ok_or(errno::ENOMEM)?;
     let user = sched::UserThread {
         pid,
@@ -227,6 +232,7 @@ fn start_process(
         resume: None,
         user: owner,
         child_user: child_owner,
+        pages,
     };
     Ok(pid)
 }
@@ -532,12 +538,15 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
         info_len,
     } = request;
     let (space, entry) = with_copy(me, (elf, elf_len), (info, info_len), prepare)?;
+    // SAFETY: nothing runs in the new space yet.
+    let pages = unsafe { space.private_pages() };
     {
         let mut short = [0; PROCESS_NAME];
         let named = read_name(me, (name, name_len), &mut short);
         let len = named.len();
         let mut table = TABLE.lock();
         if let Some(process) = table.get(me.pid) {
+            process.pages = pages;
             process.name = [0; PROCESS_NAME];
             process.name[..len].copy_from_slice(&short[..len]);
         }
@@ -672,7 +681,8 @@ pub fn list(out: &mut [ProcessInfo]) -> usize {
             name: process.name,
             name_len: len as u8,
             system: u8::from(system.contains(&process.pid)),
-            _pad: [0; 6],
+            user: process.user as u16,
+            memory_kib: (process.pages * PAGE_SIZE / 1024) as u32,
         };
         count += 1;
     }
@@ -932,6 +942,9 @@ pub fn vm_allocate(me: Current, pages: usize) -> Result<usize, isize> {
             }
             return Err(e);
         }
+    }
+    if let Some(process) = TABLE.lock().get(me.pid) {
+        process.pages += pages;
     }
     Ok(start)
 }

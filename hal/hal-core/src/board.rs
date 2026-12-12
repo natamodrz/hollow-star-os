@@ -52,6 +52,9 @@ impl BoardInfo {
     }
 }
 
+/// See [`BlitterInfo::engine`].
+pub const BLITTER_EXTRA: usize = 64 << 10;
+
 /// Memory of the graphics adapter that is not on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlitterInfo {
@@ -65,6 +68,9 @@ pub struct BlitterInfo {
     pub pipe: u32,
     /// Whether the adapter can show this memory instead of the screen.
     pub flips: bool,
+    /// Physical address of all registers if it can also copy (Haswell), or 0. Then the memory ends
+    /// with [`BLITTER_EXTRA`] bytes for commands.
+    pub engine: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -6,7 +6,7 @@ use libdelta::delta_abi::power::{
     MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
-    AudioPacket, FB_BLITTER, FB_CPU, FB_FLIP, FbPacket, IpcMessage, KbdDiagPacket,
+    AudioPacket, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_COPY, FbPacket, IpcMessage, KbdDiagPacket,
     MSG_AUDIO_STATUS, MSG_FB_GET_INFO, MSG_KBD_DIAG, SVC_AUDIO, SVC_FB, SVC_POWER, SVC_USB, errno,
     pack_msg, unpack_msg,
 };
@@ -172,6 +172,14 @@ fn acceleration(out: &mut Report) -> fmt::Result {
     write!(out, "{}: ", tr("Acceleration", "Akceleracja"))?;
     match state {
         FB_BLITTER => writeln!(out, "{}", tr("on", "włączona")),
+        FB_FLIP_COPY => writeln!(
+            out,
+            "{}",
+            tr(
+                "two pictures and the blitter, in time with the screen",
+                "dwa obrazy i blitter, w takt ekranu"
+            )
+        ),
         FB_FLIP => writeln!(
             out,
             "{}",

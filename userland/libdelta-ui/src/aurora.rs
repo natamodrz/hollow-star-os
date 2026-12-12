@@ -17,6 +17,29 @@ pub fn sine(angle: i32) -> i32 {
     sign * 256 * 4 * product / (5 * 512 * 512 / 4 - product)
 }
 
+/// Like [`sine`] with 16 times finer steps: 16384 for a whole circle, times 4096.
+fn fine_sine(angle: i32) -> i32 {
+    let angle = angle.rem_euclid(16_384);
+    let (half, sign) = if angle < 8192 {
+        (angle, 1)
+    } else {
+        (angle - 8192, -1)
+    };
+    let product = i64::from(half) * i64::from(8192 - half);
+    (sign * 4096 * 4 * product / (5 * 8192 * 8192 / 4 - product)) as i32
+}
+
+/// Like [`blend`], rounded up or down by a threshold of 0..256, so that no steps show.
+#[inline(always)]
+fn blend_dithered(pixel: u32, color: u32, alpha: u32, threshold: u32) -> u32 {
+    let keep = 256 - alpha;
+    let rb = (pixel & 0x00FF_00FF) * keep + (color & 0x00FF_00FF) * alpha;
+    let g = (pixel & 0x0000_FF00) * keep + (color & 0x0000_FF00) * alpha;
+    let rb = (rb + threshold * 0x0001_0001) >> 8;
+    let g = (g + (threshold << 8)) >> 8;
+    (rb & 0x00FF_00FF) | (g & 0x0000_FF00)
+}
+
 /// Mixes `color` into `pixel`; `alpha` 256 gives `color`.
 #[inline(always)]
 pub fn blend(pixel: u32, color: u32, alpha: u32) -> u32 {
@@ -305,10 +328,11 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
         let tone = look.shade(ribbon.color, 0x00B4_96E6);
         let [way, speed, start] = ribbon.sway;
         let moved = |shift: i32| {
-            let angle = time * speed / 4 + start + shift;
+            let begin = (start + shift) * 16;
+            let angle = time * speed * 4 + begin;
             // Where it is at the beginning belongs to the picture.
             let way = part(if lively { way * 3 } else { way });
-            (sine(angle) - sine(start + shift)) * way / 512
+            (fine_sine(angle) - fine_sine(begin)) / 2 * way / 4096
         };
         // How bright it is now, of 256.
         let glow = match lively {
@@ -327,27 +351,29 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
         let [from, to, appears, vanishes] = ribbon.reach;
         let rows = (height * from / 1000).max(above)..(height * to / 1000).min(below);
         for y in rows {
-            let at = y * 1000 / height;
-            let strength = [(at - from, appears), (to - at, vanishes)]
-                .map(|(gone, length)| ((gone + 1) * 256 / length.max(1)).clamp(0, 256));
+            // In 1/64 of a thousandth.
+            let at = y * 64_000 / height;
+            let strength = [(at - from * 64, appears), (to * 64 - at, vanishes)]
+                .map(|(gone, length)| ((gone + 64) * 4 / length.max(1)).clamp(0, 256));
             let calmed = match calm {
                 NOWHERE => 256,
                 _ => 256 + (glow - 256) * (calm - y).clamp(0, calm) / calm.max(1),
             };
             let strength = strength[0] * strength[1] / 256 * calmed / 256;
-            // 4096 at the horizon.
-            let down = y * 4096 / (height * HORIZON / 1000).max(1);
+            // 16384 at the horizon.
+            let down = y * 16_384 / (height * HORIZON / 1000).max(1);
             let [a, b] = sides.map(|(top, foot, bend, _, sway)| {
                 let sway = match calm {
                     NOWHERE => sway,
                     _ => sway * (calm - y).clamp(0, calm) / calm.max(1),
                 };
                 let (top, foot) = (top + sway, foot + sway / 8);
-                top + (foot - top) * (down >> 2) / 1024 + sine(down / 8) * bend / 256
+                top + (foot - top) * down / 16_384 + fine_sine(down / 2) * bend / 4096
             });
             // White from the place where the sky gets light.
-            let white = ((down - 300) / 12).clamp(0, 256);
+            let white = ((down - 1200) / 48).clamp(0, 256);
             let color = blend(tone, bright, (white * white / 256) as u32);
+            let thresholds = BAYER[(y & 3) as usize];
             let first = (a.min(b) - line).div_euclid(SUB).max(left);
             let last = ((a.max(b) + line).div_euclid(SUB) + 1).min(right);
             let inner = (b - a).max(1);
@@ -368,11 +394,12 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
                     alpha += (start + (end - start) * across / 256) * cover / SUB;
                 }
                 // Brighter toward the horizon.
-                let alpha = alpha * (235 + (down / 32).min(90)) / 256;
+                let alpha = alpha * (235 + (down / 128).min(90)) / 256;
                 let alpha = (alpha.min(250) * strength / 256 * seen / 256).min(250);
                 if alpha > 1 {
                     let pixel = &mut pixels[((area.y + y) * row + area.x + x) as usize];
-                    *pixel = blend(*pixel, color, alpha as u32);
+                    let threshold = thresholds[(x & 3) as usize] as u32 * 16;
+                    *pixel = blend_dithered(*pixel, color, alpha as u32, threshold);
                 }
             }
         }

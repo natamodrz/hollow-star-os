@@ -8,6 +8,7 @@ use libdelta::delta_abi::{FB_BAD_MEMORY, FB_BAD_WAIT, ScreenInfo};
 use libgma::Area;
 use libgma::flip::{Areas, Flipper, Registers};
 
+use crate::engine::Engine;
 use crate::gma::{memory_works, wait};
 
 struct Planes(usize);
@@ -28,6 +29,10 @@ pub struct Flip {
     flipper: Flipper<Planes>,
     /// Where the CPU sees both pictures.
     pictures: [usize; 2],
+    places: [u32; 2],
+    pitch: u32,
+    /// Copies what the hidden picture misses, if the adapter can do that.
+    engine: Option<Engine>,
 }
 
 impl Flip {
@@ -50,6 +55,9 @@ impl Flip {
         let mut flip = Self {
             flipper: Flipper::new(Planes(info.registers), info.pipe, places, all),
             pictures: [screen.virt_base, info.memory],
+            places,
+            pitch: screen.pitch,
+            engine: None,
         };
         // Shows the black picture for a moment.
         flip.draw(all);
@@ -58,7 +66,41 @@ impl Flip {
         works &= flip.prepare().is_some();
         flip.stop();
         works &= flip.prepare().is_some();
-        works.then_some(flip).ok_or(FB_BAD_WAIT)
+        if !works {
+            return Err(FB_BAD_WAIT);
+        }
+        flip.engine = Engine::open(screen);
+        Ok(flip)
+    }
+
+    pub fn copies(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    /// Lets the adapter copy `area` from the picture on the screen to the hidden one. Returns false
+    /// if the CPU must draw it. `next` is drawn by the CPU afterwards.
+    pub fn copy(&mut self, area: Area, next: Area) -> bool {
+        let Some(engine) = &mut self.engine else {
+            return false;
+        };
+        let hidden = self.flipper.hidden();
+        let (from, to) = (self.places[1 - hidden], self.places[hidden]);
+        engine.copy(from, to, self.pitch, area);
+        if !area.touches(&next) || engine.finish() {
+            return true;
+        }
+        self.engine = None;
+        false
+    }
+
+    /// Waits for the copies of the adapter. Returns false if they did not end, and never uses it
+    /// again then.
+    pub fn finish(&mut self) -> bool {
+        let done = self.engine.as_mut().is_none_or(Engine::finish);
+        if !done {
+            self.engine = None;
+        }
+        done
     }
 
     /// Waits until the hidden picture is free, and returns its address. `None` if the adapter does

@@ -223,6 +223,16 @@ impl Space {
         None
     }
 
+    /// Number of pages that belong to this space alone.
+    ///
+    /// # Safety
+    ///
+    /// The tables must not change meanwhile.
+    pub unsafe fn private_pages(self) -> usize {
+        // SAFETY: the caller makes sure that the tables stay.
+        unsafe { count_private(self.0, LEVELS - 1, KERNEL_HALF) }
+    }
+
     /// Frees the user half and the root table.
     ///
     /// # Safety
@@ -308,6 +318,28 @@ unsafe fn copy_table(
         }
     }
     Some(())
+}
+
+/// Counts the private pages below the first `count` entries of a table.
+///
+/// # Safety
+///
+/// `phys` must be a user page table of `level` that does not change meanwhile.
+unsafe fn count_private(phys: usize, level: usize, count: usize) -> usize {
+    (0..count)
+        .map(|i| {
+            // SAFETY: `i` is below `ENTRIES`.
+            let entry = unsafe { *table(phys).add(i) };
+            match entry & PRESENT != 0 {
+                // SAFETY: a lower table of the same space, which does not change either.
+                true if level > 0 => unsafe {
+                    count_private(frame_of(entry).as_usize(), level - 1, ENTRIES)
+                },
+                true => usize::from(entry & SHARED == 0),
+                false => 0,
+            }
+        })
+        .sum()
 }
 
 /// # Safety

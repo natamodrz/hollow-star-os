@@ -54,6 +54,7 @@ pub fn generate(source: &str, sizes: &[Size]) -> String {
         let mut pixels = Vec::new();
         for &character in &characters {
             let needed = match size.name {
+                "LOGO" => "Hollow Star OS".contains(character),
                 "EMBLEM" => character == '★',
                 "CLOCK" => matches!(character, '0'..=':'),
                 // Names of accounts and of the system.

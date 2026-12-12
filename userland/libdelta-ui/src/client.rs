@@ -117,7 +117,10 @@ pub struct Window {
     menu_bar: MenuBar,
     /// Fills the menus, also when the language has changed.
     menus: Option<fn(&mut MenuBar)>,
+    /// What the desktop shows. It reads this at any time, so only finished pictures go there.
     frame: Shm,
+    /// What the program draws.
+    picture: Shm,
     width: usize,
     flags: u32,
     /// Smallest and largest size that the user can choose.
@@ -172,10 +175,11 @@ impl Window {
     fn connect(title: &str, width: usize, height: usize, flags: u32) -> Result<Self> {
         settings::load();
         let port = service_lookup(SVC_DESKTOP)?;
-        let (frame, width) = Self::new_frame(port, title, width, height, flags)?;
+        let (frame, picture, width) = Self::new_frame(port, title, width, height, flags)?;
         Ok(Self {
             port,
             frame,
+            picture,
             width,
             flags,
             least: (0, 0),
@@ -202,14 +206,14 @@ impl Window {
         menus(bar);
     }
 
-    /// Gives the desktop a picture of about this size. Returns it and its width.
+    /// Gives the desktop a picture of about this size. Returns it, one to draw to, and their width.
     fn new_frame(
         port: usize,
         title: &str,
         width: usize,
         height: usize,
         flags: u32,
-    ) -> Result<(Shm, usize)> {
+    ) -> Result<(Shm, Shm, usize)> {
         let mut request = DesktopPacket::with_text(title.as_bytes());
         request.width = width as u32;
         request.height = height as u32;
@@ -217,11 +221,12 @@ impl Window {
         request.width = granted.width;
         request.height = granted.height;
         let width = granted.width as usize;
-        let frame = Shm::new(width * granted.height as usize * 4)?;
+        let bytes = width * granted.height as usize * 4;
+        let (frame, picture) = (Shm::new(bytes)?, Shm::new(bytes)?);
         frame.allow(port)?;
         request.shm_id = frame.id() as u64;
         call(port, MSG_DESKTOP_CONNECT, flags, &request)?;
-        Ok((frame, width))
+        Ok((frame, picture, width))
     }
 
     /// Chooses whether the window stays above the others, and whether it has a title bar and a
@@ -244,22 +249,37 @@ impl Window {
 
     /// Asks for another size. The window changes with the next picture.
     pub fn resize(&mut self, width: usize, height: usize) -> Result<()> {
-        (self.frame, self.width) = Self::new_frame(self.port, "", width, height, self.flags)?;
+        (self.frame, self.picture, self.width) =
+            Self::new_frame(self.port, "", width, height, self.flags)?;
         Ok(())
     }
 
     pub fn canvas(&mut self) -> Canvas<'_> {
-        Canvas::new(pixels(&mut self.frame), self.width)
+        Canvas::new(pixels(&mut self.picture), self.width)
     }
 
     /// Shows what was drawn. Returns when the picture may be changed again.
-    pub fn present(&self) {
+    pub fn present(&mut self) {
         self.present_part(Rect::new(0, 0, 0, 0));
     }
 
     /// Shows only `area`. An empty one means everything. Returns whether the user can see it, which
     /// is only known for the picture behind all windows.
-    pub fn present_part(&self, area: Rect) -> bool {
+    pub fn present_part(&mut self, area: Rect) -> bool {
+        let width = self.width;
+        let from = pixels(&mut self.picture);
+        let to = pixels(&mut self.frame);
+        let height = from.len() / width.max(1);
+        let all = Rect::new(0, 0, width as i32, height as i32);
+        let Rect { x, y, w, h } = match area.is_empty() {
+            true => all,
+            false => area.intersect(all),
+        };
+        for row in y..y + h {
+            let start = row as usize * width + x as usize;
+            let points = start..start + w as usize;
+            to[points.clone()].copy_from_slice(&from[points]);
+        }
         let mut request = DesktopPacket::empty();
         request.shm_id = self.frame.id() as u64;
         if !area.is_empty() {
@@ -340,7 +360,7 @@ impl Window {
                 let width = limit(x as usize, self.least.0, self.most.0);
                 let height = limit(y as usize, self.least.1, self.most.1);
                 let frame = Self::new_frame(self.port, "", width, height, self.flags);
-                (self.frame, self.width) = frame.ok()?;
+                (self.frame, self.picture, self.width) = frame.ok()?;
                 let canvas = self.canvas();
                 let (width, height) = (canvas.width(), canvas.height());
                 Some(Event::Resize { width, height })

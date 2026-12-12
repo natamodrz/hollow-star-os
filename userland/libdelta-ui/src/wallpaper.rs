@@ -136,8 +136,8 @@ pub mod file {
     const HEADER: usize = 16;
     const SMALL: (usize, usize) = (256, 144);
     const SMALL_END: usize = HEADER + SMALL.0 * SMALL.1 * 3;
-    /// Points of the largest copy, because files are read at once.
-    const MOST: usize = 5_000_000;
+    /// Points of the largest copy, as many as a 4K screen has.
+    const MOST: usize = 3840 * 2160;
 
     fn pack(points: &[u32], out: &mut [u8]) {
         for (point, bytes) in points.iter().zip(out.as_chunks_mut::<3>().0) {
@@ -169,7 +169,12 @@ pub mod file {
         fill(picture, size, large, screen.0);
         pack(large, &mut data[SMALL_END..]);
         let _ = fs::make_dir("/user/config");
-        fs::write(PATH, &data)
+        let data = &data[..SMALL_END + count * 3];
+        fs::create(PATH, data.len() as u64)?;
+        for (part, offset) in data.chunks(fs::PART).zip((0..).step_by(fs::PART)) {
+            fs::write_part(PATH, offset, part)?;
+        }
+        Ok(())
     }
 
     /// Fills `area` with the copy in the file `path`.
@@ -179,32 +184,37 @@ pub mod file {
         }
         let (width, height) = (area.w as usize, area.h as usize);
         let is_small = width <= SMALL.0 && height <= SMALL.1;
-        let data = match is_small {
-            true => fs::read_part(path, 0, SMALL_END)?,
-            false => fs::read(path)?,
-        };
-        if data.len() < SMALL_END || !data.starts_with(MAGIC) {
+        let start = fs::read_part(path, 0, SMALL_END)?;
+        if start.len() < SMALL_END || !start.starts_with(MAGIC) {
             return Err(errno::EINVAL);
         }
-        let number =
-            |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
-        let (size, bytes) = match is_small {
-            true => (SMALL, &data[HEADER..SMALL_END]),
-            false => (
-                (number(8) as usize, number(12) as usize),
-                &data[SMALL_END..],
-            ),
+        let number = |at: usize| {
+            let bytes = [start[at], start[at + 1], start[at + 2], start[at + 3]];
+            u32::from_le_bytes(bytes) as usize
         };
-        let count = size
-            .0
-            .checked_mul(size.1)
-            .filter(|count| (1..=MOST).contains(count));
-        let count = count
-            .filter(|count| bytes.len() >= count * 3)
-            .ok_or(errno::EINVAL)?;
+        let size = match is_small {
+            true => SMALL,
+            false => (number(8), number(12)),
+        };
+        let count = size.0.checked_mul(size.1);
+        let count = count.filter(|count| (1..=MOST).contains(count));
+        let count = count.ok_or(errno::EINVAL)?;
         let mut points = Shm::new(count * 4)?;
         let points = &mut pixels(&mut points)[..count];
-        unpack(bytes, points);
+        if is_small {
+            unpack(&start[HEADER..SMALL_END], points);
+        } else {
+            // Whole points in each part.
+            const PART: usize = fs::PART / 4;
+            for (place, part) in points.chunks_mut(PART).enumerate() {
+                let offset = (SMALL_END + place * PART * 3) as u64;
+                let bytes = fs::read_part(path, offset, part.len() * 3)?;
+                if bytes.len() < part.len() * 3 {
+                    return Err(errno::EINVAL);
+                }
+                unpack(&bytes, part);
+            }
+        }
         if size == (width, height) {
             canvas.image(area.x, area.y, points, width);
         } else {

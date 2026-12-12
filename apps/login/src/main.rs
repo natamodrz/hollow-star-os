@@ -85,6 +85,8 @@ pub struct Login {
     /// The computer is switched off or the user is logged out (0) and only words are shown: 1
     /// restarts, 2 switches off, and 3 says that the user must do that.
     farewell: Option<u64>,
+    /// The star was there before.
+    continued: bool,
 }
 
 #[unsafe(no_mangle)]
@@ -101,12 +103,27 @@ fn delta_main() -> usize {
         (canvas.width(), canvas.height())
     };
     let screen = Rect::new(0, 0, width, height);
+    let mut continued = false;
+    loop {
+        match show(&mut window, screen, continued) {
+            Some(code) => return code,
+            None => continued = true,
+        }
+    }
+}
+
+/// Shows the accounts, or words while the computer is switched off or the user is logged out.
+/// Returns the exit code, or `None` when the desktop wants the other one. `continued`: the star is
+/// on the screen already.
+fn show(window: &mut Window, screen: Rect, continued: bool) -> Option<usize> {
+    let (width, height) = (screen.w, screen.h);
     let Ok(mut base) = Shm::new((width * height * 4) as usize) else {
-        return 1;
+        return Some(1);
     };
     let size = (width * height) as usize;
     // The desktop tells who has locked the screen.
-    let (kind, locked) = Window::purpose().unwrap_or_default();
+    let purpose = Window::purpose().unwrap_or_default();
+    let (kind, locked) = purpose;
     let farewell = (&*locked == "farewell").then_some(kind);
     let locked = if farewell.is_some() {
         Text::default()
@@ -126,12 +143,12 @@ fn delta_main() -> usize {
         false => behind.draw(&mut painted, screen),
     }
     let (Ok(below), Ok(wallpaper)) = (Shm::new(size * 4), Shm::new(size * 4)) else {
-        return 1;
+        return Some(1);
     };
     let (w, h) = look::FRAME;
     let colors = look::Colors::of(is_aurora);
     let (Ok(glass), Ok(star)) = (glass::frame(w, h), glass::star(colors.star)) else {
-        return 1;
+        return Some(1);
     };
     let sky = match effects && !is_aurora {
         true => Movement::new("wallpaper=stars\n", screen),
@@ -165,10 +182,11 @@ fn delta_main() -> usize {
         picture: behind,
         scene: 0,
         farewell,
+        continued,
     };
     if login.people.count == 0 && farewell.is_none() {
         println!("[login]  There are no accounts");
-        return 1;
+        return Some(1);
     }
     // A single account needs no list.
     if login.people.count == 1 {
@@ -209,7 +227,7 @@ fn delta_main() -> usize {
             && (now >= start + login.leave_ms() || !login.effects)
         {
             let _ = client::settings_changed();
-            return 0;
+            return Some(0);
         }
         let spent = uptime_ms() - now;
         let frame = if settled { IDLE_MS } else { FRAME_MS };
@@ -225,6 +243,12 @@ fn delta_main() -> usize {
             Pointer::hand(login.clickable(screen, x, y))
         });
         if let Some(event) = event {
+            if matches!(event, Event::Settings)
+                && login.leaving.is_none()
+                && Window::purpose().is_ok_and(|new| (new.0, &*new.1) != (purpose.0, &*purpose.1))
+            {
+                return None;
+            }
             login.handle(event, screen);
         }
     }
@@ -554,6 +578,7 @@ impl Login {
     fn star_seen(&self, now: u64) -> i32 {
         match self.leaving {
             Some(start) => 256 - self.part(now, start, self.leave_ms() - VANISH_MS, VANISH_MS - 50),
+            None if self.continued => 256,
             None => self.part(now, self.started, 0, 250),
         }
     }

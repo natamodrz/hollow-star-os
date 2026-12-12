@@ -719,6 +719,14 @@ impl Desktop {
             let settings = accounts::login_settings(&self.waiting);
             wallpaper::use_picture(wallpaper::Picture::of_login(&settings));
         }
+        // The login screen does not jump to another place.
+        let own = match self.login {
+            true => accounts::login_settings(&self.waiting),
+            false => settings,
+        };
+        let way = |key| settings::get(&own, key).and_then(|way| way.parse::<i16>().ok());
+        let [right, down] = ["screen_x", "screen_y"].map(|key| way(key).unwrap_or(0).into());
+        self.screen.set_position(right, down);
         for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
             window.send(Event::key(KeyCode::Settings, 0));
         }
@@ -987,6 +995,10 @@ impl Desktop {
             (false, true) => ("Login", LOGIN),
             (false, false) => ("Files", HOME),
         };
+        // The program that showed the farewell shows the accounts now.
+        if argument == LOGIN && self.turn_login(LOGIN, 0) {
+            return;
+        }
         let mut children = self.children.iter().flatten();
         if !children.any(|c| &*c.argument == argument)
             && let Err(code) = self.launch(name, argument)
@@ -1002,11 +1014,30 @@ impl Desktop {
         child.is_some_and(|child| &*child.argument == argument)
     }
 
-    /// Shows what happens now in the look of the login screen.
+    /// Tells the login screen to show the accounts or the farewell from now on. Returns whether it
+    /// is running.
+    fn turn_login(&mut self, argument: &str, kind: u64) -> bool {
+        // One that somebody has used to log in is about to end.
+        let stays = |c: &&mut Child| {
+            &*c.argument == FAREWELL || &*c.argument == LOGIN && self.session.is_none()
+        };
+        let Some(child) = self.children.iter_mut().flatten().find(stays) else {
+            return false;
+        };
+        if &*child.argument != argument || child.kind != kind {
+            (child.argument, child.kind) = (Text::from(argument), kind);
+            let pid = child.pid as u64;
+            if let Some(home) = self.home.as_mut().filter(|home| home.pid == pid) {
+                home.send(Event::key(KeyCode::Settings, 0));
+            }
+        }
+        true
+    }
+
+    /// Shows what happens now on the login screen.
     fn say_farewell(&mut self, end: Option<End>) {
         let kind = end.map_or(0, |end| end as u64);
-        let mut children = self.children.iter().flatten();
-        if children.any(|c| &*c.argument == FAREWELL && c.kind == kind) {
+        if self.turn_login(FAREWELL, kind) {
             return;
         }
         // Like the login screen, it does not belong to the account.
@@ -1679,7 +1710,9 @@ impl Desktop {
                 window.close();
             }
         }
-        if let Some(home) = &mut self.home {
+        // The login screen stays, for the farewell.
+        let stays = how == Leaving::LogOut && (self.home_is(LOGIN) || self.home_is(FAREWELL));
+        if let Some(home) = self.home.as_mut().filter(|_| !stays) {
             home.close();
         }
         if how == Leaving::LogOut {

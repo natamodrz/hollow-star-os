@@ -5,14 +5,16 @@
 //! Display server (`svc.fb`). Copies finished frames from shared memory to the screen that the
 //! bootloader has set up. Runs in Ring 3 and can reach only the pixels.
 
+mod engine;
 mod flip;
 mod gma;
 
 use flip::Flip;
 use gma::Gma;
 use libdelta::delta_abi::{
-    BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_MORE, FB_STOPPED, FbPacket, IpcMessage,
-    MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
+    BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_COPY, FB_MORE, FB_STOPPED, FbPacket,
+    IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB,
+    ScreenInfo, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, println, screen_info, service_register,
@@ -30,6 +32,8 @@ struct Screen {
     flip: Option<Flip>,
     /// `hw_active` in replies.
     state: u8,
+    /// How far the picture is moved to the right and down.
+    shift: [i32; 2],
 }
 
 impl Screen {
@@ -40,22 +44,51 @@ impl Screen {
             self.frame = None;
             self.frame = Some(Shm::open(id)?);
         }
-        let frame = self.frame.as_deref().unwrap_or_default();
-        if frame.len() < width * height * 4 {
+        if self.frame.as_ref().map_or(0, |frame| frame.len()) < width * height * 4 {
+            self.frame = None;
             return Err(errno::EINVAL);
         }
-        let [mut x, mut y, w, h] = match request.dirty.map(usize::from) {
-            [_, _, 0, _] | [_, _, _, 0] => [0, 0, width, height],
-            dirty => dirty,
+        let area = match request.dirty.map(i32::from) {
+            [_, _, 0, _] | [_, _, _, 0] => [0, 0, width as i32, height as i32],
+            [x, y, w, h] => {
+                let [right, down] = self.shift;
+                let (left, top) = ((x + right).max(0), (y + down).max(0));
+                [left, top, x + right + w - left, y + down + h - top]
+            }
         };
-        let (mut right, mut bottom) = ((x + w).min(width), (y + h).min(height));
+        self.show(area, request._pad[0] & FB_MORE != 0);
+        Ok(())
+    }
+
+    /// Moves the picture and shows all of it again.
+    fn set_position(&mut self, request: &FbPacket) {
+        let [right, down, ..] = request.dirty.map(|way| i32::from(way as i16));
+        let (w, h) = (self.info.width as i32, self.info.height as i32);
+        let shift = [right.clamp(-w / 4, w / 4), down.clamp(-h / 4, h / 4)];
+        if core::mem::replace(&mut self.shift, shift) != shift && self.frame.is_some() {
+            self.show([0, 0, w, h], false);
+        }
+    }
+
+    /// Brings an area of the screen up to date. `more`: other areas of the same picture follow.
+    fn show(&mut self, [x, y, w, h]: [i32; 4], more: bool) {
+        let frame = self.frame.take();
+        self.show_frame(frame.as_deref().unwrap_or_default(), [x, y, w, h], more);
+        self.frame = frame;
+    }
+
+    fn show_frame(&mut self, frame: &[u8], [x, y, w, h]: [i32; 4], more: bool) {
+        let (width, height) = (self.info.width as usize, self.info.height as usize);
+        let (mut right, mut bottom) = (
+            (x + w).clamp(0, width as i32) as usize,
+            (y + h).clamp(0, height as i32) as usize,
+        );
+        let (mut x, mut y) = (x as usize, y as usize);
         if x >= right || y >= bottom {
-            if request._pad[0] & FB_MORE == 0
-                && let Some(flip) = &mut self.flip
-            {
+            if !more && let Some(flip) = &mut self.flip {
                 flip.show();
             }
-            return Ok(());
+            return;
         }
         let area = Area {
             x: x as u32,
@@ -65,14 +98,28 @@ impl Screen {
         };
         if let Some(mut flip) = self.flip.take() {
             if let Some(memory) = flip.prepare() {
-                for area in flip.draw(area).chain([area]) {
-                    self.copy(memory, frame, area);
+                let missing = flip.draw(area);
+                for other in missing {
+                    if !flip.copy(other, area) {
+                        self.copy(memory, frame, other);
+                    }
                 }
-                if request._pad[0] & FB_MORE == 0 {
+                self.copy(memory, frame, area);
+                if !flip.finish() {
+                    // Nobody knows how much of the copies has arrived.
+                    for other in missing.chain([area]) {
+                        self.copy(memory, frame, other);
+                    }
+                }
+                if self.state == FB_FLIP_COPY && !flip.copies() {
+                    println!("[fb]     The blitter hangs, the CPU copies now");
+                    self.state = FB_FLIP;
+                }
+                if !more {
                     flip.show();
                 }
                 self.flip = Some(flip);
-                return Ok(());
+                return;
             }
             println!("[fb]     The adapter does not change pictures, the CPU draws now");
             flip.stop();
@@ -103,16 +150,40 @@ impl Screen {
         if let Some(gma) = &mut self.gma {
             gma.show(area);
         }
-        Ok(())
     }
 
-    /// Copies an area of `frame` to a picture at `target`.
+    /// Copies an area of the screen from `frame` to a picture at `target`. Where the frame does not
+    /// reach because it was moved, the screen gets black.
     fn copy(&self, target: usize, frame: &[u8], area: Area) {
-        let Area { x, y, w, h } = area;
-        for row in y as usize..(y + h) as usize {
-            let start = (row * self.info.width as usize + x as usize) * 4;
-            if let Some(pixels) = frame.get(start..start + w as usize * 4) {
-                self.draw(target, x as usize, row, pixels);
+        const BLACK: [u8; 1024] = [0; 1024];
+        let (width, height) = (self.info.width as i32, self.info.height as i32);
+        let [x, y, w, h] = [area.x, area.y, area.w, area.h].map(|value| value as i32);
+        let [shift, down] = self.shift;
+        for row in y..y + h {
+            // The part of the row that the frame has.
+            let from = shift.clamp(x, x + w);
+            let to = (width + shift).clamp(from, x + w);
+            let (from, to) = match (0..height).contains(&(row - down)) {
+                true => (from, to),
+                false => (x, x),
+            };
+            for (mut at, end) in [(x, from), (to, x + w)] {
+                while at < end {
+                    let count = (end - at).min(256);
+                    self.draw(
+                        target,
+                        at as usize,
+                        row as usize,
+                        &BLACK[..count as usize * 4],
+                    );
+                    at += count;
+                }
+            }
+            if from < to {
+                let start = (((row - down) * width + from - shift) * 4) as usize;
+                if let Some(pixels) = frame.get(start..start + (to - from) as usize * 4) {
+                    self.draw(target, from as usize, row as usize, pixels);
+                }
             }
         }
     }
@@ -161,6 +232,7 @@ fn serve() -> Result<()> {
             Err(state) => (None, None, state),
         },
         _ => match Flip::open(&info) {
+            Ok(flip) if flip.copies() => (None, Some(flip), FB_FLIP_COPY),
             Ok(flip) => (None, Some(flip), FB_FLIP),
             Err(state) => (None, None, state),
         },
@@ -168,6 +240,7 @@ fn serve() -> Result<()> {
     match state {
         FB_CPU => {}
         FB_BLITTER => println!("[fb]     The blitter copies pictures"),
+        FB_FLIP_COPY => println!("[fb]     Two pictures, in time with the screen, and the blitter"),
         FB_FLIP => println!("[fb]     Two pictures, in time with the screen"),
         _ => println!("[fb]     The adapter does not work ({state}), the CPU draws"),
     }
@@ -177,6 +250,7 @@ fn serve() -> Result<()> {
         gma,
         flip,
         state,
+        shift: [0; 2],
     };
     let port = port_create(16)?;
     service_register(SVC_FB, port)?;
@@ -187,6 +261,10 @@ fn serve() -> Result<()> {
                 let result = match msg.tag {
                     MSG_FB_GET_INFO => Ok(()),
                     MSG_FB_PRESENT => screen.present(&packet),
+                    MSG_FB_SET_POSITION => {
+                        screen.set_position(&packet);
+                        Ok(())
+                    }
                     _ => Err(errno::ENOSYS),
                 };
                 packet.width = info.width;

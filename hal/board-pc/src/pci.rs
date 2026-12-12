@@ -720,6 +720,8 @@ pub struct IntelHd {
     /// Main memory that belongs to the graphics, and the register with its size.
     pub reserved: core::ops::Range<u32>,
     pub control: u32,
+    /// The only generation whose blitter we use until now.
+    pub haswell: bool,
 }
 
 pub fn intel_hd() -> Option<IntelHd> {
@@ -756,6 +758,7 @@ pub fn intel_hd() -> Option<IntelHd> {
                 planes,
                 reserved: start..(start + size.saturating_sub(OWN)),
                 control,
+                haswell,
             });
         }
         true

@@ -34,6 +34,10 @@ const COPY: u32 = 2 << 29 | 0x53 << 22 | 3 << 20 | 6;
 const PIXELS_32: u32 = 3 << 24;
 const KEEP_SOURCE: u32 = 0xCC << 16;
 
+/// Ends all writes of the newer blitters, forgets old places, and then writes a number to memory.
+const FLUSH_AND_TELL: u32 = 0x26 << 23 | 1 << 18 | 1 << 14 | 2;
+const OWN_MEMORY: u32 = 1 << 2;
+
 /// Bytes for the longest command, with an empty one at the end.
 const LONGEST: u32 = 16 * 4;
 
@@ -86,12 +90,23 @@ pub struct Output {
 pub struct Blitter<H> {
     hardware: H,
     tail: u32,
+    /// Where the newer blitters tell how many copies they have finished.
+    counter: Option<u32>,
+    copies: u32,
 }
 
 impl<H: Hardware> Blitter<H> {
     /// `ring` is the place of the memory for commands, as the adapter sees it.
-    pub fn new(hardware: H, ring: u32) -> Option<Self> {
-        let mut blitter = Self { hardware, tail: 0 };
+    ///
+    /// The blitters from Sandy Bridge on have the same registers at another place. They need a
+    /// `counter`: the place of 4 bytes, where they write [`Self::copies`] after each copy.
+    pub fn new(hardware: H, ring: u32, counter: Option<u32>) -> Option<Self> {
+        let mut blitter = Self {
+            hardware,
+            tail: 0,
+            counter,
+            copies: 0,
+        };
         blitter.stop();
         let hardware = &mut blitter.hardware;
         if hardware.read(HEAD) & HEAD_PLACE != 0 {
@@ -122,6 +137,11 @@ impl<H: Hardware> Blitter<H> {
 
     fn head(&self) -> u32 {
         self.hardware.read(HEAD) & HEAD_PLACE
+    }
+
+    /// Number of copies that were asked for.
+    pub fn copies(&self) -> u32 {
+        self.copies
     }
 
     pub fn is_busy(&self) -> bool {
@@ -160,11 +180,25 @@ impl<H: Hardware> Blitter<H> {
         let start = area.y << 16 | area.x;
         let end = (area.y + area.h) << 16 | (area.x + area.w);
         let format = PIXELS_32 | KEEP_SOURCE | pitch;
-        let copy = [COPY, format, start, end, to, start, pitch, from, FLUSH];
+        let copy = [COPY, format, start, end, to, start, pitch, from];
         commands[len..len + copy.len()].copy_from_slice(&copy);
+        len += copy.len();
+        self.copies = self.copies.wrapping_add(1);
+        match self.counter {
+            Some(place) => {
+                let tell = [FLUSH_AND_TELL, place | OWN_MEMORY, self.copies];
+                commands[len..len + tell.len()].copy_from_slice(&tell);
+                // The upper half of the number is empty.
+                len += tell.len() + 1;
+            }
+            None => {
+                commands[len] = FLUSH;
+                len += 1;
+            }
+        }
         // The tail must stay a multiple of 8, and the head only passes the last, empty command when
         // everything has been written.
-        len = (len + copy.len() + 1).next_multiple_of(2);
+        len = (len + 1).next_multiple_of(2);
         for (i, command) in (0..).zip(&commands[..len]) {
             self.hardware.put(self.tail + i * 4, *command);
         }
@@ -232,6 +266,11 @@ mod tests {
                             }
                         }
                     }
+                    FLUSH_AND_TELL => {
+                        let [place, number, upper] = [(); 3].map(|()| self.next());
+                        assert_eq!((place & 7, upper), (OWN_MEMORY, 0));
+                        self.memory[((place & !7) / 4) as usize] = number;
+                    }
                     other => panic!("unknown command {other:#x}"),
                 }
             }
@@ -263,7 +302,7 @@ mod tests {
     fn blitter() -> (Shared, Blitter<Shared>) {
         let adapter = Shared::default();
         adapter.0.borrow_mut().memory = vec![0; ((RING_PLACE + RING) / 4) as usize];
-        let blitter = Blitter::new(adapter.clone(), RING_PLACE).unwrap();
+        let blitter = Blitter::new(adapter.clone(), RING_PLACE, None).unwrap();
         (adapter, blitter)
     }
 
@@ -290,6 +329,22 @@ mod tests {
         assert_eq!(adapter.waits[0], [1, 1 << 16 | 5, 1 << 5]);
         // Nothing around an area changes.
         assert_eq!(adapter.memory[0x1000 + 31 * 64], 0);
+    }
+
+    #[test]
+    fn newer_ones_count_their_copies() {
+        const COUNTER: u32 = 0x7FF8;
+        let (adapter, _) = blitter();
+        let mut blitter = Blitter::new(adapter.clone(), RING_PLACE, Some(COUNTER)).unwrap();
+        for i in 1..1000 {
+            let (x, y, w, h) = (i % 60, i % 30, 2, 2);
+            let place = ((y * PITCH + x * 4) / 4) as usize;
+            adapter.0.borrow_mut().memory[place] = i;
+            blitter.copy(0, 0x4000, PITCH, Area { x, y, w, h }, None);
+            let memory = &adapter.0.borrow().memory;
+            assert_eq!(memory[0x1000 + place], i);
+            assert_eq!(memory[(COUNTER / 4) as usize], blitter.copies());
+        }
     }
 
     #[test]

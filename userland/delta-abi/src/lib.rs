@@ -163,6 +163,9 @@ pub const MSG_FB_GPU_MEM_ALLOC: u64 = 0x405;
 pub const MSG_FB_GPU_TARGET: u64 = 0x406;
 /// Largest region `SyscallId::MapGpuMem` maps (4 MiB).
 pub const GPU_MEM_MAP_MAX: usize = 4 * 1024 * 1024;
+/// Moves the picture on the screen (Standard edition only): `dirty[0]` pixels to the right and
+/// `dirty[1]` down, both as `i16`. The rest of the screen is black.
+pub const MSG_FB_SET_POSITION: u64 = 0x410;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 /// `hw_active` values of `drv-fb` on the Standard edition: the CPU draws, or the blitter copies. The
 /// others tell why it does not.
@@ -176,6 +179,8 @@ pub const FB_BAD_WAIT: u8 = 6;
 pub const FB_STOPPED: u8 = 7;
 /// The adapter shows two pictures in turn.
 pub const FB_FLIP: u8 = 8;
+/// The same, and its blitter copies from one to the other.
+pub const FB_FLIP_COPY: u8 = 9;
 /// Bit 0 of `FbPacket::_pad[0]` in `MSG_FB_PRESENT` (Standard edition only): more areas of the same
 /// picture follow.
 pub const FB_MORE: u8 = 1;
@@ -734,7 +739,10 @@ pub struct ProcessInfo {
     pub name_len: u8,
     /// Part of the system: it cannot be ended.
     pub system: u8,
-    pub _pad: [u8; 6],
+    /// User number of the account it works for, or 0.
+    pub user: u16,
+    /// Its own memory and the shared memory that it has made, in KiB.
+    pub memory_kib: u32,
 }
 
 pub const PROCESS_NAME: usize = 24;
@@ -948,6 +956,10 @@ pub struct BlitterInfo {
     pub pipe: u32,
     /// 1 = the adapter can show `memory` instead of the screen.
     pub flips: u32,
+    /// Registers of the blitter next to `flips` (Haswell), or 0: those of its ring, those that
+    /// wake it, and those that tell whether it is awake. A page each. The last 64 KiB of `memory`
+    /// are for commands then.
+    pub engine: [usize; 3],
 }
 
 /// Non-cacheable DMA buffer descriptor returned by [`SyscallId::AllocDmaPage`].

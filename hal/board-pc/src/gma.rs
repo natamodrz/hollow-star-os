@@ -271,6 +271,7 @@ fn spare_memory(
         screen: start,
         pipe: read(PLANE + plane) >> 24 & 3,
         flips: false,
+        engine: 0,
     })
     .filter(|info| info.pipe < 2)
 }

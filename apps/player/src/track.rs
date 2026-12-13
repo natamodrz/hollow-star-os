@@ -11,6 +11,7 @@ use libmedia::mp4::{Cursor, Song, Sound, Source};
 
 use crate::file::File;
 use crate::library::Path;
+use crate::visual::Levels;
 
 const PAGE_SIZE: usize = 4096;
 const HEADER: usize = 4096;
@@ -44,6 +45,8 @@ pub struct Track {
     sent: u64,
     /// The next part if the driver had no room for it: samples, channels and moments.
     waiting: Option<(Shm, u16, u64)>,
+    /// What the visualizations show.
+    pub levels: Levels,
 }
 
 impl Track {
@@ -61,6 +64,7 @@ impl Track {
             paused_at: 0,
             sent: 0,
             waiting: None,
+            levels: Levels::NEW,
         })
     }
 
@@ -131,6 +135,7 @@ impl Track {
         let now = self.call(MSG_AUDIO_STATUS, 0, &AudioPacket::EMPTY)?;
         self.sent = (self.paused_at * self.rate() / 1000).min(self.moments);
         self.waiting = None;
+        self.levels.clear();
         if let Some(Format::Aac(file, song, config, cursor)) = &mut self.format {
             self.decoder.restart(*config);
             let frame = self.sent / FRAME as u64;
@@ -178,7 +183,13 @@ impl Track {
         }
         let (part, channels, moments) = match self.waiting.take() {
             Some(part) => part,
-            None => self.next_part()?,
+            None => {
+                let (part, channels, moments) = self.next_part()?;
+                // SAFETY: every bit pattern is a valid `i16`.
+                let samples = unsafe { part.align_to::<i16>().1 };
+                self.levels.look(samples, channels.into(), self.sent, rate);
+                (part, channels, moments)
+            }
         };
         // Playing has paused if the driver had nothing left.
         let late = (self.position() * self.rate() / 1000).saturating_sub(self.sent);

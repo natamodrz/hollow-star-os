@@ -59,6 +59,7 @@ hollow-star-os/
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Commands for the graphics of Intel netbooks, two pictures for Intel HD
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
+│   ├── libcrypto/            # SHA-256, HMAC, HKDF, ChaCha20-Poly1305, X25519 for TLS/SSH
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
@@ -88,6 +89,7 @@ hollow-star-os/
 │   ├── mines/                # Game: find the fields without mines
 │   ├── snake/                # Demo game: the snake eats stars
 │   ├── bounce/               # Demo game: a ball, a paddle and bricks
+│   ├── demo3d/               # Three 3D scenes drawn with libgl
 │   ├── paint/                # Draws pictures, and opens and saves PNG files
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player

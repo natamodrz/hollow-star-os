@@ -31,6 +31,7 @@ members = [
     "userland/libvector",
     "userland/libgma",
     "userland/libgl",
+    "userland/libcrypto",
     "userland/libvulkan",
     "userland/libtouch",
     "compat-arm64",
@@ -45,6 +46,7 @@ members = [
     "apps/hello-c",
     "apps/utilities/nettools",
     "apps/hello-window",
+    "apps/demo3d",
     "apps/bounce",
     "apps/snake",
     "apps/net-test",
@@ -72,7 +74,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.84"
+version = "0.7.85"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

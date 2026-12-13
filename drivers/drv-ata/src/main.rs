@@ -62,9 +62,13 @@ impl Disk {
             return;
         };
         contents.refresh(drive);
+        self.set_sectors(contents.sectors());
+    }
+
+    fn set_sectors(&mut self, sectors: u64) {
         match self {
-            Self::Ide(disk) => disk.sectors = contents.sectors(),
-            Self::Ahci(disk) => disk.sectors = contents.sectors(),
+            Self::Ide(disk) => disk.sectors = sectors,
+            Self::Ahci(disk) => disk.sectors = sectors,
             Self::Ram(_) => {}
         }
     }
@@ -160,8 +164,12 @@ impl Disks {
         let contents = &mut self.discs[number];
         match tag {
             MSG_SD_EJECT => {
-                cd::eject(disk.cd().ok_or(errno::EINVAL)?)?;
-                disk.refresh(contents);
+                let opened = cd::eject(disk.cd().ok_or(errno::EINVAL)?);
+                // The other disks of this driver must not wait while the tray moves: the drive
+                // is asked again only by the next look of the file server.
+                contents.forget();
+                disk.set_sectors(0);
+                opened?;
             }
             MSG_SD_INFO => {
                 disk.refresh(contents);

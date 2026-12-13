@@ -19,6 +19,9 @@ const EDGE: i32 = 20;
 /// Between two pictures of the window.
 const DRAW_MS: u64 = 100;
 const CANCELLED: isize = -125;
+/// Bytes read at once from a disc. CD and DVD drives are slow, and the file server serves one
+/// program at a time: smaller parts keep the others from waiting long.
+const DISC_PART: usize = 256 * 1024;
 
 /// Starts copying `paths` (one per line) to `dir` in another window, so that this one stays usable.
 pub fn start(paths: &str, dir: &str) -> Result<()> {
@@ -141,8 +144,13 @@ fn copy(from: &str, to: &str, progress: &mut Progress, window: &mut Window) -> R
     } else {
         fs::create(to, size).and_then(|()| {
             let mut offset = 0;
+            let disc = matches!(
+                from.trim_start_matches('/').split('/').next(),
+                Some("cd" | "cd2")
+            );
+            let part = if disc { DISC_PART } else { PART };
             while offset < size {
-                let data = fs::read_part(from, offset, PART)?;
+                let data = fs::read_part(from, offset, part)?;
                 if data.is_empty() {
                     return Err(errno::EIO);
                 }

@@ -57,6 +57,8 @@ enum State {
     NoStick,
     /// No stick, but a network and an update address.
     Online,
+    /// The address offers no newer system.
+    Current,
     Ready,
     Done,
     Failed(&'static str),
@@ -117,31 +119,38 @@ impl Update {
         }
     }
 
-    /// Downloads the files of the update and checks its version.
-    fn download(&mut self) -> core::result::Result<(), &'static str> {
+    /// Looks at the version on the network first, and downloads the files of the update only
+    /// if it is newer. Returns whether it is.
+    fn download(&mut self) -> core::result::Result<bool, &'static str> {
         let failed = tr(
             "The update cannot be downloaded. Check the cable and the address.",
             "Nie można pobrać aktualizacji. Sprawdź kabel i adres.",
         );
         let url = address().ok_or(failed)?;
         let _ = fs::make_dir(DOWNLOADS);
-        let mut kernel: Text<32> = Text::default();
-        let _ = write!(kernel, "kernel-{}.elf", self.arch);
-        for name in ["version", "sums", "grub.cfg", &kernel] {
+        let fetch = |name: &str| {
             let mut from: Text<160> = Text::default();
             let _ = write!(from, "{}/{name}", url.trim_end_matches('/'));
-            let to = path(&[DOWNLOADS, "/", name]);
-            net::download(&from, &to).map_err(|code| {
+            net::download(&from, &path(&[DOWNLOADS, "/", name])).map_err(|code| {
                 println!("[update] {name}: error {code}");
                 failed
-            })?;
-        }
+            })
+        };
+        fetch("version")?;
         let mut buffer = [0; 64];
         let len = read_text(&path(&[DOWNLOADS, "/version"]), &mut buffer).unwrap_or(0);
         let text = core::str::from_utf8(&buffer[..len]).unwrap_or("");
         self.offered = Version::find(text).ok_or(failed)?;
+        if self.offered <= self.current {
+            return Ok(false);
+        }
+        let mut kernel: Text<32> = Text::default();
+        let _ = write!(kernel, "kernel-{}.elf", self.arch);
+        for name in ["sums", "grub.cfg", &kernel] {
+            fetch(name)?;
+        }
         self.source = Text::from(DOWNLOADS);
-        Ok(())
+        Ok(true)
     }
 
     /// Checks every file, then replaces the kernel and keeps the old one.
@@ -273,10 +282,11 @@ fn run() -> Result<()> {
         match update.state {
             State::Online => {
                 draw_busy(&mut window);
-                match update.download() {
-                    Ok(()) => update.state = State::Ready,
-                    Err(why) => update.state = State::Failed(why),
-                }
+                update.state = match update.download() {
+                    Ok(true) => State::Ready,
+                    Ok(false) => State::Current,
+                    Err(why) => State::Failed(why),
+                };
             }
             State::Ready => {
                 draw_busy(&mut window);
@@ -347,6 +357,14 @@ fn draw(window: &mut Window, update: &Update) {
             ),
             MUTED,
             tr("Check online", "Sprawdź w sieci"),
+        ),
+        State::Current => (
+            tr(
+                "This system is up to date: the network offers no newer one.",
+                "System jest aktualny: w sieci nie ma nowszego.",
+            ),
+            OK_GREEN,
+            tr("Close", "Zamknij"),
         ),
         State::Ready if update.offered > update.current => (
             tr(

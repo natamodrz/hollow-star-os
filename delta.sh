@@ -302,6 +302,22 @@ boot_files() {
 }
 
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
+# Puts the files of an update for installed systems into `target/update`: `version`, `sums`,
+# `grub.cfg` and the kernels of both architectures. Any web server can offer the folder, for
+# example `python3 -m http.server -d target/update 8000`; the Update program reads its address
+# from `/user/config/update-url` (such as `http://<computer>:8000`).
+cmd_update_folder() {
+  PROFILE=release ARCH=all cmd_build
+  port_files x86 > /dev/null && port_files x86_64 > /dev/null
+  boot_files /boot/hollow-star > /dev/null
+  rm -rf target/update
+  mkdir -p target/update
+  cp target/boot/version target/boot/sums target/boot/grub.cfg target/boot/kernel-x86.elf \
+    target/boot/kernel-x86_64.elf target/update/
+  (cd target/update && shasum -a 256 -c sums >/dev/null) || { err "The sums do not match"; exit 1; }
+  ok "Update $(cat target/update/version) in target/update"
+}
+
 cmd_usb() {
   local grub="target/grub" image="target/hollow-star-os-usb.img" host_target arch files=()
   if [ ! -f "$grub/core.img" ]; then
@@ -651,6 +667,7 @@ case "${1:-}" in
   run)   cmd_run ;;
   gdb)   cmd_gdb ;;
   usb)   cmd_usb ;;
+  update-folder) cmd_update_folder ;;
   iso)   cmd_iso ;;
   netboot) cmd_netboot ;;
   ipxe)  cmd_ipxe ;;
@@ -660,7 +677,7 @@ case "${1:-}" in
   ci)    cmd_ci ;;
   clean) cmd_clean ;;
   *)
-    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|pack|usb|iso|netboot|ipxe|gdb|ci|clean}"
+    echo "Usage: ./delta.sh {build|check|unit|smoke|run|put|mount|pack|usb|update-folder|iso|netboot|ipxe|gdb|ci|clean}"
     echo ""
     echo "Optional environment variables:"
     echo "  ARCH=all|x86|x86_64     Target architecture (default: all)"

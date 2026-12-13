@@ -87,6 +87,12 @@ impl Contents {
         }
     }
 
+    /// After the drive was opened: there is no disc, without asking the drive, which may be busy
+    /// for seconds while its tray moves.
+    pub fn forget(&mut self) {
+        (self.disc, self.size, self.first) = (Disc::None, 0, None);
+    }
+
     /// Looks at the drive again.
     pub fn refresh(&mut self, drive: &mut dyn Packet) {
         let size = sectors(drive);

@@ -1,0 +1,16 @@
+[package]
+name = "demo3d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Three small 3D scenes drawn with libgl"
+
+[[bin]]
+name = "demo3d"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }
+libgl = { path = "../../userland/libgl" }

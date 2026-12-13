@@ -7,6 +7,7 @@ mod file;
 mod library;
 mod track;
 mod view;
+mod visual;
 
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, println};
@@ -17,6 +18,7 @@ use libdelta_ui::scroll::ScrollBar;
 use library::{LARGE, Library, MAX_LISTS, Name, Songs};
 use track::Track;
 use view::Hit;
+use visual::Kind;
 
 /// What the buttons at the bottom of the sidebar and the menus do.
 const NEW_LIST: char = 'n';
@@ -24,12 +26,21 @@ const DELETE_LIST: char = 'D';
 const MINI: char = 'm';
 const ADD: char = '+';
 const REMOVE: char = '-';
+const REFRESH: char = 'r';
+const VISUAL: char = 'v';
+const DISC: char = 'c';
 
 pub struct Player {
     library: &'static mut Library,
     track: Track,
     /// The playlist that is open, or all songs.
     list: Option<usize>,
+    /// The songs of discs are open instead.
+    disc: bool,
+    /// A playlist whose delete button was clicked once.
+    deleting: Option<usize>,
+    /// What the place of the songs shows instead of them.
+    visual: Kind,
     /// Songs in the window.
     shown: Songs,
     selected: usize,
@@ -57,6 +68,9 @@ impl Player {
             library: Library::new()?,
             track: Track::new()?,
             list: None,
+            disc: false,
+            deleting: None,
+            visual: Kind::Off,
             shown: Songs::NONE,
             selected: 0,
             first: 0,
@@ -90,12 +104,48 @@ impl Player {
     }
 
     fn open_list(&mut self, list: Option<usize>) {
-        self.list = list;
+        (self.list, self.disc, self.deleting) = (list, false, None);
         self.shown = match list {
             Some(list) => self.library.list(list),
             None => self.library.all,
         };
         (self.selected, self.first) = (0, 0);
+    }
+
+    fn open_disc(&mut self) {
+        self.open_list(None);
+        self.disc = true;
+        self.shown = self.library.discs;
+    }
+
+    /// Looks for music again, for example after a disc or a stick was put in. The song that
+    /// plays goes on.
+    fn refresh(&mut self) {
+        let path = self.current().map(|song| self.library.songs[song].path);
+        let selected = self.selected;
+        let (list, disc) = (self.list, self.disc);
+        self.library.rescan();
+        match list.filter(|list| *list < self.library.list_count) {
+            _ if disc => self.open_disc(),
+            list => self.open_list(list),
+        }
+        self.select(selected);
+        self.pictured = None;
+        let mut songs = self.shown.iter();
+        let at = path.and_then(|path| songs.position(|song| self.library.songs[song].path == path));
+        match at {
+            Some(at) => (self.queue, self.at) = (self.shown, at),
+            None => (self.queue, self.at) = (Songs::NONE, 0),
+        }
+    }
+
+    fn delete_list(&mut self, list: usize) {
+        if self.deleting != Some(list) {
+            self.deleting = Some(list);
+            return;
+        }
+        self.failed = self.library.delete(list).is_err();
+        self.open_list(None);
     }
 
     /// The selected song is always visible.
@@ -252,6 +302,8 @@ impl Player {
             (KeyCode::Right, _) => self.skip(1),
             (KeyCode::Enter, _) => self.start(self.selected),
             (KeyCode::Esc, _) if self.adding.is_some() => self.adding = None,
+            (KeyCode::Esc, _) if self.deleting.is_some() => self.deleting = None,
+            (KeyCode::Esc, _) if self.visual != Kind::Off => self.visual = Kind::Off,
             (KeyCode::Esc, _) if self.mini => self.mini = false,
             (KeyCode::Esc, _) => return false,
             (_, ' ') => self.toggle(),
@@ -259,6 +311,9 @@ impl Player {
             (_, NEW_LIST) => self.new_list(),
             (_, ADD) => self.adding = self.shown.get(self.selected),
             (_, REMOVE) => self.remove_selected(),
+            (_, REFRESH) | (KeyCode::Function, '\u{5}') => self.refresh(),
+            (_, VISUAL) => self.visual = self.visual.next(),
+            (_, DISC) => self.open_disc(),
             (_, DELETE_LIST) => {
                 if let Some(list) = self.list {
                     self.failed = self.library.delete(list).is_err();
@@ -271,7 +326,11 @@ impl Player {
     }
 
     fn click(&mut self, x: i32, y: i32) {
-        match self.hit(x, y) {
+        let hit = self.hit(x, y);
+        if !matches!(hit, Some(Hit::Delete(_))) {
+            self.deleting = None;
+        }
+        match hit {
             Some(Hit::Song(index)) if index == self.selected => self.start(index),
             Some(Hit::Song(index)) => self.select(index),
             Some(Hit::Cover(index)) => {
@@ -290,6 +349,13 @@ impl Player {
                 self.open_list(None);
             }
             Some(Hit::List(list)) => self.add_to(list),
+            Some(Hit::Disc) => {
+                self.adding = None;
+                self.open_disc();
+            }
+            Some(Hit::Delete(list)) => self.delete_list(list),
+            Some(Hit::Refresh) => self.refresh(),
+            Some(Hit::Visual) => self.visual = self.visual.next(),
             Some(Hit::NewList) => self.new_list(),
             Some(Hit::Previous) => self.skip(-1),
             Some(Hit::Toggle) => self.toggle(),
@@ -311,7 +377,11 @@ fn menus(bar: &mut MenuBar) {
         )
         .item(tr("Next\t→", "Następny\t→"), KeyCode::Right, '\0')
         .item(tr("Previous\t←", "Poprzedni\t←"), KeyCode::Left, '\0')
-        .item(tr("Mini player\tM", "Mini odtwarzacz\tM"), key, MINI);
+        .item(tr("Mini player\tM", "Mini odtwarzacz\tM"), key, MINI)
+        .item(tr("Visualizations\tV", "Wizualizacje\tV"), key, VISUAL);
+    bar.menu(tr("Library", "Biblioteka"))
+        .item(tr("Refresh\tF5", "Odśwież\tF5"), key, REFRESH)
+        .item(tr("CD or DVD\tC", "Płyta CD/DVD\tC"), key, DISC);
     bar.menu(tr("Playlist", "Playlista"))
         .item(tr("New playlist…\tN", "Nowa playlista…\tN"), key, NEW_LIST)
         .item(tr("Add this song…\t+", "Dodaj ten utwór…\t+"), key, ADD)
@@ -369,7 +439,8 @@ fn run() -> Result<()> {
             player.size = size;
             player.scroll_to(player.first);
         }
-        if changed {
+        let moving = player.visual != Kind::Off && player.track.plays() && !mini;
+        if changed || moving {
             player.draw(&mut window.canvas());
             window.present();
         } else if player.track.plays() {
@@ -382,7 +453,7 @@ fn run() -> Result<()> {
         changed = worked == Some(true);
         let event = match worked {
             Some(_) => continue,
-            None => event.or_else(|| window.event(250)),
+            None => event.or_else(|| window.event(if moving { 40 } else { 250 })),
         };
         changed |= event.is_some();
         if !mini

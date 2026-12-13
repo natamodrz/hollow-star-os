@@ -51,13 +51,17 @@ pub struct Song {
     seen: bool,
     pub has_picture: bool,
     pub picture: [u32; SMALL * SMALL],
+    /// On a CD or DVD, which has a place of its own in the sidebar.
+    pub disc: bool,
 }
 
 pub struct Library {
     pub songs: [Song; MAX_SONGS],
     pub count: usize,
-    /// Numbers of all songs in the order of their paths.
+    /// Numbers of all songs in the order of their paths, without those of discs.
     pub all: Songs,
+    /// Songs on discs.
+    pub discs: Songs,
     pub lists: [Name; MAX_LISTS],
     pub list_count: usize,
     /// Room for a cover.
@@ -145,17 +149,31 @@ impl Library {
         let memory = vm_allocate(size_of::<Self>().div_ceil(PAGE_SIZE))?;
         // SAFETY: nobody else uses the new pages, and all fields may be zero.
         let library = unsafe { &mut *memory.cast::<Self>() };
-        library.read_folder(FOLDER, DEPTH);
-        library.read_folder(DESKTOP, 1);
+        library.rescan();
+        Ok(library)
+    }
+
+    /// Looks for songs and playlists again, for example after a disc was put in.
+    pub fn rescan(&mut self) {
+        for song in &mut self.songs[..self.count] {
+            song.title = Text::default();
+            song.artist = Text::default();
+            song.seconds = 0;
+            (song.known, song.protected, song.seen, song.has_picture) =
+                (false, false, false, false);
+            song.cover = Part { start: 0, end: 0 };
+        }
+        self.count = 0;
+        self.read_folder(FOLDER, DEPTH);
+        self.read_folder(DESKTOP, 1);
         for folder in PLUGGED {
-            library.read_folder(folder, DEPTH);
+            self.read_folder(folder, DEPTH);
         }
         for folder in DISCS {
-            library.read_folder(folder, 1);
+            self.read_folder(folder, 1);
         }
-        library.sort();
-        library.read_lists();
-        Ok(library)
+        self.sort();
+        self.read_lists();
     }
 
     fn read_folder(&mut self, folder: &str, depth: usize) {
@@ -176,17 +194,28 @@ impl Library {
         song.path = Path::from(path);
         let name = path.rsplit_once('/').map_or(path, |part| part.1);
         song.title = Text::from(name.rsplit_once('.').map_or(name, |part| part.0));
+        song.disc = DISCS.iter().any(|disc| {
+            path.strip_prefix(disc)
+                .is_some_and(|rest| rest.starts_with('/'))
+        });
         self.count += 1;
         Some(self.count - 1)
     }
 
     fn sort(&mut self) {
-        self.all = Songs::NONE;
-        (0..self.count).for_each(|song| self.all.push(song));
+        (self.all, self.discs) = (Songs::NONE, Songs::NONE);
+        for song in 0..self.count {
+            match self.songs[song].disc {
+                true => self.discs.push(song),
+                false => self.all.push(song),
+            }
+        }
         let songs = &self.songs;
         let path = |song: &u16| &*songs[usize::from(*song)].path;
-        let numbers = &mut self.all.numbers[..self.count];
-        numbers.sort_unstable_by(|a, b| path(a).cmp(path(b)));
+        for list in [&mut self.all, &mut self.discs] {
+            let numbers = &mut list.numbers[..list.len];
+            numbers.sort_unstable_by(|a, b| path(a).cmp(path(b)));
+        }
     }
 
     /// Number of the song with this path, which may be new.

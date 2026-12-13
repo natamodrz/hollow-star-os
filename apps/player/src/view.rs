@@ -7,11 +7,12 @@ use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::scroll::{self, View};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT,
-    Text, font,
+    Text, WARN_RED, font,
 };
 
 use crate::Player;
 use crate::library::{LARGE, SMALL};
+use crate::visual::Kind;
 
 /// Smallest size of the window.
 pub const SIZE: (i32, i32) = (660, 436);
@@ -29,8 +30,14 @@ pub enum Hit {
     /// Adds a song to a playlist or removes it.
     Change(usize),
     All,
+    /// Songs on a CD or DVD.
+    Disc,
     List(usize),
     NewList,
+    /// Deletes a playlist; the first click only asks.
+    Delete(usize),
+    Refresh,
+    Visual,
     Previous,
     Toggle,
     Next,
@@ -42,6 +49,27 @@ pub enum Hit {
 fn line(index: usize) -> Rect {
     let gap = if index > 0 { 14 } else { 0 };
     Rect::new(8, 10 + index as i32 * LINE + gap, SIDE - 16, LINE - 2)
+}
+
+/// The button that deletes the playlist on a line.
+fn delete(line: Rect) -> Rect {
+    Rect::new(line.x + line.w - 26, line.y + 2, 24, line.h - 4)
+}
+
+/// Refresh and visualizations, at the bottom of the sidebar. `height` is that of the window.
+fn tools(height: i32) -> [Rect; 2] {
+    let y = height - BAR - 40;
+    let w = (SIDE - 16 - 6) / 2;
+    [Rect::new(8, y, w, 32), Rect::new(8 + w + 6, y, w, 32)]
+}
+
+/// What the lines of the sidebar are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    All,
+    Disc,
+    List(usize),
+    New,
 }
 
 /// `width` is that of the window.
@@ -123,6 +151,16 @@ impl Player {
         }
     }
 
+    fn sides(&self) -> impl Iterator<Item = Side> {
+        let disc = (self.library.discs.len() > 0).then_some(Side::Disc);
+        let lists = (0..self.library.list_count).map(Side::List);
+        [Side::All]
+            .into_iter()
+            .chain(disc)
+            .chain(lists)
+            .chain([Side::New])
+    }
+
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         let bar = Bar::new(self.mini, self.size);
         match bar.buttons.iter().position(|button| button.contains(x, y)) {
@@ -139,12 +177,31 @@ impl Player {
         if self.mini || bar.area.contains(x, y) {
             return None;
         }
-        let lists = self.library.list_count;
-        match (0..lists + 2).find(|i| line(*i).contains(x, y)) {
-            Some(0) => return Some(Hit::All),
-            Some(i) if i <= lists => return Some(Hit::List(i - 1)),
-            Some(_) => return Some(Hit::NewList),
+        let [refresh, visual] = tools(self.size.1);
+        if refresh.contains(x, y) {
+            return Some(Hit::Refresh);
+        }
+        if visual.contains(x, y) {
+            return Some(Hit::Visual);
+        }
+        let side = self
+            .sides()
+            .enumerate()
+            .find(|(i, _)| line(*i).contains(x, y));
+        match side {
+            Some((i, Side::List(list)))
+                if self.list == Some(list) && delete(line(i)).contains(x, y) =>
+            {
+                return Some(Hit::Delete(list));
+            }
+            Some((_, Side::All)) => return Some(Hit::All),
+            Some((_, Side::Disc)) => return Some(Hit::Disc),
+            Some((_, Side::List(list))) => return Some(Hit::List(list)),
+            Some((_, Side::New)) => return Some(Hit::NewList),
             None => {}
+        }
+        if self.visual != Kind::Off {
+            return None;
         }
         let index = (0..self.rows()).find(|i| row(self.size.0, *i).contains(x, y))?;
         let (area, index) = (row(self.size.0, index), index + self.first);
@@ -177,51 +234,119 @@ impl Player {
         canvas.fill(Rect::new(0, 0, SIDE, self.size.1 - BAR), PANEL);
         canvas.fill(Rect::new(SIDE - 1, 0, 1, self.size.1 - BAR), BORDER);
         let lists = &self.library.lists[..self.library.list_count];
-        let mut entry = |index: usize, icon: &Icon, name: &str, open: bool| {
-            let area = line(index);
-            if open {
-                canvas.rounded(area, 6, ACCENT_DIM, 255);
-            } else if self.adding.is_some() && index > 0 {
-                // These can be chosen now.
-                canvas.outline(area, 6, ACCENT);
+        let entry =
+            |canvas: &mut Canvas, index: usize, icon: &Icon, name: &str, open: bool, list: bool| {
+                let area = line(index);
+                if open {
+                    canvas.rounded(area, 6, ACCENT_DIM, 255);
+                } else if self.adding.is_some() && list {
+                    // These can be chosen now.
+                    canvas.outline(area, 6, ACCENT);
+                }
+                canvas.icon(icon, area.x + 6, area.y + 2, 24);
+                let room = if open && list {
+                    area.w - 72
+                } else {
+                    area.w - 44
+                };
+                let name = font::TEXT.shorten(name, room);
+                canvas.text(&font::TEXT, area.x + 36, area.y + 9, &name, TEXT);
+            };
+        let chosen = self.adding.is_none();
+        for (i, side) in self.sides().enumerate() {
+            match side {
+                Side::All => {
+                    let player = icons::small("player").unwrap_or(&icons::PLAYLIST);
+                    let all = tr("All songs", "Wszystkie utwory");
+                    let open = self.list.is_none() && !self.disc && chosen;
+                    entry(canvas, i, player, all, open, false);
+                }
+                Side::Disc => {
+                    let icon = icons::small("audiocd").unwrap_or(&icons::PLAYLIST);
+                    entry(
+                        canvas,
+                        i,
+                        icon,
+                        tr("CD or DVD", "Płyta CD/DVD"),
+                        self.disc && chosen,
+                        false,
+                    );
+                }
+                Side::List(list) => {
+                    let open = self.list == Some(list) && chosen;
+                    entry(canvas, i, &icons::PLAYLIST, &lists[list], open, true);
+                    if open {
+                        let button = delete(line(i));
+                        let asks = self.deleting == Some(list);
+                        canvas.rounded(button, 5, if asks { WARN_RED } else { PANEL_ALT }, 255);
+                        if let Some(trash) = icons::small("trash") {
+                            canvas.icon(trash, button.x, button.y + (button.h - 24) / 2, 24);
+                        }
+                    }
+                }
+                Side::New => match &self.naming {
+                    Some(name) => {
+                        let mut text = *name;
+                        text.push('|');
+                        entry(canvas, i, &icons::PLAYLIST, &text, true, false);
+                    }
+                    None => {
+                        let new = tr("New playlist", "Nowa playlista");
+                        entry(canvas, i, &icons::PLUS, new, false, false);
+                    }
+                },
             }
-            canvas.icon(icon, area.x + 6, area.y + 2, 24);
-            let name = font::TEXT.shorten(name, area.w - 44);
-            canvas.text(&font::TEXT, area.x + 36, area.y + 9, &name, TEXT);
-        };
-        let player = icons::small("player").unwrap_or(&icons::PLAYLIST);
-        let all = tr("All songs", "Wszystkie utwory");
-        entry(0, player, all, self.list.is_none() && self.adding.is_none());
-        for (i, name) in lists.iter().enumerate() {
-            let open = self.list == Some(i) && self.adding.is_none();
-            entry(i + 1, &icons::PLAYLIST, name, open);
         }
-        let new = lists.len() + 1;
-        match &self.naming {
-            Some(name) => {
-                let mut text = *name;
-                text.push('|');
-                entry(new, &icons::PLAYLIST, &text, true);
-            }
-            None => entry(
-                new,
-                &icons::PLUS,
-                tr("New playlist", "Nowa playlista"),
-                false,
+        let [refresh, visual] = tools(self.size.1);
+        for (button, icon, label, on) in [
+            (refresh, "update", tr("Refresh", "Odśwież"), false),
+            (
+                visual,
+                "visual",
+                tr("Visuals", "Efekty"),
+                self.visual != Kind::Off,
             ),
+        ] {
+            canvas.rounded(button, 7, if on { ACCENT_DIM } else { PANEL_ALT }, 255);
+            canvas.outline(button, 7, BORDER);
+            if let Some(icon) = icons::small(icon) {
+                canvas.icon(icon, button.x + 4, button.y + 4, 24);
+            }
+            let label = font::TEXT.shorten(label, button.w - 32);
+            canvas.text(&font::TEXT, button.x + 30, button.y + 10, &label, TEXT);
         }
-        let hint = match (&self.naming, self.adding) {
-            (Some(_), _) => tr("Name, then [Enter]", "Nazwa, potem [Enter]"),
-            (None, Some(_)) => tr("Choose a playlist", "Wybierz playlistę"),
+        let hint = match (&self.naming, self.adding, self.deleting) {
+            (Some(_), _, _) => tr("Name, then [Enter]", "Nazwa, potem [Enter]"),
+            (None, Some(_), _) => tr("Choose a playlist", "Wybierz playlistę"),
+            (None, None, Some(_)) => tr("Click again to delete", "Kliknij znowu, by usunąć"),
             _ => return,
         };
-        canvas.text(&font::TEXT, 14, self.size.1 - BAR - 22, hint, ACCENT_AMBER);
+        canvas.text(&font::TEXT, 14, self.size.1 - BAR - 62, hint, ACCENT_AMBER);
     }
 
     fn draw_songs(&self, canvas: &mut Canvas) {
+        if self.visual != Kind::Off {
+            let area = Rect::new(
+                SIDE + 16,
+                16,
+                self.size.0 - SIDE - 32,
+                self.size.1 - BAR - 32,
+            );
+            let at = self.track.position();
+            self.track.levels.draw(canvas, area, self.visual, at);
+            if !self.track.plays() {
+                let text = tr(
+                    "Play a song to see its sound",
+                    "Włącz utwór, aby zobaczyć jego dźwięk",
+                );
+                canvas.text_centered(&font::TEXT, area, text, MUTED);
+            }
+            return;
+        }
         if self.shown.len() == 0 {
             let area = Rect::new(SIDE, 0, self.size.0 - SIDE, self.size.1 - BAR);
             let text = match self.list {
+                _ if self.disc => tr("There is no music on the disc", "Na płycie nie ma muzyki"),
                 Some(_) => tr(
                     "Choose \"+\" beside a song to add it here",
                     "Wybierz „+” obok utworu, żeby go tu dodać",

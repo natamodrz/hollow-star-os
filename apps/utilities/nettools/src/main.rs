@@ -1,5 +1,5 @@
 //! Network commands for the terminal, in one program: `ping`, `host`, `nslookup`, `ifconfig`,
-//! `nc -z`, `wget` and `netcfg`. The name it was started with chooses the command, like BusyBox:
+//! `nc -z`, `wget`, `ftp` and `netcfg`. The name it was started with chooses the command, like BusyBox:
 //! `/system/bin/nettools.applets` lists them, and Bash runs `nettools <command> ...` for them.
 //! `libdelta-posix` starts `main`, so the terminal gets the output and Ctrl+C ends the program.
 
@@ -23,6 +23,10 @@ use netstack::config::{Config, parse_ip};
 unsafe extern "C" {
     fn write(fd: c_int, data: *const c_void, count: usize) -> isize;
     fn getcwd(out: *mut c_char, size: usize) -> *mut c_char;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn creat(path: *const c_char, mode: u32) -> c_int;
+    fn read(fd: c_int, data: *mut c_void, count: usize) -> isize;
+    fn close(fd: c_int) -> c_int;
 }
 
 /// Standard output or the error output.
@@ -110,9 +114,10 @@ pub unsafe extern "C" fn main(
         "ifconfig" => ifconfig(),
         "nc" => nc(args),
         "wget" => wget(args),
+        "ftp" => ftp(args),
         "netcfg" => netcfg(args),
         _ => {
-            say!("Network commands: ping, host, nslookup, ifconfig, nc, wget, netcfg");
+            say!("Network commands: ping, host, nslookup, ifconfig, nc, wget, ftp, netcfg");
             2
         }
     }
@@ -398,6 +403,310 @@ fn wget(args: &[&str]) -> c_int {
             complain!("wget: {}", reason(code));
             1
         }
+    }
+}
+
+/// Answers of an FTP server, line by line.
+struct Control {
+    socket: Socket,
+    buffer: [u8; 1024],
+    filled: usize,
+}
+
+/// How long the server may take to answer.
+const FTP_WAIT_MS: u64 = 15_000;
+
+impl Control {
+    /// The next line, without its end.
+    fn line(&mut self) -> Result<([u8; 512], usize), isize> {
+        loop {
+            if let Some(end) = self.buffer[..self.filled].iter().position(|b| *b == b'\n') {
+                let mut line = [0; 512];
+                let len = end.min(line.len());
+                line[..len].copy_from_slice(&self.buffer[..len]);
+                let len = if len > 0 && line[len - 1] == b'\r' {
+                    len - 1
+                } else {
+                    len
+                };
+                self.buffer.copy_within(end + 1..self.filled, 0);
+                self.filled -= end + 1;
+                return Ok((line, len));
+            }
+            if self.filled == self.buffer.len() {
+                self.filled = 0;
+            }
+            let got = self
+                .socket
+                .recv_timeout(&mut self.buffer[self.filled..], FTP_WAIT_MS)?;
+            if got == 0 {
+                return Err(errno::ECONNRESET);
+            }
+            self.filled += got;
+        }
+    }
+
+    /// The code of the next answer, and its last line. Answers of many lines end with the line
+    /// that starts with the code and a space.
+    fn answer(&mut self) -> Result<(u16, [u8; 512], usize), isize> {
+        let (first, len) = self.line()?;
+        let code = core::str::from_utf8(&first[..len.min(3)])
+            .ok()
+            .and_then(|c| c.parse().ok())
+            .ok_or(errno::EIO)?;
+        let (mut last, mut last_len) = (first, len);
+        if len > 3 && first[3] == b'-' {
+            loop {
+                (last, last_len) = self.line()?;
+                if last_len > 3 && last[..3] == first[..3] && last[3] == b' ' {
+                    break;
+                }
+            }
+        }
+        Ok((code, last, last_len))
+    }
+
+    /// Sends a command and checks that the answer starts with one of `good` (1 to 5).
+    fn command(&mut self, text: &str, good: &[u16]) -> Result<(u16, [u8; 512], usize), isize> {
+        let mut line = [0u8; 300];
+        let len = text.len().min(line.len() - 2);
+        line[..len].copy_from_slice(&text.as_bytes()[..len]);
+        line[len..len + 2].copy_from_slice(b"\r\n");
+        self.socket.send_all(&line[..len + 2])?;
+        let answer = self.answer()?;
+        if !good.contains(&(answer.0 / 100)) {
+            let shown = core::str::from_utf8(&answer.1[..answer.2]).unwrap_or("");
+            let word = text.split(' ').next().unwrap_or("");
+            complain!("ftp: {word}: {shown}");
+            return Err(errno::EIO);
+        }
+        Ok(answer)
+    }
+
+    /// Asks for a passive connection for data and makes it.
+    fn data(&mut self) -> Result<Socket, isize> {
+        let (_, line, len) = self.command("PASV", &[2])?;
+        let text = core::str::from_utf8(&line[..len]).unwrap_or("");
+        let inside = text
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'));
+        let mut numbers = [0u8; 6];
+        let mut count = 0;
+        for part in inside.map_or("", |(inside, _)| inside).split(',') {
+            if let (Some(place), Ok(value)) = (numbers.get_mut(count), part.trim().parse()) {
+                *place = value;
+                count += 1;
+            }
+        }
+        if count != 6 {
+            return Err(errno::EIO);
+        }
+        let address = [numbers[0], numbers[1], numbers[2], numbers[3]];
+        let port = u16::from(numbers[4]) << 8 | u16::from(numbers[5]);
+        let socket = Socket::tcp()?;
+        socket.connect(address, port)?;
+        Ok(socket)
+    }
+}
+
+/// `ftp://[user[:password]@]host[:port]/path`: the parts.
+fn ftp_address(url: &str) -> Option<(&str, &str, &str, u16, &str)> {
+    let rest = url.strip_prefix("ftp://")?;
+    let (place, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (login, place) = match place.rsplit_once('@') {
+        Some((login, place)) => (Some(login), place),
+        None => (None, place),
+    };
+    let (user, password) = match login {
+        Some(login) => login.split_once(':').unwrap_or((login, "")),
+        None => ("anonymous", "hollow@"),
+    };
+    let (host, port) = match place.split_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (place, 21),
+    };
+    (!host.is_empty()).then_some((user, password, host, port, path))
+}
+
+/// A path that ends with zero, for the C functions.
+fn c_path(path: &str, out: &mut [u8; 257]) -> Option<*const c_char> {
+    let len = path.len();
+    out.get_mut(..len)?.copy_from_slice(path.as_bytes());
+    *out.get_mut(len)? = 0;
+    Some(out.as_ptr().cast())
+}
+
+/// `ftp ls|get|put`: lists a folder, downloads or uploads a file with FTP, which sends
+/// passwords and files without encryption.
+fn ftp(args: &[&str]) -> c_int {
+    const USAGE: &str = "ftp ls ftp://[user[:password]@]host[:port]/folder
+       ftp get ftp://host/path [file]
+       ftp put file ftp://host/path";
+    let (what, first, second) = (
+        args.first().copied(),
+        args.get(1).copied(),
+        args.get(2).copied(),
+    );
+    let (url, file) = match (what, first, second) {
+        (Some("ls"), Some(url), None) => (url, None),
+        (Some("get"), Some(url), file) => (url, file.or(url.rsplit('/').next())),
+        (Some("put"), Some(file), Some(url)) => (url, Some(file)),
+        _ => return usage(USAGE),
+    };
+    let Some((user, password, host, port, path)) = ftp_address(url) else {
+        return usage(USAGE);
+    };
+    let mut whole_path = [0; 256];
+    let local = match file.filter(|file| !file.is_empty()) {
+        Some(file) => match whole(file, &mut whole_path) {
+            Some(len) => core::str::from_utf8(&whole_path[..len]).unwrap_or(""),
+            None => {
+                complain!("ftp: the file name is too long");
+                return 1;
+            }
+        },
+        None if what == Some("ls") => "",
+        None => return usage(USAGE),
+    };
+    let address = match find(host) {
+        Ok(address) => address,
+        Err(code) => return code,
+    };
+    let start = uptime_ms();
+    let result = (|| -> Result<usize, isize> {
+        let socket = Socket::tcp()?;
+        socket.connect(address, port)?;
+        let mut control = Control {
+            socket,
+            buffer: [0; 1024],
+            filled: 0,
+        };
+        let (code, ..) = control.answer()?;
+        if code / 100 != 2 {
+            return Err(errno::ECONNREFUSED);
+        }
+        let mut line = [0u8; 300];
+        let (code, ..) = control.command(joined(&mut line, "USER", user), &[2, 3])?;
+        if code == 331 {
+            control.command(joined(&mut line, "PASS", password), &[2])?;
+        }
+        control.command("TYPE I", &[2])?;
+        let data = control.data()?;
+        let mut total = 0;
+        let mut buffer = [0u8; 4096];
+        match what {
+            Some("ls") => {
+                control.command(joined(&mut line, "LIST", path), &[1])?;
+                loop {
+                    let got = data.recv_timeout(&mut buffer, FTP_WAIT_MS)?;
+                    if got == 0 {
+                        break;
+                    }
+                    let _ = Out(1).write_str(core::str::from_utf8(&buffer[..got]).unwrap_or(""));
+                    total += got;
+                }
+            }
+            Some("get") => {
+                let mut name = [0; 257];
+                let name = c_path(local, &mut name).ok_or(errno::EINVAL)?;
+                control.command(joined(&mut line, "RETR", path), &[1])?;
+                // SAFETY: the path ends with zero.
+                let fd = unsafe { creat(name, 0o644) };
+                if fd < 0 {
+                    return Err(errno::EACCES);
+                }
+                let written = loop {
+                    let got = match data.recv_timeout(&mut buffer, FTP_WAIT_MS) {
+                        Ok(0) => break Ok(()),
+                        Ok(got) => got,
+                        Err(code) => break Err(code),
+                    };
+                    // SAFETY: the buffer holds `got` bytes.
+                    if unsafe { write(fd, buffer.as_ptr().cast(), got) } != got as isize {
+                        break Err(errno::EIO);
+                    }
+                    total += got;
+                };
+                // SAFETY: the file was opened above.
+                unsafe { close(fd) };
+                written?;
+            }
+            _ => {
+                let mut name = [0; 257];
+                let name = c_path(local, &mut name).ok_or(errno::EINVAL)?;
+                // SAFETY: the path ends with zero; 0 is read only.
+                let fd = unsafe { open(name, 0) };
+                if fd < 0 {
+                    return Err(errno::ENOENT);
+                }
+                let sent = control
+                    .command(joined(&mut line, "STOR", path), &[1])
+                    .and_then(|_| {
+                        loop {
+                            // SAFETY: the buffer is writable and its size is given.
+                            let got = unsafe { read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+                            if got < 0 {
+                                break Err(errno::EIO);
+                            }
+                            if got == 0 {
+                                break Ok(());
+                            }
+                            data.send_all(&buffer[..got as usize])?;
+                            total += got as usize;
+                        }
+                    });
+                // SAFETY: the file was opened above.
+                unsafe { close(fd) };
+                sent?;
+            }
+        }
+        drop(data);
+        control.answer()?;
+        let _ = control.command("QUIT", &[2]);
+        Ok(total)
+    })();
+    match result {
+        Ok(bytes) => {
+            let ms = (uptime_ms() - start).max(1);
+            if what != Some("ls") {
+                say!(
+                    "{bytes} bytes in {ms} ms ({} KiB/s)",
+                    bytes as u64 * 1000 / ms / 1024
+                );
+            }
+            0
+        }
+        Err(code) => {
+            complain!("ftp: {}", reason(code));
+            1
+        }
+    }
+}
+
+/// `command value` in `line`.
+fn joined<'a>(line: &'a mut [u8; 300], command: &str, value: &str) -> &'a str {
+    let mut out = Writer {
+        out: &mut line[..],
+        len: 0,
+    };
+    let _ = write!(out, "{command} {value}");
+    let len = out.len;
+    core::str::from_utf8(&line[..len]).unwrap_or("")
+}
+
+/// Writes text into a buffer and cuts it off at its end.
+struct Writer<'a> {
+    out: &'a mut [u8],
+    len: usize,
+}
+
+impl Write for Writer<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = self.out.len() - self.len;
+        let take = text.len().min(room);
+        self.out[self.len..self.len + take].copy_from_slice(&text.as_bytes()[..take]);
+        self.len += take;
+        Ok(())
     }
 }
 

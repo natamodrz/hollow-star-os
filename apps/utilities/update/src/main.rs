@@ -20,7 +20,7 @@ use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{OK_GREEN, WARN_RED};
-use libdelta_ui::{ACCENT, ACCENT_AMBER, BG, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
+use libdelta_ui::{ACCENT, ACCENT_AMBER, Align, BG, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
 use vfs_core::sha256;
 
 const WIDTH: i32 = 520;
@@ -588,24 +588,21 @@ fn draw(window: &mut Window, update: &Update) {
             &*update.source,
             &*update.offered.text()
         );
-        canvas.text(&font::TEXT, MARGIN, 76, &line, TEXT);
+        canvas.text_wrapped(
+            &font::TEXT,
+            Rect::new(MARGIN, 74, WIDTH - 2 * MARGIN, 34),
+            &line,
+            TEXT,
+            Align::Left,
+        );
     }
-    let mut y = 112;
-    let mut rest = message;
-    // Splits the message into lines that fit.
-    while !rest.is_empty() {
-        let mut end = rest.len();
-        while font::TEXT.width(&rest[..end]) > WIDTH - 2 * MARGIN {
-            end = rest[..end].rfind(' ').unwrap_or(0);
-            if end == 0 {
-                end = rest.len();
-                break;
-            }
-        }
-        canvas.text(&font::TEXT, MARGIN, y, &rest[..end], color);
-        rest = rest[end..].trim_start();
-        y += 22;
-    }
+    canvas.text_wrapped(
+        &font::TEXT,
+        Rect::new(MARGIN, 112, WIDTH - 2 * MARGIN, HEIGHT - 172),
+        message,
+        color,
+        Align::Left,
+    );
     let area = button();
     canvas.rounded(area, 8, ACCENT, 255);
     canvas.text_centered(&font::BOLD, area, action, BG);

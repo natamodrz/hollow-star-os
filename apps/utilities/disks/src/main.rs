@@ -22,7 +22,8 @@ use libdelta_ui::field::{self, Field};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::{CYAN, OK_GREEN, WARN_RED};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+    ACCENT, ACCENT_AMBER, Align, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text,
+    font,
 };
 use tools::{Job, Report};
 use vfs_core::disk::{Disk, SECTOR};
@@ -145,10 +146,10 @@ impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Speed => tr("Speed test", "Test szybkości"),
-            Self::Surface => tr("Check surface", "Test powierzchni"),
+            Self::Surface => tr("Check surface", "Sprawdź powierzchnię"),
             Self::Details => tr("Details", "Szczegóły"),
             Self::Files => tr("Show files", "Pokaż pliki"),
-            Self::Usage => tr("What takes space", "Zajęte miejsce"),
+            Self::Usage => tr("What takes space", "Co zajmuje miejsce"),
             Self::Eject => tr("Eject", "Wysuń"),
             Self::Format => tr("Format...", "Formatuj..."),
             Self::Wipe => tr("Format disk...", "Formatuj dysk..."),
@@ -697,7 +698,7 @@ fn tool_button(i: usize, count: usize) -> Rect {
     const GAP: i32 = 10;
     let count = count as i32;
     let w = (WIDTH - 2 * MARGIN - GAP * (count - 1)) / count;
-    Rect::new(MARGIN + i as i32 * (w + GAP), HEIGHT - MARGIN - 32, w, 32)
+    Rect::new(MARGIN + i as i32 * (w + GAP), HEIGHT - MARGIN - 38, w, 38)
 }
 
 fn dialog_area() -> Rect {
@@ -743,7 +744,13 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, choice: Choice) {
             let _ = write!(title, "{} {path}?", tr("Format", "Sformatować"));
         }
     }
-    canvas.text(&font::BOLD, area.x + 20, area.y + 18, &title, TEXT);
+    canvas.text_wrapped(
+        &font::BOLD,
+        Rect::new(area.x + 20, area.y + 16, area.w - 40, 24),
+        &title,
+        TEXT,
+        Align::Left,
+    );
     let warning = match whole {
         Some(_) => tr(
             "All partitions and files of the disk will be erased.",
@@ -754,7 +761,13 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, choice: Choice) {
             "Wszystkie pliki na niej zostaną usunięte.",
         ),
     };
-    canvas.text(&font::TEXT, area.x + 20, area.y + 44, warning, WARN_RED);
+    canvas.text_wrapped(
+        &font::TEXT,
+        Rect::new(area.x + 20, area.y + 42, area.w - 40, 34),
+        warning,
+        WARN_RED,
+        Align::Left,
+    );
     let hint = tr("File system:", "System plików:");
     canvas.text(&font::TEXT, area.x + 20, area.y + 72, hint, MUTED);
     for (i, (code, name)) in SYSTEMS.into_iter().enumerate() {
@@ -796,7 +809,13 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, choice: Choice) {
             ),
         };
         let color = if choice.table == 0 { MUTED } else { WARN_RED };
-        canvas.text(&font::TEXT, area.x + 20, area.y + 218, about, color);
+        canvas.text_wrapped(
+            &font::TEXT,
+            Rect::new(area.x + 20, area.y + 212, area.w - 40, 36),
+            about,
+            color,
+            Align::Left,
+        );
     }
     canvas.text(
         &font::TEXT,
@@ -832,12 +851,24 @@ fn draw_rename(canvas: &mut Canvas, disks: &Disks, name: &Field) {
     let mut title: Text<64> = Text::default();
     let path = disks.mount().map_or("", |m| &m.path);
     let _ = write!(title, "{} {path}", tr("Name of", "Nazwa"));
-    canvas.text(&font::BOLD, area.x + 20, area.y + 18, &title, TEXT);
+    canvas.text_wrapped(
+        &font::BOLD,
+        Rect::new(area.x + 20, area.y + 16, area.w - 40, 24),
+        &title,
+        TEXT,
+        Align::Left,
+    );
     let about = tr(
         "Shown in Files and on other computers. At most 11 letters.",
         "Widać ją w Plikach i na innych komputerach. Najwyżej 11 znaków.",
     );
-    canvas.text(&font::TEXT, area.x + 20, area.y + 44, about, MUTED);
+    canvas.text_wrapped(
+        &font::TEXT,
+        Rect::new(area.x + 20, area.y + 42, area.w - 40, 36),
+        about,
+        MUTED,
+        Align::Left,
+    );
     name.draw(
         canvas,
         Rect::new(area.x + 20, area.y + 80, 260, field::HEIGHT),
@@ -857,12 +888,30 @@ fn draw_report(canvas: &mut Canvas, report: &Report) {
     let area = dialog_area();
     canvas.rounded(area, 12, PANEL, 255);
     canvas.outline(area, 12, ACCENT);
-    canvas.text(&font::TITLE, area.x + 20, area.y + 16, report.title, TEXT);
-    for (i, line) in (0..).zip(&report.lines[..report.count]) {
-        let y = area.y + 54 + i * 20;
-        canvas.text(&font::TEXT, area.x + 20, y, line, TEXT);
-    }
+    canvas.text_wrapped(
+        &font::TITLE,
+        Rect::new(area.x + 20, area.y + 16, area.w - 40, 34),
+        report.title,
+        TEXT,
+        Align::Left,
+    );
     let [_, button] = dialog_buttons();
+    let mut y = area.y + 54;
+    for line in &report.lines[..report.count] {
+        if y >= button.y - 8 {
+            break;
+        }
+        y += canvas
+            .text_wrapped(
+                &font::TEXT,
+                Rect::new(area.x + 20, y, area.w - 40, button.y - 8 - y),
+                line,
+                TEXT,
+                Align::Left,
+            )
+            .max(20)
+            + 4;
+    }
     if !report.done {
         let bar = Rect::new(area.x + 20, button.y + 14, button.x - area.x - 40, 8);
         canvas.rounded(bar, 4, PANEL_ALT, 255);

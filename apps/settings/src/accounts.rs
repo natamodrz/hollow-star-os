@@ -12,8 +12,8 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::settings;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT, Text,
-    WARN_RED, font,
+    ACCENT, ACCENT_AMBER, Align, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT,
+    Text, WARN_RED, font,
 };
 
 /// English title of the page in `pages.txt`.
@@ -501,11 +501,23 @@ impl Page {
                 form.draw(canvas, place);
                 if let Some(problem) = form.problem {
                     let y = place.y + form.height() + 2;
-                    canvas.text(&font::TEXT, area.x, y, problem, WARN_RED);
+                    canvas.text_wrapped(
+                        &font::TEXT,
+                        Rect::new(area.x, y, area.w, 40),
+                        problem,
+                        WARN_RED,
+                        Align::Left,
+                    );
                 } else if matches!(self.mode, Mode::Add(_)) {
                     let y = place.y + form.height() + 2;
                     let note = tr("The password may stay empty.", "Hasło może zostać puste.");
-                    canvas.text(&font::TEXT, area.x, y, note, MUTED);
+                    canvas.text_wrapped(
+                        &font::TEXT,
+                        Rect::new(area.x, y, area.w, 40),
+                        note,
+                        MUTED,
+                        Align::Left,
+                    );
                 }
             }
             Mode::Remove => {
@@ -516,29 +528,41 @@ impl Page {
                     tr("Remove the account", "Usunąć konto"),
                     &*name
                 );
-                canvas.text(&font::BOLD, area.x, area.y + 4, &line, ACCENT_AMBER);
+                canvas.text_wrapped(
+                    &font::BOLD,
+                    Rect::new(area.x, area.y + 4, area.w, 32),
+                    &line,
+                    ACCENT_AMBER,
+                    Align::Left,
+                );
                 let mut place = Text::<96>::default();
                 let _ = write!(place, "/user/trash/{}", &*name);
                 let lines = [
-                    tr(
-                        "Its files are not deleted: they go to your Trash,",
-                        "Jego pliki nie znikną: trafią do Twojego Kosza,",
+                    (
+                        tr(
+                            "Its files are not deleted: they go to your Trash,",
+                            "Jego pliki nie znikną: trafią do Twojego Kosza,",
+                        ),
+                        MUTED,
                     ),
-                    &place,
-                    tr(
-                        "where you can keep them or empty the Trash.",
-                        "gdzie możesz je zachować albo opróżnić Kosz.",
+                    (&*place, TEXT),
+                    (
+                        tr(
+                            "where you can keep them or empty the Trash.",
+                            "gdzie możesz je zachować albo opróżnić Kosz.",
+                        ),
+                        MUTED,
                     ),
                 ];
-                for (i, text) in lines.iter().enumerate() {
-                    let color = if i == 1 { TEXT } else { MUTED };
-                    canvas.text(
+                let mut y = area.y + 40;
+                for (text, color) in lines {
+                    y += canvas.text_wrapped(
                         &font::TEXT,
-                        area.x,
-                        area.y + 40 + i as i32 * 24,
+                        Rect::new(area.x, y, area.w, 60),
                         text,
                         color,
-                    );
+                        Align::Left,
+                    ) + 6;
                 }
             }
         }

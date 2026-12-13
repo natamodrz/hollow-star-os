@@ -24,8 +24,8 @@ use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{self, SCHEMES};
 use libdelta_ui::wallpaper::{self, Picture};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT, Text,
-    WARN_RED, aurora, font, glass, pages, settings,
+    ACCENT, ACCENT_AMBER, Align, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT,
+    Text, WARN_RED, aurora, font, glass, pages, settings,
 };
 
 const WIDTH: i32 = 660;
@@ -398,8 +398,7 @@ impl<'a> Row<'a> {
                 );
                 place = Rect::new(area.x, area.y + 94, area.w, 18);
             }
-            let name = font::TEXT.shorten(name, place.w - 6);
-            canvas.text_centered(&font::TEXT, place, &name, color);
+            canvas.text_centered(&font::TEXT, place, name, color);
             if self.key == "ntp_sync" {
                 let x = area.x + area.w + 14;
                 let label = tr("Last synced:", "Ostatnia synchronizacja:");
@@ -647,8 +646,13 @@ fn delta_main() -> usize {
                 canvas.text(&font::TITLE, LEFT, 18, pages::local(bar.page()), TEXT);
                 page.draw(&mut canvas, area);
                 let (hint, color) = page.hint();
-                let hint = font::TEXT.shorten(hint, width - LEFT - 12);
-                canvas.text(&font::TEXT, LEFT, height - 28, &hint, color);
+                canvas.text_wrapped(
+                    &font::TEXT,
+                    Rect::new(LEFT, height - 28, width - LEFT - 12, 24),
+                    hint,
+                    color,
+                    Align::Left,
+                );
             }
             window.present();
             let event = window.event_over(1000, |x, y| {
@@ -1036,8 +1040,9 @@ fn draw(
     }
     canvas.set_clip(whole);
     view.draw(canvas, held);
+    let hint_area = Rect::new(LEFT, canvas.height() - 28, canvas.width() - LEFT - 12, 24);
     if let Some((notice, color)) = ntp_notice {
-        canvas.text(&font::TEXT, LEFT, canvas.height() - 28, notice, color);
+        canvas.text_wrapped(&font::TEXT, hint_area, notice, color, Align::Left);
         return;
     }
     let sounds = rows[active].is_some_and(|row| row.lists_sounds());
@@ -1059,5 +1064,5 @@ fn draw(
             "To się nie udało. Czy jest dysk z /user?",
         ),
     };
-    canvas.text(&font::TEXT, LEFT, canvas.height() - 28, hint, MUTED);
+    canvas.text_wrapped(&font::TEXT, hint_area, hint, MUTED, Align::Left);
 }

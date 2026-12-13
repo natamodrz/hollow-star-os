@@ -13,8 +13,8 @@ use libdelta_ui::field::{self, Field};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT, Text,
-    WARN_RED, font, network,
+    ACCENT, ACCENT_AMBER, Align, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT,
+    Text, WARN_RED, font, network,
 };
 use netstack::config::{Config, parse_ip};
 
@@ -343,7 +343,13 @@ impl Page {
                 "There is no network card that the system knows.",
                 "Nie ma karty sieciowej, którą zna system.",
             );
-            canvas.text(&font::TEXT, area.x, area.y + 4, text, MUTED);
+            canvas.text_wrapped(
+                &font::TEXT,
+                Rect::new(area.x, area.y + 4, area.w, 40),
+                text,
+                MUTED,
+                Align::Left,
+            );
             return;
         };
         let rows = network::rows(&status);

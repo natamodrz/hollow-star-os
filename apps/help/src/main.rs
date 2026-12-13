@@ -8,13 +8,13 @@ use libdelta::println;
 use libdelta_ui::client::{Event, Pointer, Window};
 use libdelta_ui::scroll::ScrollBar;
 use libdelta_ui::sidebar::{self, Sidebar};
-use libdelta_ui::{ACCENT_AMBER, BG, Canvas, TEXT, Text, font, pages, settings};
+use libdelta_ui::{ACCENT_AMBER, Align, BG, Canvas, Rect, TEXT, Text, font, pages, settings};
 
 const WIDTH: i32 = 640;
 const HEIGHT: i32 = 372;
 const KEYS: i32 = sidebar::WIDTH + 24;
 const ACTIONS: i32 = KEYS + 165;
-const LINE: i32 = 28;
+const LINE: i32 = 24;
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -74,15 +74,32 @@ fn delta_main() -> usize {
 }
 
 fn draw(canvas: &mut Canvas, bar: &Sidebar, held: bool) {
+    let (w, h) = (canvas.width(), canvas.height());
     canvas.fill(canvas.clip(), BG);
     bar.draw(canvas, held);
     let page = bar.page();
     canvas.text(&font::TITLE, KEYS, 20, pages::local(page), TEXT);
     let menu_key = settings::menu_key(&settings::load());
     let lines = pages::visible(bar.pages, page).filter(|line| menu_key || line.0 != "F2");
-    for (i, (key, action)) in (0..).zip(lines) {
-        let y = 60 + i * LINE;
-        canvas.text(&font::BOLD, KEYS, y, pages::local(key), ACCENT_AMBER);
-        canvas.text(&font::TEXT, ACTIONS, y, pages::local(action), TEXT);
+    let mut y = 58;
+    for (key, action) in lines {
+        if y >= h - 10 {
+            break;
+        }
+        let key_h = canvas.text_wrapped(
+            &font::BOLD,
+            Rect::new(KEYS, y, ACTIONS - KEYS - 10, h - y),
+            pages::local(key),
+            ACCENT_AMBER,
+            Align::Left,
+        );
+        let action_h = canvas.text_wrapped(
+            &font::TEXT,
+            Rect::new(ACTIONS, y, w - ACTIONS - 18, h - y),
+            pages::local(action),
+            TEXT,
+            Align::Left,
+        );
+        y += key_h.max(action_h).max(LINE - 8) + 8;
     }
 }

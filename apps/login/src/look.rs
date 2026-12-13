@@ -9,8 +9,8 @@ use libdelta_ui::client::pixels;
 use libdelta_ui::i18n::tr;
 use libdelta_ui::wallpaper::Picture;
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, ACCENT_DIM, BORDER, Canvas, MUTED, OK_GREEN, PANEL, Rect, TEXT, Text,
-    ease_in_out_quad, ease_out_cubic, font, lerp_color,
+    ACCENT, ACCENT_AMBER, ACCENT_DIM, Align, BORDER, Canvas, MUTED, OK_GREEN, PANEL, Rect, TEXT,
+    Text, ease_in_out_quad, ease_out_cubic, font, lerp_color,
 };
 
 use crate::Login;
@@ -429,11 +429,11 @@ fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rec
                 "Możesz teraz wyłączyć komputer przyciskiem.",
             ),
         };
-        let line = Rect::new(all.x, y + words_at, all.w, 24);
-        canvas.text_centered(&font::TITLE, line, words, WHITE);
+        let line = Rect::new(all.x + 16, y + words_at, all.w - 32, 56);
+        let used = canvas.text_wrapped(&font::TITLE, line, words, WHITE, Align::Center);
         if kind < 3 {
             let colors = [Colors::of(login.is_aurora()).star[2], 0x0058_6580];
-            dots(canvas, screen.w / 2 - 15, line.y + 32, colors, now);
+            dots(canvas, screen.w / 2 - 15, line.y + used + 8, colors, now);
         }
     }
     if seen < 256 {

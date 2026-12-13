@@ -6,6 +6,14 @@ use crate::theme::chosen;
 use crate::ttf::{Rasterizer, TrueType};
 use crate::{Rect, blur, lerp_color};
 
+/// Horizontal text alignment inside an area.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: i32,
@@ -272,8 +280,73 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn text_centered(&mut self, font: &Font, area: Rect, text: &str, color: u32) {
-        let x = area.x + (area.w - font.width(text)) / 2;
-        self.text(font, x, area.y + (area.h - font.capitals) / 2, text, color);
+        let pad = if area.w > 24 && area.h >= font.capitals + Self::line_step(font) {
+            5
+        } else if area.w > 16 {
+            2
+        } else {
+            0
+        };
+        if !text.contains('\n') && font.width(text) <= area.w - 2 * pad {
+            let x = area.x + (area.w - font.width(text)) / 2;
+            self.text(font, x, area.y + (area.h - font.capitals) / 2, text, color);
+            return;
+        }
+        let area = Rect::new(area.x + pad, area.y, (area.w - 2 * pad).max(1), area.h);
+        self.text_wrapped(font, area, text, color, Align::Center);
+    }
+
+    /// Vertical distance between wrapped baselines in `font`.
+    pub fn line_step(font: &Font) -> i32 {
+        font.capitals + (font.capitals / 2).max(6)
+    }
+
+    /// Height in pixels needed to wrap `text` within `width`.
+    pub fn wrapped_height(font: &Font, width: i32, text: &str) -> i32 {
+        let (step, _, lines) = wrapped_metrics(font, Rect::new(0, 0, width, i32::MAX / 2), text);
+        lines as i32 * step
+    }
+
+    /// Draws `text` wrapped at spaces to stay inside `area`, returning the vertical height used.
+    ///
+    /// A single word wider than `area.w` is split at a character boundary, or ends with `…` when
+    /// `area.h` only has room for one line.
+    pub fn text_wrapped(
+        &mut self,
+        font: &Font,
+        area: Rect,
+        text: &str,
+        color: u32,
+        align: Align,
+    ) -> i32 {
+        let (step, max_lines, count) = wrapped_metrics(font, area, text);
+        if count == 0 {
+            return 0;
+        }
+        let one_line = max_lines == 1;
+        let block_h = (count as i32 - 1) * step + font.capitals;
+        let mut y = match align {
+            Align::Center => area.y + ((area.h - block_h) / 2).max(0),
+            Align::Left | Align::Right => area.y,
+        };
+        let mut rest = text;
+        let ellipsis_w = font.width("…");
+        for _ in 0..count {
+            let (line, next, ellipsis) = wrap_next(font, rest, area.w, one_line);
+            let line_w = font.width(line) + if ellipsis { ellipsis_w } else { 0 };
+            let x = match align {
+                Align::Left => area.x,
+                Align::Center => area.x + (area.w - line_w) / 2,
+                Align::Right => area.x + area.w - line_w,
+            };
+            let end_x = self.text(font, x, y, line, color);
+            if ellipsis {
+                self.text(font, end_x, y, "…", color);
+            }
+            y += step;
+            rest = next;
+        }
+        count as i32 * step
     }
 
     /// Draws a line of text in a TrueType font, `size` pixels to the em, with its baseline at
@@ -526,6 +599,99 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// Splits off the next line from `rest` fitting within `max_width`.
+fn wrap_next<'a>(
+    font: &Font,
+    rest: &'a str,
+    max_width: i32,
+    one_line_ellipsis: bool,
+) -> (&'a str, &'a str, bool) {
+    if rest.is_empty() {
+        return ("", "", false);
+    }
+    let hard = rest.find('\n');
+    let paragraph = hard.map_or(rest, |i| &rest[..i]);
+    if paragraph.is_empty() {
+        return ("", &rest[1..], false);
+    }
+    if font.width(paragraph) <= max_width {
+        let next = hard.map_or("", |i| &rest[i + 1..]);
+        return (paragraph, next, false);
+    }
+    if one_line_ellipsis {
+        let ellipsis_w = font.width("…");
+        let limit = (max_width - ellipsis_w).max(0);
+        let mut w = 0;
+        let mut end = 0;
+        for (idx, ch) in paragraph.char_indices() {
+            let adv = font.glyph(ch).map_or(0, |g| g.advance);
+            if w + adv > limit {
+                break;
+            }
+            w += adv;
+            end = idx + ch.len_utf8();
+        }
+        let shown = paragraph[..end].trim_end_matches(' ');
+        return (shown, "", ellipsis_w <= max_width);
+    }
+    let mut w = 0;
+    let mut space_start = 0;
+    let mut prev_space = false;
+    let mut last_space: Option<(usize, usize)> = None;
+    for (idx, ch) in paragraph.char_indices() {
+        let adv = font.glyph(ch).map_or(0, |g| g.advance);
+        if w + adv > max_width {
+            if let Some((end, after)) = last_space {
+                let trimmed = paragraph[after..].trim_start_matches(' ');
+                let consumed = paragraph.len() - trimmed.len();
+                let next = if consumed < paragraph.len() {
+                    &rest[consumed..]
+                } else {
+                    hard.map_or("", |i| &rest[i + 1..])
+                };
+                return (&paragraph[..end], next, false);
+            }
+            let split = if idx == 0 { ch.len_utf8() } else { idx };
+            return (&paragraph[..split], &rest[split..], false);
+        }
+        w += adv;
+        if ch == ' ' {
+            if !prev_space {
+                space_start = idx;
+            }
+            prev_space = true;
+            if space_start > 0 {
+                last_space = Some((space_start, idx + 1));
+            }
+        } else {
+            prev_space = false;
+        }
+    }
+    let next = hard.map_or("", |i| &rest[i + 1..]);
+    (paragraph, next, false)
+}
+
+fn wrapped_metrics(font: &Font, area: Rect, text: &str) -> (i32, usize, usize) {
+    let step = Canvas::line_step(font);
+    if area.w <= 0 || area.h <= 0 || text.is_empty() {
+        return (step, 0, 0);
+    }
+    let max_lines = if area.h >= font.capitals + step {
+        ((area.h - font.capitals) / step + 1).max(1) as usize
+    } else {
+        1
+    };
+    let one_line = max_lines == 1;
+    let mut rest = text;
+    let mut count = 0;
+    while !rest.is_empty() && count < max_lines {
+        let (_, next, _) = wrap_next(font, rest, area.w, one_line);
+        count += 1;
+        rest = next;
+    }
+    (step, max_lines, count)
+}
+
 /// Coverage of a pixel at this distance from both sides of a rounded corner.
 pub(crate) fn corner(x: i32, y: i32, radius: i32) -> u8 {
     if x >= radius {
@@ -610,5 +776,56 @@ mod tests {
                 assert_eq!(at(x, y), at(y, x));
             }
         }
+    }
+
+    #[test]
+    fn text_wrapped_breaks_words_polish_and_single_line_ellipsis() {
+        let step = Canvas::line_step(&font::BOLD);
+        // Space wrap for long Polish button labels inside a narrow 105px x 38px button.
+        let mut pixels = std::vec![0; 140 * 60];
+        let mut canvas = Canvas::new(&mut pixels, 140);
+        let area = Rect::new(15, 10, 105, 38);
+        let h = canvas.text_wrapped(
+            &font::BOLD,
+            area,
+            "Sprawdź powierzchnię",
+            0xFF_FFFF,
+            Align::Center,
+        );
+        assert_eq!(h, 2 * step);
+        // Empty text takes zero height and draws nothing.
+        assert_eq!(
+            canvas.text_wrapped(&font::TEXT, area, "", 0xFF_FFFF, Align::Left),
+            0
+        );
+        assert_eq!(
+            Canvas::wrapped_height(&font::TEXT, 105, "Co zajmuje miejsce"),
+            2 * Canvas::line_step(&font::TEXT)
+        );
+        // Wrapping must not draw pixels outside `area`.
+        for (i, pixel) in pixels.iter().enumerate() {
+            let (x, y) = ((i % 140) as i32, (i / 140) as i32);
+            if *pixel != 0 {
+                assert!(
+                    x >= area.x
+                        && x < area.x + area.w
+                        && y >= area.y - 4
+                        && y < area.y + area.h + 4,
+                    "pixel outside area at ({x}, {y})"
+                );
+            }
+        }
+
+        // Single-line box truncates with ellipsis rather than splitting or overflowing.
+        let (line, rest, ellipsis) = wrap_next(&font::TEXT, "NiedostępneŚcieżkiPlików", 72, true);
+        assert!(ellipsis);
+        assert!(rest.is_empty());
+        assert!(font::TEXT.width(line) + font::TEXT.width("…") <= 72);
+
+        // Multi-line box splits an overlong Polish/UTF-8 word cleanly at a char boundary.
+        let (part1, part2, ellipsis) = wrap_next(&font::TEXT, "ZażółćGęśląJaźń", 60, false);
+        assert!(!ellipsis);
+        assert!(!part1.is_empty() && !part2.is_empty());
+        assert!(font::TEXT.width(part1) <= 60);
     }
 }

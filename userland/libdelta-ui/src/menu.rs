@@ -1,7 +1,7 @@
 //! Lists of commands that open next to the pointer or below the top bar.
 
 use crate::{
-    ACCENT, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, font, glass, shadow, theme,
+    ACCENT, Align, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, font, glass, shadow, theme,
 };
 
 const ROW: i32 = 28;
@@ -19,7 +19,7 @@ pub fn area(x: i32, y: i32, items: &[&str], bounds: Rect) -> Rect {
         let space = if key.is_empty() { 0 } else { 26 };
         font::TEXT.width(text) + space + font::TEXT.width(key)
     };
-    let w = items.iter().map(width).max().unwrap_or(0) + 48;
+    let w = (items.iter().map(width).max().unwrap_or(0) + 48).min(bounds.w);
     let h = items.len() as i32 * ROW + 2 * EDGE;
     let x = x.min(bounds.x + bounds.w - w).max(bounds.x);
     let y = y.min(bounds.y + bounds.h - h).max(bounds.y);
@@ -63,8 +63,22 @@ pub fn rows(canvas: &mut Canvas, area: Rect, items: &[&str], selected: usize) {
         }
         let y = row.y + (ROW - font::TEXT.capitals) / 2;
         let (text, key) = parts(item);
-        // Bright things may shine through the glass.
-        if theme::aurora() {
+        let key_w = if key.is_empty() {
+            0
+        } else {
+            font::TEXT.width(key) + 16
+        };
+        let max_w = (row.w - 26 - key_w).max(1);
+        if font::TEXT.width(text) > max_w {
+            canvas.text_wrapped(
+                &font::TEXT,
+                Rect::new(row.x + 14, y, max_w, font::TEXT.capitals + 4),
+                text,
+                TEXT,
+                Align::Left,
+            );
+        } else if theme::aurora() {
+            // Bright things may shine through the glass.
             canvas.shadowed(&font::TEXT, row.x + 14, y, text, TEXT);
         } else {
             canvas.text(&font::TEXT, row.x + 14, y, text, TEXT);

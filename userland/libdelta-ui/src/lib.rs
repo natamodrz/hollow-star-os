@@ -38,7 +38,7 @@ pub mod theme;
 pub mod ttf;
 pub mod wallpaper;
 
-pub use canvas::Canvas;
+pub use canvas::{Align, Canvas};
 pub use fx::{
     Rect, SurfaceMut, blur, draw_arc_sharp_panel, draw_arc_star, ease_in_out_quad, ease_out_cubic,
     lerp_color,

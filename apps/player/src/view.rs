@@ -6,8 +6,8 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::scroll::{self, View};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT,
-    Text, WARN_RED, font,
+    ACCENT, ACCENT_AMBER, ACCENT_DIM, Align, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect,
+    TEXT, Text, WARN_RED, font,
 };
 
 use crate::Player;
@@ -17,7 +17,7 @@ use crate::visual::Kind;
 /// Smallest size of the window.
 pub const SIZE: (i32, i32) = (660, 436);
 pub const MINI_SIZE: (i32, i32) = (340, 92);
-const SIDE: i32 = 176;
+const SIDE: i32 = 192;
 /// Height of the part with the current song.
 const BAR: i32 = 86;
 const ROW: i32 = 50;
@@ -312,8 +312,8 @@ impl Player {
             if let Some(icon) = icons::small(icon) {
                 canvas.icon(icon, button.x + 4, button.y + 4, 24);
             }
-            let label = font::TEXT.shorten(label, button.w - 32);
-            canvas.text(&font::TEXT, button.x + 30, button.y + 10, &label, TEXT);
+            let text_area = Rect::new(button.x + 28, button.y, button.w - 32, button.h);
+            canvas.text_wrapped(&font::TEXT, text_area, label, TEXT, Align::Center);
         }
         let hint = match (&self.naming, self.adding, self.deleting) {
             (Some(_), _, _) => tr("Name, then [Enter]", "Nazwa, potem [Enter]"),

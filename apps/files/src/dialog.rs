@@ -11,7 +11,7 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{
-    ACCENT, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font, settings,
+    ACCENT, Align, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font, settings,
 };
 
 use crate::items::{self, Item, Kind, TRASH};
@@ -144,9 +144,12 @@ fn delete(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Adds a question mark, also if the name is too long.
+/// Adds a question mark, making room at the end if `text` fills `Text<64>`.
 fn question(text: &str) -> Text<64> {
-    let mut text = Text::from(&*font::BOLD.shorten(text, ROOM - font::BOLD.width("?")));
+    let mut text = Text::from(text);
+    if text.len() == 64 {
+        text.pop();
+    }
     text.push('?');
     text
 }
@@ -260,9 +263,9 @@ impl Dialog {
             true if fs::can_eject(path) => Kind::of_disk(path),
             _ => Kind::of(name, is_dir),
         };
+        self.heading = Text::from(name);
         let name = Text::from(name);
         self.icon = Item { kind, name }.icon(false);
-        self.heading = Text::from(&*font::TITLE.shorten(&name, ROOM));
         let kind = match kind {
             Kind::AudioCd => tr("Audio CD", "Płyta Audio CD"),
             Kind::Disc => tr("Disc", "Płyta"),
@@ -351,22 +354,34 @@ impl Dialog {
         let mut y = EDGE + if self.heading.is_empty() { 16 } else { 4 };
         if !self.heading.is_empty() {
             let font = if file { &font::TITLE } else { &font::BOLD };
-            let heading = font.shorten(&self.heading, ROOM);
-            canvas.text(font, LEFT, y, &heading, TEXT);
-            y += if file { 34 } else { LINE + 3 };
+            y += canvas.text_wrapped(
+                font,
+                Rect::new(LEFT, y, ROOM, 120),
+                &self.heading,
+                TEXT,
+                Align::Left,
+            ) + if file { 10 } else { 4 };
         }
-        let mut rest = &*self.text;
-        while !rest.is_empty() {
-            let line = first_line(rest);
-            canvas.text(&font::TEXT, LEFT, y, line, TEXT);
-            rest = rest[line.len()..].trim_start();
-            y += LINE;
+        if !self.text.is_empty() {
+            y += canvas.text_wrapped(
+                &font::TEXT,
+                Rect::new(LEFT, y, ROOM, 320),
+                &self.text,
+                TEXT,
+                Align::Left,
+            ) + 4;
         }
         for (name, value) in self.facts.iter().filter(|fact| !fact.0.is_empty()) {
             canvas.text(&font::TEXT, LEFT, y, name, MUTED);
-            let value = font::TEXT.shorten(value, WIDTH - EDGE - VALUES);
-            canvas.text(&font::TEXT, VALUES, y, &value, TEXT);
-            y += LINE;
+            y += canvas
+                .text_wrapped(
+                    &font::TEXT,
+                    Rect::new(VALUES, y, WIDTH - EDGE - VALUES, 80),
+                    value,
+                    TEXT,
+                    Align::Left,
+                )
+                .max(LINE);
         }
         let height = canvas.height();
         let footer = Rect::new(0, height - FOOTER, WIDTH, FOOTER);
@@ -381,15 +396,6 @@ impl Dialog {
         }
         y
     }
-}
-
-/// As many words as fit into one line, but at least one.
-fn first_line(text: &str) -> &str {
-    let ends = text.match_indices(' ').map(|space| space.0);
-    let fits = |end: &usize| font::TEXT.width(&text[..*end]) <= ROOM;
-    let mut ends = ends.chain([text.len()]);
-    let first = ends.next().unwrap_or(0);
-    &text[..ends.take_while(fits).last().unwrap_or(first)]
 }
 
 fn button(buttons: &[&str], index: usize, height: i32) -> Rect {

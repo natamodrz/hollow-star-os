@@ -24,10 +24,11 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
     MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
-    MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, NET_OFF, NetStatus,
-    POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
-    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, VOLUME_DOWN, VOLUME_MUTE,
-    VOLUME_UP, errno, pack_msg, pointer_btn, unpack_msg,
+    MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SD_INFO, MSG_SOUND_SETTINGS,
+    NET_OFF, NetStatus, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, PointerPacket, SD_INFO_DISC, SVC_AUDIO, SVC_BLK, SVC_DESKTOP, SVC_KBD,
+    SVC_SOUNDS, SdIoPacket, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, errno, pack_msg, pointer_btn,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -276,6 +277,8 @@ struct Desktop {
     volume: Option<u8>,
     /// Disks and discs that can be taken out: their folders and names.
     removable: ([(Text<16>, Text<40>); MOST_REMOVABLE], usize),
+    /// Whether the computer has a CD or DVD drive (probed once from `svc.blk`).
+    has_cd: Option<bool>,
     menu: Menu,
     /// When the menu was opened, while it appears.
     menu_start: Option<u64>,
@@ -387,6 +390,7 @@ fn serve() -> Result<()> {
         ntp_next_ms: 0,
         ntp_had_ip: false,
         removable: ([(Text::default(), Text::default()); MOST_REMOVABLE], 0),
+        has_cd: None,
         volume: None,
         menu: Menu::None,
         menu_start: None,
@@ -1381,7 +1385,7 @@ impl Desktop {
             battery: self.battery,
             network: self.network.0,
             volume: self.volume,
-            eject: self.removable.1 > 0,
+            eject: self.has_cd.unwrap_or(false) || self.removable.1 > 0,
         }
     }
 
@@ -1396,9 +1400,11 @@ impl Desktop {
         let network = libdelta::net::status().ok();
         let shown = |n: Option<NetStatus>| n.map(|n| (n.link, n.address));
         let volume = service_lookup(SVC_AUDIO).ok().map(|_| self.saved_volume());
+        let had_cd = self.has_cd;
+        let has_cd = self.has_cd_drive();
         let removable = self.removable;
         self.find_removable();
-        let changed = removable.1 != self.removable.1;
+        let changed = removable.1 != self.removable.1 || had_cd != Some(has_cd);
         if shown(network) != shown(self.network.0) || volume != self.volume || changed {
             self.screen.change(shell::topbar_area(self.screen.area));
         }
@@ -1473,8 +1479,59 @@ impl Desktop {
         self.removable = found;
     }
 
-    /// Takes out a disk or disc, a disc first. Super+E, and the menu of the tray.
+    fn has_cd_drive(&mut self) -> bool {
+        if let Some(has) = self.has_cd {
+            return has;
+        }
+        let Ok(blk) = service_lookup(SVC_BLK) else {
+            return false;
+        };
+        let mut found = false;
+        for number in 0..8 {
+            let packet = SdIoPacket {
+                lba: 0,
+                shm_id: 0,
+                count: 0,
+                status: number,
+            };
+            let Ok(reply) = port_call(blk, &pack_msg(MSG_SD_INFO, &packet)) else {
+                break;
+            };
+            let Some(info) = unpack_msg::<SdIoPacket>(&reply) else {
+                break;
+            };
+            if info.status != 0 {
+                break;
+            }
+            if info.shm_id & SD_INFO_DISC != 0 {
+                found = true;
+                break;
+            }
+        }
+        self.has_cd = Some(found);
+        found
+    }
+
+    /// Opens the CD/DVD tray, unmounting a mounted disc first if one is in.
+    fn open_tray(&mut self) {
+        self.find_removable();
+        let (list, count) = self.removable;
+        let path = list[..count]
+            .iter()
+            .find(|(path, _)| fs::is_disc(path))
+            .map_or("/dev/cd", |(path, _)| &**path);
+        if let Err(code) = fs::eject(path) {
+            println!("[screen] {path} tray did not open: error {code}");
+        }
+        self.find_removable();
+        self.screen.change(shell::topbar_area(self.screen.area));
+    }
+
+    /// Takes out a disk or disc, or opens the CD/DVD tray when a drive exists. Super+E and tray menu.
     fn eject(&mut self, index: Option<usize>) {
+        if index.is_none() && self.has_cd_drive() {
+            return self.open_tray();
+        }
         self.find_removable();
         let (list, count) = self.removable;
         let list = &list[..count];
@@ -1568,18 +1625,21 @@ impl Desktop {
             shell::Tray::Eject => {
                 let (list, count) = &self.removable;
                 let list = &list[..*count];
-                // Super+E takes out a disc first.
-                let first = list
-                    .iter()
-                    .position(|(path, _)| fs::is_disc(path))
-                    .unwrap_or(0);
+                let has_cd = self.has_cd.unwrap_or(false);
+                // Super+E opens the CD/DVD tray whenever a drive exists, otherwise takes out USB.
                 for (i, (_, name)) in list.iter().enumerate() {
                     line = Text::default();
                     let _ = write!(line, "{} {}", tr("Eject", "Wysuń"), &**name);
-                    if i == first {
+                    if !has_cd && i == 0 {
                         let _ = write!(line, "\tSuper+E");
                     }
                     labels.add(&line);
+                }
+                if has_cd {
+                    labels.add(tr(
+                        "Open the drive tray\tSuper+E",
+                        "Otwórz tacę napędu\tSuper+E",
+                    ));
                 }
                 labels.add(tr("Disks", "Dyski"));
             }
@@ -1654,6 +1714,11 @@ impl Desktop {
             (shell::Tray::Volume, Some(2)) => self.volume_key(VOLUME_MUTE),
             (shell::Tray::Volume, Some(_)) => open(self, "Settings:Sounds"),
             (shell::Tray::Eject, Some(i)) if i < self.removable.1 => self.eject(Some(i)),
+            (shell::Tray::Eject, Some(i))
+                if self.has_cd.unwrap_or(false) && i == self.removable.1 =>
+            {
+                self.open_tray()
+            }
             (shell::Tray::Eject, Some(_)) => open(self, "Disks"),
             (_, None) => {}
         }

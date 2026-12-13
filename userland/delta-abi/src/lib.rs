@@ -114,8 +114,9 @@ pub const MSG_VFS_SD_LAYOUT: u64 = 0x30A;
 /// Renames or moves `path` inside its partition. The new path is in the `Shm` (`size` bytes).
 /// Standard edition.
 pub const MSG_VFS_RENAME: u64 = 0x380;
-/// Saves everything and lets go of the removable disk with `path`, so that it can be unplugged.
-/// Standard edition.
+/// Saves everything and lets go of the removable disk with `path`, so that it can be unplugged, or
+/// unmounts a disc and opens its CD/DVD drive. Passing `/dev/cd` (or `/dev/cd/<n>`) opens the tray
+/// of the first (or n-th) CD/DVD drive even when no disc is in it. Standard edition.
 pub const MSG_VFS_EJECT: u64 = 0x381;
 /// Creates or replaces the file `path` with `offset` bytes, filled later with
 /// [`MSG_VFS_WRITE_AT`]. Standard edition.

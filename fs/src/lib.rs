@@ -340,6 +340,11 @@ impl<D: Disk> Vfs<D> {
     }
 
     /// Fixed disk `index`, for example to look at the disc of a CD drive.
+    pub fn disk(&self, index: usize) -> Option<&D> {
+        self.disks.get(index)?.as_ref()
+    }
+
+    /// Fixed disk `index`, for example to look at the disc of a CD drive.
     pub fn disk_mut(&mut self, index: usize) -> Option<&mut D> {
         self.disks.get_mut(index)?.as_mut()
     }
@@ -371,8 +376,25 @@ impl<D: Disk> Vfs<D> {
         }
     }
 
-    /// Number of the CD drive whose disc is at `path`.
+    /// Number of the CD drive whose disc is at `path`, or matching `/dev/cd` (`/dev/cd/<n>`).
     pub fn drive_of(&self, path: &str) -> Option<usize> {
+        if let Some(rest) = path.strip_prefix("/dev/cd") {
+            let nth = match rest.strip_prefix('/') {
+                None if rest.is_empty() => 0,
+                Some(n) => n.parse().ok()?,
+                None => return None,
+            };
+            let drive = (0..MAX_DISKS)
+                .filter(|&i| self.disks[i].as_ref().is_some_and(Disk::is_disc))
+                .nth(nth)?;
+            // Do not open the drive if the system itself runs from another partition on it.
+            let busy = self
+                .mounts
+                .iter()
+                .flatten()
+                .any(|m| m.disk == drive && !matches!(m.name, "cd" | "cd2"));
+            return (!busy).then_some(drive);
+        }
         let name = path.trim_matches('/');
         let mount = self.mounts.iter().flatten().find(|m| m.name == name)?;
         let disk = self.disks[mount.disk].as_ref()?;

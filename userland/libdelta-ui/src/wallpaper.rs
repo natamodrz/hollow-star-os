@@ -369,6 +369,7 @@ impl Movement {
     pub fn new(settings: &str, area: Rect) -> Self {
         let kind = match settings::get(settings, "wallpaper") {
             _ if settings::get(settings, "effects") == Some("0") => Kind::Still,
+            _ if settings::game_mode(settings) => Kind::Still,
             Some("rays") if matches!(Picture::new(settings), Picture::Aurora(_)) => Kind::Rays,
             Some("stars") => Kind::Stars,
             Some("snow") => Kind::Snow,

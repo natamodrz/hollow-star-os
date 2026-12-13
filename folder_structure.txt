@@ -86,6 +86,8 @@ hollow-star-os/
 │   ├── help/                 # Pages about the system and its programs
 │   ├── install/              # Installs the system on a hard disk or SSD (icon of the live system)
 │   ├── mines/                # Game: find the fields without mines
+│   ├── snake/                # Demo game: the snake eats stars
+│   ├── bounce/               # Demo game: a ball, a paddle and bricks
 │   ├── paint/                # Draws pictures, and opens and saves PNG files
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays AAC and WAV, with covers, playlists and a mini player

@@ -229,6 +229,12 @@ pub fn format(path: &str, kind: u8) -> Result<()> {
     request_at(MSG_VFS_FORMAT, path, kind.into(), None).map(drop)
 }
 
+/// Erases the whole removable disk with the partition `path`: a new partition table
+/// (`delta_abi::FORMAT_MBR` or `FORMAT_GPT`) with one partition of `kind` over all of it.
+pub fn format_disk(path: &str, table: u64, kind: u8) -> Result<()> {
+    request_at(MSG_VFS_FORMAT, path, table | u64::from(kind), None).map(drop)
+}
+
 pub fn eject(path: &str) -> Result<()> {
     request(MSG_VFS_EJECT, path, None).map(drop)
 }

@@ -8,3 +8,5 @@ hello-window /system/apps/HelloWindow.hsapp/exec
 vk-cube /system/apps/VkCube.hsapp/exec
 net-test /system/apps/NetTest.hsapp/exec
 nettools /system/bin/nettools
+snake /system/apps/Snake.hsapp/exec
+bounce /system/apps/Bounce.hsapp/exec

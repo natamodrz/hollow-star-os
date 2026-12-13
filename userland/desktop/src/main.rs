@@ -46,6 +46,10 @@ use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, T
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 24;
+/// Presses of the power button closer together than this count once.
+const BUTTON_REPEAT_MS: u64 = 1500;
+/// Time between pictures of animations in game mode.
+const GAME_FRAME_MS: u64 = 50;
 /// How long the last step of the start is shown at most.
 const BOOT_MAX_MS: u64 = 10_000;
 const MAX_CHILDREN: usize = 32;
@@ -162,6 +166,8 @@ enum Menu {
     Dock(usize, usize),
     /// The one of a thing in the system tray, and the item.
     Tray(shell::Tray, usize),
+    /// The one under the name of the program, and the item.
+    App(usize),
 }
 
 const MAX_LABELS: usize = 8;
@@ -220,6 +226,10 @@ struct Desktop {
     boot: Option<(i32, u64)>,
     battery: Option<Battery>,
     battery_warned: bool,
+    /// When the power button was pressed last.
+    last_button: u64,
+    /// Game mode (`game=1`): see [`settings::game_mode`].
+    game: bool,
     /// The program that changed the settings, which are read before the next picture.
     reload_for: Option<u64>,
     /// The warning about memory was shown.
@@ -343,6 +353,8 @@ fn serve() -> Result<()> {
         boot: Some((0, 0)),
         battery: None,
         battery_warned: false,
+        game: false,
+        last_button: 0,
         reload_for: None,
         memory_warned: false,
         end: None,
@@ -695,7 +707,12 @@ impl Desktop {
             _ => Button::Lock,
         };
         let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
-        let blur = blur.unwrap_or(30).min(100);
+        self.game = settings::game_mode(&settings);
+        let blur = if self.game {
+            0
+        } else {
+            blur.unwrap_or(30).min(100)
+        };
         self.dock_glass.set_blur(blur);
         self.start_glass.set_blur(blur);
         self.bar_blur = shell::blur_pixels(blur).min(window::MAX_BLUR);
@@ -1094,6 +1111,10 @@ impl Desktop {
 
     /// Draws the next pictures of everything that appears or vanishes.
     fn animate(&mut self, now: u64) {
+        // In game mode animations get about 20 pictures a second, so that games get the rest.
+        if self.game && now < self.now + GAME_FRAME_MS {
+            return;
+        }
         self.now = now;
         for window in self.windows.iter_mut().flatten() {
             if let Some(motion) = window.motion {
@@ -1424,6 +1445,48 @@ impl Desktop {
         }
     }
 
+    /// Name of the program whose window is active, for the menu under it.
+    fn app_title(&self) -> Text<40> {
+        let window = self.focus().and_then(|i| self.windows[i].as_ref());
+        Text::from(window.map_or("", Window::title))
+    }
+
+    /// Does what an entry of the menu under the name of the program says.
+    fn choose_app(&mut self, item: usize) {
+        let Some(index) = self.focus() else { return };
+        let name = Text::<64>::from(self.windows[index].as_ref().map_or("", Window::name));
+        let mut with = |program: &str| {
+            if let Err(code) = self.launch(program, &name) {
+                println!("[screen] {program} did not start: error {code}");
+            }
+        };
+        match item {
+            0 => with("Help"),
+            1 => with("Settings"),
+            2 => self.minimize(index),
+            3 => {
+                for other in (0..MAX_WINDOWS).filter(|i| *i != index) {
+                    let open = self.windows[other].as_ref().is_some_and(|w| w.open());
+                    let shown = self.windows[other].as_ref().is_some_and(|w| !w.minimized);
+                    if open && shown {
+                        self.minimize(other);
+                    }
+                }
+            }
+            4 => {
+                for other in 0..MAX_WINDOWS {
+                    let hidden = self.windows[other].as_ref().is_some_and(|w| w.minimized);
+                    if hidden {
+                        self.raise(other);
+                    }
+                }
+                // The active window stays in front.
+                self.raise(index);
+            }
+            _ => self.close_focused(),
+        }
+    }
+
     /// Does what an entry of the menu of a thing in the tray says.
     fn choose_tray(&mut self, tray: shell::Tray, item: usize) {
         // The first line of the clock, battery and network only tells.
@@ -1621,6 +1684,20 @@ impl Desktop {
                 Err(_) => labels.add(tr("Keys and mouse", "Klawisze i mysz")),
             },
             Menu::Tray(tray, _) => self.tray_labels(tray, &mut labels),
+            Menu::App(_) => {
+                let name = self.app_title();
+                let mut about = Text::<40>::from(tr("About ", "O programie "));
+                about.push_str(&name);
+                labels.add(&about);
+                labels.add(tr("Settings", "Ustawienia"));
+                labels.add(tr("Hide", "Ukryj"));
+                labels.add(tr("Hide others", "Ukryj pozostałe"));
+                labels.add(tr("Show all", "Pokaż wszystkie"));
+                let mut quit = Text::<40>::from(tr("Quit ", "Zakończ "));
+                quit.push_str(&name);
+                quit.push_str("\tAlt+F4");
+                labels.add(&quit);
+            }
             Menu::Dock(slot, _) => {
                 if slot == 0 || slot > self.dock.count {
                     return labels;
@@ -1724,9 +1801,10 @@ impl Desktop {
                 let x = (right - wide).max(6);
                 menu::area(x, TOPBAR_HEIGHT + 4, labels, screen)
             }
-            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) => {
+            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) | Menu::App(_) => {
                 let (x, y) = match menu {
                     Menu::Bar(bar, _) => (self.tab(bar).x, TOPBAR_HEIGHT + 4),
+                    Menu::App(_) => (shell::title_area("").x, TOPBAR_HEIGHT + 4),
                     // Above the dock.
                     Menu::Dock(slot, _) => (self.dock.slot(slot).x, screen.h),
                     _ => (6, TOPBAR_HEIGHT + 4),
@@ -1788,13 +1866,14 @@ impl Desktop {
             Menu::Start(_) => (0..shell::start_apps().len())
                 .find(|i| shell::start_tile(screen, *i).contains(x, y))
                 .map(Menu::Start),
-            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) | Menu::Tray(..) => {
+            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) | Menu::Tray(..) | Menu::App(_) => {
                 let count = self.labels(self.menu).1;
                 let item = menu::hit(self.menu_area(self.menu), count, x, y)?;
                 Some(match self.menu {
                     Menu::Bar(bar, _) => Menu::Bar(bar, item),
                     Menu::Dock(slot, _) => Menu::Dock(slot, item),
                     Menu::Tray(tray, _) => Menu::Tray(tray, item),
+                    Menu::App(_) => Menu::App(item),
                     _ => Menu::System(item),
                 })
             }
@@ -1818,6 +1897,7 @@ impl Desktop {
             }
             Menu::Bar(bar, item) => self.choose_bar(bar, item),
             Menu::Tray(tray, item) => self.choose_tray(tray, item),
+            Menu::App(item) => self.choose_app(item),
             Menu::Dock(slot, 0) => self.open_or_close(slot),
             Menu::Dock(slot, _) => {
                 if let Some(app) = self.slot_app(slot) {
@@ -1919,7 +1999,15 @@ impl Desktop {
 
     /// The power button of the computer. Holding it for some seconds always switches it off.
     fn press_button(&mut self) {
+        // Some computers report one press twice (also when it is let go). A second lock would
+        // play the sound of logging out again, which cuts off the first one.
+        let now = uptime_ms();
+        if now < self.last_button + BUTTON_REPEAT_MS {
+            return;
+        }
+        self.last_button = now;
         match self.button {
+            Button::Lock if self.locked() => {}
             Button::Lock if self.session.is_some() => self.leave(Leaving::Lock),
             Button::Off => self.end(End::Off),
             Button::Lock | Button::Nothing => {}
@@ -2019,7 +2107,8 @@ impl Desktop {
             Menu::System(selected)
             | Menu::Bar(_, selected)
             | Menu::Dock(_, selected)
-            | Menu::Tray(_, selected) => (selected, self.labels(self.menu).1),
+            | Menu::Tray(_, selected)
+            | Menu::App(selected) => (selected, self.labels(self.menu).1),
         };
         if count > 0 {
             let columns = match self.menu {
@@ -2032,7 +2121,8 @@ impl Desktop {
                 KeyCode::Right => 1,
                 _ => 0,
             };
-            if columns == 1 && step != 0 && !matches!(self.menu, Menu::Dock(..) | Menu::Tray(..)) {
+            let alone = matches!(self.menu, Menu::Dock(..) | Menu::Tray(..) | Menu::App(_));
+            if columns == 1 && step != 0 && !alone {
                 let current = match self.menu {
                     Menu::Bar(bar, _) => bar as isize + 1,
                     _ => 0,
@@ -2074,6 +2164,7 @@ impl Desktop {
                 Menu::Bar(bar, _) => Menu::Bar(bar, selected),
                 Menu::Dock(slot, _) => Menu::Dock(slot, selected),
                 Menu::Tray(tray, _) => Menu::Tray(tray, selected),
+                Menu::App(_) => Menu::App(selected),
                 _ => Menu::Start(selected),
             });
         }
@@ -2290,6 +2381,7 @@ impl Desktop {
             };
         }
         if !self.locked() && shell::topbar_area(screen).contains(x, y) {
+            let title = self.app_title();
             if let Some((tray, _)) = self.tray().at(screen, x, y) {
                 let open = matches!(self.menu, Menu::Tray(t, _) if t == tray);
                 self.set_menu(if open {
@@ -2297,6 +2389,9 @@ impl Desktop {
                 } else {
                     Menu::Tray(tray, 0)
                 });
+            } else if !title.is_empty() && shell::title_area(&title).contains(x, y) {
+                let open = matches!(self.menu, Menu::App(_));
+                self.set_menu(if open { Menu::None } else { Menu::App(0) });
             } else if shell::logo_area().contains(x, y) {
                 self.set_menu(Menu::System(0));
             } else if let Some(bar) = self.tab_at(x, y) {
@@ -2399,14 +2494,19 @@ impl Desktop {
     /// Highlights what a click would choose.
     fn hover(&mut self, x: i32, y: i32) {
         // An open menu follows the pointer along the top bar.
-        if matches!(self.menu, Menu::System(_) | Menu::Bar(..)) && y < TOPBAR_HEIGHT {
+        if matches!(self.menu, Menu::System(_) | Menu::Bar(..) | Menu::App(_)) && y < TOPBAR_HEIGHT
+        {
             let system = shell::logo_area().contains(x, y);
+            let title = self.app_title();
+            let app = !title.is_empty() && shell::title_area(&title).contains(x, y);
             let other = match self.tab_at(x, y) {
                 Some(bar) => Some(Menu::Bar(bar, 0)),
+                None if app => Some(Menu::App(0)),
                 None => system.then_some(Menu::System(0)),
             };
             let place = |menu| match menu {
                 Menu::Bar(bar, _) => bar,
+                Menu::App(_) => shell::MAX_TABS + 1,
                 _ => shell::MAX_TABS,
             };
             if let Some(menu) = other.filter(|menu| place(*menu) != place(self.menu)) {
@@ -2696,14 +2796,12 @@ impl Desktop {
             let title = focus.and_then(|i| self.windows[i].as_ref());
             let title = title.map_or("", Window::title);
             let open = match self.menu {
-                Menu::Bar(bar, _) => Some(bar),
-                _ => None,
+                Menu::Bar(bar, _) => shell::Open::Tab(bar),
+                Menu::Tray(tray, _) => shell::Open::Tray(tray),
+                Menu::App(_) => shell::Open::App,
+                _ => shell::Open::Nothing,
             };
-            let tray_open = match self.menu {
-                Menu::Tray(tray, _) => Some(tray),
-                _ => None,
-            };
-            shell::topbar(&mut canvas, screen, title, &tray, &tabs, open, tray_open);
+            shell::topbar(&mut canvas, screen, title, &tray, &tabs, open);
         }
         if !locked && !dock.area().intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));
@@ -2740,7 +2838,8 @@ impl Desktop {
             Menu::System(selected)
             | Menu::Bar(_, selected)
             | Menu::Dock(_, selected)
-            | Menu::Tray(_, selected) => {
+            | Menu::Tray(_, selected)
+            | Menu::App(selected) => {
                 let labels = &labels.all()[..labels.1];
                 shell::popup(
                     &mut canvas,

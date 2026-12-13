@@ -124,8 +124,14 @@ pub const MSG_VFS_CREATE: u64 = 0x382;
 /// 64 KiB. The file keeps its size. Standard edition.
 pub const MSG_VFS_WRITE_AT: u64 = 0x383;
 /// Makes an empty file system on the partition `path` (not `/system`, `/user` or `/boot`):
-/// `offset` is `PARTITION_FAT32` (`0x0C`) or `PARTITION_DELTAFS` (`0xDF`). Standard edition.
+/// `offset` is `PARTITION_FAT32` (`0x0C`) or `PARTITION_DELTAFS` (`0xDF`). With
+/// [`FORMAT_MBR`] or [`FORMAT_GPT`] added, the whole removable disk of the partition gets a new
+/// table with one partition. Standard edition.
 pub const MSG_VFS_FORMAT: u64 = 0x384;
+/// See [`MSG_VFS_FORMAT`].
+pub const FORMAT_MBR: u64 = 1 << 8;
+/// See [`MSG_VFS_FORMAT`].
+pub const FORMAT_GPT: u64 = 2 << 8;
 /// Logs in to the account `path` with the password in the `Shm` (`size` bytes, none without a
 /// password). Then `/user` is the folder of the account. `EACCES` for a wrong password. With an
 /// empty `path`, `offset` is one of `LOGIN_*`. Standard edition.

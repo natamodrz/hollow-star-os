@@ -13,6 +13,12 @@ pub fn dock_icon(settings: &str) -> i32 {
     DOCK_ICON * percent.unwrap_or(100).clamp(100, 200) / 100
 }
 
+/// Game mode: the wallpaper stands still, nothing is blurred, and animations get fewer frames,
+/// so that games have the processor.
+pub fn game_mode(settings: &str) -> bool {
+    get(settings, "game") == Some("1")
+}
+
 /// Value of a setting.
 pub fn get<'a>(settings: &'a str, key: &str) -> Option<&'a str> {
     let mut pairs = settings.lines().filter_map(|line| line.split_once('='));

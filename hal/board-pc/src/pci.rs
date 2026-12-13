@@ -784,6 +784,25 @@ pub struct IntelHd {
     pub control: u32,
     /// The only generation whose blitter we use until now.
     pub haswell: bool,
+    /// The ninth generation (Skylake, Kaby Lake, Coffee Lake, Comet Lake): other planes, and a
+    /// table with entries of 64 bits.
+    pub gen9: bool,
+}
+
+/// Skylake (`19xx`), Kaby Lake (`59xx`), Coffee Lake (`3E9x`, `3EAx`) and Comet Lake (`9BAx`,
+/// `9BCx`).
+pub(crate) fn is_gen9(id: u32) -> bool {
+    matches!(id & 0xFF00, 0x1900 | 0x5900)
+        || matches!(id & 0xFFF0, 0x3E90 | 0x3EA0 | 0x9BA0 | 0x9BC0)
+}
+
+/// Size of the graphics memory from the register `GGC` of the eighth generation and later.
+pub(crate) fn gen9_reserved(control: u32) -> u32 {
+    match control >> 8 & 0xFF {
+        size @ 0..=0x40 => size * (32 << 20),
+        size @ 0xF0..=0xFE => (size - 0xEF) * (4 << 20),
+        _ => 0,
+    }
 }
 
 pub fn intel_hd() -> Option<IntelHd> {
@@ -803,14 +822,18 @@ pub fn intel_hd() -> Option<IntelHd> {
         }
         let id = id >> 16;
         let haswell = HASWELL.contains(&(id & 0xFF00)) && matches!(id & 0xF0, 0x00 | 0x10 | 0x20);
+        let gen9 = is_gen9(id);
         let planes = match id {
             _ if SANDY_BRIDGE.contains(&id) => 2,
-            _ if IVY_BRIDGE.contains(&id) || haswell => 3,
+            _ if IVY_BRIDGE.contains(&id) || haswell || gen9 => 3,
             _ => return false,
         };
         let control = device.read(CONTROL);
         let start = device.read(RESERVED) & 0xFFF0_0000;
-        let size = (control >> 3 & 0x1F) * (32 << 20);
+        let size = match gen9 {
+            true => gen9_reserved(control),
+            false => (control >> 3 & 0x1F) * (32 << 20),
+        };
         // Only the memory below 4 GiB can be reached this early.
         let low = device.bar(1) == 0 && device.bar(3) == 0 && start.checked_add(size).is_some();
         if low && start != 0 {
@@ -821,6 +844,7 @@ pub fn intel_hd() -> Option<IntelHd> {
                 reserved: start..(start + size.saturating_sub(OWN)),
                 control,
                 haswell,
+                gen9,
             });
         }
         true

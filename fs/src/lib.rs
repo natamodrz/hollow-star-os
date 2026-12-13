@@ -14,6 +14,7 @@ pub mod install;
 pub mod iso9660;
 pub mod package;
 pub mod sha256;
+pub mod table;
 
 use core::fmt::{self, Write};
 
@@ -424,6 +425,24 @@ impl<D: Disk> Vfs<D> {
         partition.disk.flush()?;
         mount.fs = AnyFs::mount(kind, &mut partition)?;
         Ok(())
+    }
+
+    /// Erases the whole removable disk with partition `path`: a new `table` with one partition of
+    /// `kind` over all of it. See [`table::erase`].
+    pub fn format_disk(
+        &mut self,
+        path: &str,
+        table: table::Table,
+        kind: u8,
+        label: &str,
+        seed: u64,
+    ) -> Result<()> {
+        let place = self.place_of(path)?;
+        let mut disk = self.detach(place).ok_or(Error::NotFound)?;
+        let erased = table::erase(&mut disk, table, kind, label, seed);
+        // Mounted again in any case: what is on it now.
+        self.attach(place, disk);
+        erased.map(drop)
     }
 
     /// Runs `action` with the file system responsible for `path` and the path inside it.
@@ -928,6 +947,7 @@ fn gpt_partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
         for entry in sector.as_chunks::<ENTRY>().0 {
             let kind = match entry {
                 _ if entry.starts_with(&DATA) => PARTITION_FAT32,
+                _ if entry.starts_with(&table::GPT_DELTAFS) => PARTITION_DELTAFS,
                 _ if entry.starts_with(&LINUX) => PARTITION_LINUX,
                 _ => continue,
             };

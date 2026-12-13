@@ -1,6 +1,6 @@
 //! Memory for a second picture on Intel HD Graphics of the second to the fourth generation of
-//! Intel Core (Sandy Bridge, Ivy Bridge, Haswell). `drv-fb` draws to the one that is hidden, see
-//! `userland/libgma/src/flip.rs`.
+//! Intel Core (Sandy Bridge, Ivy Bridge, Haswell) and of the ninth (Skylake to Comet Lake).
+//! `drv-fb` draws to the one that is hidden, see `userland/libgma/src/flip.rs`.
 //!
 //! The adapter sees its memory through a table with one entry for each page. The BIOS may have
 //! filled it only for the picture on the screen, so the entries for the second one are written here.
@@ -22,14 +22,22 @@ const PITCH: u32 = 0x70188;
 const SURFACE: u32 = 0x7019C;
 const ENABLED: u32 = 1 << 31;
 const TILED: u32 = 1 << 10;
+/// The ninth generation: format in bits 24 to 27 (4 for 32 bits), tiling in bits 10 to 12, and
+/// the pitch in units of 64 bytes.
+const GEN9_FORMAT: u32 = 4;
+const GEN9_TILING: u32 = 7 << 10;
+const GEN9_PITCH_UNIT: u32 = 64;
 
 /// Keeps a small copy of the picture, which would be too old.
 const COMPRESSION: u32 = 0x43208;
 /// The panel shows its own copy of the picture.
 const SELF_REFRESH: u32 = 0x64800;
+const GEN9_SELF_REFRESH: u32 = 0x6F800;
 
 /// The table, in the second half of the registers.
 const TABLE: u32 = 2 << 20;
+/// From the eighth generation on: entries of 64 bits, in the second half of 16 MiB.
+const GEN9_TABLE: u32 = 8 << 20;
 const PAGE: u32 = 4096;
 const VALID: u32 = 1;
 /// Upper bits of addresses above 4 GiB.
@@ -42,8 +50,27 @@ const ALIGNMENT: u32 = 256 << 10;
 /// All adapters show at least this much of their memory to the CPU.
 const WINDOW: u32 = 128 << 20;
 
-fn entry(place: u32) -> u32 {
-    TABLE + place / PAGE * 4
+fn entry(hd: &IntelHd, place: u32) -> u32 {
+    match hd.gen9 {
+        // Addresses below 4 GiB, so the upper half stays zero.
+        true => GEN9_TABLE + place / PAGE * 8,
+        false => TABLE + place / PAGE * 4,
+    }
+}
+
+/// Whether a plane shows a plain picture of 32 bits with `pitch` bytes per line.
+fn plain(read: &impl Fn(u32) -> u32, at: u32, pitch: u32, hd: &IntelHd) -> bool {
+    let state = read(CONTROL + at);
+    match hd.gen9 {
+        true => {
+            state & GEN9_TILING == 0
+                && state >> 24 & 0xF == GEN9_FORMAT
+                && (read(PITCH + at) & 0x3FF) * GEN9_PITCH_UNIT == pitch
+        }
+        false => {
+            state & TILED == 0 && matches!(state >> 26 & 0xF, 6 | 7) && read(PITCH + at) == pitch
+        }
+    }
 }
 
 /// Finds a place for the second picture. Also returns the first entry for it.
@@ -62,7 +89,12 @@ fn find(
     if read(COMPRESSION) & ENABLED != 0 {
         return Err("compressed");
     }
-    if hd.planes == 3 && read(SELF_REFRESH) & ENABLED != 0 {
+    let self_refresh = if hd.gen9 {
+        GEN9_SELF_REFRESH
+    } else {
+        SELF_REFRESH
+    };
+    if hd.planes == 3 && read(self_refresh) & ENABLED != 0 {
         return Err("self refresh");
     }
     let mut planes = 0;
@@ -72,9 +104,7 @@ fn find(
         if state & ENABLED == 0 {
             continue;
         }
-        let simple = state & TILED == 0
-            && matches!(state >> 26 & 0xF, 6 | 7)
-            && read(PITCH + at) == screen.pitch
+        let simple = plain(&read, at, screen.pitch, hd)
             && OFFSETS.iter().all(|offset| read(offset + at) == 0)
             && read(SURFACE + at) & !(PAGE - 1) == start;
         if !simple {
@@ -87,11 +117,15 @@ fn find(
     }
 
     let bytes = (screen.bytes() as u32).next_multiple_of(PAGE);
-    let first = read(entry(start));
-    let last = read(entry(start + bytes - PAGE));
+    let first = read(entry(hd, start));
+    let last = read(entry(hd, start + bytes - PAGE));
     let memory = first & !(PAGE - 1);
     let connected = last == first.wrapping_add(bytes - PAGE);
-    if first & VALID == 0 || first & HIGH != 0 || !connected || !hd.reserved.contains(&memory) {
+    let high = match hd.gen9 {
+        true => read(entry(hd, start) + 4) != 0,
+        false => first & HIGH != 0,
+    };
+    if first & VALID == 0 || high || !connected || !hd.reserved.contains(&memory) {
         return Err("other table");
     }
     let place = (start + bytes).next_multiple_of(ALIGNMENT);
@@ -137,7 +171,10 @@ pub unsafe fn second_picture(screen: &FramebufferInfo) -> Option<(Report, Option
         read(PITCH),
         read(OFFSETS[0]) | read(OFFSETS[1]),
         read(COMPRESSION),
-        read(entry((screen.addr as u32).wrapping_sub(hd.memory) % WINDOW)),
+        read(entry(
+            &hd,
+            (screen.addr as u32).wrapping_sub(hd.memory) % WINDOW,
+        )),
         hd.reserved.start,
         hd.control,
     ];
@@ -152,14 +189,17 @@ pub unsafe fn second_picture(screen: &FramebufferInfo) -> Option<(Report, Option
     };
     let pages = || (0..info.bytes as u32).step_by(PAGE as usize);
     for offset in pages() {
-        let (entry, value) = (entry(info.place + offset), first + offset);
+        let (entry, value) = (entry(&hd, info.place + offset), first + offset);
+        if hd.gen9 && read(entry + 4) != 0 {
+            write(entry + 4, 0);
+        }
         if read(entry) != value {
             write(entry, value);
         }
     }
     write(TABLE_CHANGED, 1);
     read(TABLE_CHANGED);
-    if !pages().all(|offset| read(entry(info.place + offset)) == first + offset) {
+    if !pages().all(|offset| read(entry(&hd, info.place + offset)) == first + offset) {
         return Some((report("table stays"), None));
     }
     let device = Device {
@@ -193,6 +233,7 @@ mod tests {
         reserved: 0xDD00_0000..0xDEE0_0000,
         control: 1 << 3,
         haswell: false,
+        gen9: false,
     };
     const BYTES: u32 = (7680u32 * 1080).next_multiple_of(PAGE);
 
@@ -201,7 +242,7 @@ mod tests {
         match register {
             0x71180 => ENABLED | 6 << 26,
             0x71188 => 7680,
-            TABLE.. if register < entry(BYTES) => {
+            TABLE.. if register < entry(&HD, BYTES) => {
                 0xDD00_0000 + (register - TABLE) / 4 * PAGE | VALID
             }
             _ => 0,
@@ -248,7 +289,7 @@ mod tests {
         assert_eq!(with(0x7119C, PAGE), "other plane");
         assert_eq!(with(0x711A4, 64), "other plane");
         assert_eq!(with(TABLE, 0), "other table");
-        assert_eq!(with(entry(BYTES - PAGE), 0xDD00_0001), "other table");
+        assert_eq!(with(entry(&HD, BYTES - PAGE), 0xDD00_0001), "other table");
         let small = IntelHd {
             reserved: 0xDD00_0000..0xDDF0_0000,
             ..HD
@@ -262,5 +303,49 @@ mod tests {
             ..SCREEN
         };
         assert_eq!(find(read, &elsewhere, &HD).unwrap_err(), "other memory");
+    }
+
+    #[test]
+    fn knows_skylake() {
+        let hd = IntelHd { gen9: true, ..HD };
+        // The first plane of the second pipe, linear, 32 bits, 7680 bytes in units of 64.
+        let read = |register: u32| match register {
+            0x71180 => ENABLED | GEN9_FORMAT << 24,
+            0x71188 => 7680 / GEN9_PITCH_UNIT,
+            GEN9_TABLE.. if register < entry(&hd, BYTES) => {
+                let place = (register - GEN9_TABLE) / 8;
+                match register % 8 {
+                    0 => 0xDD00_0000 + place * PAGE | VALID,
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        };
+        let (info, first) = find(read, &SCREEN, &hd).unwrap();
+        assert_eq!((info.place, info.pipe, info.engine), (8 << 20, 2, 0));
+        assert_eq!(first, 0xDD80_0000 | VALID);
+        // Formats and entries of the older generations are refused.
+        let old = |register: u32| match register {
+            0x71180 => ENABLED | 6 << 26,
+            0x71188 => 7680,
+            _ => read(register),
+        };
+        assert_eq!(find(old, &SCREEN, &hd).unwrap_err(), "other plane");
+        let high = |register: u32| match register {
+            _ if register == entry(&hd, 0) + 4 => 1,
+            _ => read(register),
+        };
+        assert_eq!(find(high, &SCREEN, &hd).unwrap_err(), "other table");
+    }
+
+    #[test]
+    fn reads_the_size_of_skylake_memory() {
+        use crate::pci::{gen9_reserved, is_gen9};
+        assert!(is_gen9(0x1912) && is_gen9(0x5916) && is_gen9(0x3E92) && is_gen9(0x9BC4));
+        assert!(!is_gen9(0x0416) && !is_gen9(0x0166));
+        assert_eq!(gen9_reserved(0x01 << 8), 32 << 20);
+        assert_eq!(gen9_reserved(0x02 << 8), 64 << 20);
+        assert_eq!(gen9_reserved(0xF0 << 8), 4 << 20);
+        assert_eq!(gen9_reserved(0xFE << 8), 60 << 20);
     }
 }

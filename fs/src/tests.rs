@@ -1556,3 +1556,53 @@ mod accounts_tests {
         );
     }
 }
+
+#[test]
+fn erases_whole_disks() {
+    use crate::table::{FIRST, Table};
+    let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
+    vfs.attach(0, partitioned());
+    assert_eq!(
+        vfs.format_disk("/user", Table::Mbr, PARTITION_FAT32, "X", 1),
+        Err(Error::ReadOnly)
+    );
+    vfs.write("/usb1/old", b"old").unwrap();
+    let mut out = [0; 400];
+    for (table, kind, label) in [
+        (Table::Gpt, PARTITION_FAT32, "STICK"),
+        (Table::Gpt, PARTITION_DELTAFS, "DATA"),
+        (Table::Mbr, PARTITION_DELTAFS, "DATA"),
+        (Table::Mbr, PARTITION_FAT32, "CARD"),
+    ] {
+        vfs.format_disk("/usb1", table, kind, label, 7).unwrap();
+        // One partition over the whole disk, mounted again with the same name.
+        assert_eq!(vfs.read("/usb1/old", 0, &mut out), Err(Error::NotFound));
+        vfs.write("/usb1/new", b"new").unwrap();
+        let mut disk = vfs.detach(0).unwrap();
+        let found = partitions(&mut disk);
+        let (found_kind, start, sectors) = found[0].unwrap();
+        assert_eq!((found_kind, start), (kind, FIRST));
+        assert!(found[1].is_none());
+        assert!(sectors > disk.sectors() - 2 * FIRST - 40 && start + sectors <= disk.sectors());
+        let mut sector = [0; SECTOR];
+        disk.read(1, &mut sector).unwrap();
+        assert_eq!(sector.starts_with(b"EFI PART"), table == Table::Gpt);
+        if table == Table::Gpt {
+            // Both headers and the table have the right checksums.
+            let mut entries = vec![0; 32 * SECTOR];
+            disk.read(2, &mut entries).unwrap();
+            let entries_crc = !crc32(!0, &entries);
+            for lba in [1, disk.sectors() - 1] {
+                disk.read(lba, &mut sector).unwrap();
+                let mut header = sector;
+                let stored = u32::from_le_bytes(header[16..20].try_into().unwrap());
+                header[16..20].fill(0);
+                assert_eq!(stored, !crc32(!0, &header[..92]));
+                assert_eq!(sector[88..92], entries_crc.to_le_bytes());
+                assert_eq!(sector[24..32], lba.to_le_bytes());
+            }
+        }
+        vfs.attach(0, disk);
+        assert_eq!(vfs.read("/usb1/new", 0, &mut out), Ok(3));
+    }
+}

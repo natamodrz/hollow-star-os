@@ -13,8 +13,8 @@ use core::fmt::Write;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    KeyCode, LAUNCH_FOLDER, LAUNCH_NOTICE, MSG_SD_INFO, SVC_BLK, SVC_SD, SVC_USB, SdIoPacket,
-    pack_msg, unpack_msg,
+    FORMAT_GPT, FORMAT_MBR, KeyCode, LAUNCH_FOLDER, LAUNCH_NOTICE, MSG_SD_INFO, SVC_BLK, SVC_SD,
+    SVC_USB, SdIoPacket, pack_msg, unpack_msg,
 };
 use libdelta::{Shm, fs, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Window};
@@ -72,12 +72,29 @@ struct Disks {
     count: usize,
     /// A mounted partition.
     selected: usize,
-    /// The file system chosen for the selected partition, while asking whether to erase it.
-    format: Option<u8>,
+    /// What was chosen for the selected partition, while asking whether to erase it.
+    format: Option<Choice>,
 }
 
 /// File systems that can be made, with the names shown.
 const SYSTEMS: [(u8, &str); 2] = [(PARTITION_FAT32, "FAT32"), (PARTITION_DELTAFS, "DeltaFS")];
+
+/// How to format: the file system, and the partition table of the whole disk (0 for only the
+/// partition, or `FORMAT_MBR` and `FORMAT_GPT`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Choice {
+    kind: u8,
+    table: u64,
+}
+
+/// Ways to format, with the names shown.
+fn tables() -> [(u64, &'static str); 3] {
+    [
+        (0, tr("Only this partition", "Tylko ta partycja")),
+        (FORMAT_MBR, tr("Whole disk, MBR", "Cały dysk, MBR")),
+        (FORMAT_GPT, tr("Whole disk, GPT", "Cały dysk, GPT")),
+    ]
+}
 
 /// Buttons of the two pages.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -175,28 +192,49 @@ fn delta_main() -> usize {
             }
             continue;
         }
-        if let Some(kind) = disks.format {
+        if let Some(choice) = disks.format {
+            let other_kind = SYSTEMS[usize::from(choice.kind == SYSTEMS[0].0)].0;
+            // Removable disks only: the system's disk keeps its table.
+            let ways = if whole_disk_allowed(&disks) { 3 } else { 1 };
+            let table_at = tables()
+                .iter()
+                .position(|t| t.0 == choice.table)
+                .unwrap_or(0);
+            let with_table = |i: usize| Choice {
+                table: tables()[i % ways].0,
+                ..choice
+            };
             disks.format = match event {
                 Some(Event::Key(KeyCode::Esc, _)) => None,
                 Some(Event::Key(KeyCode::Left | KeyCode::Right | KeyCode::Tab, _)) => {
-                    Some(SYSTEMS[usize::from(kind == SYSTEMS[0].0)].0)
+                    Some(Choice {
+                        kind: other_kind,
+                        ..choice
+                    })
                 }
+                Some(Event::Key(KeyCode::Down, _)) => Some(with_table(table_at + 1)),
+                Some(Event::Key(KeyCode::Up, _)) => Some(with_table(table_at + ways - 1)),
                 Some(Event::Key(KeyCode::Enter, _)) => {
-                    format(&mut window, &mut disks, kind, &buffer)
+                    format(&mut window, &mut disks, choice, &buffer)
                 }
                 Some(Event::Click { x, y, .. }) => {
                     let [cancel, erase] = dialog_buttons();
-                    let picked = (0..SYSTEMS.len()).find(|i| system_button(*i).contains(x, y));
-                    match picked {
-                        Some(i) => Some(SYSTEMS[i].0),
-                        None if erase.contains(x, y) => {
-                            format(&mut window, &mut disks, kind, &buffer)
+                    let system = (0..SYSTEMS.len()).find(|i| system_button(*i).contains(x, y));
+                    let table = (0..ways).find(|i| table_button(*i).contains(x, y));
+                    match (system, table) {
+                        (Some(i), _) => Some(Choice {
+                            kind: SYSTEMS[i].0,
+                            ..choice
+                        }),
+                        (_, Some(i)) => Some(with_table(i)),
+                        _ if erase.contains(x, y) => {
+                            format(&mut window, &mut disks, choice, &buffer)
                         }
-                        None if cancel.contains(x, y) => None,
-                        None => Some(kind),
+                        _ if cancel.contains(x, y) => None,
+                        _ => Some(choice),
                     }
                 }
-                _ => Some(kind),
+                _ => Some(choice),
             };
             continue;
         }
@@ -320,7 +358,10 @@ impl Disks {
                 Over::Nothing
             }
             Tool::Format => {
-                self.format = Some(PARTITION_FAT32);
+                self.format = Some(Choice {
+                    kind: PARTITION_FAT32,
+                    table: 0,
+                });
                 Over::Nothing
             }
         }
@@ -379,8 +420,21 @@ fn can_format(disks: &Disks) -> bool {
         .is_some_and(|m| !matches!(m.path.trim_matches('/'), "system" | "user" | "boot"))
 }
 
-/// Erases the chosen partition. Asks no more afterwards.
-fn format(window: &mut Window, disks: &mut Disks, kind: u8, buffer: &RefCell<Shm>) -> Option<u8> {
+/// A USB disk or a memory card, whose whole disk may be erased.
+fn whole_disk_allowed(disks: &Disks) -> bool {
+    disks.mount().is_some_and(|m| {
+        let name = m.path.trim_matches('/');
+        name.starts_with("usb") || name.starts_with("sd")
+    })
+}
+
+/// Erases the chosen partition, or its whole disk. Asks no more afterwards.
+fn format(
+    window: &mut Window,
+    disks: &mut Disks,
+    choice: Choice,
+    buffer: &RefCell<Shm>,
+) -> Option<Choice> {
     let path = disks.mounts[disks.selected].path;
     let mut canvas = window.canvas();
     let area = dialog_area();
@@ -393,7 +447,11 @@ fn format(window: &mut Window, disks: &mut Disks, kind: u8, buffer: &RefCell<Shm
         TEXT,
     );
     window.present();
-    if let Err(code) = fs::format(&path, kind) {
+    let done = match choice.table {
+        0 => fs::format(&path, choice.kind),
+        table => fs::format_disk(&path, table, choice.kind),
+    };
+    if let Err(code) = done {
         let _ = client::show_error(&path, code);
     }
     // The table may say something else now.
@@ -522,7 +580,12 @@ fn dialog_area() -> Rect {
 
 fn system_button(i: usize) -> Rect {
     let area = dialog_area();
-    Rect::new(area.x + 20 + i as i32 * 150, area.y + 104, 140, 34)
+    Rect::new(area.x + 20 + i as i32 * 150, area.y + 96, 140, 34)
+}
+
+fn table_button(i: usize) -> Rect {
+    let area = dialog_area();
+    Rect::new(area.x + 20 + i as i32 * 180, area.y + 170, 170, 34)
 }
 
 /// Cancel, and Format.
@@ -535,8 +598,9 @@ fn dialog_buttons() -> [Rect; 2] {
     ]
 }
 
-/// Asks whether to erase the chosen partition, and with which file system.
-fn draw_dialog(canvas: &mut Canvas, disks: &Disks, kind: u8) {
+/// Asks whether to erase the chosen partition, with which file system and partition table.
+fn draw_dialog(canvas: &mut Canvas, disks: &Disks, choice: Choice) {
+    let kind = choice.kind;
     let area = dialog_area();
     canvas.rounded(area, 12, PANEL, 255);
     canvas.outline(area, 12, WARN_RED);
@@ -550,7 +614,7 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, kind: u8) {
     );
     canvas.text(&font::TEXT, area.x + 20, area.y + 44, warning, WARN_RED);
     let hint = tr("File system:", "System plików:");
-    canvas.text(&font::TEXT, area.x + 20, area.y + 78, hint, MUTED);
+    canvas.text(&font::TEXT, area.x + 20, area.y + 72, hint, MUTED);
     for (i, (code, name)) in SYSTEMS.into_iter().enumerate() {
         let button = system_button(i);
         let chosen = code == kind;
@@ -562,6 +626,34 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, kind: u8) {
             name,
             if chosen { ACCENT_AMBER } else { TEXT },
         );
+    }
+    if whole_disk_allowed(disks) {
+        let hint = tr("Partition table:", "Tablica partycji:");
+        canvas.text(&font::TEXT, area.x + 20, area.y + 146, hint, MUTED);
+        for (i, (table, name)) in tables().into_iter().enumerate() {
+            let button = table_button(i);
+            let chosen = table == choice.table;
+            canvas.rounded(button, 8, if chosen { PANEL_ALT } else { BG }, 255);
+            canvas.outline(button, 8, if chosen { ACCENT } else { BORDER });
+            let color = if chosen { ACCENT_AMBER } else { TEXT };
+            canvas.text_centered(&font::BOLD, button, name, color);
+        }
+        let about = match choice.table {
+            0 => tr(
+                "The other partitions of the disk stay as they are.",
+                "Pozostałe partycje dysku zostają bez zmian.",
+            ),
+            FORMAT_MBR => tr(
+                "All partitions are erased. MBR: read by every computer, up to 2 TiB.",
+                "Wszystkie partycje zostaną usunięte. MBR: czyta go każdy komputer, do 2 TiB.",
+            ),
+            _ => tr(
+                "All partitions are erased. GPT: for UEFI and disks above 2 TiB.",
+                "Wszystkie partycje zostaną usunięte. GPT: dla UEFI i dysków ponad 2 TiB.",
+            ),
+        };
+        let color = if choice.table == 0 { MUTED } else { WARN_RED };
+        canvas.text(&font::TEXT, area.x + 20, area.y + 218, about, color);
     }
     let [cancel, erase] = dialog_buttons();
     canvas.rounded(cancel, 8, PANEL_ALT, 255);
@@ -627,8 +719,8 @@ fn draw(canvas: &mut Canvas, disks: &Disks) {
         let color = if disks.usable(*tool) { TEXT } else { MUTED };
         canvas.text_centered(&font::BOLD, button, tool.label(), color);
     }
-    if let Some(kind) = disks.format {
-        draw_dialog(canvas, disks, kind);
+    if let Some(choice) = disks.format {
+        draw_dialog(canvas, disks, choice);
     }
 }
 

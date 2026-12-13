@@ -11,8 +11,8 @@ use core::cell::RefCell;
 
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
-    IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK, MSG_VFS_CREATE,
-    MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
+    FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
+    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
     MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
     MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket, VfsPartitionStat, errno,
     pack_msg, unpack_msg,
@@ -24,7 +24,8 @@ use libdelta::{
 use usb::Usb;
 use vfs_core::accounts::{self, Access, Caller, Change};
 use vfs_core::disk::{CACHE_BYTES, Cached, Error};
-use vfs_core::{MAX_DISKS, Vfs};
+use vfs_core::table::Table;
+use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs};
 
 const PAGE: usize = 4096;
 /// How often the drives are asked for their disc.
@@ -196,9 +197,25 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) 
                 .write_at(path, packet.offset, data)
                 .map_err(Error::errno)?;
         }
-        MSG_VFS_FORMAT => files
-            .format(path, packet.offset as u8, "DATA")
-            .map_err(Error::errno)?,
+        MSG_VFS_FORMAT => {
+            let kind = packet.offset as u8;
+            let label = if kind == PARTITION_FAT32 {
+                "HOLLOW"
+            } else {
+                "DATA"
+            };
+            let table = match packet.offset & !0xFF {
+                0 => None,
+                FORMAT_MBR => Some(Table::Mbr),
+                FORMAT_GPT => Some(Table::Gpt),
+                _ => return Err(errno::EINVAL),
+            };
+            match table {
+                None => files.format(path, kind, label),
+                Some(table) => files.format_disk(path, table, kind, label, uptime_ms()),
+            }
+            .map_err(Error::errno)?
+        }
         MSG_VFS_LOGIN => {
             let memory = if size > 0 { Some(memory()?) } else { None };
             let password = memory.as_deref().unwrap_or(&[]);

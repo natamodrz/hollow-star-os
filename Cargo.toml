@@ -45,6 +45,8 @@ members = [
     "apps/hello-c",
     "apps/utilities/nettools",
     "apps/hello-window",
+    "apps/bounce",
+    "apps/snake",
     "apps/net-test",
     "apps/vk-cube",
     "apps/posix-test",
@@ -70,7 +72,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.83"
+version = "0.7.84"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

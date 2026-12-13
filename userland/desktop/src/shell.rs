@@ -230,6 +230,26 @@ pub fn logo_area() -> Rect {
     Rect::new(0, 0, LOGO_WIDTH, TOPBAR_HEIGHT)
 }
 
+/// The name of the program in the top bar, which opens its menu.
+pub fn title_area(title: &str) -> Rect {
+    Rect::new(
+        LOGO_WIDTH - 8,
+        3,
+        font::BOLD.width(title) + 16,
+        TOPBAR_HEIGHT - 7,
+    )
+}
+
+/// Which menu of the top bar is open, for its highlight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    Nothing,
+    /// The menu of the program, under its name.
+    App,
+    Tab(usize),
+    Tray(Tray),
+}
+
 /// Titles of the menus in the top bar.
 pub type Tabs = [Text<20>; MAX_TABS];
 pub const MAX_TABS: usize = 6;
@@ -265,7 +285,8 @@ pub struct TrayState {
 
 /// Size of the small pictures in the tray.
 const TRAY_ICON: i32 = 18;
-const TRAY_GAP: i32 = 6;
+/// Inside each thing, left and right; between two things it is twice as much.
+const TRAY_GAP: i32 = 9;
 
 impl TrayState {
     fn clock_text(&self) -> Option<Text<24>> {
@@ -277,6 +298,12 @@ impl TrayState {
             "{:02}:{:02}   {day:02}.{month:02}",
             time.hour, time.minute
         );
+        Some(text)
+    }
+
+    fn volume_text(&self) -> Option<Text<8>> {
+        let mut text = Text::<8>::default();
+        let _ = write!(text, "{}%", self.volume?);
         Some(text)
     }
 
@@ -311,8 +338,8 @@ impl TrayState {
         if self.network.is_some() {
             add(Tray::Network, TRAY_ICON);
         }
-        if self.volume.is_some() {
-            add(Tray::Volume, TRAY_ICON);
+        if let Some(text) = self.volume_text() {
+            add(Tray::Volume, TRAY_ICON + 4 + font::BOLD.width(&text));
         }
         (list, count)
     }
@@ -364,6 +391,9 @@ impl TrayState {
                         &icons::TRAY_SOUND
                     };
                     canvas.icon(icon, inner, icon_y, TRAY_ICON);
+                    if let Some(text) = self.volume_text() {
+                        canvas.text(&font::BOLD, inner + TRAY_ICON + 4, 10, &text, TEXT);
+                    }
                 }
             }
         }
@@ -377,8 +407,7 @@ pub fn topbar(
     title: &str,
     tray: &TrayState,
     tabs: &Tabs,
-    open: Option<usize>,
-    tray_open: Option<Tray>,
+    open: Open,
 ) {
     let bar = topbar_area(screen);
     if theme::aurora() {
@@ -389,14 +418,21 @@ pub fn topbar(
     }
     canvas.fill(Rect::new(0, bar.h - 1, bar.w, 1), BORDER);
     canvas.text_centered(&font::TITLE, logo_area(), "★", ACCENT);
+    if open == Open::App && !title.is_empty() {
+        canvas.rounded(title_area(title), 6, ACCENT_DIM, 255);
+    }
     canvas.text(&font::BOLD, LOGO_WIDTH, 10, title, TEXT);
     for (i, tab) in tabs.iter().enumerate().filter(|tab| !tab.1.is_empty()) {
         let area = tab_area(title, tabs, i);
-        if open == Some(i) {
+        if open == Open::Tab(i) {
             canvas.rounded(area, 6, ACCENT_DIM, 255);
         }
         canvas.text(&font::TEXT, area.x + 10, 10, tab, TEXT);
     }
+    let tray_open = match open {
+        Open::Tray(tray) => Some(tray),
+        _ => None,
+    };
     tray.draw(canvas, screen, tray_open);
 }
 

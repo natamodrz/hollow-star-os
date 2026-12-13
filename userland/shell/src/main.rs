@@ -7,7 +7,11 @@ mod jobs;
 mod network;
 
 use jobs::Jobs;
-use libdelta::delta_abi::{VFS_MAX_PATH, errno};
+use libdelta::delta_abi::{FORMAT_GPT, FORMAT_MBR, VFS_MAX_PATH, errno};
+
+/// Kinds of partitions, as in `vfs_core`.
+const PARTITION_FAT32: u8 = 0x0C;
+const PARTITION_DELTAFS: u8 = 0xDF;
 use libdelta::{
     fs, power_off, print, println, read_char, reboot, spawn_elf, spawn_elf_with, sys_caps,
 };
@@ -22,6 +26,12 @@ write <path> <text>  create or replace a file
 mkdir <path>         create a directory
 rm <path>            remove a file or an empty directory
 df                   partitions and free space
+disks                disks with their names
+eject <path>         take out a disk or disc
+label <path> [name]  give a partition a name
+format <path> fat32|deltafs [mbr|gpt] [name]
+                     erase a partition, or with a table the whole disk
+                     (also /dev/usb/<n> and /dev/sd/<n>)
 run <path>           start a program (.hsapp or ELF file)
 hello                start the built-in program
 jobs                 programs running in the background
@@ -87,6 +97,32 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
             let (path, kind) = (partition.path, partition.kind);
             println!("{path}: {free} MiB free of {total} MiB ({kind}{access})");
         })?,
+        "disks" => fs::disks(|disk| {
+            let mib = |bytes| bytes / (1024 * 1024);
+            let (path, name) = (disk.path, disk.name);
+            println!("{path}: {name}, {} MiB", mib(disk.total_bytes));
+        })?,
+        "eject" => fs::eject(rest)?,
+        "label" => {
+            let (path, name) = rest.split_once(' ').unwrap_or((rest, ""));
+            fs::set_label(path, name.trim())?;
+        }
+        "format" => {
+            let mut words = rest.splitn(4, ' ');
+            let path = words.next().unwrap_or("");
+            let kind = match words.next() {
+                Some("fat32") => PARTITION_FAT32,
+                Some("deltafs") => PARTITION_DELTAFS,
+                _ => return Err(errno::EINVAL),
+            };
+            let (table, name) = match words.next() {
+                Some("mbr") => (FORMAT_MBR, words.next().unwrap_or("")),
+                Some("gpt") => (FORMAT_GPT, words.next().unwrap_or("")),
+                Some(name) => (0, name),
+                None => (0, ""),
+            };
+            fs::format_named(path, table | u64::from(kind), name)?;
+        }
         "run" => {
             // The words after the program are its arguments.
             let (file, arguments) = rest.split_once(' ').unwrap_or((rest, ""));

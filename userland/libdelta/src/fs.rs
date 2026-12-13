@@ -2,9 +2,10 @@
 
 use delta_abi::{
     LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
-    MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
-    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_VFS,
-    VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
+    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT,
+    MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno, pack_msg,
+    unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -233,6 +234,27 @@ pub fn format(path: &str, kind: u8) -> Result<()> {
 /// (`delta_abi::FORMAT_MBR` or `FORMAT_GPT`) with one partition of `kind` over all of it.
 pub fn format_disk(path: &str, table: u64, kind: u8) -> Result<()> {
     request_at(MSG_VFS_FORMAT, path, table | u64::from(kind), None).map(drop)
+}
+
+/// Like [`format`] and [`format_disk`] (`how` is the kind with a table or without), with a name.
+/// `path` may also be `/dev/<server>/<number>`: a removable disk without a readable partition.
+pub fn format_named(path: &str, how: u64, label: &str) -> Result<()> {
+    let memory = text_memory(label)?;
+    request_at(MSG_VFS_FORMAT, path, how, memory.as_ref()).map(drop)
+}
+
+/// Gives the partition `path` a new name, or none.
+pub fn set_label(path: &str, label: &str) -> Result<()> {
+    request(MSG_VFS_LABEL, path, text_memory(label)?.as_ref()).map(drop)
+}
+
+fn text_memory(text: &str) -> Result<Option<Shm>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let mut memory = Shm::new(text.len())?;
+    memory[..text.len()].copy_from_slice(text.as_bytes());
+    Ok(Some(memory))
 }
 
 pub fn eject(path: &str) -> Result<()> {

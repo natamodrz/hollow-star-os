@@ -55,10 +55,9 @@ pub fn erase(
     }
     let sectors = end - FIRST;
     // Old tables, also the copy of a GPT at the end, must not be found again.
-    let zero = [0; SECTOR];
-    for lba in (0..FIRST).chain(total.saturating_sub(GPT_ENTRIES + 1)..total) {
-        disk.write(lba, &zero)?;
-    }
+    crate::disk::write_zeros(disk, 0, FIRST)?;
+    let last = total.saturating_sub(GPT_ENTRIES + 1);
+    crate::disk::write_zeros(disk, last, total - last)?;
     let mut partition = Partition {
         disk: &mut *disk,
         start: FIRST,

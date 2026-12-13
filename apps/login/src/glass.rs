@@ -117,12 +117,13 @@ pub fn frame(width: i32, height: i32) -> Result<Overlay> {
                 let (gx, gy) = (x - glass.x, y - glass.y);
                 let white = reflection(gx, gy, width, height);
                 over(pixel, 0x00F3_F7FC, white * inside / 256);
-                // Darker again at the bottom, below the words.
+                // Darker again at the bottom, below the words, without a color of its own so
+                // that the wallpaper shows through.
                 let low = (gy - height + BELOW).max(0) * 256 / BELOW;
                 over(
                     pixel,
-                    0x001C_2C4C,
-                    (low * 3).min(256) * 150 / 256 * inside / 256,
+                    0x0012_1012,
+                    (low * 3).min(256) * 110 / 256 * inside / 256,
                 );
                 // A dark line outside and a bright one inside of it.
                 let ring = |at: i32| (256 - (outer - at).abs() * 256 / SUB).max(0);

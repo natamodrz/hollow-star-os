@@ -2,6 +2,7 @@
 icon = computer
 Windows key|Klawisz Windows = Open Start|Otwórz Start
 F2 = Open the ★ menu|Otwórz menu ★
+Windows key + E|Klawisz Windows + E = Take out a disc or USB disk|Wysuń płytę lub dysk USB
 Arrows, Enter|Strzałki, Enter = Choose and open|Wybierz i otwórz
 Esc = Close a menu|Zamknij menu
 Volume keys|Klawisze głośności = Quieter, louder, mute|Ciszej, głośniej, wycisz

@@ -3,7 +3,7 @@ name = "update"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Updates an installed system from a USB stick"
+description = "Updates an installed system from a USB stick or over the network"
 
 [[bin]]
 name = "update"
@@ -11,6 +11,7 @@ test = false
 bench = false
 
 [dependencies]
+libcrypto = { path = "../../../userland/libcrypto" }
 libdelta = { path = "../../../userland/libdelta" }
 libdelta-ui = { path = "../../../userland/libdelta-ui" }
 vfs-core = { path = "../../../fs" }

@@ -64,6 +64,21 @@ pub trait Disk {
     fn flush(&mut self) -> Result<()>;
 }
 
+/// Zeros for [`write_zeros`].
+static ZEROS: [u8; 32 * SECTOR] = [0; 32 * SECTOR];
+
+/// Fills `count` sectors from `lba` on with zeros, several at once: on USB disks each write takes
+/// long.
+pub fn write_zeros(disk: &mut dyn Disk, mut lba: u64, count: u64) -> Result<()> {
+    let end = lba + count;
+    while lba < end {
+        let sectors = (end - lba).min((ZEROS.len() / SECTOR) as u64);
+        disk.write(lba, &ZEROS[..sectors as usize * SECTOR])?;
+        lba += sectors;
+    }
+    Ok(())
+}
+
 /// Part of a disk that looks like a disk of its own.
 pub struct Partition<'a> {
     pub disk: &'a mut dyn Disk,

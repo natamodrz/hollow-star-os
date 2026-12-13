@@ -270,6 +270,8 @@ pub enum Tray {
     Battery,
     Network,
     Volume,
+    /// Disks and discs that can be taken out.
+    Eject,
 }
 
 /// What the tray shows.
@@ -281,6 +283,8 @@ pub struct TrayState {
     pub network: Option<NetStatus>,
     /// `None` without sound.
     pub volume: Option<u8>,
+    /// Whether a disk or disc can be taken out.
+    pub eject: bool,
 }
 
 /// Size of the small pictures in the tray.
@@ -314,8 +318,8 @@ impl TrayState {
     }
 
     /// The things of the tray and their places, from the right edge of the screen.
-    pub fn items(&self, screen: Rect) -> ([Option<(Tray, Rect)>; 4], usize) {
-        let mut list = [None; 4];
+    pub fn items(&self, screen: Rect) -> ([Option<(Tray, Rect)>; 5], usize) {
+        let mut list = [None; 5];
         let mut count = 0;
         let mut right = screen.w - 8;
         let mut add = |tray: Tray, width: i32| {
@@ -340,6 +344,9 @@ impl TrayState {
         }
         if let Some(text) = self.volume_text() {
             add(Tray::Volume, TRAY_ICON + 4 + font::BOLD.width(&text));
+        }
+        if self.eject {
+            add(Tray::Eject, TRAY_ICON);
         }
         (list, count)
     }
@@ -383,6 +390,7 @@ impl TrayState {
                     };
                     canvas.icon(icon, inner, icon_y, TRAY_ICON);
                 }
+                Tray::Eject => canvas.icon(&icons::TRAY_EJECT, inner, icon_y, TRAY_ICON),
                 Tray::Volume => {
                     let muted = self.volume == Some(0);
                     let icon = if muted {

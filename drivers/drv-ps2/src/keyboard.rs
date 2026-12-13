@@ -49,6 +49,7 @@ pub struct Keyboard {
     caps_lock: bool,
     /// Super is held, and no other key was pressed since.
     only_super: bool,
+    super_held: bool,
 }
 
 impl Default for Keyboard {
@@ -67,6 +68,7 @@ impl Default for Keyboard {
             right_alt: false,
             caps_lock: false,
             only_super: false,
+            super_held: false,
         }
     }
 }
@@ -98,6 +100,7 @@ impl Keyboard {
                     self.send(KeyCode::Super, 0);
                 }
                 self.only_super = pressed;
+                self.super_held = pressed;
             }
             _ if pressed => {
                 self.only_super = false;
@@ -156,6 +159,9 @@ impl Keyboard {
         let plain = find(PLAIN);
         if plain == 0 {
             return;
+        }
+        if self.super_held && plain.is_ascii_lowercase() {
+            return self.send(KeyCode::SuperLetter, plain);
         }
         if self.ctrl {
             let key = match plain {

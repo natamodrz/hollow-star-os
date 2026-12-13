@@ -21,6 +21,7 @@ pub struct Ext2 {
     inode_bytes: usize,
     descriptors: u64,
     free_blocks: u32,
+    label: [u8; 16],
 }
 
 /// Called with each name and inode number of a directory.
@@ -66,7 +67,10 @@ impl Ext2 {
         if !valid {
             return Err(Error::Damaged);
         }
+        let mut label = [0; 16];
+        label.copy_from_slice(&data[120..136]);
         Ok(Self {
+            label,
             block_bytes: 1024 << scale,
             inodes_per_group: u32_at(&data, 40),
             inode_bytes,
@@ -200,6 +204,16 @@ impl FileSystem for Ext2 {
 
     fn writable(&self) -> bool {
         false
+    }
+
+    fn label(&self) -> &str {
+        let end = self.label.iter().position(|b| *b == 0).unwrap_or(16);
+        let label = core::str::from_utf8(&self.label[..end]).unwrap_or("");
+        if label.contains(char::is_control) {
+            ""
+        } else {
+            label
+        }
     }
 
     fn free_bytes(&mut self, _: &mut dyn Disk) -> Result<u64> {

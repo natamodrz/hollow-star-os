@@ -115,6 +115,11 @@ pub trait FileSystem {
     fn rename(&mut self, _: &mut dyn Disk, _from: &str, _to: &str) -> Result<()> {
         Err(Error::ReadOnly)
     }
+
+    /// Gives the file system a new name, which may be empty.
+    fn set_label(&mut self, _: &mut dyn Disk, _label: &str) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
 }
 
 /// Splits a path into the parent directory and the last name.
@@ -437,12 +442,39 @@ impl<D: Disk> Vfs<D> {
         label: &str,
         seed: u64,
     ) -> Result<()> {
-        let place = self.place_of(path)?;
+        self.format_place(self.place_of(path)?, table, kind, label, seed)
+    }
+
+    /// The same for the removable disk in `place`, which needs no partition that can be read.
+    pub fn format_place(
+        &mut self,
+        place: usize,
+        table: table::Table,
+        kind: u8,
+        label: &str,
+        seed: u64,
+    ) -> Result<()> {
+        let index = MAX_DISKS + place;
+        let needed = |m: &Mount| m.disk == index && matches!(m.name, "system" | "user" | "boot");
+        if self.mounts.iter().flatten().any(needed) {
+            return Err(Error::ReadOnly);
+        }
         let mut disk = self.detach(place).ok_or(Error::NotFound)?;
         let erased = table::erase(&mut disk, table, kind, label, seed);
         // Mounted again in any case: what is on it now.
         self.attach(place, disk);
         erased.map(drop)
+    }
+
+    /// Gives the partition at `path` a new name.
+    pub fn set_label(&mut self, path: &str, label: &str) -> Result<()> {
+        if label.contains(char::is_control) {
+            return Err(Error::BadName);
+        }
+        self.on(path, |fs, disk, _| {
+            fs.set_label(disk, label)?;
+            disk.flush()
+        })
     }
 
     /// Runs `action` with the file system responsible for `path` and the path inside it.
@@ -872,7 +904,9 @@ impl<D: Disk> Vfs<D> {
                             let usual = matches!(name, "user" | "system");
                             if usual || partition.sectors > largest {
                                 folder = name;
-                                if partition.disk.is_disc() {
+                                // The disk of the system keeps the name of its maker.
+                                label = Path::default();
+                                if !usual {
                                     let _ = write!(label, "{}", fs.label());
                                 }
                                 largest = if usual { u64::MAX } else { partition.sectors };

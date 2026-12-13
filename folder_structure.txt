@@ -101,12 +101,12 @@ hollow-star-os/
 │   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)
 │   ├── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
 │   └── utilities/            # Start → Utilities
-│       ├── disks/            # Disks with their partitions, and tools that test and measure them
+│       ├── disks/            # Disks with their partitions and names, tools that test them, formatting
 │       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file
 │       ├── tasks/            # Task manager: running programs, processor use, ending them
 │       ├── network/          # Network tools: card state, ping, DNS, ports, download speed
-│       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs), ftp, netcfg
-│       ├── update/           # Updates an installed system from a USB stick (SHA-256 checked)
+│       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs, also used by update), ftp, netcfg
+│       ├── update/           # Updates an installed system from a USB stick or over HTTP(S) (SHA-256 checked)
 │       └── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)

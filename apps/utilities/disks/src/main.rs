@@ -18,6 +18,7 @@ use libdelta::delta_abi::{
 };
 use libdelta::{Shm, fs, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Window};
+use libdelta_ui::field::{self, Field};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::{CYAN, OK_GREEN, WARN_RED};
 use libdelta_ui::{
@@ -43,6 +44,8 @@ struct Found {
     /// Its driver, and its number there.
     server: usize,
     number: usize,
+    /// `usb` or `sd` for disks that can be unplugged, which may be erased as a whole.
+    driver: Option<&'static str>,
     name: Text<40>,
     sectors: u64,
     parts: [Option<(u8, u64, u64)>; 4],
@@ -51,6 +54,8 @@ struct Found {
 #[derive(Clone, Copy, Default)]
 struct Mount {
     path: Text<24>,
+    /// Name of its disk, if this is the folder of the disk.
+    name: Text<32>,
     kind: Text<12>,
     total: u64,
     free: u64,
@@ -74,18 +79,29 @@ struct Disks {
     selected: usize,
     /// What was chosen for the selected partition, while asking whether to erase it.
     format: Option<Choice>,
+    /// The new name of the selected partition, while it is typed.
+    rename: Option<Field>,
 }
 
 /// File systems that can be made, with the names shown.
 const SYSTEMS: [(u8, &str); 2] = [(PARTITION_FAT32, "FAT32"), (PARTITION_DELTAFS, "DeltaFS")];
 
-/// How to format: the file system, and the partition table of the whole disk (0 for only the
-/// partition, or `FORMAT_MBR` and `FORMAT_GPT`).
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// How to format: the file system, the partition table of the whole disk (0 for only the
+/// partition, or `FORMAT_MBR` and `FORMAT_GPT`), and the name.
+#[derive(Clone, Copy)]
 struct Choice {
     kind: u8,
     table: u64,
+    name: Field,
+    /// The whole disk chosen on the page of disks, which may have no partition that can be read.
+    disk: Option<usize>,
 }
+
+/// Characters of names that every system can read.
+const NAME_CHARACTERS: &str =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -_!#$%&()";
+/// The longest name of FAT32.
+const NAME_LENGTH: usize = 11;
 
 /// Ways to format, with the names shown.
 fn tables() -> [(u64, &'static str); 3] {
@@ -99,6 +115,8 @@ fn tables() -> [(u64, &'static str); 3] {
 /// Buttons of the two pages.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
+    Wipe,
+    Rename,
     Speed,
     Surface,
     Details,
@@ -111,8 +129,14 @@ enum Tool {
 impl Page {
     fn tools(self) -> &'static [Tool] {
         match self {
-            Self::Disks => &[Tool::Speed, Tool::Surface, Tool::Details],
-            Self::Partitions => &[Tool::Files, Tool::Usage, Tool::Eject, Tool::Format],
+            Self::Disks => &[Tool::Speed, Tool::Surface, Tool::Details, Tool::Wipe],
+            Self::Partitions => &[
+                Tool::Files,
+                Tool::Usage,
+                Tool::Rename,
+                Tool::Eject,
+                Tool::Format,
+            ],
         }
     }
 }
@@ -121,12 +145,14 @@ impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Speed => tr("Speed test", "Test szybkości"),
-            Self::Surface => tr("Check surface", "Sprawdź powierzchnię"),
+            Self::Surface => tr("Check surface", "Test powierzchni"),
             Self::Details => tr("Details", "Szczegóły"),
             Self::Files => tr("Show files", "Pokaż pliki"),
-            Self::Usage => tr("What takes space", "Co zajmuje miejsce"),
+            Self::Usage => tr("What takes space", "Zajęte miejsce"),
             Self::Eject => tr("Eject", "Wysuń"),
             Self::Format => tr("Format...", "Formatuj..."),
+            Self::Wipe => tr("Format disk...", "Formatuj dysk..."),
+            Self::Rename => tr("Name...", "Nazwa..."),
         }
     }
 }
@@ -163,6 +189,7 @@ fn delta_main() -> usize {
         count: 0,
         selected: 0,
         format: None,
+        rename: None,
     };
     find_disks(&mut disks.disks, &buffer);
     let mut over = Over::Nothing;
@@ -192,35 +219,63 @@ fn delta_main() -> usize {
             }
             continue;
         }
-        if let Some(choice) = disks.format {
+        if let Some(mut name) = disks.rename {
+            let [cancel, save] = dialog_buttons();
+            disks.rename = match event {
+                Some(Event::Key(KeyCode::Esc, _)) => None,
+                Some(Event::Click { x, y, .. }) if cancel.contains(x, y) => None,
+                Some(Event::Key(KeyCode::Enter, _)) => rename(&disks, &name),
+                Some(Event::Click { x, y, .. }) if save.contains(x, y) => rename(&disks, &name),
+                Some(Event::Key(key, character)) => {
+                    type_name(&mut name, key, character);
+                    Some(name)
+                }
+                _ => Some(name),
+            };
+            continue;
+        }
+        if let Some(mut choice) = disks.format {
             let other_kind = SYSTEMS[usize::from(choice.kind == SYSTEMS[0].0)].0;
             // Removable disks only: the system's disk keeps its table.
-            let ways = if whole_disk_allowed(&disks) { 3 } else { 1 };
+            let first = usize::from(choice.disk.is_some());
+            let ways = if choice.disk.is_some() || whole_disk_allowed(&disks) {
+                3
+            } else {
+                1
+            };
             let table_at = tables()
                 .iter()
                 .position(|t| t.0 == choice.table)
                 .unwrap_or(0);
             let with_table = |i: usize| Choice {
-                table: tables()[i % ways].0,
+                table: tables()[(i % ways).max(first)].0,
                 ..choice
             };
             disks.format = match event {
                 Some(Event::Key(KeyCode::Esc, _)) => None,
-                Some(Event::Key(KeyCode::Left | KeyCode::Right | KeyCode::Tab, _)) => {
-                    Some(Choice {
-                        kind: other_kind,
-                        ..choice
-                    })
+                Some(Event::Key(KeyCode::Tab, _)) => Some(Choice {
+                    kind: other_kind,
+                    ..choice
+                }),
+                Some(Event::Key(KeyCode::Down, _)) if first == 1 => {
+                    Some(with_table(table_at % 2 + 1))
+                }
+                Some(Event::Key(KeyCode::Up, _)) if first == 1 => {
+                    Some(with_table(table_at % 2 + 1))
                 }
                 Some(Event::Key(KeyCode::Down, _)) => Some(with_table(table_at + 1)),
                 Some(Event::Key(KeyCode::Up, _)) => Some(with_table(table_at + ways - 1)),
                 Some(Event::Key(KeyCode::Enter, _)) => {
                     format(&mut window, &mut disks, choice, &buffer)
                 }
+                Some(Event::Key(key, character)) => {
+                    type_name(&mut choice.name, key, character);
+                    Some(choice)
+                }
                 Some(Event::Click { x, y, .. }) => {
                     let [cancel, erase] = dialog_buttons();
                     let system = (0..SYSTEMS.len()).find(|i| system_button(*i).contains(x, y));
-                    let table = (0..ways).find(|i| table_button(*i).contains(x, y));
+                    let table = (first..ways).find(|i| table_button(*i).contains(x, y));
                     match (system, table) {
                         (Some(i), _) => Some(Choice {
                             kind: SYSTEMS[i].0,
@@ -320,6 +375,13 @@ impl Disks {
             Tool::Files | Tool::Usage => self.mount().is_some(),
             Tool::Eject => self.mount().is_some_and(|m| fs::can_eject(&m.path)),
             Tool::Format => can_format(self),
+            Tool::Wipe => self.found().is_some_and(|f| f.driver.is_some()),
+            Tool::Rename => {
+                can_format(self)
+                    && self
+                        .mount()
+                        .is_some_and(|m| m.writable && matches!(&*m.kind, "FAT32" | "DeltaFS"))
+            }
         }
     }
 
@@ -361,7 +423,30 @@ impl Disks {
                 self.format = Some(Choice {
                     kind: PARTITION_FAT32,
                     table: 0,
+                    name: name_field(""),
+                    disk: None,
                 });
+                Over::Nothing
+            }
+            Tool::Wipe => {
+                self.format = Some(Choice {
+                    kind: PARTITION_FAT32,
+                    table: FORMAT_MBR,
+                    name: name_field(""),
+                    disk: Some(self.disk),
+                });
+                Over::Nothing
+            }
+            Tool::Rename => {
+                let mut name = Text::<40>::default();
+                if let Some(mount) = self.mount() {
+                    let _ = fs::disks(|disk| {
+                        if disk.path == &*mount.path {
+                            name = Text::from(disk.name);
+                        }
+                    });
+                }
+                self.rename = Some(name_field(&name));
                 Over::Nothing
             }
         }
@@ -406,6 +491,29 @@ fn details(found: &Found) -> Report {
     report
 }
 
+fn name_field(name: &str) -> Field {
+    Field::new(name, Some(NAME_CHARACTERS))
+}
+
+/// Takes a key for a name, which FAT32 keeps short.
+fn type_name(name: &mut Field, key: KeyCode, character: char) {
+    let mut longer = *name;
+    longer.key(key, character);
+    if longer.text.chars().count() <= NAME_LENGTH {
+        *name = longer;
+    }
+}
+
+/// Gives the chosen partition the typed name. Asks no more afterwards.
+fn rename(disks: &Disks, name: &Field) -> Option<Field> {
+    if let Some(mount) = disks.mount()
+        && let Err(code) = fs::set_label(&mount.path, name.text.trim())
+    {
+        let _ = client::show_error(&mount.path, code);
+    }
+    None
+}
+
 /// Shows the files of the chosen partition.
 fn open(disks: &Disks) {
     if let Some(mount) = disks.mount() {
@@ -435,7 +543,17 @@ fn format(
     choice: Choice,
     buffer: &RefCell<Shm>,
 ) -> Option<Choice> {
-    let path = disks.mounts[disks.selected].path;
+    let mut path = Text::<24>::default();
+    match choice
+        .disk
+        .and_then(|i| disks.disks.iter().flatten().nth(i))
+    {
+        Some(found) => {
+            let driver = found.driver.unwrap_or("usb");
+            let _ = write!(path, "/dev/{driver}/{}", found.number);
+        }
+        None => path = disks.mounts[disks.selected].path,
+    }
     let mut canvas = window.canvas();
     let area = dialog_area();
     canvas.rounded(area, 12, PANEL_ALT, 255);
@@ -447,10 +565,8 @@ fn format(
         TEXT,
     );
     window.present();
-    let done = match choice.table {
-        0 => fs::format(&path, choice.kind),
-        table => fs::format_disk(&path, table, choice.kind),
-    };
+    let how = choice.table | u64::from(choice.kind);
+    let done = fs::format_named(&path, how, choice.name.text.trim());
     if let Err(code) = done {
         let _ = client::show_error(&path, code);
     }
@@ -463,7 +579,7 @@ fn format(
 fn find_disks(found: &mut [Option<Found>; MOST_FOUND], buffer: &RefCell<Shm>) {
     *found = [None; MOST_FOUND];
     let mut places = found.iter_mut();
-    let mut add = |server, number| {
+    let mut add = |server, number, driver| {
         let Ok(mut disk) = RemoteDisk::open(server, number, buffer) else {
             return;
         };
@@ -476,6 +592,7 @@ fn find_disks(found: &mut [Option<Found>; MOST_FOUND], buffer: &RefCell<Shm>) {
             *place = Some(Found {
                 server,
                 number,
+                driver,
                 name: Text::from(name),
                 sectors: disk.sectors(),
                 parts: partitions(&mut disk),
@@ -485,9 +602,9 @@ fn find_disks(found: &mut [Option<Found>; MOST_FOUND], buffer: &RefCell<Shm>) {
     if let Ok(server) = service_lookup(SVC_BLK)
         && buffer.borrow().allow(server).is_ok()
     {
-        (0..MAX_DISKS).for_each(|number| add(server, number));
+        (0..MAX_DISKS).for_each(|number| add(server, number, None));
     }
-    for service in [SVC_USB, SVC_SD] {
+    for (service, driver) in [(SVC_USB, "usb"), (SVC_SD, "sd")] {
         let Ok(server) = service_lookup(service) else {
             continue;
         };
@@ -495,7 +612,7 @@ fn find_disks(found: &mut [Option<Found>; MOST_FOUND], buffer: &RefCell<Shm>) {
             continue;
         }
         let numbers = (0..MOST_USB).filter_map(|index| usb_number(server, index));
-        numbers.for_each(|number| add(server, number));
+        numbers.for_each(|number| add(server, number, Some(driver)));
     }
 }
 
@@ -518,6 +635,7 @@ fn read_mounts(disks: &mut Disks) {
         if let Some(place) = disks.mounts.get_mut(count) {
             *place = Mount {
                 path: Text::from(partition.path),
+                name: Text::default(),
                 kind: Text::from(partition.kind),
                 total: partition.total_bytes,
                 free: partition.free_bytes,
@@ -528,6 +646,14 @@ fn read_mounts(disks: &mut Disks) {
     });
     disks.count = count;
     disks.selected = disks.selected.min(count.saturating_sub(1));
+    let _ = fs::disks(|disk| {
+        let mounts = disks.mounts[..count].iter_mut();
+        if let Some(mount) = mounts.into_iter().find(|m| &*m.path == disk.path)
+            && !matches!(disk.path, "/user" | "/system")
+        {
+            mount.name = Text::from(disk.name);
+        }
+    });
 }
 
 fn size(bytes: u64) -> Text<16> {
@@ -575,7 +701,7 @@ fn tool_button(i: usize, count: usize) -> Rect {
 }
 
 fn dialog_area() -> Rect {
-    Rect::new(MARGIN + 20, 64, WIDTH - 2 * MARGIN - 40, 320)
+    Rect::new(MARGIN + 20, 56, WIDTH - 2 * MARGIN - 40, 360)
 }
 
 fn system_button(i: usize) -> Rect {
@@ -604,14 +730,30 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, choice: Choice) {
     let area = dialog_area();
     canvas.rounded(area, 12, PANEL, 255);
     canvas.outline(area, 12, WARN_RED);
-    let mut title: Text<64> = Text::default();
-    let path = &*disks.mounts[disks.selected].path;
-    let _ = write!(title, "{} {path}?", tr("Format", "Sformatować"));
+    let mut title: Text<96> = Text::default();
+    let whole = choice
+        .disk
+        .and_then(|i| disks.disks.iter().flatten().nth(i));
+    match whole {
+        Some(found) => {
+            let _ = write!(title, "{} {}?", tr("Format", "Sformatować"), &*found.name);
+        }
+        None => {
+            let path = &*disks.mounts[disks.selected].path;
+            let _ = write!(title, "{} {path}?", tr("Format", "Sformatować"));
+        }
+    }
     canvas.text(&font::BOLD, area.x + 20, area.y + 18, &title, TEXT);
-    let warning = tr(
-        "All files on it will be erased.",
-        "Wszystkie pliki na niej zostaną usunięte.",
-    );
+    let warning = match whole {
+        Some(_) => tr(
+            "All partitions and files of the disk will be erased.",
+            "Wszystkie partycje i pliki dysku zostaną usunięte.",
+        ),
+        None => tr(
+            "All files on it will be erased.",
+            "Wszystkie pliki na niej zostaną usunięte.",
+        ),
+    };
     canvas.text(&font::TEXT, area.x + 20, area.y + 44, warning, WARN_RED);
     let hint = tr("File system:", "System plików:");
     canvas.text(&font::TEXT, area.x + 20, area.y + 72, hint, MUTED);
@@ -627,10 +769,11 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, choice: Choice) {
             if chosen { ACCENT_AMBER } else { TEXT },
         );
     }
-    if whole_disk_allowed(disks) {
+    if whole.is_some() || whole_disk_allowed(disks) {
         let hint = tr("Partition table:", "Tablica partycji:");
         canvas.text(&font::TEXT, area.x + 20, area.y + 146, hint, MUTED);
-        for (i, (table, name)) in tables().into_iter().enumerate() {
+        let first = usize::from(whole.is_some());
+        for (i, (table, name)) in tables().into_iter().enumerate().skip(first) {
             let button = table_button(i);
             let chosen = table == choice.table;
             canvas.rounded(button, 8, if chosen { PANEL_ALT } else { BG }, 255);
@@ -655,12 +798,58 @@ fn draw_dialog(canvas: &mut Canvas, disks: &Disks, choice: Choice) {
         let color = if choice.table == 0 { MUTED } else { WARN_RED };
         canvas.text(&font::TEXT, area.x + 20, area.y + 218, about, color);
     }
+    canvas.text(
+        &font::TEXT,
+        area.x + 20,
+        area.y + 248,
+        tr("Name:", "Nazwa:"),
+        MUTED,
+    );
+    let hint = if choice.kind == PARTITION_FAT32 {
+        "HOLLOW"
+    } else {
+        "DATA"
+    };
+    choice.name.draw(canvas, name_area(), true, hint);
     let [cancel, erase] = dialog_buttons();
     canvas.rounded(cancel, 8, PANEL_ALT, 255);
     canvas.outline(cancel, 8, BORDER);
     canvas.text_centered(&font::BOLD, cancel, tr("Cancel", "Anuluj"), TEXT);
     canvas.rounded(erase, 8, WARN_RED, 255);
     canvas.text_centered(&font::BOLD, erase, tr("Format", "Formatuj"), TEXT);
+}
+
+fn name_area() -> Rect {
+    let area = dialog_area();
+    Rect::new(area.x + 20, area.y + 268, 220, field::HEIGHT)
+}
+
+/// Asks for a new name of the chosen partition.
+fn draw_rename(canvas: &mut Canvas, disks: &Disks, name: &Field) {
+    let area = dialog_area();
+    canvas.rounded(area, 12, PANEL, 255);
+    canvas.outline(area, 12, ACCENT);
+    let mut title: Text<64> = Text::default();
+    let path = disks.mount().map_or("", |m| &m.path);
+    let _ = write!(title, "{} {path}", tr("Name of", "Nazwa"));
+    canvas.text(&font::BOLD, area.x + 20, area.y + 18, &title, TEXT);
+    let about = tr(
+        "Shown in Files and on other computers. At most 11 letters.",
+        "Widać ją w Plikach i na innych komputerach. Najwyżej 11 znaków.",
+    );
+    canvas.text(&font::TEXT, area.x + 20, area.y + 44, about, MUTED);
+    name.draw(
+        canvas,
+        Rect::new(area.x + 20, area.y + 80, 260, field::HEIGHT),
+        true,
+        "",
+    );
+    let [cancel, save] = dialog_buttons();
+    canvas.rounded(cancel, 8, PANEL_ALT, 255);
+    canvas.outline(cancel, 8, BORDER);
+    canvas.text_centered(&font::BOLD, cancel, tr("Cancel", "Anuluj"), TEXT);
+    canvas.rounded(save, 8, ACCENT, 255);
+    canvas.text_centered(&font::BOLD, save, tr("Save", "Zapisz"), BG);
 }
 
 /// What a tool has found out until now.
@@ -721,6 +910,9 @@ fn draw(canvas: &mut Canvas, disks: &Disks) {
     }
     if let Some(choice) = disks.format {
         draw_dialog(canvas, disks, choice);
+    }
+    if let Some(name) = &disks.rename {
+        draw_rename(canvas, disks, name);
     }
 }
 
@@ -783,16 +975,12 @@ fn draw_mounts(canvas: &mut Canvas, disks: &Disks) {
             canvas.rounded(row, 6, PANEL_ALT, 255);
             canvas.outline(row, 6, ACCENT);
         }
-        canvas.text(
-            &font::TEXT,
-            row.x + 8,
-            row.y + 4,
-            &mount.path,
-            if chosen { ACCENT_AMBER } else { TEXT },
-        );
-        canvas.text(&font::TEXT, row.x + 130, row.y + 4, &mount.kind, MUTED);
+        let color = if chosen { ACCENT_AMBER } else { TEXT };
+        let end = canvas.text(&font::TEXT, row.x + 8, row.y + 4, &mount.path, color);
+        canvas.text(&font::TEXT, end + 10, row.y + 4, &mount.name, MUTED);
+        canvas.text(&font::TEXT, row.x + 210, row.y + 4, &mount.kind, MUTED);
         let used = mount.total.saturating_sub(mount.free);
-        let bar = Rect::new(row.x + 220, row.y + 8, 160, 8);
+        let bar = Rect::new(row.x + 290, row.y + 8, 120, 8);
         canvas.rounded(bar, 4, PANEL, 255);
         let filled = (used * bar.w as u64 / mount.total.max(1)) as i32;
         let full = mount.free < mount.total / 10;

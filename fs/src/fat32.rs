@@ -37,6 +37,8 @@ pub struct Fat32 {
     /// End of the valid cluster numbers, which begin at 2.
     end: u32,
     info_sector: u64,
+    /// Name of the volume, padded with spaces.
+    label: [u8; 11],
     /// No cluster below this one is free.
     first_free: u32,
     free: Option<u32>,
@@ -91,7 +93,9 @@ impl Fat32 {
         disk.read(info_sector, &mut info)?;
         let known = info.starts_with(b"RRaA") && u32_at(&info, 488) <= clusters as u32;
         let free = known.then(|| u32_at(&info, 488));
-        Ok(Self {
+        let mut label = [0; 11];
+        label.copy_from_slice(&boot[71..82]);
+        let mut fs = Self {
             cluster_sectors,
             fat_start,
             fat_sectors,
@@ -102,7 +106,31 @@ impl Fat32 {
             info_sector,
             first_free: 2,
             free,
-        })
+            label,
+        };
+        // Other systems keep the name in the root directory and show that one.
+        if let Ok(Some((_, slot))) = fs.volume_slot(disk) {
+            fs.label.copy_from_slice(&slot[..11]);
+        }
+        if &fs.label == b"NO NAME    " {
+            fs.label = [b' '; 11];
+        }
+        Ok(fs)
+    }
+
+    /// The entry with the name of the volume in the root directory, and its number.
+    fn volume_slot(&self, disk: &mut dyn Disk) -> Result<Option<(usize, Slot)>> {
+        let mut index = 0;
+        while let Some(slot) = self.slot(disk, self.root, index)? {
+            match (slot[0], slot[11]) {
+                (0, _) => break,
+                (DELETED, _) | (_, LONG_NAME) => {}
+                (_, attributes) if attributes & VOLUME != 0 => return Ok(Some((index, slot))),
+                _ => {}
+            }
+            index += 1;
+        }
+        Ok(None)
     }
 
     /// Creates an empty file system on the whole disk, which must have at least 33 MiB.
@@ -124,9 +152,7 @@ impl Fat32 {
         }
 
         let zero = [0; SECTOR];
-        for lba in 0..data_start + cluster {
-            disk.write(lba, &zero)?;
-        }
+        crate::disk::write_zeros(disk, 0, data_start + cluster)?;
         let mut boot = zero;
         put(&mut boot, 0, [0xEB, 0x58, 0x90]);
         put(&mut boot, 3, *b"HOLLOW  ");
@@ -145,10 +171,7 @@ impl Fat32 {
         boot[64] = 0x80;
         boot[66] = 0x29;
         put(&mut boot, 67, (sectors as u32 ^ 0x4853_4F53).to_le_bytes());
-        put(&mut boot, 71, [b' '; 11]);
-        for (target, byte) in boot[71..82].iter_mut().zip(label.bytes()) {
-            *target = byte.to_ascii_uppercase();
-        }
+        put(&mut boot, 71, volume_name(label));
         put(&mut boot, 82, *b"FAT32   ");
         put(&mut boot, 510, [0x55, 0xAA]);
         let mut info = zero;
@@ -166,6 +189,12 @@ impl Fat32 {
         put(&mut fat, 8, END.to_le_bytes());
         disk.write(RESERVED, &fat)?;
         disk.write(RESERVED + fat_sectors, &fat)?;
+        let name = volume_name(label);
+        if name != [b' '; 11] {
+            let mut root = zero;
+            root[..SLOT].copy_from_slice(&short_entry(&name, VOLUME, 0, 0));
+            disk.write(data_start, &root)?;
+        }
         disk.flush()
     }
 
@@ -619,6 +648,47 @@ impl Fat32 {
 }
 
 impl FileSystem for Fat32 {
+    fn label(&self) -> &str {
+        let label = core::str::from_utf8(&self.label).unwrap_or("");
+        label.trim_end_matches([' ', '\0'])
+    }
+
+    fn set_label(&mut self, disk: &mut dyn Disk, label: &str) -> Result<()> {
+        let name = volume_name(label);
+        let mut boot = [0; SECTOR];
+        for copy in [0, 6] {
+            disk.read(copy, &mut boot)?;
+            if u16_at(&boot, 510) == 0xAA55 {
+                put(
+                    &mut boot,
+                    71,
+                    if name == [b' '; 11] {
+                        *b"NO NAME    "
+                    } else {
+                        name
+                    },
+                );
+                disk.write(copy, &boot)?;
+            }
+        }
+        match self.volume_slot(disk)? {
+            Some((index, _)) if name == [b' '; 11] => {
+                self.change_slot(disk, self.root, index, |slot| slot[0] = DELETED)?
+            }
+            Some((index, _)) => self.change_slot(disk, self.root, index, |slot| {
+                slot[..11].copy_from_slice(&name)
+            })?,
+            None if name == [b' '; 11] => {}
+            None => {
+                let index = self.free_slots(disk, self.root, 1)?;
+                let entry = short_entry(&name, VOLUME, 0, 0);
+                self.change_slot(disk, self.root, index, |slot| slot.copy_from_slice(&entry))?;
+            }
+        }
+        self.label = name;
+        disk.flush()
+    }
+
     fn name(&self) -> &'static str {
         "FAT32"
     }
@@ -890,6 +960,37 @@ fn same_name(a: &str, b: &str) -> bool {
     a.chars()
         .flat_map(char::to_lowercase)
         .eq(b.chars().flat_map(char::to_lowercase))
+}
+
+/// A name of a volume as FAT keeps it: 11 capital letters, digits and some signs.
+pub fn volume_name(label: &str) -> [u8; 11] {
+    let mut name = [b' '; 11];
+    for (target, c) in name.iter_mut().zip(label.chars()) {
+        *target = match c.to_ascii_uppercase() {
+            c @ ('A'..='Z'
+            | '0'..='9'
+            | ' '
+            | '-'
+            | '_'
+            | '!'
+            | '#'
+            | '$'
+            | '%'
+            | '&'
+            | '('
+            | ')') => c as u8,
+            'Ą' | 'ą' => b'A',
+            'Ć' | 'ć' => b'C',
+            'Ę' | 'ę' => b'E',
+            'Ł' | 'ł' => b'L',
+            'Ń' | 'ń' => b'N',
+            'Ó' | 'ó' => b'O',
+            'Ś' | 'ś' => b'S',
+            'Ź' | 'ź' | 'Ż' | 'ż' => b'Z',
+            _ => b'_',
+        };
+    }
+    name
 }
 
 fn checksum(short: &[u8]) -> u8 {

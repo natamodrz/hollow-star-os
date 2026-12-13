@@ -231,9 +231,7 @@ impl DeltaFs {
 
         let mut block = [0; BLOCK];
         // An interrupted format must not leave an old superblock behind.
-        for i in 0..used {
-            write_block(disk, i, &block)?;
-        }
+        crate::disk::write_zeros(disk, 0, used * SECTORS_PER_BLOCK)?;
         for i in 0..used.div_ceil(BITS_PER_BLOCK) {
             for bit in 0..(used - i * BITS_PER_BLOCK).min(BITS_PER_BLOCK) as usize {
                 block[bit / 8] |= 1 << (bit % 8);
@@ -556,6 +554,30 @@ impl FileSystem for DeltaFs {
             extent_start += bytes;
         }
         disk.flush()
+    }
+
+    fn label(&self) -> &str {
+        let label = &self.superblock[LABEL..CHECKSUM];
+        let end = label.iter().position(|b| *b == 0).unwrap_or(label.len());
+        let label = core::str::from_utf8(&label[..end]).unwrap_or("");
+        if label.contains(char::is_control) {
+            ""
+        } else {
+            label
+        }
+    }
+
+    fn set_label(&mut self, disk: &mut dyn Disk, label: &str) -> Result<()> {
+        let mut end = label.len().min(CHECKSUM - LABEL - 1);
+        while !label.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut change = Change::new(*self, disk);
+        let field = &mut change.fs.superblock[LABEL..CHECKSUM];
+        field.fill(0);
+        field[..end].copy_from_slice(&label.as_bytes()[..end]);
+        *self = change.commit()?;
+        Ok(())
     }
 
     fn make_dir(&mut self, disk: &mut dyn Disk, path: &str) -> Result<()> {

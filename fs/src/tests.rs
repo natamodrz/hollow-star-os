@@ -369,7 +369,12 @@ fn one_tree_for_all_partitions() {
     let text = str::from_utf8(&out[..size]).unwrap();
     let folders = text.lines().map(|line| line.split(' ').next().unwrap());
     assert!(folders.eq(["/user", "/disk1"]));
-    assert!(text.lines().all(|line| line.ends_with(" test")));
+    // The disk of the system has the name of its maker, others the name of their partition.
+    let ends: Vec<_> = text
+        .lines()
+        .map(|line| line.rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(ends, ["test", "BOOT"]);
 
     let mut mounts = Vec::new();
     vfs.statistics(|stat| mounts.push((stat.mount[1], stat.free_bytes > 9 << 20)));
@@ -1605,4 +1610,32 @@ fn erases_whole_disks() {
         vfs.attach(0, disk);
         assert_eq!(vfs.read("/usb1/new", 0, &mut out), Ok(3));
     }
+}
+
+#[test]
+fn names_of_volumes() {
+    let mut disk = Ram::new(40);
+    Fat32::format(&mut disk, "Pendrive ż!").unwrap();
+    let mut fat = Fat32::mount(&mut disk).unwrap();
+    assert_eq!(fat.label(), "PENDRIVE Z!");
+    fat.write(&mut disk, "/a.txt", b"one").unwrap();
+    fat.set_label(&mut disk, "music").unwrap();
+    let mut fat = Fat32::mount(&mut disk).unwrap();
+    assert_eq!(fat.label(), "MUSIC");
+    // The entry with the name is no file.
+    assert_eq!(names(&mut fat, &mut disk, "/"), ["a.txt"]);
+    fat.set_label(&mut disk, "").unwrap();
+    assert_eq!(Fat32::mount(&mut disk).unwrap().label(), "");
+    fat.set_label(&mut disk, "again").unwrap();
+    assert_eq!(Fat32::mount(&mut disk).unwrap().label(), "AGAIN");
+
+    let mut disk = Ram::new(8);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut delta = DeltaFs::mount(&mut disk).unwrap();
+    assert_eq!(delta.label(), "USER");
+    delta
+        .set_label(&mut disk, "Zdjęcia z wakacji 2026 i więcej słów")
+        .unwrap();
+    let delta = DeltaFs::mount(&mut disk).unwrap();
+    assert_eq!(delta.label(), "Zdjęcia z wakacji 2026 i więc");
 }

@@ -12,14 +12,14 @@ use core::cell::RefCell;
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
     FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
-    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
-    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
-    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_VFS, VfsPacket, VfsPartitionStat, errno,
-    pack_msg, unpack_msg,
+    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
+    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
+    MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS,
+    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, port_create, port_recv, port_reply, service_register, uptime_ms, vm_allocate,
-    wait_for_service,
+    Result, Shm, port_create, port_recv, port_reply, service_lookup, service_register, uptime_ms,
+    vm_allocate, wait_for_service,
 };
 use usb::Usb;
 use vfs_core::accounts::{self, Access, Caller, Change};
@@ -99,6 +99,29 @@ fn serve() -> Result<()> {
     }
 }
 
+/// Text of `size` bytes, without the zeros behind it.
+fn text(bytes: &[u8], size: usize) -> Result<&str> {
+    let bytes = bytes.get(..size).ok_or(errno::EINVAL)?;
+    let bytes = bytes.split(|b| *b == 0).next().unwrap_or(&[]);
+    core::str::from_utf8(bytes).map_err(|_| errno::EINVAL)
+}
+
+/// The place of the removable disk `usb/<number>` or `sd/<number>`.
+fn removable_place(files: &Files, name: &str) -> Option<usize> {
+    let (driver, number) = name.split_once('/')?;
+    let service = match driver {
+        "usb" => SVC_USB,
+        "sd" => SVC_SD,
+        _ => return None,
+    };
+    let disk = (service_lookup(service).ok()?, number.parse().ok()?);
+    (0..vfs_core::MAX_REMOVABLE).find(|place| {
+        files
+            .removable(*place)
+            .is_some_and(|d| d.disk().place() == disk)
+    })
+}
+
 fn eject_disc(files: &mut Files, drive: usize) -> Result<()> {
     let disk = files.disk_mut(drive).ok_or(errno::ENOENT)?;
     disk.disk_mut().eject().map_err(Error::errno)?;
@@ -149,7 +172,7 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Re
         MSG_VFS_STAT | MSG_VFS_READ_FILE | MSG_VFS_READDIR | MSG_VFS_STATFS => Access::Read,
         // Anyone can also pull it out.
         MSG_VFS_EJECT => Access::Read,
-        MSG_VFS_FORMAT => Access::Disk,
+        MSG_VFS_FORMAT | MSG_VFS_LABEL => Access::Disk,
         MSG_VFS_LOGIN if *caller == Caller::System => return Ok(()),
         MSG_VFS_ACCOUNT if *caller != Caller::Nobody => return Ok(()),
         MSG_VFS_LOGIN | MSG_VFS_ACCOUNT => return Err(errno::EPERM),
@@ -197,13 +220,29 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) 
                 .write_at(path, packet.offset, data)
                 .map_err(Error::errno)?;
         }
+        MSG_VFS_LABEL => {
+            let memory = if size > 0 { Some(memory()?) } else { None };
+            let label = text(memory.as_deref().unwrap_or(&[]), size)?;
+            files.set_label(path, label).map_err(Error::errno)?;
+        }
         MSG_VFS_FORMAT => {
             let kind = packet.offset as u8;
-            let label = if kind == PARTITION_FAT32 {
-                "HOLLOW"
-            } else {
-                "DATA"
+            let memory = if size > 0 { Some(memory()?) } else { None };
+            let label = match text(memory.as_deref().unwrap_or(&[]), size)? {
+                "" if kind == PARTITION_FAT32 => "HOLLOW",
+                "" => "DATA",
+                label => label,
             };
+            if let Some(place) = path.strip_prefix("/dev/") {
+                let table = match packet.offset & !0xFF {
+                    FORMAT_GPT => Table::Gpt,
+                    _ => Table::Mbr,
+                };
+                let place = removable_place(files, place).ok_or(errno::ENOENT)?;
+                return files
+                    .format_place(place, table, kind, label, uptime_ms())
+                    .map_err(Error::errno);
+            }
             let table = match packet.offset & !0xFF {
                 0 => None,
                 FORMAT_MBR => Some(Table::Mbr),

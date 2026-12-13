@@ -1,26 +1,67 @@
-//! `wget https://...`: HTTP/1.1 over TLS 1.3 from libcrypto, with redirects and chunked bodies.
+//! HTTP/1.1 over TLS 1.3 from libcrypto, with redirects and chunked bodies. Used by `wget` and
+//! by Update, so it needs nothing of either program.
 
-use core::fmt::Write;
+use core::fmt::{self, Write};
 
 use libcrypto::Random;
 use libcrypto::tls::{self, Tls, Trust, Wire};
-use libcrypto::x509::Problem;
 use libdelta::delta_abi::errno;
 use libdelta::net::{self, Socket};
-use netstack::config::parse_ip;
-
-use crate::{Out, Writer, c_path, close, creat, write};
 
 /// Root certificates that the system trusts, one after another in DER.
 pub const ROOTS: &str = "/system/config/roots.der";
 
-/// What `wget` was told about certificates.
+/// What to do about certificates.
 #[derive(Clone, Copy)]
 pub struct Options<'a> {
-    /// `false` with `--no-check-certificate`.
+    /// `false` with `wget --no-check-certificate`.
     pub check: bool,
-    /// Root certificates, DER one after another.
+    /// File with root certificates, DER one after another.
     pub roots: &'a str,
+}
+
+/// Takes the body of an answer.
+pub trait Sink {
+    /// Its length, if the server says it, before the first part.
+    fn begin(&mut self, length: Option<usize>) -> Result<(), isize>;
+    fn save(&mut self, data: &[u8]) -> Result<(), isize>;
+}
+
+/// Why a download failed.
+#[derive(Clone, Copy, Debug)]
+pub enum Failure {
+    /// An error number of the system.
+    Code(isize),
+    Secure(tls::Error),
+    /// An answer other than 200, such as 404.
+    Status(u16),
+    /// No root certificates in the file of [`Options::roots`].
+    NoRoots,
+    TooManyRedirects,
+}
+
+impl From<isize> for Failure {
+    fn from(code: isize) -> Self {
+        Self::Code(code)
+    }
+}
+
+/// Collects text in a buffer.
+pub struct Writer<'a> {
+    pub out: &'a mut [u8],
+    pub len: usize,
+}
+
+impl Write for Writer<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = self.out.len() - self.len;
+        if text.len() > room {
+            return Err(fmt::Error);
+        }
+        self.out[self.len..self.len + text.len()].copy_from_slice(text.as_bytes());
+        self.len += text.len();
+        Ok(())
+    }
 }
 
 /// How long the server may take to answer.
@@ -52,29 +93,6 @@ fn random() -> Random {
     Random::new(&seed)
 }
 
-fn shown(error: tls::Error) -> isize {
-    let text = match error {
-        tls::Error::Wire => "the connection failed",
-        tls::Error::Closed => "the server has closed the connection",
-        tls::Error::Alert(40) => "the server and this system have no cipher in common",
-        tls::Error::Alert(_) => "the server has refused the secure connection",
-        tls::Error::Protocol => "the server sent something wrong or changed on the way",
-        tls::Error::Unsupported => "the server needs a cipher or key that is not written yet",
-        tls::Error::Certificate(problem) => match problem {
-            Problem::Unreadable => "the certificate of the server cannot be read or checked",
-            Problem::WrongName => "the certificate of the server is for another name",
-            Problem::Expired => "the certificate of the server is too old or not valid yet",
-            Problem::UnknownIssuer => {
-                "the certificate of the server comes from no trusted authority"
-            }
-            Problem::BadSignature => "the server has not proved that the certificate is its own",
-            Problem::NoRoots => "no root certificates (use --ca-certificate)",
-        },
-    };
-    let _ = writeln!(Out(2), "wget: {text}");
-    errno::EIO
-}
-
 /// Now as YYYYMMDDHHMMSS from the clock of the computer.
 fn now() -> Option<u64> {
     let clock = libdelta::clock()?;
@@ -84,78 +102,80 @@ fn now() -> Option<u64> {
     (clock.year >= 2024).then_some(date * 1_000_000 + time)
 }
 
-/// Downloads `url` into the file `path`. Returns the size.
-pub fn download(url: &str, path: &str, options: Options) -> Result<usize, isize> {
+/// Whether dates of certificates can be checked.
+pub fn clock_known() -> bool {
+    now().is_some()
+}
+
+/// Longest address, also of a redirect (those of GitHub downloads are long).
+const LONGEST_URL: usize = 2048;
+
+/// Downloads `url` into `sink`. Returns the size. `moved` hears of each redirect, and whether the
+/// new address is without encryption.
+pub fn fetch(
+    url: &str,
+    options: Options,
+    sink: &mut dyn Sink,
+    moved: &mut dyn FnMut(&str, bool),
+) -> Result<usize, Failure> {
     let roots = match options.check {
         true => match libdelta::fs::read(options.roots) {
             Ok(roots) => Some(roots),
-            Err(_) => {
-                let _ = writeln!(Out(2), "wget: no root certificates in {}", options.roots);
-                return Err(errno::ENOENT);
-            }
+            Err(_) => return Err(Failure::NoRoots),
         },
-        false => {
-            let _ = writeln!(
-                Out(2),
-                "wget: the certificate is not checked: a machine in the middle would not be noticed"
-            );
-            None
-        }
+        false => None,
     };
-    let now = now();
-    if options.check && now.is_none() {
-        let _ = writeln!(
-            Out(2),
-            "wget: the clock is not set, so dates of certificates are not checked"
-        );
-    }
     let trust = Trust {
         roots: roots.as_deref().unwrap_or(&[]),
-        now,
+        now: now(),
         check: options.check,
     };
-    let mut place = [0u8; 256];
+    let mut place = [0u8; LONGEST_URL];
     let mut place_len = url.len().min(place.len());
     place[..place_len].copy_from_slice(&url.as_bytes()[..place_len]);
     let mut random = random();
+    let mut next = [0u8; LONGEST_URL];
     for _ in 0..=MOST_REDIRECTS {
         let url = core::str::from_utf8(&place[..place_len]).map_err(|_| errno::EINVAL)?;
-        let mut next = [0u8; 256];
-        match get(url, path, &mut random, trust, &mut next)? {
+        match get(url, sink, &mut random, trust, &mut next)? {
             Answer::Saved(size) => return Ok(size),
             Answer::Elsewhere(len) => {
                 let next = core::str::from_utf8(&next[..len]).map_err(|_| errno::EINVAL)?;
-                let mut joined = [0u8; 256];
+                let mut joined = [0u8; LONGEST_URL];
                 let mut out = Writer {
                     out: &mut joined[..],
                     len: 0,
                 };
                 if next.starts_with("http://") {
-                    let _ = writeln!(
-                        Out(2),
-                        "wget: moved to an address without encryption: {next}"
-                    );
-                    return net::download(next, path);
-                } else if next.starts_with("https://") {
-                    let _ = write!(out, "{next}");
+                    moved(next, true);
+                    let mut started = false;
+                    return net::http_get(next, |length, part| {
+                        if !core::mem::replace(&mut started, true) {
+                            sink.begin(length)?;
+                        }
+                        sink.save(part)
+                    })
+                    .map_err(Failure::Code);
+                }
+                let written = if next.starts_with("https://") {
+                    write!(out, "{next}")
                 } else {
                     // A path on the same server.
                     let rest = url.strip_prefix("https://").unwrap_or(url);
                     let host = rest.split('/').next().unwrap_or("");
-                    let _ = write!(out, "https://{host}{next}");
-                }
+                    write!(out, "https://{host}{next}")
+                };
+                written.map_err(|_| errno::EINVAL)?;
                 place_len = out.len;
                 place[..place_len].copy_from_slice(&joined[..place_len]);
-                let _ = writeln!(
-                    Out(1),
-                    "Moved to {}",
-                    core::str::from_utf8(&place[..place_len]).unwrap_or("")
+                moved(
+                    core::str::from_utf8(&place[..place_len]).unwrap_or(""),
+                    false,
                 );
             }
         }
     }
-    let _ = writeln!(Out(2), "wget: too many redirects");
-    Err(errno::EIO)
+    Err(Failure::TooManyRedirects)
 }
 
 enum Answer {
@@ -164,14 +184,14 @@ enum Answer {
     Elsewhere(usize),
 }
 
-/// Asks for `url`. Saves the file at `path`, or puts the address it has moved to in `next`.
+/// Asks for `url`. Gives the body to `sink`, or puts the address it has moved to in `next`.
 fn get(
     url: &str,
-    path: &str,
+    sink: &mut dyn Sink,
     random: &mut Random,
     trust: Trust,
-    next: &mut [u8; 256],
-) -> Result<Answer, isize> {
+    next: &mut [u8; LONGEST_URL],
+) -> Result<Answer, Failure> {
     let rest = url.strip_prefix("https://").ok_or(errno::EINVAL)?;
     let (place, file) = match rest.find('/') {
         Some(at) => (&rest[..at], &rest[at..]),
@@ -181,25 +201,23 @@ fn get(
         Some((host, port)) => (host, port.parse().map_err(|_| errno::EINVAL)?),
         None => (place, 443),
     };
-    let address = match parse_ip(host) {
-        Some(ip) => ip,
-        None => net::resolve(host)?,
-    };
+    let address = net::resolve(host)?;
     let socket = Socket::tcp()?;
     socket.connect(address, port)?;
-    let mut tls = Tls::connect(Tcp(socket), host, random, trust).map_err(shown)?;
-    let mut request = [0u8; 600];
+    let mut tls = Tls::connect(Tcp(socket), host, random, trust).map_err(Failure::Secure)?;
+    let mut request = [0u8; LONGEST_URL + 200];
     let mut out = Writer {
         out: &mut request[..],
         len: 0,
     };
-    let _ = write!(
+    write!(
         out,
-        "GET {file} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: HollowStar-wget\r\n\
+        "GET {file} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: HollowStarOS\r\n\
          Accept: */*\r\nConnection: close\r\n\r\n"
-    );
+    )
+    .map_err(|_| errno::EINVAL)?;
     let len = out.len;
-    tls.write(&request[..len]).map_err(shown)?;
+    tls.write(&request[..len]).map_err(Failure::Secure)?;
 
     // The head of the answer.
     let mut head = [0u8; 8192];
@@ -209,11 +227,11 @@ fn get(
             break at + 4;
         }
         if filled == head.len() {
-            return Err(errno::EIO);
+            return Err(Failure::Code(errno::EIO));
         }
-        let got = tls.read(&mut head[filled..]).map_err(shown)?;
+        let got = tls.read(&mut head[filled..]).map_err(Failure::Secure)?;
         if got == 0 {
-            return Err(errno::ECONNRESET);
+            return Err(Failure::Code(errno::ECONNRESET));
         }
         filled += got;
     };
@@ -225,7 +243,7 @@ fn get(
         .nth(1)
         .and_then(|c| c.parse().ok())
         .ok_or(errno::EIO)?;
-    let (mut chunked, mut location) = (false, None);
+    let (mut chunked, mut location, mut length) = (false, None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -235,51 +253,47 @@ fn get(
             chunked = value.eq_ignore_ascii_case("chunked");
         } else if name.eq_ignore_ascii_case("location") {
             location = Some(value);
+        } else if name.eq_ignore_ascii_case("content-length") {
+            length = value.parse().ok();
         }
     }
     if matches!(code, 301 | 302 | 303 | 307 | 308)
         && let Some(location) = location
     {
-        let len = location.len().min(next.len());
-        next[..len].copy_from_slice(&location.as_bytes()[..len]);
+        let len = location.len();
+        next.get_mut(..len)
+            .ok_or(errno::EINVAL)?
+            .copy_from_slice(location.as_bytes());
         tls.close();
         return Ok(Answer::Elsewhere(len));
     }
     if code != 200 {
-        let _ = writeln!(Out(2), "wget: {status}");
-        return Err(errno::EIO);
+        tls.close();
+        return Err(Failure::Status(code));
     }
-
-    let mut name = [0; 257];
-    let name = c_path(path, &mut name).ok_or(errno::EINVAL)?;
-    // SAFETY: the path ends with zero.
-    let fd = unsafe { creat(name, 0o644) };
-    if fd < 0 {
-        return Err(errno::EACCES);
-    }
+    sink.begin(if chunked { None } else { length })?;
     let mut body = Body {
         chunked,
-        state: if chunked {
-            State::Size(0)
-        } else {
-            State::Data(usize::MAX)
+        state: match (chunked, length) {
+            (true, _) => State::Size(0),
+            (false, Some(0)) => State::Done,
+            (false, Some(length)) => State::Data(length),
+            (false, None) => State::Data(usize::MAX),
         },
-        fd,
+        sink,
         saved: 0,
     };
     let mut result = body.take(&head[end..filled]);
     let mut buffer = [0u8; 4096];
     while result.is_ok() && !matches!(body.state, State::Done) {
         match tls.read(&mut buffer) {
-            Ok(0) if !body.chunked => break,
-            Ok(0) => result = Err(errno::ECONNRESET),
+            Ok(0) if !body.chunked && length.is_none() => break,
+            Ok(0) => result = Err(Failure::Code(errno::ECONNRESET)),
             Ok(got) => result = body.take(&buffer[..got]),
-            Err(error) => result = Err(shown(error)),
+            Err(error) => result = Err(Failure::Secure(error)),
         }
     }
     tls.close();
-    // SAFETY: the file was opened above.
-    unsafe { close(fd) };
     result.map(|()| Answer::Saved(body.saved))
 }
 
@@ -296,27 +310,24 @@ enum State {
     Done,
 }
 
-struct Body {
+struct Body<'a> {
     chunked: bool,
     state: State,
-    fd: core::ffi::c_int,
+    sink: &'a mut dyn Sink,
     saved: usize,
 }
 
-impl Body {
-    fn save(&mut self, data: &[u8]) -> Result<(), isize> {
+impl Body<'_> {
+    fn save(&mut self, data: &[u8]) -> Result<(), Failure> {
         if data.is_empty() {
             return Ok(());
         }
-        // SAFETY: the slice is valid for its length.
-        if unsafe { write(self.fd, data.as_ptr().cast(), data.len()) } != data.len() as isize {
-            return Err(errno::EIO);
-        }
+        self.sink.save(data)?;
         self.saved += data.len();
         Ok(())
     }
 
-    fn take(&mut self, mut data: &[u8]) -> Result<(), isize> {
+    fn take(&mut self, mut data: &[u8]) -> Result<(), Failure> {
         while !data.is_empty() {
             match self.state {
                 State::Data(left) => {
@@ -324,6 +335,7 @@ impl Body {
                     self.save(&data[..count])?;
                     data = &data[count..];
                     self.state = match left - count {
+                        0 if !self.chunked => State::Done,
                         _ if !self.chunked => State::Data(left - count),
                         0 => State::DataEnd(2),
                         left => State::Data(left),

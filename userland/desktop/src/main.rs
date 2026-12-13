@@ -46,6 +46,8 @@ use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, T
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 24;
+/// Disks and discs in the menu of the tray that takes them out.
+const MOST_REMOVABLE: usize = 6;
 /// Presses of the power button closer together than this count once.
 const BUTTON_REPEAT_MS: u64 = 1500;
 /// Time between pictures of animations in game mode.
@@ -267,6 +269,8 @@ struct Desktop {
     network: (Option<libdelta::delta_abi::NetStatus>, u64),
     /// The volume, `None` without sound.
     volume: Option<u8>,
+    /// Disks and discs that can be taken out: their folders and names.
+    removable: ([(Text<16>, Text<40>); MOST_REMOVABLE], usize),
     menu: Menu,
     /// When the menu was opened, while it appears.
     menu_start: Option<u64>,
@@ -373,6 +377,7 @@ fn serve() -> Result<()> {
         autotest: autotest().then_some(false),
         time: None,
         network: (None, 0),
+        removable: ([(Text::default(), Text::default()); MOST_REMOVABLE], 0),
         volume: None,
         menu: Menu::None,
         menu_start: None,
@@ -1362,6 +1367,7 @@ impl Desktop {
             battery: self.battery,
             network: self.network.0,
             volume: self.volume,
+            eject: self.removable.1 > 0,
         }
     }
 
@@ -1375,10 +1381,62 @@ impl Desktop {
         let network = libdelta::net::status().ok();
         let shown = |n: Option<libdelta::delta_abi::NetStatus>| n.map(|n| (n.link, n.address));
         let volume = service_lookup(SVC_AUDIO).ok().map(|_| self.saved_volume());
-        if shown(network) != shown(self.network.0) || volume != self.volume {
+        let removable = self.removable;
+        self.find_removable();
+        let changed = removable.1 != self.removable.1;
+        if shown(network) != shown(self.network.0) || volume != self.volume || changed {
             self.screen.change(shell::topbar_area(self.screen.area));
         }
         (self.network, self.volume) = ((network, now + EVERY_MS), volume);
+    }
+
+    fn find_removable(&mut self) {
+        let mut found = ([(Text::default(), Text::default()); MOST_REMOVABLE], 0);
+        let _ = fs::disks(|disk| {
+            if fs::can_eject(disk.path)
+                && let Some(place) = found.0.get_mut(found.1)
+            {
+                let name = match disk.name {
+                    "" if fs::is_disc(disk.path) => tr("Disc", "Płyta"),
+                    "" => tr("USB disk", "Dysk USB"),
+                    name => name,
+                };
+                *place = (Text::from(disk.path), Text::from(name));
+                found.1 += 1;
+            }
+        });
+        self.removable = found;
+    }
+
+    /// Takes out a disk or disc, a disc first. Super+E, and the menu of the tray.
+    fn eject(&mut self, index: Option<usize>) {
+        self.find_removable();
+        let (list, count) = self.removable;
+        let list = &list[..count];
+        let disc = list.iter().position(|(path, _)| fs::is_disc(path));
+        let Some((path, name)) = index
+            .or(disc)
+            .or((count > 0).then_some(0))
+            .and_then(|i| list.get(i))
+        else {
+            return;
+        };
+        match fs::eject(path) {
+            Ok(()) if !fs::is_disc(path) => {
+                let mut text = Text::<96>::default();
+                let _ = write!(
+                    text,
+                    "{} {}",
+                    tr("You can unplug now:", "Możesz już odłączyć:"),
+                    &**name
+                );
+                let _ = self.message(LAUNCH_NOTICE, &text);
+            }
+            Ok(()) => {}
+            Err(code) => println!("[screen] {} was not taken out: error {code}", &**path),
+        }
+        self.find_removable();
+        self.screen.change(shell::topbar_area(self.screen.area));
     }
 
     fn saved_volume(&self) -> u8 {
@@ -1442,6 +1500,24 @@ impl Desktop {
                 });
                 labels.add(tr("Sound settings", "Ustawienia dźwięku"));
             }
+            shell::Tray::Eject => {
+                let (list, count) = &self.removable;
+                let list = &list[..*count];
+                // Super+E takes out a disc first.
+                let first = list
+                    .iter()
+                    .position(|(path, _)| fs::is_disc(path))
+                    .unwrap_or(0);
+                for (i, (_, name)) in list.iter().enumerate() {
+                    line = Text::default();
+                    let _ = write!(line, "{} {}", tr("Eject", "Wysuń"), &**name);
+                    if i == first {
+                        let _ = write!(line, "\tSuper+E");
+                    }
+                    labels.add(&line);
+                }
+                labels.add(tr("Disks", "Dyski"));
+            }
         }
     }
 
@@ -1495,6 +1571,7 @@ impl Desktop {
             shell::Tray::Battery => usize::from(self.battery.is_some()),
             shell::Tray::Network => usize::from(self.network.0.is_some()),
             shell::Tray::Volume => 1,
+            shell::Tray::Eject => 0,
         };
         let open = |desktop: &mut Self, what: &str| {
             let (name, argument) = what.split_once(':').unwrap_or((what, ""));
@@ -1511,6 +1588,8 @@ impl Desktop {
             (shell::Tray::Volume, Some(1)) => self.volume_key(VOLUME_DOWN),
             (shell::Tray::Volume, Some(2)) => self.volume_key(VOLUME_MUTE),
             (shell::Tray::Volume, Some(_)) => open(self, "Settings:Sounds"),
+            (shell::Tray::Eject, Some(i)) if i < self.removable.1 => self.eject(Some(i)),
+            (shell::Tray::Eject, Some(_)) => open(self, "Disks"),
             (_, None) => {}
         }
     }
@@ -2095,6 +2174,8 @@ impl Desktop {
                 let open = matches!(self.menu, Menu::Start(_));
                 return self.set_menu(if open { Menu::None } else { Menu::Start(0) });
             }
+            KeyCode::SuperLetter if ch == b'e' => return self.eject(None),
+            KeyCode::SuperLetter => return,
             KeyCode::F2 if self.menu_key => {
                 let open = matches!(self.menu, Menu::System(_));
                 return self.set_menu(if open { Menu::None } else { Menu::System(0) });

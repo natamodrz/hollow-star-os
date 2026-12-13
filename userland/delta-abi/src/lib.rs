@@ -126,7 +126,9 @@ pub const MSG_VFS_WRITE_AT: u64 = 0x383;
 /// Makes an empty file system on the partition `path` (not `/system`, `/user` or `/boot`):
 /// `offset` is `PARTITION_FAT32` (`0x0C`) or `PARTITION_DELTAFS` (`0xDF`). With
 /// [`FORMAT_MBR`] or [`FORMAT_GPT`] added, the whole removable disk of the partition gets a new
-/// table with one partition. Standard edition.
+/// table with one partition. `path` may also be `/dev/<server>/<number>`, a removable disk of a
+/// driver without a partition that can be read; the `Shm` may have a name (`size` bytes).
+/// Standard edition.
 pub const MSG_VFS_FORMAT: u64 = 0x384;
 /// See [`MSG_VFS_FORMAT`].
 pub const FORMAT_MBR: u64 = 1 << 8;
@@ -149,6 +151,9 @@ pub const LOGIN_ALL_OUT: u64 = 2;
 /// administrator may do it, `EACCES` for a wrong old password, `EBUSY` for the last administrator
 /// or the own account. Standard edition.
 pub const MSG_VFS_ACCOUNT: u64 = 0x386;
+/// Gives the partition in `path` the name in the shared memory (`size` bytes of UTF-8, may be empty).
+/// Administrators only. Standard edition.
+pub const MSG_VFS_LABEL: u64 = 0x387;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -1149,6 +1154,9 @@ pub enum KeyCode {
     /// A volume key of the keyboard (`ch` = [`VOLUME_MUTE`], [`VOLUME_DOWN`] or [`VOLUME_UP`]).
     /// The desktop changes the volume and does not pass it on. Standard edition.
     Volume = 76,
+    /// A letter pressed while SUPER is held (`ch` = the small letter). The desktop uses some of
+    /// them, like Super+E to take out a disc. Standard edition.
+    SuperLetter = 77,
 }
 
 /// `ch` of [`KeyCode::Volume`]. Standard edition.
@@ -1208,6 +1216,7 @@ impl KeyCode {
             74 => Self::PageDown,
             75 => Self::Function,
             76 => Self::Volume,
+            77 => Self::SuperLetter,
             _ => Self::None,
         }
     }

@@ -402,7 +402,7 @@ fn wget(args: &[&str]) -> c_int {
     say!("Downloading {url}");
     let start = uptime_ms();
     let result = match url.starts_with("https://") {
-        true => https::download(url, path, options),
+        true => https_download(url, path, options),
         false => net::download(url, path),
     };
     match result {
@@ -420,6 +420,86 @@ fn wget(args: &[&str]) -> c_int {
 }
 
 mod https;
+
+/// Writes a download into a file.
+struct FileSink(c_int);
+
+impl https::Sink for FileSink {
+    fn begin(&mut self, _: Option<usize>) -> Result<(), isize> {
+        Ok(())
+    }
+
+    fn save(&mut self, data: &[u8]) -> Result<(), isize> {
+        // SAFETY: the slice is valid for its length.
+        match unsafe { write(self.0, data.as_ptr().cast(), data.len()) } == data.len() as isize {
+            true => Ok(()),
+            false => Err(errno::EIO),
+        }
+    }
+}
+
+/// `wget https://...` into the file `path`. Returns the size.
+fn https_download(url: &str, path: &str, options: https::Options) -> Result<usize, isize> {
+    if !options.check {
+        complain!(
+            "wget: the certificate is not checked: a machine in the middle would not be noticed"
+        );
+    } else if !https::clock_known() {
+        complain!("wget: the clock is not set, so dates of certificates are not checked");
+    }
+    let mut name = [0; 257];
+    let name = c_path(path, &mut name).ok_or(errno::EINVAL)?;
+    // SAFETY: the path ends with zero.
+    let fd = unsafe { creat(name, 0o644) };
+    if fd < 0 {
+        return Err(errno::EACCES);
+    }
+    let mut moved = |to: &str, plain: bool| match plain {
+        true => complain!("wget: moved to an address without encryption: {to}"),
+        false => say!("Moved to {to}"),
+    };
+    let result = https::fetch(url, options, &mut FileSink(fd), &mut moved);
+    // SAFETY: the file was opened above.
+    unsafe { close(fd) };
+    result.map_err(|failure| {
+        let text = match failure {
+            https::Failure::Code(code) => return code,
+            https::Failure::Status(code) => {
+                complain!("wget: the server answered {code}");
+                return errno::EIO;
+            }
+            https::Failure::NoRoots => "no root certificates (use --ca-certificate)",
+            https::Failure::TooManyRedirects => "too many redirects",
+            https::Failure::Secure(error) => secure_failure(error),
+        };
+        complain!("wget: {text}");
+        errno::EIO
+    })
+}
+
+/// What went wrong with a secure connection, in words.
+pub fn secure_failure(error: libcrypto::tls::Error) -> &'static str {
+    use libcrypto::tls::Error;
+    use libcrypto::x509::Problem;
+    match error {
+        Error::Wire => "the connection failed",
+        Error::Closed => "the server has closed the connection",
+        Error::Alert(40) => "the server and this system have no cipher in common",
+        Error::Alert(_) => "the server has refused the secure connection",
+        Error::Protocol => "the server sent something wrong or changed on the way",
+        Error::Unsupported => "the server needs a cipher or key that is not written yet",
+        Error::Certificate(problem) => match problem {
+            Problem::Unreadable => "the certificate of the server cannot be read or checked",
+            Problem::WrongName => "the certificate of the server is for another name",
+            Problem::Expired => "the certificate of the server is too old or not valid yet",
+            Problem::UnknownIssuer => {
+                "the certificate of the server comes from no trusted authority"
+            }
+            Problem::BadSignature => "the server has not proved that the certificate is its own",
+            Problem::NoRoots => "no root certificates (use --ca-certificate)",
+        },
+    }
+}
 
 /// Answers of an FTP server, line by line.
 struct Control {

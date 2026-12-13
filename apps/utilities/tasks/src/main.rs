@@ -126,7 +126,7 @@ struct Tasks {
 }
 
 /// Seconds as hours, minutes and seconds.
-fn duration(seconds: u64) -> Text<16> {
+pub fn duration(seconds: u64) -> Text<16> {
     let mut text = Text::default();
     let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     let _ = match hours {

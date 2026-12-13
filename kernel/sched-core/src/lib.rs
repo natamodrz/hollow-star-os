@@ -167,6 +167,13 @@ impl Scheduler {
         self.cpus[cpu].current.map(|slot| self.id(slot))
     }
 
+    /// Whether `cpu` runs its idle thread, or nothing.
+    pub fn is_idle(&self, cpu: usize) -> bool {
+        self.cpus[cpu]
+            .current
+            .is_none_or(|slot| self.threads[slot].idle)
+    }
+
     pub fn switches(&self) -> u64 {
         self.switches
     }

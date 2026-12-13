@@ -204,6 +204,14 @@ pub fn set_child_user(user: u32) -> Result<()> {
     call(SyscallId::SetChildUser, [user as usize, 0, 0, 0]).map(drop)
 }
 
+/// Timer ticks (1/100 s) in which each processor was busy since the start, and how many
+/// processors there are.
+pub fn cpu_times() -> Result<([u64; 8], usize)> {
+    let mut times = [0u64; 8];
+    let count = call(SyscallId::CpuTimes, [times.as_mut_ptr() as usize, 0, 0, 0])?;
+    Ok((times, count))
+}
+
 /// Waits for a child process and returns its exit code.
 pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])

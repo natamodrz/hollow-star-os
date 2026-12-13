@@ -223,6 +223,8 @@ make_disk() {
     sounds+=("$(program_dir "$arch")/$package=$path")
   done < <(disk_apps)
   sounds+=("$(program_dir "$arch")/cc-hello=/system/apps/CcHello.hsapp/exec")
+  # Names of the network commands, which Bash runs like those of BusyBox.
+  sounds+=("apps/utilities/nettools/nettools.applets=/system/bin/nettools.applets")
   [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
   # Built here, where a failure stops the script.
   port_files "$arch" > /dev/null

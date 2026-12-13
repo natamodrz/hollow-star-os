@@ -34,6 +34,8 @@ unsafe impl Plain for DmaPageInfo {}
 unsafe impl Plain for ControllerInfo {}
 // SAFETY: an integer.
 unsafe impl Plain for usize {}
+// SAFETY: an array of integers has no padding, and every bit pattern is valid.
+unsafe impl Plain for [u64; 8] {}
 // SAFETY: plain integers and bytes, with explicit padding.
 unsafe impl Plain for delta_abi::ProcessInfo {}
 // SAFETY: plain integers with explicit padding (40 bytes, no gaps).

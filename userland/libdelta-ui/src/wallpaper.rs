@@ -399,7 +399,12 @@ impl Movement {
     }
 
     /// Goes on where `old` was.
+    /// Goes on where `old` was. With the same kind in the same place nothing jumps: the stars,
+    /// snow and fireflies stay where they are.
     pub fn after(mut self, old: &Self) -> Self {
+        if (self.kind, self.area) == (old.kind, old.area) {
+            (self.dots, self.random) = (old.dots, old.random);
+        }
         (self.time, self.last) = (old.time, old.last);
         self
     }

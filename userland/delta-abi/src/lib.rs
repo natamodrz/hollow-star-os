@@ -628,6 +628,10 @@ pub enum SyscallId {
     /// processes of the system (user `0`) may call it; others get `EPERM`. Copies made by `Fork`
     /// keep the user of their parent.
     SetChildUser = 112,
+    /// Timer ticks in which each processor ran something else than its idle thread, since the
+    /// start (Standard edition): writes `[u64; 8]` to `arg0` and returns the number of
+    /// processors.
+    CpuTimes = 113,
 }
 
 impl SyscallId {
@@ -687,6 +691,7 @@ impl SyscallId {
             110 => Some(Self::SignalAlarm),
             111 => Some(Self::ProcessUser),
             112 => Some(Self::SetChildUser),
+            113 => Some(Self::CpuTimes),
             _ => None,
         }
     }

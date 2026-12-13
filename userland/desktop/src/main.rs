@@ -160,6 +160,8 @@ enum Menu {
     Bar(usize, usize),
     /// The one of a dock slot, and the item.
     Dock(usize, usize),
+    /// The one of a thing in the system tray, and the item.
+    Tray(shell::Tray, usize),
 }
 
 const MAX_LABELS: usize = 8;
@@ -218,6 +220,8 @@ struct Desktop {
     boot: Option<(i32, u64)>,
     battery: Option<Battery>,
     battery_warned: bool,
+    /// The program that changed the settings, which are read before the next picture.
+    reload_for: Option<u64>,
     /// The warning about memory was shown.
     memory_warned: bool,
     /// When the user has chosen to restart or to switch off.
@@ -249,6 +253,10 @@ struct Desktop {
     /// Whether the boot menu asked for the automatic tests, and whether they have started.
     autotest: Option<bool>,
     time: Option<ClockPacket>,
+    /// The network card, looked at every few seconds, and when that was.
+    network: (Option<libdelta::delta_abi::NetStatus>, u64),
+    /// The volume, `None` without sound.
+    volume: Option<u8>,
     menu: Menu,
     /// When the menu was opened, while it appears.
     menu_start: Option<u64>,
@@ -335,6 +343,7 @@ fn serve() -> Result<()> {
         boot: Some((0, 0)),
         battery: None,
         battery_warned: false,
+        reload_for: None,
         memory_warned: false,
         end: None,
         ends: None,
@@ -351,6 +360,8 @@ fn serve() -> Result<()> {
         clip_user: 0,
         autotest: autotest().then_some(false),
         time: None,
+        network: (None, 0),
+        volume: None,
         menu: Menu::None,
         menu_start: None,
         now: 0,
@@ -400,6 +411,10 @@ fn serve() -> Result<()> {
             if uptime_ms() > begin + 1 {
                 break;
             }
+        }
+        // Several changes in a row are read once.
+        if let Some(sender) = desktop.reload_for.take() {
+            desktop.reload(sender);
         }
         let now = uptime_ms();
         if now == last_frame {
@@ -628,7 +643,9 @@ impl Desktop {
                 Ok(DesktopPacket::empty())
             }
             MSG_DESKTOP_REFRESH_CFG => {
-                self.reload(sender);
+                // The program that changed the settings goes on at once, and the screen reads
+                // them before the next picture.
+                self.reload_for = Some(sender);
                 Ok(DesktopPacket::empty())
             }
             _ => Err(errno::ENOSYS),
@@ -658,7 +675,6 @@ impl Desktop {
         let settings = settings::load();
         self.menu_key = settings::menu_key(&settings);
         self.motion = [false, true].map(|pad| Motion::new(&settings, pad));
-        self.look = shell::Pointer::new(&settings);
         let old_rooms = [false, true].map(|b| self.full_room(b));
         self.pins = Pins::new(&settings);
         self.dock_icon = settings::dock_icon(&settings);
@@ -715,16 +731,16 @@ impl Desktop {
             && fs::stat("/user").is_ok()
             && self.autotest.is_none();
         self.login = !self.setup && accounts && self.session.is_none() && self.autotest.is_none();
-        if self.login {
-            // The login screen begins with the same picture.
-            let settings = accounts::login_settings(&self.waiting);
-            wallpaper::use_picture(wallpaper::Picture::of_login(&settings));
-        }
-        // The login screen does not jump to another place.
+        // The login screen looks like the account that was used last: the same picture and
+        // place, and the same pointer.
         let own = match self.login {
             true => accounts::login_settings(&self.waiting),
             false => settings,
         };
+        if self.login {
+            wallpaper::use_picture(wallpaper::Picture::of_login(&own));
+        }
+        self.look = shell::Pointer::new(&own);
         let way = |key| settings::get(&own, key).and_then(|way| way.parse::<i16>().ok());
         let [right, down] = ["screen_x", "screen_y"].map(|key| way(key).unwrap_or(0).into());
         self.screen.set_position(right, down);
@@ -1208,6 +1224,7 @@ impl Desktop {
                 self.screen.change(shell::topbar_area(self.screen.area));
             }
             self.time = time;
+            self.look_at_tray();
         }
     }
 
@@ -1317,6 +1334,124 @@ impl Desktop {
         })
     }
 
+    /// What the system tray shows.
+    fn tray(&self) -> shell::TrayState {
+        shell::TrayState {
+            time: self.time,
+            battery: self.battery,
+            network: self.network.0,
+            volume: self.volume,
+        }
+    }
+
+    /// Asks the network card about its state every few seconds, and reads the volume.
+    fn look_at_tray(&mut self) {
+        const EVERY_MS: u64 = 3000;
+        let now = uptime_ms();
+        if now < self.network.1 {
+            return;
+        }
+        let network = libdelta::net::status().ok();
+        let shown = |n: Option<libdelta::delta_abi::NetStatus>| n.map(|n| (n.link, n.address));
+        let volume = service_lookup(SVC_AUDIO).ok().map(|_| self.saved_volume());
+        if shown(network) != shown(self.network.0) || volume != self.volume {
+            self.screen.change(shell::topbar_area(self.screen.area));
+        }
+        (self.network, self.volume) = ((network, now + EVERY_MS), volume);
+    }
+
+    fn saved_volume(&self) -> u8 {
+        let volume = settings::get(&settings::load(), "vol").and_then(|v| v.parse::<u8>().ok());
+        volume.unwrap_or(50).min(100)
+    }
+
+    /// Entries of the menu of a thing in the tray.
+    fn tray_labels(&self, tray: shell::Tray, labels: &mut Labels) {
+        let mut line = Text::<40>::default();
+        match tray {
+            shell::Tray::Clock => {
+                if let Some(time) = self.time {
+                    let _ = write!(line, "{:02}.{:02}.{}", time.day, time.month, time.year);
+                    labels.add(&line);
+                }
+                labels.add(tr("Clock settings", "Ustawienia zegara"));
+            }
+            shell::Tray::Battery => {
+                if let Some(battery) = self.battery {
+                    let state = if battery.flags & POWER_FLAG_CHARGING != 0 {
+                        tr("charging", "ładuje się")
+                    } else if battery.flags & POWER_FLAG_EXTERNAL != 0 {
+                        tr("plugged in", "podłączona")
+                    } else {
+                        tr("in use", "w użyciu")
+                    };
+                    let name = tr("Battery", "Bateria");
+                    let _ = write!(line, "{name} {}%, {state}", battery.percent);
+                    labels.add(&line);
+                }
+                labels.add(tr("Power settings", "Ustawienia zasilania"));
+            }
+            shell::Tray::Network => {
+                match self.network.0 {
+                    Some(n) if n.link == 0 => {
+                        labels.add(tr("Cable not connected", "Kabel nie jest podłączony"))
+                    }
+                    Some(n) if n.address == [0; 4] => {
+                        labels.add(tr("Waiting for an address", "Czekam na adres"))
+                    }
+                    Some(n) => {
+                        let [a, b, c, d] = n.address;
+                        let _ = write!(line, "{} {a}.{b}.{c}.{d}", tr("Address", "Adres"));
+                        labels.add(&line);
+                    }
+                    None => {}
+                }
+                labels.add(tr("Network settings", "Ustawienia sieci"));
+                labels.add(tr("Network tools", "Narzędzia sieciowe"));
+            }
+            shell::Tray::Volume => {
+                let volume = self.volume.unwrap_or(0);
+                let _ = write!(line, "{} {volume}%", tr("Volume", "Głośność"));
+                labels.add(&line);
+                labels.add(tr("Louder\t+5%", "Głośniej\t+5%"));
+                labels.add(tr("Quieter\t−5%", "Ciszej\t−5%"));
+                labels.add(match volume {
+                    0 => tr("Sound on", "Włącz dźwięk"),
+                    _ => tr("Mute", "Wycisz"),
+                });
+                labels.add(tr("Sound settings", "Ustawienia dźwięku"));
+            }
+        }
+    }
+
+    /// Does what an entry of the menu of a thing in the tray says.
+    fn choose_tray(&mut self, tray: shell::Tray, item: usize) {
+        // The first line of the clock, battery and network only tells.
+        let first = match tray {
+            shell::Tray::Clock => usize::from(self.time.is_some()),
+            shell::Tray::Battery => usize::from(self.battery.is_some()),
+            shell::Tray::Network => usize::from(self.network.0.is_some()),
+            shell::Tray::Volume => 1,
+        };
+        let open = |desktop: &mut Self, what: &str| {
+            let (name, argument) = what.split_once(':').unwrap_or((what, ""));
+            if let Err(code) = desktop.launch(name, argument) {
+                println!("[screen] {name} did not start: error {code}");
+            }
+        };
+        match (tray, item.checked_sub(first)) {
+            (shell::Tray::Clock, Some(_)) => open(self, "Settings:Clock"),
+            (shell::Tray::Battery, Some(_)) => open(self, "Settings:Power"),
+            (shell::Tray::Network, Some(0)) => open(self, "Settings:Network"),
+            (shell::Tray::Network, Some(_)) => open(self, "Network"),
+            (shell::Tray::Volume, Some(0)) => self.volume_key(VOLUME_UP),
+            (shell::Tray::Volume, Some(1)) => self.volume_key(VOLUME_DOWN),
+            (shell::Tray::Volume, Some(2)) => self.volume_key(VOLUME_MUTE),
+            (shell::Tray::Volume, Some(_)) => open(self, "Settings:Sounds"),
+            (_, None) => {}
+        }
+    }
+
     /// A volume key: 5% steps, mute and back. Saved like the slider in Settings.
     fn volume_key(&mut self, which: u8) {
         let old = settings::load();
@@ -1348,6 +1483,8 @@ impl Desktop {
         for window in self.windows.iter_mut().flatten() {
             window.send(Event::key(KeyCode::Settings, 0));
         }
+        self.volume = Some(new as u8);
+        self.screen.change(shell::topbar_area(self.screen.area));
     }
 
     /// Keeps a program in the dock, or not any more.
@@ -1483,6 +1620,7 @@ impl Desktop {
                 }
                 Err(_) => labels.add(tr("Keys and mouse", "Klawisze i mysz")),
             },
+            Menu::Tray(tray, _) => self.tray_labels(tray, &mut labels),
             Menu::Dock(slot, _) => {
                 if slot == 0 || slot > self.dock.count {
                     return labels;
@@ -1575,6 +1713,17 @@ impl Desktop {
         match menu {
             Menu::None => Rect::new(0, 0, 0, 0),
             Menu::Start(_) => shell::start_area(screen),
+            Menu::Tray(tray, _) => {
+                let labels = self.labels(menu);
+                let labels = &labels.all()[..labels.1];
+                let (items, _) = self.tray().items(screen);
+                let item = items.into_iter().flatten().find(|(t, _)| *t == tray);
+                let right = item.map_or(screen.w - 6, |(_, area)| area.x + area.w);
+                // As wide as the menu would be at the left edge, ending under its thing.
+                let wide = menu::area(0, 0, labels, screen).w;
+                let x = (right - wide).max(6);
+                menu::area(x, TOPBAR_HEIGHT + 4, labels, screen)
+            }
             Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) => {
                 let (x, y) = match menu {
                     Menu::Bar(bar, _) => (self.tab(bar).x, TOPBAR_HEIGHT + 4),
@@ -1639,12 +1788,13 @@ impl Desktop {
             Menu::Start(_) => (0..shell::start_apps().len())
                 .find(|i| shell::start_tile(screen, *i).contains(x, y))
                 .map(Menu::Start),
-            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) => {
+            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) | Menu::Tray(..) => {
                 let count = self.labels(self.menu).1;
                 let item = menu::hit(self.menu_area(self.menu), count, x, y)?;
                 Some(match self.menu {
                     Menu::Bar(bar, _) => Menu::Bar(bar, item),
                     Menu::Dock(slot, _) => Menu::Dock(slot, item),
+                    Menu::Tray(tray, _) => Menu::Tray(tray, item),
                     _ => Menu::System(item),
                 })
             }
@@ -1667,6 +1817,7 @@ impl Desktop {
                 self.open(APPS[app].name)
             }
             Menu::Bar(bar, item) => self.choose_bar(bar, item),
+            Menu::Tray(tray, item) => self.choose_tray(tray, item),
             Menu::Dock(slot, 0) => self.open_or_close(slot),
             Menu::Dock(slot, _) => {
                 if let Some(app) = self.slot_app(slot) {
@@ -1865,9 +2016,10 @@ impl Desktop {
         let (selected, count) = match self.menu {
             Menu::None => (0, 0),
             Menu::Start(selected) => (selected, shell::start_apps().len()),
-            Menu::System(selected) | Menu::Bar(_, selected) | Menu::Dock(_, selected) => {
-                (selected, self.labels(self.menu).1)
-            }
+            Menu::System(selected)
+            | Menu::Bar(_, selected)
+            | Menu::Dock(_, selected)
+            | Menu::Tray(_, selected) => (selected, self.labels(self.menu).1),
         };
         if count > 0 {
             let columns = match self.menu {
@@ -1880,7 +2032,7 @@ impl Desktop {
                 KeyCode::Right => 1,
                 _ => 0,
             };
-            if columns == 1 && step != 0 && !matches!(self.menu, Menu::Dock(..)) {
+            if columns == 1 && step != 0 && !matches!(self.menu, Menu::Dock(..) | Menu::Tray(..)) {
                 let current = match self.menu {
                     Menu::Bar(bar, _) => bar as isize + 1,
                     _ => 0,
@@ -1921,6 +2073,7 @@ impl Desktop {
                 Menu::System(_) => Menu::System(selected),
                 Menu::Bar(bar, _) => Menu::Bar(bar, selected),
                 Menu::Dock(slot, _) => Menu::Dock(slot, selected),
+                Menu::Tray(tray, _) => Menu::Tray(tray, selected),
                 _ => Menu::Start(selected),
             });
         }
@@ -2137,7 +2290,14 @@ impl Desktop {
             };
         }
         if !self.locked() && shell::topbar_area(screen).contains(x, y) {
-            if shell::logo_area().contains(x, y) {
+            if let Some((tray, _)) = self.tray().at(screen, x, y) {
+                let open = matches!(self.menu, Menu::Tray(t, _) if t == tray);
+                self.set_menu(if open {
+                    Menu::None
+                } else {
+                    Menu::Tray(tray, 0)
+                });
+            } else if shell::logo_area().contains(x, y) {
                 self.set_menu(Menu::System(0));
             } else if let Some(bar) = self.tab_at(x, y) {
                 self.set_menu(Menu::Bar(bar, 0));
@@ -2463,6 +2623,7 @@ impl Desktop {
         let labels = self.labels(self.menu);
         let menu_place = self.menu_area(self.menu);
         let tabs = self.tabs();
+        let tray = self.tray();
         let scratch = pixels(&mut self.scratch);
         let flight = pixels(&mut self.flight);
         let half = (screen.w * TITLE_HEIGHT) as usize;
@@ -2538,15 +2699,11 @@ impl Desktop {
                 Menu::Bar(bar, _) => Some(bar),
                 _ => None,
             };
-            shell::topbar(
-                &mut canvas,
-                screen,
-                title,
-                self.time,
-                self.battery,
-                &tabs,
-                open,
-            );
+            let tray_open = match self.menu {
+                Menu::Tray(tray, _) => Some(tray),
+                _ => None,
+            };
+            shell::topbar(&mut canvas, screen, title, &tray, &tabs, open, tray_open);
         }
         if !locked && !dock.area().intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));
@@ -2580,7 +2737,10 @@ impl Desktop {
                     scratch,
                 );
             }
-            Menu::System(selected) | Menu::Bar(_, selected) | Menu::Dock(_, selected) => {
+            Menu::System(selected)
+            | Menu::Bar(_, selected)
+            | Menu::Dock(_, selected)
+            | Menu::Tray(_, selected) => {
                 let labels = &labels.all()[..labels.1];
                 shell::popup(
                     &mut canvas,

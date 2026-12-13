@@ -1,0 +1,16 @@
+[package]
+name = "nettools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Network commands for the terminal: ping, host, nslookup, ifconfig, nc, wget, netcfg"
+
+[[bin]]
+name = "nettools"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-posix = { path = "../../../userland/libdelta-posix" }
+netstack = { path = "../../../userland/netstack" }

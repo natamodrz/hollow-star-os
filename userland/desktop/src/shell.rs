@@ -3,8 +3,8 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering as Atomic};
 
-use libdelta::delta_abi::ClockPacket;
 use libdelta::delta_abi::power::{POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket};
+use libdelta::delta_abi::{ClockPacket, NetStatus};
 use libdelta::{Result, Shm};
 use libdelta_ui::client::{self, pixels};
 use libdelta_ui::glass as clear;
@@ -243,15 +243,142 @@ pub fn tab_area(title: &str, tabs: &Tabs, index: usize) -> Rect {
     Rect::new(x, 3, width(&tabs[index]), TOPBAR_HEIGHT - 7)
 }
 
+/// Things at the right end of the top bar: the system tray.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tray {
+    Clock,
+    Battery,
+    Network,
+    Volume,
+}
+
+/// What the tray shows.
+#[derive(Clone, Copy, Default)]
+pub struct TrayState {
+    pub time: Option<ClockPacket>,
+    pub battery: Option<PowerStatusPacket>,
+    /// `None` without a network card.
+    pub network: Option<NetStatus>,
+    /// `None` without sound.
+    pub volume: Option<u8>,
+}
+
+/// Size of the small pictures in the tray.
+const TRAY_ICON: i32 = 18;
+const TRAY_GAP: i32 = 6;
+
+impl TrayState {
+    fn clock_text(&self) -> Option<Text<24>> {
+        let time = self.time?;
+        let mut text = Text::<24>::default();
+        let (day, month) = (time.day, time.month);
+        let _ = write!(
+            text,
+            "{:02}:{:02}   {day:02}.{month:02}",
+            time.hour, time.minute
+        );
+        Some(text)
+    }
+
+    fn battery_text(&self) -> Option<Text<8>> {
+        let mut text = Text::<8>::default();
+        let _ = write!(text, "{}%", self.battery?.percent);
+        Some(text)
+    }
+
+    /// The things of the tray and their places, from the right edge of the screen.
+    pub fn items(&self, screen: Rect) -> ([Option<(Tray, Rect)>; 4], usize) {
+        let mut list = [None; 4];
+        let mut count = 0;
+        let mut right = screen.w - 8;
+        let mut add = |tray: Tray, width: i32| {
+            let area = Rect::new(
+                right - width - TRAY_GAP,
+                3,
+                width + 2 * TRAY_GAP,
+                TOPBAR_HEIGHT - 7,
+            );
+            list[count] = Some((tray, area));
+            count += 1;
+            right = area.x;
+        };
+        if let Some(text) = self.clock_text() {
+            add(Tray::Clock, font::BOLD.width(&text));
+        }
+        if let Some(text) = self.battery_text() {
+            add(Tray::Battery, font::BOLD.width(&text) + 34);
+        }
+        if self.network.is_some() {
+            add(Tray::Network, TRAY_ICON);
+        }
+        if self.volume.is_some() {
+            add(Tray::Volume, TRAY_ICON);
+        }
+        (list, count)
+    }
+
+    /// The thing of the tray at a point.
+    pub fn at(&self, screen: Rect, x: i32, y: i32) -> Option<(Tray, Rect)> {
+        let (items, _) = self.items(screen);
+        items
+            .into_iter()
+            .flatten()
+            .find(|(_, area)| area.contains(x, y))
+    }
+
+    fn draw(&self, canvas: &mut Canvas, screen: Rect, open: Option<Tray>) {
+        let (items, _) = self.items(screen);
+        for (tray, area) in items.into_iter().flatten() {
+            if open == Some(tray) {
+                canvas.rounded(area, 6, ACCENT_DIM, 255);
+            }
+            let inner = area.x + TRAY_GAP;
+            let icon_y = area.y + (area.h - TRAY_ICON) / 2;
+            match tray {
+                Tray::Clock => {
+                    if let Some(text) = self.clock_text() {
+                        canvas.text(&font::BOLD, inner, 10, &text, TEXT);
+                    }
+                }
+                Tray::Battery => {
+                    if let Some(battery) = &self.battery {
+                        draw_battery(canvas, area.x + area.w - TRAY_GAP, battery);
+                    }
+                }
+                Tray::Network => {
+                    let online = self
+                        .network
+                        .is_some_and(|n| n.link != 0 && n.address != [0; 4]);
+                    let icon = if online {
+                        &icons::TRAY_WIRED
+                    } else {
+                        &icons::TRAY_OFFLINE
+                    };
+                    canvas.icon(icon, inner, icon_y, TRAY_ICON);
+                }
+                Tray::Volume => {
+                    let muted = self.volume == Some(0);
+                    let icon = if muted {
+                        &icons::TRAY_MUTE
+                    } else {
+                        &icons::TRAY_SOUND
+                    };
+                    canvas.icon(icon, inner, icon_y, TRAY_ICON);
+                }
+            }
+        }
+    }
+}
+
 /// `open` is the number of the menu that is open.
 pub fn topbar(
     canvas: &mut Canvas,
     screen: Rect,
     title: &str,
-    time: Option<ClockPacket>,
-    battery: Option<PowerStatusPacket>,
+    tray: &TrayState,
     tabs: &Tabs,
     open: Option<usize>,
+    tray_open: Option<Tray>,
 ) {
     let bar = topbar_area(screen);
     if theme::aurora() {
@@ -270,22 +397,7 @@ pub fn topbar(
         }
         canvas.text(&font::TEXT, area.x + 10, 10, tab, TEXT);
     }
-    let mut right = screen.w - 14;
-    if let Some(time) = time {
-        let mut text = Text::<24>::default();
-        let (day, month) = (time.day, time.month);
-        let _ = write!(
-            text,
-            "{:02}:{:02}   {day:02}.{month:02}",
-            time.hour, time.minute
-        );
-        right -= font::BOLD.width(&text);
-        canvas.text(&font::BOLD, right, 10, &text, TEXT);
-        right -= 18;
-    }
-    if let Some(battery) = battery {
-        draw_battery(canvas, right, &battery);
-    }
+    tray.draw(canvas, screen, tray_open);
 }
 
 /// `right`: where the text ends.
@@ -600,9 +712,14 @@ impl Glass {
     }
 
     /// Changes the blur, from 0 to 100.
+    /// The glass is blurred again only when the strength changes, so that other settings do
+    /// not make the screen wait for it.
     pub fn set_blur(&mut self, percent: usize) {
-        self.blur = blur_pixels(percent);
-        self.forget();
+        let blur = blur_pixels(percent);
+        if blur != self.blur {
+            self.blur = blur;
+            self.forget();
+        }
     }
 
     pub fn fits(&self, area: Rect) -> bool {

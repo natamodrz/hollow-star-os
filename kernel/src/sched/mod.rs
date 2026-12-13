@@ -267,12 +267,26 @@ pub fn exit() -> ! {
     unreachable!("exited thread was resumed");
 }
 
+/// Ticks in which each CPU ran something else than its idle thread.
+static BUSY: [AtomicU64; hal_core::MAX_CPUS] = [const { AtomicU64::new(0) }; hal_core::MAX_CPUS];
+
+/// Ticks in which each CPU ran programs or the system (not its idle thread).
+pub fn busy_ticks(cpu: usize) -> u64 {
+    BUSY.get(cpu)
+        .map_or(0, |ticks| ticks.load(Ordering::Relaxed))
+}
+
 /// Timer tick of the calling CPU, from interrupt context.
 pub fn on_tick() {
     reschedule(
         |sched, cpu| {
             if let Some(running) = sched.current(cpu) {
                 EXTRA[running.slot()].ticks.fetch_add(1, Ordering::Relaxed);
+            }
+            if !sched.is_idle(cpu)
+                && let Some(busy) = BUSY.get(cpu)
+            {
+                busy.fetch_add(1, Ordering::Relaxed);
             }
             sched.tick(cpu);
             true

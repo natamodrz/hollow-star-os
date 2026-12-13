@@ -309,15 +309,16 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
     if look.curtains {
         return curtains::rays(canvas, area, ms, look, calm);
     }
-    /// Sixteenths of a pixel.
-    const SUB: i32 = 16;
+    /// Parts of a pixel: places are kept this finely, like the points of a vector picture, so
+    /// that the light moves smoothly and its edges are sharp on every screen.
+    const SUB: i32 = 64;
     let visible = area.intersect(canvas.clip());
     let (left, right) = (visible.x - area.x, visible.x - area.x + visible.w);
     let (above, below) = (visible.y - area.y, visible.y - area.y + visible.h);
     let (width, height, row) = (area.w, area.h, canvas.width());
     let pixels = canvas.pixels_mut();
     // Half the width of a line.
-    let line = (width * 26 / 1024).clamp(14, 60);
+    let line = (width * 26 * SUB / (1024 * 16)).clamp(14 * SUB / 16, 60 * SUB / 16);
     // A whole circle of the slowest movement takes about a minute.
     let lively = calm != NOWHERE;
     let time = (ms / if lively { 14 } else { 25 } % (1024 * 64)) as i32;
@@ -368,7 +369,8 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
                     _ => sway * (calm - y).clamp(0, calm) / calm.max(1),
                 };
                 let (top, foot) = (top + sway, foot + sway / 8);
-                top + (foot - top) * down / 16_384 + fine_sine(down / 2) * bend / 4096
+                let slope = (i64::from(foot - top) * i64::from(down) / 16_384) as i32;
+                top + slope + fine_sine(down / 2) * bend / 4096
             });
             // White from the place where the sky gets light.
             let white = ((down - 1200) / 48).clamp(0, 256);
@@ -409,7 +411,7 @@ pub fn rays(canvas: &mut Canvas, area: Rect, ms: u64, look: Look, calm: i32) {
 /// Curtains of light in all colors that hang above a dark floor. Columns of the picture have one
 /// color each, so that it can move on slow computers.
 mod curtains {
-    use super::{BAYER, Look, NOWHERE, blend, sine, stars};
+    use super::{BAYER, Look, NOWHERE, blend, blend_dithered, fine_sine, sine, stars};
     use crate::{Canvas, Rect};
 
     /// Colors from the top to the horizon, and below it, with their places in thousandths.
@@ -535,8 +537,10 @@ mod curtains {
         for (Light(middle, half, _, strength, [way, speed], pulse, start), color) in
             LIGHTS.iter().zip(colors)
         {
-            let sway = sine(time * speed / 4 + start) - sine(*start);
-            let away = (place - middle * 16 - sway * way * 16 / 256).abs();
+            // Smooth steps, so that the lights glide instead of jumping by pixels.
+            let begin = *start * 16;
+            let sway = fine_sine(time * speed * 4 + begin) - fine_sine(begin);
+            let away = (place - middle * 16 - sway * way / 256).abs();
             if away >= half * 16 {
                 continue;
             }
@@ -585,7 +589,9 @@ mod curtains {
                 let place = (y - area.y) * 256 + 128;
                 let moves = y - area.y < calm;
                 let start = (y * row + first) as usize;
-                for (pixel, column) in pixels[start..start + count].iter_mut().zip(&columns) {
+                let thresholds = BAYER[(y & 3) as usize];
+                let pixels = pixels[start..start + count].iter_mut().zip(&columns);
+                for (x, (pixel, column)) in (first..).zip(pixels) {
                     let (line, ..) = *column;
                     let (color, light) = match moves {
                         true => (column.1, column.2),
@@ -606,33 +612,43 @@ mod curtains {
                     }
                     let alpha = light * part / 256 * seen / 256;
                     if alpha > 0 {
-                        *pixel = blend(*pixel, color, alpha as u32);
+                        // Dithered, so that the soft light shows no steps.
+                        let threshold = thresholds[(x & 3) as usize] as u32 * 16;
+                        *pixel = blend_dithered(*pixel, color, alpha as u32, threshold);
                     }
                 }
             }
         }
         let bright = look.shade(0x00DC_E4FF, 0x00B4_A0E0);
         for [top, foot, from, to, light, start] in LINES {
-            let sway = (sine(time / 2 + start) - sine(start)) * 14 / 256;
+            // In 1/16 of a thousandth of the width, for smooth movement.
+            let sway = (fine_sine(time * 8 + start * 16) - fine_sine(start * 16)) * 14 * 16 / 4096;
             let glow = 200 + sine(time * 2 / 3 + start * 3) * 56 / 256;
             let half = (area.w / 4).clamp(160, 1024);
+            let reach = (area.h * 690 / 1000).max(1);
             for y in visible.y..(visible.y + visible.h).min(area.y + calm) {
-                let at = (y - area.y) * 1000 / (area.h * 690 / 1000).max(1);
-                if at < from || at >= to {
+                // In 1/16 of a thousandth of the way to the horizon, so that the line runs
+                // straight instead of in steps.
+                let at = ((y - area.y) * 2 + 1) * 8000 / reach;
+                if at < from * 16 || at >= to * 16 {
                     continue;
                 }
-                let faded = ((at - from) * 3).min((to - at) * 2).min(256);
+                let faded = ((at - from * 16) * 3 / 16)
+                    .min((to * 16 - at) * 2 / 16)
+                    .min(256);
                 // Both in 1/256 of a pixel.
-                let middle = (top * 1000 + (foot - top) * at) / 1000 + sway;
-                let middle = area.x * 256 + middle * area.w * 32 / 125;
+                let middle = (top * 16_000 + (foot - top) * at) / 1000 + sway;
+                let middle = area.x * 256 + middle * area.w * 2 / 125;
                 let (a, b) = ((middle - half) >> 8, (middle + half) >> 8);
+                let thresholds = BAYER[(y & 3) as usize];
                 for x in a.max(visible.x)..(b + 1).min(right) {
                     let near = half + 128 - (x * 256 + 128 - middle).abs();
                     let cover = (near * 256 / half).clamp(0, 256);
                     let alpha = cover * light / 256 * faded / 256 * glow / 256 * seen / 256;
                     if alpha > 0 {
                         let pixel = &mut pixels[(y * row + x) as usize];
-                        *pixel = blend(*pixel, bright, alpha as u32);
+                        let threshold = thresholds[(x & 3) as usize] as u32 * 16;
+                        *pixel = blend_dithered(*pixel, bright, alpha as u32, threshold);
                     }
                 }
             }

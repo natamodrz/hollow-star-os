@@ -27,6 +27,7 @@ pub mod network;
 pub mod pages;
 #[cfg(target_os = "none")]
 pub mod photo;
+pub mod press;
 pub mod scroll;
 pub mod settings;
 pub mod shadow;

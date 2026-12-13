@@ -115,3 +115,81 @@ fn key_agreement() {
     assert_eq!(x25519(&alice, &public_key(&bob)), shared);
     assert_eq!(x25519(&bob, &public_key(&alice)), shared);
 }
+
+#[test]
+fn tls_key_schedule() {
+    use crate::tls::derive_secret;
+    // RFC 8448, 3 (a simple 1-RTT handshake).
+    let zeros = [0u8; 32];
+    let early = hkdf_extract(&zeros, &zeros);
+    assert_eq!(
+        early,
+        hex("33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a")
+    );
+    let derived = derive_secret(&early, b"derived", &sha256(b""));
+    assert_eq!(
+        derived,
+        hex("6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba")
+    );
+    let shared: [u8; 32] = hex("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d");
+    let handshake = hkdf_extract(&derived, &shared);
+    assert_eq!(
+        handshake,
+        hex("1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac")
+    );
+    let hello_hash: [u8; 32] =
+        hex("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8");
+    assert_eq!(
+        derive_secret(&handshake, b"c hs traffic", &hello_hash),
+        hex("b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21")
+    );
+}
+
+#[test]
+fn random_bytes_differ() {
+    let mut random = crate::Random::new(b"seed");
+    let (mut a, mut b) = ([0u8; 100], [0u8; 100]);
+    random.fill(&mut a);
+    random.fill(&mut b);
+    assert_ne!(a, b);
+    assert_ne!(a, [0; 100]);
+}
+
+/// Connects to the address in `TLS_TEST` (such as `127.0.0.1:4433` of `openssl s_server -www`).
+#[test]
+#[ignore]
+fn tls_with_a_real_server() {
+    use std::io::{Read, Write};
+    struct Std(std::net::TcpStream);
+    impl crate::tls::Wire for Std {
+        fn send(&mut self, data: &[u8]) -> Result<(), crate::tls::Error> {
+            self.0.write_all(data).map_err(|_| crate::tls::Error::Wire)
+        }
+        fn recv(&mut self, out: &mut [u8]) -> Result<usize, crate::tls::Error> {
+            self.0.read(out).map_err(|_| crate::tls::Error::Wire)
+        }
+    }
+    let address = std::env::var("TLS_TEST").unwrap();
+    let stream = std::net::TcpStream::connect(&address).unwrap();
+    let mut random = crate::Random::new(
+        &std::time::SystemTime::now()
+            .elapsed()
+            .unwrap_or_default()
+            .as_nanos()
+            .to_le_bytes(),
+    );
+    let crate::tls::Unverified(mut tls) =
+        crate::tls::Tls::connect(Std(stream), "localhost", &mut random).unwrap();
+    tls.write(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+    let mut all = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let got = tls.read(&mut buffer).unwrap();
+        if got == 0 {
+            break;
+        }
+        all.extend_from_slice(&buffer[..got]);
+    }
+    println!("{}", String::from_utf8_lossy(&all));
+    assert!(all.starts_with(b"HTTP/1.0 200"));
+}

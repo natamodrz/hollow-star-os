@@ -95,11 +95,9 @@ impl<'a> Sidebar<'a> {
 
     /// `held`: the bar of [`Self::view`] is being dragged.
     pub fn draw(&self, canvas: &mut Canvas, held: bool) {
+        // In the Aurora theme the desktop puts glass where the panel color is left.
         canvas.fill(Rect::new(0, 0, WIDTH, self.height), PANEL);
         let clear = theme::aurora();
-        if clear {
-            glass::shine(canvas, Rect::new(0, 0, WIDTH, self.height), 0, 130);
-        }
         canvas.fill(Rect::new(WIDTH - 1, 0, 1, self.height), BORDER);
         let whole = canvas.clip();
         canvas.set_clip(Rect::new(0, 0, WIDTH - 1, self.height));

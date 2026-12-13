@@ -20,13 +20,14 @@ const LINE: i32 = 28;
 fn delta_main() -> usize {
     // Page that was asked for.
     let wanted = Window::argument().unwrap_or_default();
-    let mut window = match Window::growable("Help", WIDTH as usize, HEIGHT as usize) {
-        Ok(window) => window,
-        Err(code) => {
-            println!("No window: error {code}");
-            return 1;
-        }
-    };
+    let mut window =
+        match Window::with_side("Help", WIDTH as usize, HEIGHT as usize, sidebar::WIDTH) {
+            Ok(window) => window,
+            Err(code) => {
+                println!("No window: error {code}");
+                return 1;
+            }
+        };
     let text: Text<8192> = pages::load(pages::HELP, include_str!("pages.txt"));
     let mut bar = Sidebar {
         pages: &text,

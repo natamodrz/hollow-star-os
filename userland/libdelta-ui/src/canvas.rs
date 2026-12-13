@@ -87,6 +87,7 @@ impl<'a> Canvas<'a> {
 
     /// Like [`Self::rounded`], with separate radii for the corners at the top and at the bottom.
     pub fn rounded_parts(&mut self, area: Rect, radii: [i32; 2], color: u32, alpha: u8) {
+        crate::press::note(area, radii[0], color, alpha);
         let color = chosen(color);
         let visible = area.intersect(self.clip);
         for y in visible.y..visible.y + visible.h {

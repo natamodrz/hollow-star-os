@@ -2667,7 +2667,7 @@ impl Desktop {
             let before = area;
             let windows = self.windows.iter().flatten().filter(|w| w.drawn());
             for window in windows.filter(|_| self.bar_blur > 0) {
-                if window.visible() && window.content.intersect(area) == area {
+                if window.visible() && window.solid().intersect(area) == area {
                     area = before;
                 }
                 if let Some(bar) = window.glass_bar(self.screen.area)
@@ -2690,7 +2690,7 @@ impl Desktop {
         // Nothing below a window that covers everything can be seen.
         let covers = |w: &Option<Window>| {
             w.as_ref().is_some_and(|w| {
-                w.visible() && w.motion.is_none() && w.content.intersect(area) == area
+                w.visible() && w.motion.is_none() && w.solid().intersect(area) == area
             })
         };
         let lowest = self.windows.iter().rposition(covers);

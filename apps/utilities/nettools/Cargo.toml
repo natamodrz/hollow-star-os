@@ -3,7 +3,7 @@ name = "nettools"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Network commands for the terminal: ping, host, nslookup, ifconfig, nc, wget, netcfg"
+description = "Network commands for the terminal: ping, host, nslookup, ifconfig, nc, wget (HTTP and HTTPS), ftp, netcfg"
 
 [[bin]]
 name = "nettools"
@@ -11,6 +11,7 @@ test = false
 bench = false
 
 [dependencies]
+libcrypto = { path = "../../../userland/libcrypto" }
 libdelta = { path = "../../../userland/libdelta" }
 libdelta-posix = { path = "../../../userland/libdelta-posix" }
 netstack = { path = "../../../userland/netstack" }

@@ -3,15 +3,15 @@
 use libdelta::delta_abi::{
     CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_HIDDEN,
     DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT,
-    DESKTOP_RESIZABLE, DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET,
-    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, SVC_DESKTOP, errno,
-    pack_msg, unpack_msg,
+    DESKTOP_RESIZABLE, DESKTOP_SIDE_SHIFT, DesktopPacket, KeyCode, LAUNCH_ERROR,
+    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
-use crate::{Canvas, Rect, Text, i18n, settings};
+use crate::{Canvas, Rect, Text, i18n, press, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -56,6 +56,9 @@ pub enum Event {
     /// The program must end now. Only sent if [`Window::reports_close`] is set.
     Close,
 }
+
+/// How dark a pressed button gets, of 255.
+const PRESS_SHADE: u8 = 70;
 
 /// What the pointer looks like over a window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -127,6 +130,8 @@ pub struct Window {
     pub least: (usize, usize),
     pub most: (usize, usize),
     pub pointer: Pointer,
+    /// The button that is shown pressed, and its radius.
+    pressed: Option<(Rect, i32)>,
     /// Where the pointer was last seen over the window, for [`Event::Scroll`].
     pub place: (i32, i32),
     pub reports_close: bool,
@@ -151,6 +156,15 @@ impl Window {
     /// Like [`Self::resizable`], but the window never gets smaller than this.
     pub fn growable(title: &str, width: usize, height: usize) -> Result<Self> {
         let mut window = Self::resizable(title, width, height)?;
+        window.least = (width, height);
+        Ok(window)
+    }
+
+    /// Like [`Self::growable`], with a list of pages `side` pixels wide at the left edge, which
+    /// the desktop shows as glass in the Aurora theme.
+    pub fn with_side(title: &str, width: usize, height: usize, side: i32) -> Result<Self> {
+        let side = (side.clamp(0, 0xFFF) as u32) << DESKTOP_SIDE_SHIFT;
+        let mut window = Self::connect(title, width, height, DESKTOP_RESIZABLE | side)?;
         window.least = (width, height);
         Ok(window)
     }
@@ -185,6 +199,7 @@ impl Window {
             least: (0, 0),
             most: (usize::MAX, usize::MAX),
             pointer: Pointer::Arrow,
+            pressed: None,
             place: (-1, -1),
             reports_close: false,
             menu_bar: MenuBar {
@@ -280,6 +295,50 @@ impl Window {
             let points = start..start + w as usize;
             to[points.clone()].copy_from_slice(&from[points]);
         }
+        press::shown(area.is_empty());
+        if let Some(button) = self.pressed {
+            if press::still_shown(button) {
+                self.shade(button);
+            } else {
+                self.pressed = None;
+            }
+        }
+        self.show(area)
+    }
+
+    /// Darkens a button in what the desktop shows.
+    fn shade(&mut self, (area, radius): (Rect, i32)) {
+        let width = self.width;
+        let mut canvas = Canvas::new(pixels(&mut self.frame), width);
+        canvas.rounded(area, radius, 0, PRESS_SHADE);
+        let top = Rect::new(area.x, area.y, area.w, 2.min(area.h));
+        canvas.rounded_parts(top, [radius.min(2), 0], 0, PRESS_SHADE);
+    }
+
+    /// Shows a button pressed, or as it was.
+    fn press(&mut self, button: Option<(Rect, i32)>) {
+        if let Some((area, _)) = self.pressed.take() {
+            let width = self.width;
+            let from = pixels(&mut self.picture);
+            let to = pixels(&mut self.frame);
+            let all = Rect::new(0, 0, width as i32, (from.len() / width.max(1)) as i32);
+            let Rect { x, y, w, h } = area.intersect(all);
+            for row in y..y + h {
+                let start = row as usize * width + x as usize;
+                let points = start..start + w as usize;
+                to[points.clone()].copy_from_slice(&from[points]);
+            }
+            self.show(area);
+        }
+        if let Some(button) = button {
+            self.pressed = Some(button);
+            self.shade(button);
+            self.show(button.0);
+        }
+    }
+
+    /// Tells the desktop that `area` has changed (everything when it is empty).
+    fn show(&mut self, area: Rect) -> bool {
         let mut request = DesktopPacket::empty();
         request.shm_id = self.frame.id() as u64;
         if !area.is_empty() {
@@ -334,6 +393,14 @@ impl Window {
                 | KeyCode::Scroll
         ) {
             self.place = (x, y);
+        }
+        match kind {
+            KeyCode::PointerClick if buttons & 1 != 0 => self.press(press::at(x, y)),
+            KeyCode::PointerDrag if self.pressed.is_some_and(|(area, _)| !area.contains(x, y)) => {
+                self.press(None)
+            }
+            KeyCode::PointerRelease if self.pressed.is_some() => self.press(None),
+            _ => {}
         }
         match kind {
             KeyCode::None => None,

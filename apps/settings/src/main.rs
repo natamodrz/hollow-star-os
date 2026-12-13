@@ -556,13 +556,14 @@ impl Special {
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let wanted = Window::argument().unwrap_or_default();
-    let mut window = match Window::growable("Settings", WIDTH as usize, HEIGHT as usize) {
-        Ok(window) => window,
-        Err(code) => {
-            println!("No window: error {code}");
-            return 1;
-        }
-    };
+    let mut window =
+        match Window::with_side("Settings", WIDTH as usize, HEIGHT as usize, sidebar::WIDTH) {
+            Ok(window) => window,
+            Err(code) => {
+                println!("No window: error {code}");
+                return 1;
+            }
+        };
     let text: Text<8192> = pages::load(pages::SETTINGS, include_str!("pages.txt"));
     let defaults = settings::defaults();
     let mut bar = Sidebar {

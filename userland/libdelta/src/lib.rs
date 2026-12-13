@@ -234,6 +234,43 @@ pub fn uptime_ms() -> u64 {
     sys_caps().map_or(0, |caps| caps.uptime_ms)
 }
 
+/// Fills `out` with unpredictable numbers for keys: the cycle counter around switches to other
+/// programs, which never take exactly the same time, and the random numbers of the processor
+/// where it has them (not on the oldest netbooks). Hash them before use, as each one alone has
+/// only a few unpredictable bits.
+pub fn entropy(out: &mut [u64]) {
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::{__cpuid, _rdrand32_step, _rdtsc};
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::{__cpuid, _rdrand32_step, _rdtsc};
+
+    #[target_feature(enable = "rdrand")]
+    fn hardware() -> u64 {
+        let (mut low, mut high) = (0, 0);
+        // The processor may have no number ready, then this keeps 0, which is still mixed in.
+        let _ = _rdrand32_step(&mut low);
+        let _ = _rdrand32_step(&mut high);
+        u64::from(high) << 32 | u64::from(low)
+    }
+
+    // CPUID leaf 1 exists on every processor that runs this system.
+    let has_rdrand = __cpuid(1).ecx & (1 << 30) != 0;
+    for (i, slot) in out.iter_mut().enumerate() {
+        // SAFETY: RDTSC is allowed in Ring 3 here (the kernel does not set CR4.TSD).
+        let before = unsafe { _rdtsc() };
+        yield_now();
+        // SAFETY: as above.
+        let after = unsafe { _rdtsc() };
+        let mut value =
+            after ^ (after.wrapping_sub(before) << 32) ^ uptime_ms().rotate_left(i as u32);
+        if has_rdrand {
+            // SAFETY: CPUID has said that the processor has RDRAND.
+            value ^= unsafe { hardware() };
+        }
+        *slot = value;
+    }
+}
+
 pub fn sys_caps() -> Result<SysCaps> {
     let mut caps = SysCaps::empty();
     // SAFETY: the kernel writes one `SysCaps`.

@@ -438,6 +438,10 @@ pub const DESKTOP_RESIZABLE: u32 = 2;
 pub const DESKTOP_ON_TOP: u32 = 4;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: no title bar and no border (Standard edition).
 pub const DESKTOP_BORDERLESS: u32 = 8;
+/// Bits of `flags` for [`MSG_DESKTOP_CONNECT`] from here on: the width in pixels of a panel at the
+/// left edge of the window that the desktop may show as glass in a theme of glass, where its
+/// pixels have the color of panels (Standard edition).
+pub const DESKTOP_SIDE_SHIFT: u32 = 16;
 /// `arg` values for [`MSG_DESKTOP_LAUNCH`] when `text` is a path instead of a program (Standard
 /// edition). The started program gets the path as `text` in the reply to
 /// [`MSG_DESKTOP_CONNECT`].

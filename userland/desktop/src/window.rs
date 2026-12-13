@@ -2,7 +2,9 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libdelta::delta_abi::{DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg};
+use libdelta::delta_abi::{
+    DESKTOP_SIDE_SHIFT, DesktopPacket, IpcMessage, KeyCode, MSG_DESKTOP_ACK, pack_msg,
+};
 use libdelta::{Shm, port_reply};
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::flight::Pose;
@@ -48,6 +50,9 @@ const SHADOWS: [Shadow; 2] = [
 /// Round corners of windows of glass, and how wide the glass is around their content.
 const GLASS_RADIUS: i32 = 9;
 const GLASS_BORDER: i32 = 8;
+
+/// How much of the color of panels covers what is seen through a panel of glass, of 255.
+const SIDE_TINT: u8 = 150;
 
 /// Whether windows are of glass, as in the Aurora theme.
 static GLASS: AtomicBool = AtomicBool::new(false);
@@ -348,7 +353,20 @@ impl Window {
 
     /// What nothing below can be seen through.
     pub fn solid(&self) -> Rect {
-        if glassy() { self.content } else { self.outer() }
+        if !glassy() {
+            return self.outer();
+        }
+        let side = self.side();
+        let Rect { x, y, w, h } = self.content;
+        Rect::new(x + side, y, w - side, h)
+    }
+
+    /// Width of the panel of glass at the left edge of the content.
+    pub fn side(&self) -> i32 {
+        match glassy() && !self.borderless {
+            true => ((self.flags >> DESKTOP_SIDE_SHIFT) & 0xFFF).min(self.content.w as u32) as i32,
+            false => 0,
+        }
     }
 
     pub fn part(&self, x: i32, y: i32) -> Option<Part> {
@@ -681,9 +699,38 @@ impl Window {
     /// Draws only the picture from the program.
     pub fn draw_content(&mut self, canvas: &mut Canvas) {
         let clip = canvas.clip();
-        canvas.set_clip(clip.intersect(self.content));
-        let Rect { x, y, w, .. } = self.content;
+        let side = self.side();
+        let Rect { x, y, w, h } = self.content;
+        canvas.set_clip(clip.intersect(Rect::new(x + side, y, w - side, h)));
         canvas.image(x, y, pixels(&mut self.frame), w as usize);
+        if side > 0 {
+            // Glass where the program has left the color of panels, and its picture elsewhere.
+            let strip = Rect::new(x, y, side, h);
+            canvas.set_clip(clip.intersect(strip));
+            canvas.tint(strip, PANEL, SIDE_TINT);
+            glass::shine(canvas, strip, 0, 150);
+            let key = theme::chosen(PANEL);
+            let visible = strip.intersect(clip);
+            let width = canvas.width();
+            let source = pixels(&mut self.frame);
+            let screen = canvas.pixels_mut();
+            for row in visible.y..visible.y + visible.h {
+                let from = ((row - y) * w + visible.x - x) as usize;
+                let to = (row * width + visible.x) as usize;
+                let count = visible.w as usize;
+                let (Some(from), Some(to)) = (
+                    source.get(from..from + count),
+                    screen.get_mut(to..to + count),
+                ) else {
+                    continue;
+                };
+                for (pixel, color) in to.iter_mut().zip(from) {
+                    if *color != key {
+                        *pixel = *color;
+                    }
+                }
+            }
+        }
         canvas.set_clip(clip);
     }
 

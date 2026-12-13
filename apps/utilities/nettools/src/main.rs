@@ -357,7 +357,7 @@ fn whole(name: &str, out: &mut Path) -> Option<usize> {
 }
 
 fn wget(args: &[&str]) -> c_int {
-    const USAGE: &str = "wget [-O file] http://host/path";
+    const USAGE: &str = "wget [-O file] http://host/path | https://host/path";
     let (mut url, mut file) = (None, None);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -370,11 +370,10 @@ fn wget(args: &[&str]) -> c_int {
     let Some(url) = url else {
         return usage(USAGE);
     };
-    if url.starts_with("https://") {
-        complain!("wget: only http:// addresses work, there is no TLS yet");
-        return 1;
-    }
     let url_path = url.strip_prefix("http://").map_or(url, |rest| rest);
+    let url_path = url_path
+        .strip_prefix("https://")
+        .map_or(url_path, |rest| rest);
     let last = url_path.split_once('/').map_or("", |(_, path)| path);
     let last = last
         .split(['?', '#'])
@@ -392,7 +391,11 @@ fn wget(args: &[&str]) -> c_int {
     let path = core::str::from_utf8(&path[..len]).unwrap_or("");
     say!("Downloading {url}");
     let start = uptime_ms();
-    match net::download(url, path) {
+    let result = match url.starts_with("https://") {
+        true => https::download(url, path),
+        false => net::download(url, path),
+    };
+    match result {
         Ok(size) => {
             let ms = (uptime_ms() - start).max(1);
             let speed = size as u64 * 1000 / ms / 1024;
@@ -405,6 +408,8 @@ fn wget(args: &[&str]) -> c_int {
         }
     }
 }
+
+mod https;
 
 /// Answers of an FTP server, line by line.
 struct Control {

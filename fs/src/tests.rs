@@ -1639,3 +1639,31 @@ fn names_of_volumes() {
     let delta = DeltaFs::mount(&mut disk).unwrap();
     assert_eq!(delta.label(), "Zdjęcia z wakacji 2026 i więc");
 }
+
+#[test]
+fn special_characters_in_filenames() {
+    let name = "€£°±≠—ß.txt";
+    let path = "/€£°±≠—ß.txt";
+    let payload = b"100\xE2\x82\xAC \xC2\xB1 5\xC2\xB0";
+
+    let mut fat_disk = Ram::new(40);
+    Fat32::format(&mut fat_disk, "FAT").unwrap();
+    let mut fat = Fat32::mount(&mut fat_disk).unwrap();
+    fat.write(&mut fat_disk, path, payload).unwrap();
+    assert_eq!(names(&mut fat, &mut fat_disk, "/"), [name]);
+    let mut fat = Fat32::mount(&mut fat_disk).unwrap();
+    assert_eq!(names(&mut fat, &mut fat_disk, "/"), [name]);
+    let mut buf = [0u8; 32];
+    let n = fat.read(&mut fat_disk, path, 0, &mut buf).unwrap();
+    assert_eq!(&buf[..n], payload);
+
+    let mut delta_disk = Ram::new(8);
+    DeltaFs::format(&mut delta_disk, ROLE_USER, "USER").unwrap();
+    let mut delta = DeltaFs::mount(&mut delta_disk).unwrap();
+    delta.write(&mut delta_disk, path, payload).unwrap();
+    assert_eq!(names(&mut delta, &mut delta_disk, "/"), [name]);
+    let mut delta = DeltaFs::mount(&mut delta_disk).unwrap();
+    assert_eq!(names(&mut delta, &mut delta_disk, "/"), [name]);
+    let n = delta.read(&mut delta_disk, path, 0, &mut buf).unwrap();
+    assert_eq!(&buf[..n], payload);
+}

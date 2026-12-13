@@ -19,6 +19,9 @@ Menu Window|Menu Okno = Always on top, no border|Zawsze na wierzchu, bez ramki
 [Typing|Pisanie]
 icon = keyboard
 Right Alt + letter|Prawy Alt + litera = Type a Polish letter|Wpisz polską literę
+Right Alt + 1..0, -, =, [, ], ;, ', ,, ., /|Prawy Alt + 1..0, -, =, [, ], ;, ', ,, ., / = Symbols (€ £ ¥ ¢ © ® ™ ° ± × ÷ ≠ ≤ ≥ ½ ¼ ¾ ² ³ § ¶ • … – — „ ” “ ‘ ’ « » ‹ › ¿ ¡)|Symbole (€ £ ¥ ¢ © ® ™ ° ± × ÷ ≠ ≤ ≥ ½ ¼ ¾ ² ³ § ¶ • … – — „ ” “ ‘ ’ « » ‹ › ¿ ¡)
+Right Alt + B, M, Q, R, T, V, Y, arrows|Prawy Alt + B, M, Q, R, T, V, Y, strzałki = Special letters and arrows (ß µ © ® ™ ✓ ¥ ← → ↑ ↓)|Znaki specjalne i strzałki (ß µ © ® ™ ✓ ¥ ← → ↑ ↓)
+Notes: Edit, Symbols…|Notatki: Edycja, Symbole… = Pick any special character|Wybierz dowolny znak specjalny
 Ctrl + C, X, V = Copy, cut, paste|Kopiuj, wytnij, wklej
 Ctrl + A = Select all|Zaznacz wszystko
 [Accounts|Konta]

@@ -1,6 +1,8 @@
 //! Translates scan codes (set 1) to key events, for the US layout with Polish letters.
 
-use libdelta::delta_abi::{ARROW_SHIFT, KbdPacket, KeyCode, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP};
+use libdelta::delta_abi::{
+    ARROW_SHIFT, KbdPacket, KeyCode, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, encode_key_char,
+};
 
 use crate::Queue;
 
@@ -33,6 +35,35 @@ const POLISH: [(u8, [u8; 2]); 9] = [
     (b's', [0xB6, 0xA6]),
     (b'x', [0xBC, 0xAC]),
     (b'z', [0xBF, 0xAF]),
+];
+/// Special characters typed with Right Alt (+ Shift) on keys that do not clash with [`POLISH`].
+const SPECIAL: [(u8, [char; 2]); 26] = [
+    (b'-', ['–', '—']),
+    (b'=', ['≠', '±']),
+    (b'[', ['«', '‹']),
+    (b']', ['»', '›']),
+    (b'\'', ['’', '”']),
+    (b';', ['‘', '“']),
+    (b',', ['„', '≤']),
+    (b'.', ['…', '≥']),
+    (b'/', ['÷', '¿']),
+    (b'1', ['¡', '✓']),
+    (b'2', ['²', '³']),
+    (b'3', ['£', '¥']),
+    (b'4', ['€', '¢']),
+    (b'5', ['½', '¼']),
+    (b'6', ['¾', '°']),
+    (b'7', ['§', '¶']),
+    (b'8', ['•', '×']),
+    (b'9', ['©', '®']),
+    (b'0', ['°', '•']),
+    (b'b', ['ß', 'ß']),
+    (b'm', ['µ', 'µ']),
+    (b'q', ['©', '©']),
+    (b'r', ['®', '®']),
+    (b't', ['™', '™']),
+    (b'v', ['✓', '✓']),
+    (b'y', ['¥', '¥']),
 ];
 /// Number pad, from scan code `0x47`.
 const NUMBER_PAD: &[u8; 13] = b"789-456+1230.";
@@ -131,6 +162,10 @@ impl Keyboard {
             (0x20, true) => return self.send(KeyCode::Volume, VOLUME_MUTE),
             (0x2E, true) => return self.send(KeyCode::Volume, VOLUME_DOWN),
             (0x30, true) => return self.send(KeyCode::Volume, VOLUME_UP),
+            (0x48, true) if self.right_alt => return self.send_char('↑'),
+            (0x50, true) if self.right_alt => return self.send_char('↓'),
+            (0x4B, true) if self.right_alt => return self.send_char('←'),
+            (0x4D, true) if self.right_alt => return self.send_char('→'),
             (0x48, true) => KeyCode::Up,
             (0x50, true) => KeyCode::Down,
             (0x4B, true) => KeyCode::Left,
@@ -182,11 +217,21 @@ impl Keyboard {
             return self.send(key, 0);
         }
         let upper = self.shift != (self.caps_lock && plain.is_ascii_lowercase());
-        let letter = POLISH.iter().find(|p| self.right_alt && p.0 == plain);
-        if let Some((_, letters)) = letter {
-            return self.send(KeyCode::Char, letters[usize::from(upper)]);
+        if self.right_alt {
+            if let Some((_, letters)) = POLISH.iter().find(|p| p.0 == plain) {
+                return self.send(KeyCode::Char, letters[usize::from(upper)]);
+            }
+            if let Some((_, symbols)) = SPECIAL.iter().find(|p| p.0 == plain) {
+                return self.send_char(symbols[usize::from(self.shift)]);
+            }
         }
         self.send(KeyCode::Char, if upper { find(SHIFTED) } else { plain });
+    }
+
+    fn send_char(&mut self, ch: char) {
+        if let Some(byte) = encode_key_char(ch) {
+            self.send(KeyCode::Char, byte);
+        }
     }
 
     fn send(&mut self, kind: KeyCode, ch: u8) {

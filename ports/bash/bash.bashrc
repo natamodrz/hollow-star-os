@@ -5,6 +5,13 @@
 PATH=/system/bin:/user/bin
 PS1='\w \$ '
 
+# Let Polish letters and special characters be typed directly at the prompt.
+if [[ $- == *i* ]]; then
+    bind 'set input-meta on'
+    bind 'set output-meta on'
+    bind 'set convert-meta off'
+fi
+
 # Commands of BusyBox without typing `busybox`, as there are no file links yet: a command that
 # is not found runs as an applet in the process that Bash started for it, so `jobs` shows the
 # command as typed. Bash's own commands (echo, test, kill, ...) stay Bash's.

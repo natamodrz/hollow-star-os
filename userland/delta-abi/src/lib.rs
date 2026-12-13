@@ -1234,12 +1234,118 @@ impl KeyCode {
 #[derive(Clone, Copy)]
 pub struct KbdPacket {
     pub kind: u8,
-    /// Character of [`KeyCode::Char`]: ASCII, or a Polish letter in ISO 8859-2 (Standard edition).
+    /// Character of [`KeyCode::Char`]: ASCII, a Polish letter in ISO 8859-2, or one of
+    /// [`SPECIAL_KEY_CHARS`] (Standard edition).
     pub ch: u8,
     pub _pad: [u8; 2],
 }
 
 const _: () = assert!(core::mem::size_of::<KbdPacket>() <= IPC_MAX_DATA);
+
+/// Extra typographic and symbol characters carried in the single-byte `ch` field of [`KbdPacket`]
+/// and [`DesktopPacket::key_ch`] without changing packet sizes (Standard edition).
+pub const SPECIAL_KEY_CHARS: [(u8, char); 43] = [
+    (0x80, '€'),
+    (0x81, '£'),
+    (0x82, '¥'),
+    (0x83, '¢'),
+    (0x84, '©'),
+    (0x85, '®'),
+    (0x86, '™'),
+    (0x87, '°'),
+    (0x88, '±'),
+    (0x89, '×'),
+    (0x8A, '÷'),
+    (0x8B, '≠'),
+    (0x8C, '≤'),
+    (0x8D, '≥'),
+    (0x8E, '½'),
+    (0x8F, '¼'),
+    (0x90, '¾'),
+    (0x91, '²'),
+    (0x92, '³'),
+    (0x93, 'µ'),
+    (0x94, '§'),
+    (0x95, '¶'),
+    (0x96, '•'),
+    (0x97, '…'),
+    (0x98, '–'),
+    (0x99, '—'),
+    (0x9A, '„'),
+    (0x9B, '”'),
+    (0x9C, '“'),
+    (0x9D, '‘'),
+    (0x9E, '’'),
+    (0x9F, '«'),
+    (0xA0, '»'),
+    (0xB0, '‹'),
+    (0xB2, '›'),
+    (0xB4, '←'),
+    (0xB5, '→'),
+    (0xB7, '↑'),
+    (0xB8, '↓'),
+    (0xB9, '✓'),
+    (0xBA, '¿'),
+    (0xBB, '¡'),
+    (0xBD, 'ß'),
+];
+
+const POLISH_KEY_CHARS: [(u8, char); 18] = [
+    (0xA1, 'Ą'),
+    (0xA3, 'Ł'),
+    (0xA6, 'Ś'),
+    (0xAC, 'Ź'),
+    (0xAF, 'Ż'),
+    (0xB1, 'ą'),
+    (0xB3, 'ł'),
+    (0xB6, 'ś'),
+    (0xBC, 'ź'),
+    (0xBF, 'ż'),
+    (0xC6, 'Ć'),
+    (0xCA, 'Ę'),
+    (0xD1, 'Ń'),
+    (0xD3, 'Ó'),
+    (0xE6, 'ć'),
+    (0xEA, 'ę'),
+    (0xF1, 'ń'),
+    (0xF3, 'ó'),
+];
+
+/// Decodes a `KeyCode::Char` byte (`ch`) into a Unicode scalar (Standard edition).
+pub fn decode_key_char(code: u8) -> char {
+    if code < 128 {
+        return code as char;
+    }
+    for &(byte, ch) in &POLISH_KEY_CHARS {
+        if byte == code {
+            return ch;
+        }
+    }
+    for &(byte, ch) in &SPECIAL_KEY_CHARS {
+        if byte == code {
+            return ch;
+        }
+    }
+    '\0'
+}
+
+/// Encodes an ASCII, Polish, or special character into a `KeyCode::Char` byte (Standard edition).
+pub fn encode_key_char(ch: char) -> Option<u8> {
+    if (ch as u32) < 128 {
+        return Some(ch as u8);
+    }
+    for &(byte, letter) in &POLISH_KEY_CHARS {
+        if letter == ch {
+            return Some(byte);
+        }
+    }
+    for &(byte, symbol) in &SPECIAL_KEY_CHARS {
+        if symbol == ch {
+            return Some(byte);
+        }
+    }
+    None
+}
 
 /// [`KbdDiagPacket::flags`]: a HID keyboard is bound.
 pub const KBD_DIAG_KEYBOARD: u8 = 1 << 0;
@@ -1717,5 +1823,20 @@ mod tests {
         let dmsg = pack_msg(MSG_DESKTOP_LAUNCH, &dp);
         let ddec: DesktopPacket = unpack_msg(&dmsg).expect("unpack DesktopPacket");
         assert_eq!(ddec.text_str(), "Terminal.hsapp");
+    }
+
+    #[test]
+    fn key_chars_round_trip_without_collisions() {
+        for b in 0..128u8 {
+            assert_eq!(encode_key_char(decode_key_char(b)), Some(b));
+        }
+        let mut seen = [false; 256];
+        for &(byte, ch) in POLISH_KEY_CHARS.iter().chain(SPECIAL_KEY_CHARS.iter()) {
+            assert!(byte >= 128);
+            assert!(!seen[usize::from(byte)], "duplicate byte {byte:#x}");
+            seen[usize::from(byte)] = true;
+            assert_eq!(decode_key_char(byte), ch);
+            assert_eq!(encode_key_char(ch), Some(byte));
+        }
     }
 }

@@ -7,22 +7,29 @@ mod text;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{ARROW_SHIFT, CLIPBOARD_SIZE, KeyCode, LAUNCH_FOLDER, errno};
+use libdelta::delta_abi::{
+    ARROW_SHIFT, CLIPBOARD_SIZE, KeyCode, LAUNCH_FOLDER, SPECIAL_KEY_CHARS, errno,
+};
 use libdelta::{Result, clock, fs, println, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::{
-    ACCENT, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, font, settings,
+    ACCENT, ACCENT_DIM, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+    settings,
 };
 use text::{Document, LINE_HEIGHT};
 
 const HEADER: i32 = 30;
 const MARGIN: i32 = 14;
 const SAVE_MS: u64 = 1000;
+const PICKER_COLS: usize = 9;
+const PICKER_CELL: i32 = 30;
+const PICKER_PAD: i32 = 8;
 // Items of the menus that have no key.
 const OPEN: char = 'o';
 const DATE: char = 'd';
+const SYMBOLS: char = 's';
 const NORMAL: char = 'n';
 const MONO: char = 'm';
 
@@ -59,7 +66,8 @@ fn menus(bar: &mut MenuBar) {
             tr("Date and time", "Data i godzina"),
             KeyCode::MenuAction,
             DATE,
-        );
+        )
+        .item(tr("Symbols…", "Symbole…"), KeyCode::MenuAction, SYMBOLS);
     bar.menu(tr("View", "Widok"))
         .item(
             tr("Normal letters", "Zwykłe litery"),
@@ -84,6 +92,8 @@ struct Notes {
     /// First visible line.
     top: usize,
     bar: ScrollBar,
+    /// Active cell in the special character picker when open.
+    picker: Option<usize>,
 }
 
 fn run() -> Result<()> {
@@ -99,6 +109,7 @@ fn run() -> Result<()> {
         status: Text::default(),
         top: 0,
         bar: ScrollBar::default(),
+        picker: None,
     };
     notes.read_settings();
     if !path.is_empty() {
@@ -108,8 +119,16 @@ fn run() -> Result<()> {
         notes.draw(&mut window.canvas());
         window.present();
         loop {
-            let width = window.canvas().width();
+            let (width, height) = {
+                let c = window.canvas();
+                (c.width(), c.height())
+            };
             let event = window.event_over(250, |x, y| match () {
+                () if notes.picker_hit(width, height, x, y).is_some()
+                    || Notes::symbols_button(width).contains(x, y) =>
+                {
+                    Pointer::Hand
+                }
                 () if y >= HEADER && x < width - scroll::WIDTH => Pointer::Text,
                 () => Pointer::Arrow,
             });
@@ -152,6 +171,12 @@ impl Notes {
                         self.changed.get_or_insert(uptime_ms());
                     }
                 }
+            }
+            SYMBOLS => {
+                self.picker = match self.picker {
+                    Some(_) => None,
+                    None => Some(0),
+                };
             }
             _ => {
                 let value = if item == MONO { "mono" } else { "text" };
@@ -226,22 +251,117 @@ impl Notes {
         saved
     }
 
+    fn symbols_button(width: i32) -> Rect {
+        let label = tr("Symbols", "Symbole");
+        let w = font::TEXT.width(label) + 16;
+        Rect::new(width - MARGIN - w, 4, w, HEADER - 8)
+    }
+
+    fn picker_hint() -> &'static str {
+        tr(
+            "[Arrows] Pick  [Enter] Insert  [Esc] Close",
+            "[Strzałki] Wybierz  [Enter] Wstaw  [Esc] Zamknij",
+        )
+    }
+
+    fn picker_rect(width: i32, height: i32) -> Rect {
+        let rows = SPECIAL_KEY_CHARS.len().div_ceil(PICKER_COLS) as i32;
+        let grid_w = PICKER_COLS as i32 * PICKER_CELL;
+        let w = grid_w.max(font::TEXT.width(Self::picker_hint())) + 2 * PICKER_PAD;
+        let h = rows * PICKER_CELL + 2 * PICKER_PAD + 20;
+        let x = (width - MARGIN - w).max(MARGIN);
+        let y = (HEADER + 6).min((height - h - 6).max(HEADER));
+        Rect::new(x, y, w, h)
+    }
+
+    fn picker_grid_x(area: Rect) -> i32 {
+        area.x + (area.w - PICKER_COLS as i32 * PICKER_CELL) / 2
+    }
+
+    fn picker_hit(&self, width: i32, height: i32, x: i32, y: i32) -> Option<usize> {
+        self.picker?;
+        let area = Self::picker_rect(width, height);
+        let gx = x - Self::picker_grid_x(area);
+        let gy = y - (area.y + PICKER_PAD);
+        if gx < 0 || gy < 0 {
+            return None;
+        }
+        let col = gx / PICKER_CELL;
+        let row = gy / PICKER_CELL;
+        if col >= PICKER_COLS as i32 {
+            return None;
+        }
+        let index = row as usize * PICKER_COLS + col as usize;
+        (index < SPECIAL_KEY_CHARS.len()).then_some(index)
+    }
+
+    fn insert_symbol(&mut self, index: usize) {
+        if let Some(&(_, ch)) = SPECIAL_KEY_CHARS.get(index)
+            && self.document.insert(ch.encode_utf8(&mut [0; 4]))
+        {
+            self.changed.get_or_insert(uptime_ms());
+            self.status = Text::from(tr("Editing", "Edycja"));
+        }
+        self.picker = None;
+    }
+
     fn react(&mut self, event: Event, canvas: &Canvas) {
-        let width = canvas.width() - 2 * MARGIN;
-        let rows = ((canvas.height() - HEADER - MARGIN) / LINE_HEIGHT) as usize;
+        let (w, h) = (canvas.width(), canvas.height());
+        let width = w - 2 * MARGIN;
+        let rows = ((h - HEADER - MARGIN) / LINE_HEIGHT) as usize;
         if let Event::Drop { path, .. } = event {
             return self.open(&path);
-        }
-        let view = self.view(canvas);
-        if let Some(top) = self.bar.react(&event, &view) {
-            self.top = top as usize;
-            return;
         }
         match event {
             Event::Key(KeyCode::MenuAction, item) => return self.choose(item),
             Event::Key(KeyCode::CtrlN, _) => return self.start_new(),
             Event::Settings => return self.read_settings(),
+            Event::Click { x, y, buttons: 1 } if Self::symbols_button(w).contains(x, y) => {
+                self.picker = if self.picker.is_some() { None } else { Some(0) };
+                return;
+            }
             _ => {}
+        }
+        if let Some(sel) = self.picker {
+            let count = SPECIAL_KEY_CHARS.len();
+            match event {
+                Event::Key(KeyCode::Esc, _) => {
+                    self.picker = None;
+                    return;
+                }
+                Event::Key(KeyCode::Left, _) => {
+                    self.picker = Some((sel + count - 1) % count);
+                    return;
+                }
+                Event::Key(KeyCode::Right, _) => {
+                    self.picker = Some((sel + 1) % count);
+                    return;
+                }
+                Event::Key(KeyCode::Up, _) => {
+                    self.picker = Some(sel.saturating_sub(PICKER_COLS));
+                    return;
+                }
+                Event::Key(KeyCode::Down, _) => {
+                    self.picker = Some((sel + PICKER_COLS).min(count - 1));
+                    return;
+                }
+                Event::Key(KeyCode::Enter, _) => return self.insert_symbol(sel),
+                Event::Click { x, y, buttons: 1 } => {
+                    if let Some(hit) = self.picker_hit(w, h, x, y) {
+                        return self.insert_symbol(hit);
+                    }
+                    if Self::picker_rect(w, h).contains(x, y) {
+                        return;
+                    }
+                    self.picker = None;
+                }
+                _ => {}
+            }
+        }
+        let view = self.view(canvas);
+        if let Some(top) = self.bar.react(&event, &view) {
+            self.top = top as usize;
+            return;
         }
         let document = &mut *self.document;
         let edited = match event {
@@ -329,7 +449,27 @@ impl Notes {
             &self.path
         };
         canvas.text(&font::TEXT, MARGIN, 10, name, MUTED);
-        let x = w - MARGIN - font::TEXT.width(&self.status);
+        let button = Self::symbols_button(w);
+        canvas.rounded(
+            button,
+            6,
+            if self.picker.is_some() {
+                ACCENT
+            } else {
+                PANEL_ALT
+            },
+            255,
+        );
+        if self.picker.is_none() {
+            canvas.outline(button, 6, BORDER);
+        }
+        canvas.text_centered(
+            &font::TEXT,
+            button,
+            tr("Symbols", "Symbole"),
+            if self.picker.is_some() { BG } else { TEXT },
+        );
+        let x = button.x - 10 - font::TEXT.width(&self.status);
         canvas.text(&font::TEXT, x, 10, &self.status, ACCENT);
 
         canvas.set_clip(Rect::new(0, HEADER, w, h - HEADER));
@@ -362,6 +502,38 @@ impl Notes {
         let (row, x) = self.document.position(width);
         if row >= self.top {
             canvas.fill(Rect::new(MARGIN + x, y(row) + 1, 2, 16), ACCENT);
+        }
+        if let Some(sel) = self.picker {
+            let panel = Self::picker_rect(w, h);
+            let grid_x = Self::picker_grid_x(panel);
+            canvas.rounded(panel, 10, PANEL, 255);
+            canvas.outline(panel, 10, BORDER);
+            for (i, &(_, ch)) in SPECIAL_KEY_CHARS.iter().enumerate() {
+                let col = (i % PICKER_COLS) as i32;
+                let row = (i / PICKER_COLS) as i32;
+                let cell = Rect::new(
+                    grid_x + col * PICKER_CELL,
+                    panel.y + PICKER_PAD + row * PICKER_CELL,
+                    PICKER_CELL - 2,
+                    PICKER_CELL - 2,
+                );
+                let active = i == sel;
+                if active {
+                    canvas.rounded(cell, 6, ACCENT, 255);
+                } else {
+                    canvas.rounded(cell, 6, PANEL_ALT, 255);
+                }
+                let mut buf = [0u8; 4];
+                let glyph = ch.encode_utf8(&mut buf);
+                canvas.text_centered(&font::TEXT, cell, glyph, if active { BG } else { TEXT });
+            }
+            canvas.text(
+                &font::TEXT,
+                panel.x + PICKER_PAD,
+                panel.y + panel.h - 20,
+                Self::picker_hint(),
+                MUTED,
+            );
         }
     }
 }

@@ -59,7 +59,7 @@ hollow-star-os/
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Commands for the graphics of Intel netbooks, two pictures for Intel HD
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
-│   ├── libcrypto/            # SHA-256, HMAC, HKDF, ChaCha20-Poly1305, X25519, TLS 1.3 client
+│   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
@@ -118,6 +118,7 @@ hollow-star-os/
     ├── delta-cc              # cc for Makefiles: compiles and links C programs statically with libc.a
     ├── delta-sysroot.sh      # Builds target/delta-sysroot/<arch> (libc.a, headers, user.ld) for delta-cc
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
+    ├── roots.py              # Root certificates of the building computer as DER for /system/config/roots.der
     ├── make_grub.sh          # Builds the boot loader files for the USB stick
     ├── make_netboot.sh       # Builds the boot loader files for starting from the network
     ├── netboot.py            # Lets computers start the system from the network (PXE)

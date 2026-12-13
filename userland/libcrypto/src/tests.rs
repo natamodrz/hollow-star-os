@@ -155,7 +155,8 @@ fn random_bytes_differ() {
     assert_ne!(a, [0; 100]);
 }
 
-/// Connects to the address in `TLS_TEST` (such as `127.0.0.1:4433` of `openssl s_server -www`).
+/// Connects to `TLS_TEST` (such as `127.0.0.1:4433` of `openssl s_server -www`) as the name
+/// `TLS_NAME`, and checks its certificate with the roots in the DER file `TLS_ROOTS` if given.
 #[test]
 #[ignore]
 fn tls_with_a_real_server() {
@@ -170,17 +171,25 @@ fn tls_with_a_real_server() {
         }
     }
     let address = std::env::var("TLS_TEST").unwrap();
+    let name = std::env::var("TLS_NAME").unwrap_or("localhost".into());
+    let roots = std::env::var("TLS_ROOTS").map(|f| std::fs::read(f).unwrap());
     let stream = std::net::TcpStream::connect(&address).unwrap();
-    let mut random = crate::Random::new(
-        &std::time::SystemTime::now()
-            .elapsed()
-            .unwrap_or_default()
-            .as_nanos()
-            .to_le_bytes(),
-    );
-    let crate::tls::Unverified(mut tls) =
-        crate::tls::Tls::connect(Std(stream), "localhost", &mut random).unwrap();
-    tls.write(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+        .to_le_bytes();
+    let mut random = crate::Random::new(&seed);
+    let trust = crate::tls::Trust {
+        roots: roots.as_deref().unwrap_or(&[]),
+        now: Some(now_utc()),
+        check: roots.is_ok(),
+    };
+    let start = std::time::Instant::now();
+    let mut tls = crate::tls::Tls::connect(Std(stream), &name, &mut random, trust).unwrap();
+    println!("handshake: {:?}", start.elapsed());
+    let request = format!("GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n");
+    tls.write(request.as_bytes()).unwrap();
     let mut all = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
@@ -190,6 +199,84 @@ fn tls_with_a_real_server() {
         }
         all.extend_from_slice(&buffer[..got]);
     }
-    println!("{}", String::from_utf8_lossy(&all));
-    assert!(all.starts_with(b"HTTP/1.0 200"));
+    println!("{}", String::from_utf8_lossy(&all[..all.len().min(200)]));
+    assert!(all.starts_with(b"HTTP/1."));
+}
+
+/// Now as YYYYMMDDHHMMSS in UTC.
+fn now_utc() -> u64 {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (days, rest) = ((seconds / 86400) as i64, seconds % 86400);
+    // Days to a date (H. Hinnant's algorithm).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let date = (year * 10000 + month * 100 + day) as u64;
+    date * 1_000_000 + rest / 3600 * 10000 + rest % 3600 / 60 * 100 + rest % 60
+}
+
+#[test]
+fn sha384_and_sha512() {
+    use crate::sha512::Hash;
+    assert_eq!(
+        Hash::Sha512.of(&[b"abc"]),
+        hex::<64>(
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a
+             2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        )
+    );
+    assert_eq!(
+        Hash::Sha384.of(&[b"a", b"bc"])[..48],
+        hex::<48>(
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed
+             8086072ba1e7cc2358baeca134c825a7"
+        )
+    );
+    let long = [b'q'; 300];
+    assert_eq!(
+        Hash::Sha512.of(&[&long]),
+        Hash::Sha512.of(&[&long[..111], &long[111..]])
+    );
+}
+
+#[test]
+fn curves() {
+    use crate::bignum::Big;
+    use crate::ecc::{Curve, Field};
+    for curve in [Curve::P256, Curve::P384] {
+        let field = Field::new(curve).unwrap();
+        assert!(field.on_curve(&field.g));
+        // n·G is the point at infinity, (n−1)·G is −G with the same x.
+        let none = field.twice_mul(&field.n.n, &field.g, &Big::ZERO, &field.g);
+        assert!(Field::is_infinity(&none));
+        let mut less = field.n.n;
+        less.0[0] -= 1;
+        let minus = field.twice_mul(&less, &field.g, &Big::ZERO, &field.g);
+        assert!(field.affine_x(&minus) == field.affine_x(&field.g));
+        // 2·G + 3·G = 5·G.
+        let five = field.twice_mul(&Big::small(2), &field.g, &Big::small(3), &field.g);
+        let again = field.twice_mul(&Big::small(5), &field.g, &Big::ZERO, &field.g);
+        assert!(field.affine_x(&five) == field.affine_x(&again));
+    }
+}
+
+#[test]
+fn big_numbers() {
+    use crate::bignum::{Big, Modulus};
+    // 4^13 mod 497 = 445.
+    let m = Modulus::new(&Big::small(497)).unwrap();
+    let out = m.from(&m.pow(&m.to(&Big::small(4)), &Big::small(13)));
+    assert!(out == Big::small(445));
+    // 1/3 mod 7 = 5.
+    let m = Modulus::new(&Big::small(7)).unwrap();
+    assert!(m.from(&m.invert(&m.to(&Big::small(3)))) == Big::small(5));
 }

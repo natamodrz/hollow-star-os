@@ -357,12 +357,22 @@ fn whole(name: &str, out: &mut Path) -> Option<usize> {
 }
 
 fn wget(args: &[&str]) -> c_int {
-    const USAGE: &str = "wget [-O file] http://host/path | https://host/path";
+    const USAGE: &str = "wget [-O file] [--no-check-certificate] [--ca-certificate roots.der] \
+                         http://host/path | https://host/path";
     let (mut url, mut file) = (None, None);
+    let mut options = https::Options {
+        check: true,
+        roots: https::ROOTS,
+    };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match *arg {
             "-O" => file = rest.next().copied(),
+            "--no-check-certificate" => options.check = false,
+            "--ca-certificate" => match rest.next() {
+                Some(roots) => options.roots = roots,
+                None => return usage(USAGE),
+            },
             arg if !arg.starts_with('-') => url = Some(arg),
             _ => return usage(USAGE),
         }
@@ -392,7 +402,7 @@ fn wget(args: &[&str]) -> c_int {
     say!("Downloading {url}");
     let start = uptime_ms();
     let result = match url.starts_with("https://") {
-        true => https::download(url, path),
+        true => https::download(url, path, options),
         false => net::download(url, path),
     };
     match result {

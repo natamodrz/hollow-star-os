@@ -1,21 +1,25 @@
 //! TLS 1.3 client (RFC 8446) for HTTPS, without a heap: X25519 for the keys and
 //! TLS_CHACHA20_POLY1305_SHA256 for the records.
 //!
-//! Not checked yet: the certificate of the server. The connection is encrypted and the
-//! handshake cannot be changed on the way, but a machine in the middle that answers with its
-//! own key is not noticed. [`Tls::connect`] says so in its name of the result
-//! ([`Unverified`]), so that programs tell the user.
+//! The server proves who it is with its certificates: [`Trust`] gives the root certificates and
+//! the time, and [`crate::x509::check_chain`] checks the chain, the dates and the name. The key
+//! of the certificate must sign the handshake (CertificateVerify).
 
 use crate::chacha::{self, NONCE, TAG};
 use crate::hash::{DIGEST, Hmac, Sha256, hkdf_expand, hkdf_extract, sha256};
+use crate::x509::{self, Certificate, Problem, Scheme};
 use crate::x25519::{public_key, x25519};
 use crate::{Random, same};
 
 /// Largest content of one record, and room for its header, type, padding and tag.
 const MAX_PLAIN: usize = 1 << 14;
 const RECORD: usize = 5 + MAX_PLAIN + 256;
-/// Handshake messages longer than this (certificates) are only hashed, not kept.
+/// Handshake messages other than certificates longer than this are only hashed, not kept.
 const KEPT: usize = 2048;
+/// The largest message with certificates that can be checked.
+const CHAIN: usize = 16 * 1024;
+/// The most certificates in a chain.
+const MOST_CERTIFICATES: usize = 8;
 /// Pieces of data that [`Tls::write`] puts into one record.
 const PIECE: usize = 2048;
 
@@ -52,6 +56,20 @@ pub enum Error {
     Protocol,
     /// The server wants what this client cannot do: another cipher or group of keys.
     Unsupported,
+    /// The server could not prove that it is the one asked for.
+    Certificate(Problem),
+}
+
+/// Whom to believe.
+#[derive(Clone, Copy)]
+pub struct Trust<'a> {
+    /// Root certificates one after another in DER.
+    pub roots: &'a [u8],
+    /// Now as YYYYMMDDHHMMSS (UTC), if the clock is known.
+    pub now: Option<u64>,
+    /// `false` accepts any server; the connection is then still encrypted, but a machine in the
+    /// middle is not noticed.
+    pub check: bool,
 }
 
 /// Key, IV and number of the next record of one direction.
@@ -117,9 +135,6 @@ fn finished(secret: &[u8; DIGEST], hash: &[u8; DIGEST]) -> [u8; DIGEST] {
     mac.finish()
 }
 
-/// A connection whose server was not checked: see the description of this module.
-pub struct Unverified<W: Wire>(pub Tls<W>);
-
 pub struct Tls<W: Wire> {
     wire: W,
     record: [u8; RECORD],
@@ -139,7 +154,7 @@ pub struct Tls<W: Wire> {
 
 impl<W: Wire> Tls<W> {
     /// Makes a secure connection to `host` over `wire`.
-    pub fn connect(wire: W, host: &str, random: &mut Random) -> Result<Unverified<W>, Error> {
+    pub fn connect(wire: W, host: &str, random: &mut Random, trust: Trust) -> Result<Self, Error> {
         let mut tls = Self {
             wire,
             record: [0; RECORD],
@@ -182,13 +197,34 @@ impl<W: Wire> Tls<W> {
         tls.encrypted = true;
 
         // Encrypted extensions, certificate and its proof, then Finished.
+        let mut chain = [0u8; CHAIN];
+        let mut chain_len = None;
+        let mut proven = false;
         loop {
-            let (kind, len, before) = tls.message(&mut message, &mut transcript)?;
+            let (kind, len, before) = match chain_len {
+                None => tls.message(&mut chain, &mut transcript)?,
+                Some(_) => tls.message(&mut message, &mut transcript)?,
+            };
             match kind {
-                8 | 11 | 15 => {}
+                8 => {}
+                11 if chain_len.is_none() => {
+                    if len == 0 && trust.check {
+                        return Err(Error::Certificate(Problem::Unreadable));
+                    }
+                    chain_len = Some(len);
+                }
+                15 if !trust.check => proven = true,
+                15 => {
+                    let chain = &chain[..chain_len.ok_or(Error::Protocol)?];
+                    check(chain, &message[..len], &before, host, &trust)?;
+                    proven = true;
+                }
                 // A client certificate is not offered.
                 13 => return Err(Error::Unsupported),
                 20 => {
+                    if !proven {
+                        return Err(Error::Certificate(Problem::Unreadable));
+                    }
                     let wanted = finished(&server_handshake, &before);
                     if len != DIGEST || !same(&message[..len], &wanted) {
                         return Err(Error::Protocol);
@@ -211,7 +247,7 @@ impl<W: Wire> Tls<W> {
         tls.send_record(HANDSHAKE, &done)?;
         tls.read = Keys::from(&server_traffic);
         tls.write = Keys::from(&client_traffic);
-        Ok(Unverified(tls))
+        Ok(tls)
     }
 
     /// Sends data.
@@ -377,7 +413,7 @@ impl<W: Wire> Tls<W> {
     /// ones), and the hash of the messages before it.
     fn message(
         &mut self,
-        out: &mut [u8; KEPT],
+        out: &mut [u8],
         transcript: &mut Sha256,
     ) -> Result<(u8, usize, [u8; DIGEST]), Error> {
         let before = transcript.clone().finish();
@@ -385,19 +421,67 @@ impl<W: Wire> Tls<W> {
         self.handshake_bytes(&mut header)?;
         transcript.update(&header);
         let len = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
-        if len <= KEPT {
+        if len <= out.len() {
             self.handshake_bytes(&mut out[..len])?;
             transcript.update(&out[..len]);
             return Ok((header[0], len, before));
         }
         let mut left = len;
         while left > 0 {
-            let count = left.min(KEPT);
+            let count = left.min(out.len());
             self.handshake_bytes(&mut out[..count])?;
             transcript.update(&out[..count]);
             left -= count;
         }
         Ok((header[0], 0, before))
+    }
+}
+
+/// Checks the certificates of the server (the Certificate message) and that their key has
+/// signed the handshake so far (the CertificateVerify message, `before` is the hash before it).
+fn check(
+    message: &[u8],
+    proof: &[u8],
+    before: &[u8; DIGEST],
+    host: &str,
+    trust: &Trust,
+) -> Result<(), Error> {
+    let unreadable = Error::Certificate(Problem::Unreadable);
+    let get = |at: usize, len: usize| message.get(at..at + len).ok_or(unreadable);
+    let length = |bytes: &[u8]| bytes.iter().fold(0, |v, b| v << 8 | usize::from(*b));
+    let mut at = 1 + usize::from(*message.first().ok_or(unreadable)?);
+    let end = at + 3 + length(get(at, 3)?);
+    at += 3;
+    let mut certificates: [Option<Certificate>; MOST_CERTIFICATES] = [None; MOST_CERTIFICATES];
+    let mut count = 0;
+    while at < end && count < MOST_CERTIFICATES {
+        let len = length(get(at, 3)?);
+        certificates[count] = Some(Certificate::parse(get(at + 3, len)?).ok_or(unreadable)?);
+        count += 1;
+        at += 3 + len;
+        at += 2 + length(get(at, 2)?);
+    }
+    let mut chain = [certificates[0].ok_or(unreadable)?; MOST_CERTIFICATES];
+    for (place, certificate) in chain.iter_mut().zip(&certificates[..count]) {
+        *place = certificate.ok_or(unreadable)?;
+    }
+    x509::check_chain(&chain[..count], host, trust.roots, trust.now).map_err(Error::Certificate)?;
+    // The signature covers 64 spaces, the context and the hash (RFC 8446, 4.4.3).
+    let scheme = proof
+        .get(..2)
+        .and_then(|n| Scheme::of_tls(u16::from_be_bytes([n[0], n[1]])))
+        .ok_or(Error::Certificate(Problem::BadSignature))?;
+    let signature = proof.get(4..).ok_or(Error::Protocol)?;
+    let context = b"TLS 1.3, server CertificateVerify\0";
+    let signed = x509::verify(
+        &chain[0].key,
+        scheme,
+        &[&[0x20; 64], context, before],
+        signature,
+    );
+    match signed {
+        true => Ok(()),
+        false => Err(Error::Certificate(Problem::BadSignature)),
     }
 }
 
@@ -445,10 +529,8 @@ fn client_hello(
         add(0, &[&list, &[0], &name_len, name]);
     }
     add(10, &[&[0, 2], &X25519_GROUP.to_be_bytes()]);
-    // ECDSA P-256 and P-384, RSA-PSS, RSA PKCS#1 and Ed25519 with SHA-256 and SHA-384.
-    let schemes = [
-        4, 3, 5, 3, 8, 4, 8, 5, 8, 9, 8, 7, 4, 1, 5, 1, 6, 1, 8, 6, 6, 3,
-    ];
+    // ECDSA P-256 and P-384, RSA-PSS, and RSA PKCS #1 (for certificates only).
+    let schemes = [4, 3, 5, 3, 8, 4, 8, 5, 8, 6, 4, 1, 5, 1, 6, 1];
     add(13, &[&(schemes.len() as u16).to_be_bytes(), &schemes]);
     add(43, &[&[2, 3, 4]]);
     add(45, &[&[1, 1]]);

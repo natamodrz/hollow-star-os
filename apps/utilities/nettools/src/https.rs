@@ -3,12 +3,25 @@
 use core::fmt::Write;
 
 use libcrypto::Random;
-use libcrypto::tls::{self, Tls, Unverified, Wire};
+use libcrypto::tls::{self, Tls, Trust, Wire};
+use libcrypto::x509::Problem;
 use libdelta::delta_abi::errno;
 use libdelta::net::{self, Socket};
 use netstack::config::parse_ip;
 
 use crate::{Out, Writer, c_path, close, creat, write};
+
+/// Root certificates that the system trusts, one after another in DER.
+pub const ROOTS: &str = "/system/config/roots.der";
+
+/// What `wget` was told about certificates.
+#[derive(Clone, Copy)]
+pub struct Options<'a> {
+    /// `false` with `--no-check-certificate`.
+    pub check: bool,
+    /// Root certificates, DER one after another.
+    pub roots: &'a str,
+}
 
 /// How long the server may take to answer.
 const WAIT_MS: u64 = 20_000;
@@ -47,13 +60,60 @@ fn shown(error: tls::Error) -> isize {
         tls::Error::Alert(_) => "the server has refused the secure connection",
         tls::Error::Protocol => "the server sent something wrong or changed on the way",
         tls::Error::Unsupported => "the server needs a cipher or key that is not written yet",
+        tls::Error::Certificate(problem) => match problem {
+            Problem::Unreadable => "the certificate of the server cannot be read or checked",
+            Problem::WrongName => "the certificate of the server is for another name",
+            Problem::Expired => "the certificate of the server is too old or not valid yet",
+            Problem::UnknownIssuer => {
+                "the certificate of the server comes from no trusted authority"
+            }
+            Problem::BadSignature => "the server has not proved that the certificate is its own",
+            Problem::NoRoots => "no root certificates (use --ca-certificate)",
+        },
     };
     let _ = writeln!(Out(2), "wget: {text}");
     errno::EIO
 }
 
+/// Now as YYYYMMDDHHMMSS from the clock of the computer.
+fn now() -> Option<u64> {
+    let clock = libdelta::clock()?;
+    let date = u64::from(clock.year) * 10_000 + u64::from(clock.month) * 100 + u64::from(clock.day);
+    let time =
+        u64::from(clock.hour) * 10_000 + u64::from(clock.minute) * 100 + u64::from(clock.second);
+    (clock.year >= 2024).then_some(date * 1_000_000 + time)
+}
+
 /// Downloads `url` into the file `path`. Returns the size.
-pub fn download(url: &str, path: &str) -> Result<usize, isize> {
+pub fn download(url: &str, path: &str, options: Options) -> Result<usize, isize> {
+    let roots = match options.check {
+        true => match libdelta::fs::read(options.roots) {
+            Ok(roots) => Some(roots),
+            Err(_) => {
+                let _ = writeln!(Out(2), "wget: no root certificates in {}", options.roots);
+                return Err(errno::ENOENT);
+            }
+        },
+        false => {
+            let _ = writeln!(
+                Out(2),
+                "wget: the certificate is not checked: a machine in the middle would not be noticed"
+            );
+            None
+        }
+    };
+    let now = now();
+    if options.check && now.is_none() {
+        let _ = writeln!(
+            Out(2),
+            "wget: the clock is not set, so dates of certificates are not checked"
+        );
+    }
+    let trust = Trust {
+        roots: roots.as_deref().unwrap_or(&[]),
+        now,
+        check: options.check,
+    };
     let mut place = [0u8; 256];
     let mut place_len = url.len().min(place.len());
     place[..place_len].copy_from_slice(&url.as_bytes()[..place_len]);
@@ -61,7 +121,7 @@ pub fn download(url: &str, path: &str) -> Result<usize, isize> {
     for _ in 0..=MOST_REDIRECTS {
         let url = core::str::from_utf8(&place[..place_len]).map_err(|_| errno::EINVAL)?;
         let mut next = [0u8; 256];
-        match get(url, path, &mut random, &mut next)? {
+        match get(url, path, &mut random, trust, &mut next)? {
             Answer::Saved(size) => return Ok(size),
             Answer::Elsewhere(len) => {
                 let next = core::str::from_utf8(&next[..len]).map_err(|_| errno::EINVAL)?;
@@ -71,6 +131,10 @@ pub fn download(url: &str, path: &str) -> Result<usize, isize> {
                     len: 0,
                 };
                 if next.starts_with("http://") {
+                    let _ = writeln!(
+                        Out(2),
+                        "wget: moved to an address without encryption: {next}"
+                    );
                     return net::download(next, path);
                 } else if next.starts_with("https://") {
                     let _ = write!(out, "{next}");
@@ -101,7 +165,13 @@ enum Answer {
 }
 
 /// Asks for `url`. Saves the file at `path`, or puts the address it has moved to in `next`.
-fn get(url: &str, path: &str, random: &mut Random, next: &mut [u8; 256]) -> Result<Answer, isize> {
+fn get(
+    url: &str,
+    path: &str,
+    random: &mut Random,
+    trust: Trust,
+    next: &mut [u8; 256],
+) -> Result<Answer, isize> {
     let rest = url.strip_prefix("https://").ok_or(errno::EINVAL)?;
     let (place, file) = match rest.find('/') {
         Some(at) => (&rest[..at], &rest[at..]),
@@ -117,7 +187,7 @@ fn get(url: &str, path: &str, random: &mut Random, next: &mut [u8; 256]) -> Resu
     };
     let socket = Socket::tcp()?;
     socket.connect(address, port)?;
-    let Unverified(mut tls) = Tls::connect(Tcp(socket), host, random).map_err(shown)?;
+    let mut tls = Tls::connect(Tcp(socket), host, random, trust).map_err(shown)?;
     let mut request = [0u8; 600];
     let mut out = Writer {
         out: &mut request[..],

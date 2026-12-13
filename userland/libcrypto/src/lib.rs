@@ -8,10 +8,15 @@
 //! The code takes the same time for every secret, as far as the language allows: no branches
 //! or table lookups depend on keys.
 
+pub mod bignum;
 pub mod chacha;
+pub mod ecc;
 pub mod hash;
+pub mod rsa;
+pub mod sha512;
 pub mod tls;
 pub mod x25519;
+pub mod x509;
 
 #[cfg(test)]
 mod tests;

@@ -214,6 +214,23 @@ disk_apps() {
   grep -v '^#' apps/disk-apps.txt | grep -v '^[[:space:]]*$'
 }
 
+# `<file>=<path>` of the root certificates that HTTPS trusts, taken from this computer
+# (`$CA_BUNDLE`, or the bundle of the system), so that none are kept in the repository.
+root_files() {
+  local bundle="${CA_BUNDLE:-}" candidate
+  if [ -z "$bundle" ]; then
+    for candidate in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+      [ -f "$candidate" ] && { bundle="$candidate"; break; }
+    done
+  fi
+  [ -n "$bundle" ] && [ -f "$bundle" ] || { info "No root certificates: HTTPS will not trust any server" >&2; return 0; }
+  if [ ! -f target/roots.der ] || [ "$bundle" -nt target/roots.der ]; then
+    mkdir -p target
+    python3 tools/roots.py "$bundle" target/roots.der >&2
+  fi
+  echo "target/roots.der=/system/config/roots.der"
+}
+
 # Creates a disk image with the programs of one architecture. Passes other arguments to `mkdisk`.
 make_disk() {
   local arch="$1" image="$2" host_target sounds=()
@@ -227,6 +244,7 @@ make_disk() {
   sounds+=("apps/utilities/nettools/nettools.applets=/system/bin/nettools.applets")
   # Default values of settings, which Settings shows and goes back to.
   sounds+=("userland/libdelta-ui/defaults.cfg=/system/config/defaults.cfg")
+  while IFS= read -r line; do sounds+=("$line"); done < <(root_files)
   [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
   # Built here, where a failure stops the script.
   port_files "$arch" > /dev/null

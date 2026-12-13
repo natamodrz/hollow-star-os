@@ -16,7 +16,7 @@ icon = appearance
 theme = Theme|Motyw; classic Classic|Klasyczny; aurora Aurora|Aurora
 aurora_color = Color of the Aurora|Kolor Aurory
 accent = Color|Kolor
-blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 % 30
+blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 %
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
 [Wallpaper|Tapeta]
 icon = picture
@@ -26,24 +26,24 @@ wallpaper = Movement|Ruch; still None|Brak; rays Light|Światło; stars Stars|Gw
 open = Your own picture: right-click a JPG or PNG file|Własny obraz: kliknij prawym przyciskiem plik JPG lub PNG; Files Open Files|Otwórz Pliki
 [Screen|Ekran]
 icon = computer
-screen_x = Move the picture sideways|Przesunięcie obrazu w poziomie; -100..100 px 0
-screen_y = Move the picture down|Przesunięcie obrazu w pionie; -100..100 px 0
+screen_x = Move the picture sideways|Przesunięcie obrazu w poziomie; -100..100 px
+screen_y = Move the picture down|Przesunięcie obrazu w pionie; -100..100 px
 [Clock|Zegar]
 icon = clock
-clock_x = On the desktop, sideways|Położenie na pulpicie w poziomie; 0..100 % 50
-clock_y = On the desktop, up or down|Położenie na pulpicie w pionie; 0..100 % 10
+clock_x = On the desktop, sideways|Położenie na pulpicie w poziomie; 0..100 %
+clock_y = On the desktop, up or down|Położenie na pulpicie w pionie; 0..100 %
 [Dock|Dock]
 icon = dock
-dock_size = Size|Wielkość; 100..200 % 100
+dock_size = Size|Wielkość; 100..200 %
 dock_hide = When a window fills the screen|Gdy okno wypełnia ekran; 1 Hide the dock|Schowaj dock; 0 Keep the dock|Zostaw dock
 [Mouse and pointer|Mysz i kursor]
 icon = mouse
 cursor = Pointer|Kursor; 0 White|Biały; 1 Colored|Kolorowy; 2 Black|Czarny; 3 Cyan|Turkusowy
 cursor = Glass pointer|Kursor ze szkła; 4 Clear|Jasne; 5 Blue|Niebieskie; 6 Cyan|Turkusowe; 7 Green|Zielone; 8 Amber|Złote; 9 Red|Czerwone; 10 Pink|Różowe; 11 Violet|Fioletowe; 12 Dark|Ciemne
 cursor_size = Size of the pointer|Wielkość kursora; 1 Normal|Zwykła; 2 Large|Duża; 3 Huge|Ogromna
-mouse_speed = Mouse speed|Szybkość myszy; 25..300 % 100
+mouse_speed = Mouse speed|Szybkość myszy; 25..300 %
 mouse_accel = Mouse acceleration|Przyspieszenie myszy; 1 On|Włączone; 2 Strong|Mocne; 0 Off|Wyłączone
-pad_speed = Touchpad speed|Szybkość touchpada; 25..300 % 100
+pad_speed = Touchpad speed|Szybkość touchpada; 25..300 %
 pad_accel = Touchpad acceleration|Przyspieszenie touchpada; 0 Normal|Zwykłe; 1 More|Większe; 2 Most|Największe
 [Keyboard|Klawiatura]
 icon = keyboard
@@ -54,7 +54,7 @@ power_button = Power button|Przycisk zasilania; lock Lock|Zablokuj; off Switch o
 [Sounds|Dźwięki]
 icon = sound
 needs = svc.audio
-vol = Volume|Głośność; 0..100 % 50
+vol = Volume|Głośność; 0..100 %
 sounds = Sound theme|Zestaw dźwięków
 sounds_off = Computer|Komputer; startup Start|Uruchomienie; shutdown Switching off|Wyłączanie; logon Logging in|Logowanie; logoff Logging out|Wylogowanie; connect Device in|Podłączenie; disconnect Device out|Odłączenie
 sounds_off = Messages|Komunikaty; default Notice|Powiadomienie; asterisk Asterisk|Informacja; question Question|Pytanie; exclamation Exclamation|Ostrzeżenie; error Error|Błąd

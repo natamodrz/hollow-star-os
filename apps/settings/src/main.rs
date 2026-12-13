@@ -12,6 +12,7 @@ use core::fmt::Write;
 use libdelta::delta_abi::{AudioPacket, KeyCode, MSG_AUDIO_SET_VOL, SVC_AUDIO, pack_msg};
 use libdelta::{Result, fs, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
+use libdelta_ui::field::Field;
 use libdelta_ui::i18n::{self, tr};
 use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::sidebar::{self, Sidebar};
@@ -33,6 +34,8 @@ const GAP: i32 = 10;
 const MAX_ROWS: usize = 7;
 const MAX_CHOICES: usize = Sound::ALL.len();
 const KNOB: i32 = 18;
+/// Width of the number right of a slider.
+const VALUE: i32 = 64;
 /// Width of the part of a sound that turns it on and off.
 const DOT: i32 = 28;
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -55,38 +58,43 @@ struct Slider<'a> {
     min: i32,
     max: i32,
     unit: &'a str,
-    /// Used until the user chooses a value.
+    /// Used until the user chooses a value, and given back by the button above the slider.
     standard: i32,
+    /// Whether the file with the defaults has it, so that it is shown.
+    known: bool,
 }
 
 impl<'a> Slider<'a> {
-    /// Reads text like `0..100 % 80`.
-    fn new(text: &'a str) -> Option<Self> {
+    /// Reads text like `0..100 %`. The default comes from the file with the defaults, else from a
+    /// third word that a program's page may have, else it is the smallest value.
+    fn new(text: &'a str, key: &str, defaults: &str) -> Option<Self> {
         let mut words = text.split(' ');
         let range = words.next()?;
         let unit = words.next().unwrap_or("");
-        let standard = words.next().and_then(|word| word.parse().ok());
+        let from_page = words.next().and_then(|word| word.parse().ok());
         let (min, max) = range.split_once("..")?;
-        let (min, max) = (min.parse().ok()?, max.parse().ok()?);
-        let standard = standard.unwrap_or(min);
+        let (min, max): (i32, i32) = (min.parse().ok()?, max.parse().ok()?);
+        let from_file = settings::get(defaults, key).and_then(|value| value.parse().ok());
+        let standard = from_file.or(from_page).unwrap_or(min).clamp(min, max);
         (min < max).then_some(Self {
             min,
             max,
             unit,
             standard,
+            known: from_file.or(from_page).is_some(),
         })
     }
 }
 
 impl<'a> Row<'a> {
-    fn new(key: &'a str, text: &'a str, y: i32, width: i32) -> Self {
+    fn new(key: &'a str, text: &'a str, y: i32, width: i32, defaults: &str) -> Self {
         let (title, choices) = text.split_once(';').unwrap_or((text, ""));
         let mut row = Self {
             key,
             title,
             choices: Default::default(),
             count: 0,
-            slider: Slider::new(choices.trim()),
+            slider: Slider::new(choices.trim(), key, defaults),
             y,
             width,
         };
@@ -167,7 +175,20 @@ impl<'a> Row<'a> {
     }
 
     fn track(&self) -> Rect {
-        Rect::new(LEFT, self.y + 24, self.width - 60, 30)
+        Rect::new(LEFT, self.y + 24, self.width - VALUE - 8, 30)
+    }
+
+    /// The number right of the slider, which a click lets the user type.
+    fn value_area(&self) -> Rect {
+        let track = self.track();
+        Rect::new(LEFT + self.width - VALUE, track.y, VALUE, track.h)
+    }
+
+    /// The button above the slider that gives back the default value.
+    fn reset_area(&self) -> Rect {
+        let text = tr("Default", "Domyślne");
+        let width = font::TEXT.width(text) + 20;
+        Rect::new(LEFT + self.width - width, self.y - 4, width, 24)
     }
 
     /// Number of the current value. The first one is used if nothing was chosen yet, and the count
@@ -220,7 +241,9 @@ impl<'a> Row<'a> {
     }
 
     fn contains(&self, x: i32, y: i32) -> bool {
-        (self.slider.is_some() && self.track().contains(x, y))
+        let slider = [self.track(), self.value_area(), self.reset_area()];
+        (self.slider.is_some_and(|s| s.known) && self.reset_area().contains(x, y))
+            || (self.slider.is_some() && slider[..2].iter().any(|area| area.contains(x, y)))
             || (0..self.count).any(|choice| self.area(choice).contains(x, y))
     }
 
@@ -256,7 +279,14 @@ impl<'a> Row<'a> {
         Ok(())
     }
 
-    fn draw_slider(&self, canvas: &mut Canvas, slider: &Slider, level: i32) {
+    /// `typing`: the number that is being typed instead of the one of the slider.
+    fn draw_slider(
+        &self,
+        canvas: &mut Canvas,
+        slider: &Slider,
+        level: i32,
+        typing: Option<&Field>,
+    ) {
         let area = self.track();
         let way = (area.w - KNOB) * (level - slider.min) / (slider.max - slider.min);
         let line = Rect::new(area.x, area.y + area.h / 2 - 3, area.w, 6);
@@ -265,19 +295,49 @@ impl<'a> Row<'a> {
         canvas.rounded(filled, 3, ACCENT, 255);
         let knob = Rect::new(area.x + way, area.y + (area.h - KNOB) / 2, KNOB, KNOB);
         canvas.rounded(knob, KNOB / 2, TEXT, 255);
-        let mut text = Text::<24>::default();
-        let _ = write!(text, "{level}{}", slider.unit);
-        let x = LEFT + self.width - font::TEXT.width(&text);
-        canvas.text(&font::TEXT, x, area.y + 10, &text, TEXT);
+        let value = self.value_area();
+        match typing {
+            Some(field) => field.draw(canvas, value, true, ""),
+            None => {
+                let mut text = Text::<24>::default();
+                let _ = write!(text, "{level}{}", slider.unit);
+                let x = value.x + value.w - font::TEXT.width(&text);
+                canvas.text(&font::TEXT, x, area.y + 7, &text, TEXT);
+                // A line under it says that it can be clicked and typed.
+                let line = Rect::new(x, area.y + 25, value.x + value.w - x, 1);
+                canvas.fill(line, BORDER);
+            }
+        }
+        if slider.known {
+            // The default above the slider, and the button that gives it back.
+            let button = self.reset_area();
+            let same = level == slider.standard;
+            canvas.rounded(button, 6, if same { PANEL } else { PANEL_ALT }, 255);
+            canvas.outline(button, 6, if same { BORDER } else { ACCENT });
+            let name = tr("Default", "Domyślne");
+            canvas.text_centered(&font::TEXT, button, name, if same { MUTED } else { TEXT });
+            let mut text = Text::<40>::default();
+            let label = tr("Default:", "Domyślnie:");
+            let _ = write!(text, "{label} {}{}", slider.standard, slider.unit);
+            let x = button.x - 10 - font::TEXT.width(&text);
+            canvas.text(&font::TEXT, x, self.y, &text, MUTED);
+        }
     }
 
     /// `level` is the value of a slider that is being dragged, or the last sound that was tested.
-    fn draw(&self, canvas: &mut Canvas, all: &str, active: bool, level: Option<i32>) {
+    fn draw(
+        &self,
+        canvas: &mut Canvas,
+        all: &str,
+        active: bool,
+        level: Option<i32>,
+        typing: Option<&Field>,
+    ) {
         let color = if active { ACCENT_AMBER } else { MUTED };
         canvas.text(&font::BOLD, LEFT, self.y, pages::local(self.title), color);
         if let Some(slider) = &self.slider {
             let level = level.unwrap_or(self.level(all, slider));
-            return self.draw_slider(canvas, slider, level);
+            return self.draw_slider(canvas, slider, level, typing);
         }
         let silent = settings::get(all, "sounds_off").unwrap_or("");
         let chosen = match level {
@@ -418,13 +478,18 @@ fn set_volume(volume: i32) {
 }
 
 /// Everything that can be changed on a page, moved up by `scrolled` pixels.
-fn rows<'a>(bar: &Sidebar<'a>, width: i32, scrolled: i32) -> [Option<Row<'a>>; MAX_ROWS] {
+fn rows<'a>(
+    bar: &Sidebar<'a>,
+    width: i32,
+    scrolled: i32,
+    defaults: &str,
+) -> [Option<Row<'a>>; MAX_ROWS] {
     let mut rows = [None; MAX_ROWS];
     let width = (width - LEFT - 24).min(WIDEST);
     let mut y = TOP - scrolled;
     let entries = pages::visible(bar.pages, bar.page()).filter(|entry| Row::useful(entry.0));
     for (row, (key, text)) in rows.iter_mut().zip(entries) {
-        let new = Row::new(key, text, y, width);
+        let new = Row::new(key, text, y, width, defaults);
         y = new.end();
         *row = Some(new);
     }
@@ -499,6 +564,7 @@ fn delta_main() -> usize {
         }
     };
     let text: Text<8192> = pages::load(pages::SETTINGS, include_str!("pages.txt"));
+    let defaults = settings::defaults();
     let mut bar = Sidebar {
         pages: &text,
         // Some pages need a device.
@@ -517,7 +583,9 @@ fn delta_main() -> usize {
     let mut list_bar = ScrollBar::default();
     let (mut active, mut saved) = (0, true);
     let mut all = settings::load();
-    let mut rows = rows(&bar, window.canvas().width(), 0);
+    let mut rows = rows(&bar, window.canvas().width(), 0, &defaults);
+    // The number of the active slider while it is typed.
+    let mut typing: Option<Field> = None;
     // Pixels of the page above the window, and the bar that shows them.
     let (mut scrolled, mut scroll_bar) = (0, ScrollBar::default());
     // The active row must be visible after Up and Down.
@@ -585,7 +653,7 @@ fn delta_main() -> usize {
         let (width, height) = (window.canvas().width(), window.canvas().height());
         let view = page_view(&bar, width, height, scrolled);
         scrolled = scrolled.clamp(0, view.last());
-        if follow && let Some(row) = self::rows(&bar, width, 0)[active] {
+        if follow && let Some(row) = self::rows(&bar, width, 0, &defaults)[active] {
             // Rows start at `TOP` when nothing is scrolled.
             let (top, end) = (row.y - TOP, row.end() - TOP);
             if top < scrolled {
@@ -601,7 +669,7 @@ fn delta_main() -> usize {
         };
         if level.is_none() {
             all = settings::load();
-            rows = self::rows(&bar, width, scrolled);
+            rows = self::rows(&bar, width, scrolled, &defaults);
         }
         let row = rows[active];
         let test = row.is_some_and(|row| row.lists_sounds());
@@ -614,7 +682,7 @@ fn delta_main() -> usize {
             &bar,
             &rows,
             &all,
-            (active, shown),
+            (active, shown, typing.as_ref()),
             saved,
             (&view, scroll_bar.held(), list_bar.held()),
         );
@@ -650,7 +718,33 @@ fn delta_main() -> usize {
             scrolled = first;
             continue;
         }
+        // While a number is typed, keys belong to it.
+        if let (Some(field), Some(Event::Key(key, letter)), Some((_, slider))) =
+            (&mut typing, &event, slider)
+        {
+            match key {
+                KeyCode::Enter => {
+                    let number = field.text.trim().parse::<i32>().ok();
+                    new = number.map(|n| n.clamp(slider.min, slider.max));
+                    typing = None;
+                    if new.is_none() {
+                        sound::play(Sound::Exclamation);
+                    }
+                }
+                KeyCode::Esc => typing = None,
+                _ => {
+                    field.key(*key, *letter);
+                }
+            }
+            if new.is_none() {
+                continue;
+            }
+        }
+        if typing.is_some() && matches!(event, Some(Event::Click { .. })) {
+            typing = None;
+        }
         let choice = match event {
+            _ if new.is_some() => None,
             Some(Event::Key(key, letter)) => match key {
                 KeyCode::Tab => {
                     page = (page + 1) % bar.count();
@@ -687,6 +781,11 @@ fn delta_main() -> usize {
                 KeyCode::Right if choices > 1 && chosen == choices => Some(0),
                 KeyCode::Right if choices > 1 => Some((chosen + 1) % choices),
                 KeyCode::Enter if acts && choices > 0 => Some(chosen),
+                // Enter on a slider lets the number be typed.
+                KeyCode::Enter if slider.is_some() => {
+                    typing = slider.map(|(row, slider)| typed(row.level(&all, &slider)));
+                    None
+                }
                 KeyCode::Char if test && letter == ' ' => {
                     switch = true;
                     Some(chosen)
@@ -709,12 +808,17 @@ fn delta_main() -> usize {
             Some(Event::Click { x, y, .. }) => {
                 page = bar.hit(x, y).unwrap_or(page);
                 for (i, row) in rows.iter().flatten().enumerate() {
-                    if let Some(slider) = &row.slider
-                        && row.track().contains(x, y)
-                    {
+                    let Some(slider) = &row.slider else { continue };
+                    if row.track().contains(x, y) {
                         // A click alone is a change too, even if no release follows (touchpads).
                         (active, level) = (i, Some(row.level_at(slider, x)));
                         new = level;
+                    } else if row.value_area().contains(x, y) {
+                        active = i;
+                        typing = Some(typed(row.level(&all, slider)));
+                    } else if slider.known && row.reset_area().contains(x, y) {
+                        active = i;
+                        new = Some(slider.standard);
                     }
                 }
                 rows.iter().flatten().enumerate().find_map(|(i, row)| {
@@ -737,7 +841,7 @@ fn delta_main() -> usize {
         if page != bar.selected {
             (bar.selected, active, saved, scrolled) = (page, 0, true, 0);
             bar.follow();
-            level = None;
+            (level, typing) = (None, None);
             continue;
         }
         let Some(row) = rows[active] else { continue };
@@ -749,8 +853,11 @@ fn delta_main() -> usize {
             sent_volume = Some(volume);
         }
         let mut value = choice.map(|choice| row.choices[choice].0);
+        // The row that was clicked may be another one than the active one before.
         if let Some(new) = new
-            && slider.is_none_or(|(row, slider)| new != row.level(&all, &slider))
+            && row
+                .slider
+                .is_none_or(|slider| new != row.level(&all, &slider))
         {
             let mut text = Text::default();
             let _ = write!(text, "{new}");
@@ -780,9 +887,17 @@ fn delta_main() -> usize {
     }
 }
 
+/// A field with the number of a slider, to be typed over.
+fn typed(level: i32) -> Field {
+    let mut text = Text::<16>::default();
+    let _ = write!(text, "{level}");
+    Field::new(&text, Some("-0123456789"))
+}
+
 /// What part of the page fits into the window: rows from `TOP` to above the hint.
 fn page_view(bar: &Sidebar, width: i32, height: i32, scrolled: i32) -> View {
-    let rows = rows(bar, width, 0);
+    // Defaults do not change the height of rows.
+    let rows = rows(bar, width, 0, "");
     let total = rows
         .iter()
         .flatten()
@@ -812,7 +927,7 @@ fn draw(
     bar: &Sidebar,
     rows: &[Option<Row>; MAX_ROWS],
     all: &str,
-    (active, level): (usize, Option<i32>),
+    (active, level, typing): (usize, Option<i32>, Option<&Field>),
     saved: bool,
     (view, held, list_held): (&View, bool, bool),
 ) {
@@ -823,12 +938,17 @@ fn draw(
     canvas.set_clip(page_area(view));
     for (i, row) in rows.iter().flatten().enumerate() {
         let active = i == active;
-        row.draw(canvas, all, active, level.filter(|_| active));
+        let typing = typing.filter(|_| active);
+        row.draw(canvas, all, active, level.filter(|_| active), typing);
     }
     canvas.set_clip(whole);
     view.draw(canvas, held);
     let sounds = rows[active].is_some_and(|row| row.lists_sounds());
     let hint = match saved {
+        true if typing.is_some() => tr(
+            "Type the number   [Enter] Save   [Esc] Cancel",
+            "Wpisz liczbę   [Enter] Zapisz   [Esc] Anuluj",
+        ),
         true if sounds => tr(
             "Name or [Enter]: listen   Dot or [Space]: on or off",
             "Nazwa lub [Enter]: posłuchaj   Kropka lub [Spacja]: włącz, wyłącz",

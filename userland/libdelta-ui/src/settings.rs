@@ -107,10 +107,24 @@ mod file {
         let _ = fs::make_dir("/user/config");
         fs::write(FILE, settings.as_bytes())
     }
+
+    /// The values that Settings shows as the defaults and goes back to, from
+    /// [`super::DEFAULTS`]. Empty without the file.
+    pub fn defaults() -> Settings {
+        let file = fs::read(super::DEFAULTS);
+        match file.as_deref().map(core::str::from_utf8) {
+            Ok(Ok(text)) => Settings::from(text),
+            _ => Settings::default(),
+        }
+    }
 }
 
+/// Default values of settings, as `key=value` lines. On the disk it comes from
+/// `userland/libdelta-ui/defaults.cfg`, so that they are changed there and not in the code.
+pub const DEFAULTS: &str = "/system/config/defaults.cfg";
+
 #[cfg(target_os = "none")]
-pub use file::{THEMES, load, menu_key, save, sound_choices, sounds};
+pub use file::{THEMES, defaults, load, menu_key, save, sound_choices, sounds};
 
 #[cfg(test)]
 mod tests {

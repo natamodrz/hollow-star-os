@@ -6,6 +6,11 @@ pub const SD_INFO_CSD_OK: u64 = 1 << 0;
 pub const SD_INFO_HIGH_CAPACITY: u64 = 1 << 1;
 /// `MSG_SD_INFO` reply: CSD structure version (`0` = v1.0 SDSC, `1` = v2.0 SDHC/SDXC) at this shift.
 pub const SD_INFO_CSD_VERSION_SHIFT: u32 = 8;
+/// `MSG_SD_INFO` reply flag of `svc.blk` (Standard only): a CD or DVD drive. Its size is that
+/// of the disc in it, `0` without one, and it can only be read.
+pub const SD_INFO_DISC: u64 = 1 << 16;
+/// `MSG_SD_INFO` reply flag of `svc.usb` and `svc.sd` (Standard only): a memory card in a reader.
+pub const SD_INFO_CARD: u64 = 1 << 17;
 
 /// Card capacity in 512-byte sectors from a 136-bit `CMD9` (SEND_CSD) response as an SDHCI
 /// host controller (BCM2835 EMMC / Arasan, QEMU `sdhci`) stores it.

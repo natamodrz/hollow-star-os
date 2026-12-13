@@ -31,7 +31,7 @@ impl<'a> RemoteDisk<'a> {
         };
         let info = disk.request(MSG_SD_INFO, 0, 0)?;
         // Nothing can be installed on a CD or DVD.
-        if info.count == SD_INFO_DISC {
+        if info.shm_id & SD_INFO_DISC != 0 {
             return Err(Error::ReadOnly);
         }
         disk.sectors = info.lba;

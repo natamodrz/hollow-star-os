@@ -159,6 +159,20 @@ icon disks 68 48 34 24
  rect 2B3858 141B2C 6 29 36 10 3
  circle 5BE08A 2FB868 36 34 2.2
 
+# Network: a globe with a golden plug of the cable.
+icon network 68 48 34 24
+ circle 5CA8FF 1E4FA6 22 22 19
+ circle 3D82EA 16305E 22 22 16.6
+ line BFE0FF 7DB8FF 1.6 5.4 22 38.6 22
+ line BFE0FF 7DB8FF 1.4 8 13.5 36 13.5
+ line BFE0FF 7DB8FF 1.4 8 30.5 36 30.5
+ line BFE0FF 7DB8FF 1.6 22 5.4 22 38.6
+ line BFE0FF 7DB8FF 1.4 22 5.4 27.5 8.6 30.2 14 31 22 30.2 30 27.5 35.4 22 38.6 16.5 35.4 13.8 30 13 22 13.8 14 16.5 8.6 22 5.4
+ line 8C9AB6 4A5670 3 34 34 41 41 41 45
+ rect FFD166 F4B41A 30 28 11 9 3
+ rect 2B3858 1A2238 32.5 30.5 2 4 0.6
+ rect 2B3858 1A2238 36.5 30.5 2 4 0.6
+
 # Tasks: a window with bars of how busy the programs are.
 icon tasks 68 48 34 24
  rect 55637E 323D55 2 4 44 40 7

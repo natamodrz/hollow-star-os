@@ -342,6 +342,8 @@ Netbook testowy (eMachines eM250) ma dwie karty:
 - **Ethernet** Atheros `1969:1062`: w 0.7.71 nie działał na netbooku; 0.7.72 budzi kartę i PHY (D0, oszczędzanie energii, zegary) i zapisuje stan karty w raporcie testów; na netbooku działa (kabel, DHCP, brama odpowiada).
 - **Wi-Fi** Broadcom `14e4:4315` (BCM4312): potrzebuje zamkniętego firmware, którego nie można dołączyć do systemu. Użytkownik musi dodać go sam. Do tego skanowanie sieci i WPA2.
 - Przyciski i ustawienia sieci pojawiają się dopiero, gdy działa sterownik.
+- **Ustawienia sieci (0.7.80):** strona `Ustawienia → Sieć` pokazuje kartę, kabel, adres, maskę, bramę i serwer DNS. Tylko administrator wybiera: automatycznie (DHCP), stały adres albo wyłączenie sieci. Zapisuje to w `/system/config/network.cfg`, do którego zwykłe konta nie mogą pisać (sprawdza serwer plików), a `svc.net` czyta plik przy starcie i po `MSG_NET_RELOAD`. Program `Sieć` (Narzędzia) daje wszystkim stan karty, ping, pytanie DNS, sprawdzenie portu TCP i pomiar prędkości pobierania.
+- **Wi-Fi, gdy będzie sterownik:** zwykły użytkownik ma móc tylko łączyć się z siecią Wi-Fi (wybór sieci i hasło), a resztę ustawień zmienia administrator. Sterownika Wi-Fi jeszcze nie ma, więc tej części nie widać.
 
 ## TBA-22 — Szybsze programy ARM64
 

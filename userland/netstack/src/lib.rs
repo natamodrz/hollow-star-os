@@ -12,6 +12,7 @@
 //! Not done: IP fragments, IPv6, TCP window scaling, selective acknowledgements and congestion
 //! control (the window of the other side is respected, lost segments are sent again).
 
+pub mod config;
 mod dhcp;
 mod ring;
 mod tcp;
@@ -313,6 +314,11 @@ impl Stack {
     pub fn configure(&mut self, address: Ip, mask: Ip, gateway: Ip, dns: Ip) {
         self.dhcp.stop();
         (self.address, self.mask, self.gateway, self.dns) = (address, mask, gateway, dns);
+    }
+
+    /// Forgets the address and stops asking for one: the network is off.
+    pub fn stop(&mut self) {
+        self.configure(NO_ADDRESS, NO_ADDRESS, NO_ADDRESS, NO_ADDRESS);
     }
 
     /// Asks a DHCP server for an address, again and again until one answers.

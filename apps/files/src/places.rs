@@ -137,7 +137,7 @@ impl Places {
             y += 4;
         }
         // Network places appear here as soon as there is a driver.
-        let none = tr("Not connected", "Brak połączenia");
+        let none = tr("No network places", "Brak miejsc sieciowych");
         visit(Rect::new(6, y - 4, WIDTH - 12, TITLE), none, None);
     }
 

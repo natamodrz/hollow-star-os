@@ -5,6 +5,7 @@
 //! pages (see `libdelta_ui::pages`).
 
 mod accounts;
+mod network;
 
 use core::fmt::Write;
 
@@ -430,6 +431,63 @@ fn rows<'a>(bar: &Sidebar<'a>, width: i32, scrolled: i32) -> [Option<Row<'a>>; M
     rows
 }
 
+/// A page that is drawn by its own code. There is no heap, and only one lives at a time.
+#[allow(clippy::large_enum_variant)]
+enum Special {
+    Accounts(accounts::Page),
+    Network(network::Page),
+}
+
+impl Special {
+    fn for_page(title: &str) -> Option<Self> {
+        if pages::same(title, accounts::TITLE) {
+            Some(Self::Accounts(accounts::Page::new()))
+        } else if pages::same(title, network::TITLE) {
+            Some(Self::Network(network::Page::new()))
+        } else {
+            None
+        }
+    }
+
+    fn typing(&self) -> bool {
+        match self {
+            Self::Accounts(page) => page.typing(),
+            Self::Network(page) => page.typing(),
+        }
+    }
+
+    fn clickable(&self, area: Rect, x: i32, y: i32) -> bool {
+        match self {
+            Self::Accounts(page) => page.clickable(area, x, y),
+            Self::Network(page) => page.clickable(area, x, y),
+        }
+    }
+
+    fn handle(&mut self, event: Event, area: Rect) {
+        match self {
+            Self::Accounts(page) => page.handle(event, area),
+            Self::Network(page) => page.handle(event, area),
+        }
+    }
+
+    fn hint(&self) -> (&str, u32) {
+        match self {
+            Self::Accounts(page) => page.hint(),
+            Self::Network(page) => page.hint(),
+        }
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas, area: Rect) {
+        match self {
+            Self::Accounts(page) => page.draw(canvas, area),
+            Self::Network(page) => {
+                page.refresh();
+                page.draw(canvas, area);
+            }
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let wanted = Window::argument().unwrap_or_default();
@@ -470,12 +528,14 @@ fn delta_main() -> usize {
     let mut tested = 0;
     // Last volume given to the driver.
     let mut sent_volume = None;
-    // The page with the accounts, while it is shown.
-    let mut people: Option<accounts::Page> = None;
+    // The page with the accounts or the network, while it is shown.
+    let mut special: Option<Special> = None;
     loop {
         bar.height = window.canvas().height();
-        if pages::same(bar.page(), accounts::TITLE) {
-            let page = people.get_or_insert_with(accounts::Page::new);
+        if special.is_none() {
+            special = Special::for_page(bar.page());
+        }
+        if let Some(page) = &mut special {
             let (width, height) = (window.canvas().width(), window.canvas().height());
             let area = Rect::new(
                 LEFT,
@@ -517,7 +577,7 @@ fn delta_main() -> usize {
             if next != bar.selected {
                 (bar.selected, active, saved, scrolled) = (next, 0, true, 0);
                 bar.follow();
-                people = None;
+                special = None;
             }
             continue;
         }

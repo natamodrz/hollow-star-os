@@ -1,6 +1,9 @@
 //! What all SD cards understand ("Physical Layer Simplified Specification").
 
 use libdelta::delta_abi::errno;
+use libdelta::delta_abi::sd::{
+    SD_INFO_CARD, SD_INFO_CSD_OK, SD_INFO_CSD_VERSION_SHIFT, SD_INFO_HIGH_CAPACITY,
+};
 use libdelta::{Result, sleep, uptime_ms};
 
 use crate::SECTOR;
@@ -70,12 +73,20 @@ pub struct Card {
     address: u32,
     /// Large cards count sectors, and small ones bytes.
     large: bool,
+    /// Version of the card details (CSD), `0` or `1`.
+    version: u8,
     protected: bool,
     /// It does not answer any more.
     pub lost: bool,
 }
 
 impl Card {
+    /// Flags of the answer to `MSG_SD_INFO`, the same as those of Deck.
+    pub fn flags(&self) -> u64 {
+        let size = if self.large { SD_INFO_HIGH_CAPACITY } else { 0 };
+        SD_INFO_CARD | SD_INFO_CSD_OK | size | u64::from(self.version) << SD_INFO_CSD_VERSION_SHIFT
+    }
+
     /// Switches the card on and gets to know it.
     pub fn open(host: &mut dyn Host) -> Result<Self> {
         host.power(true)?;
@@ -143,6 +154,7 @@ impl Card {
             name: name(&identity),
             address,
             large,
+            version: bits(&details, 127, 126) as u8,
             protected: forbidden || host.protected(),
             lost: false,
         };

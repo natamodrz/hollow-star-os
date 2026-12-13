@@ -271,6 +271,18 @@ pub const MSG_NET_NAME: u64 = 0x5AC;
 /// Another program or descriptor uses the socket too (after `fork`): it needs one more
 /// [`MSG_NET_CLOSE`].
 pub const MSG_NET_SHARE: u64 = 0x5AD;
+/// Reads [`NET_CONFIG`] again and uses it. Anyone may ask: only administrators may write the
+/// file (Standard edition).
+pub const MSG_NET_RELOAD: u64 = 0x5AE;
+/// Settings of the network for the whole computer: lines `mode=auto|manual|off`, and for
+/// `manual` also `address=`, `mask=`, `gateway=` and `dns=` (`a.b.c.d`).
+pub const NET_CONFIG: &str = "/system/config/network.cfg";
+/// [`NetStatus::mode`]: address from DHCP.
+pub const NET_AUTO: u8 = 0;
+/// [`NetStatus::mode`]: address written in [`NET_CONFIG`].
+pub const NET_MANUAL: u8 = 1;
+/// [`NetStatus::mode`]: the network is off.
+pub const NET_OFF: u8 = 2;
 pub const NET_TCP: u32 = 1;
 pub const NET_UDP: u32 = 2;
 pub const NET_ICMP: u32 = 3;
@@ -351,6 +363,13 @@ pub struct NetStatus {
     pub address: [u8; 4],
     pub gateway: [u8; 4],
     pub dns: [u8; 4],
+    pub mask: [u8; 4],
+    /// [`NET_AUTO`], [`NET_MANUAL`] or [`NET_OFF`].
+    pub mode: u8,
+    pub _pad: [u8; 3],
+    /// Frames received and sent since the start.
+    pub received: u32,
+    pub sent: u32,
 }
 /// A key of a USB keyboard (Standard edition): PS/2 code with bit 7 for extended keys, then whether
 /// it is pressed. Only accepted from the USB driver.
@@ -873,11 +892,7 @@ pub const DISK_IDE: u32 = 1;
 pub const DISK_AHCI: u32 = 2;
 /// [`SdMmioInfo::kind`]: disk image in memory.
 pub const DISK_RAM: u32 = 3;
-/// `MSG_SD_INFO` reply of `svc.blk` (Standard only), in [`SdIoPacket::count`]: a CD or DVD drive.
-/// Its size is that of the disc in it, `0` without one, and it can only be read.
-pub const SD_INFO_DISC: u32 = 1;
-/// The same of `svc.usb` and `svc.sd`: a memory card in a reader.
-pub const SD_INFO_CARD: u32 = 2;
+pub use sd::{SD_INFO_CARD, SD_INFO_DISC};
 
 /// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).
 #[repr(C, align(8))]

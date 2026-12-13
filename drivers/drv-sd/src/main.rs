@@ -14,7 +14,7 @@ use card::{Card, Host};
 use core::ptr::{read_volatile, write_volatile};
 use libdelta::delta_abi::{
     ControllerInfo, IpcMessage, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE,
-    SD_INFO_CARD, SD_REALTEK, SD_STANDARD, SVC_SD, SdIoPacket, errno, pack_msg, unpack_msg,
+    SD_REALTEK, SD_STANDARD, SVC_SD, SdIoPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv_timeout, port_reply, println, service_register, sleep,
@@ -175,7 +175,8 @@ impl Reader {
         match tag {
             MSG_SD_INFO => {
                 request.lba = card.sectors;
-                request.count = SD_INFO_CARD;
+                // Sector size and flags in the places that Deck uses.
+                request.count = SECTOR as u32;
                 // The name is for those who bring memory for it.
                 if request.shm_id != 0
                     && let Ok(mut memory) = Shm::open(request.shm_id as usize)
@@ -183,6 +184,7 @@ impl Reader {
                 {
                     *place = card.name;
                 }
+                request.shm_id = card.flags();
                 Ok(())
             }
             // Writing ends when the card has everything.

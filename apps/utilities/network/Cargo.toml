@@ -1,0 +1,15 @@
+[package]
+name = "network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Network tools: state of the card, ping, names, ports and the speed of downloads"
+
+[[bin]]
+name = "network"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

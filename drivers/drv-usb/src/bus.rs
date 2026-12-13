@@ -529,7 +529,8 @@ fn answer(
     match tag {
         MSG_SD_INFO => {
             request.lba = disk.sectors;
-            request.count = if disk.is_reader() { SD_INFO_CARD } else { 0 };
+            // Sector size and flags in the places that Deck uses.
+            request.count = SECTOR as u32;
             // The name is for those who bring memory for it.
             if request.shm_id != 0
                 && let Ok(mut memory) = Shm::open(request.shm_id as usize)
@@ -537,6 +538,7 @@ fn answer(
             {
                 *place = disk.name;
             }
+            request.shm_id = if disk.is_reader() { SD_INFO_CARD } else { 0 };
         }
         MSG_SD_FLUSH => disk.flush(host),
         MSG_SD_READ | MSG_SD_WRITE => {

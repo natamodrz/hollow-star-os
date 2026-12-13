@@ -14,6 +14,7 @@ pub mod aurora;
 mod canvas;
 #[cfg(target_os = "none")]
 pub mod client;
+pub mod field;
 pub mod flight;
 pub mod font;
 pub mod fx;
@@ -22,6 +23,7 @@ pub mod i18n;
 pub mod icons;
 pub mod menu;
 pub mod motion;
+pub mod network;
 pub mod pages;
 #[cfg(target_os = "none")]
 pub mod photo;

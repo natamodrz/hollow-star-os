@@ -19,6 +19,7 @@ fn main() {
         "system",
         "disks",
         "tasks",
+        "network",
         "fonts",
         "update",
         "packages",

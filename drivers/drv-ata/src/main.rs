@@ -166,7 +166,8 @@ impl Disks {
             MSG_SD_INFO => {
                 disk.refresh(contents);
                 request.lba = disk.sectors();
-                request.count = if disk.cd().is_some() { SD_INFO_DISC } else { 0 };
+                // Sector size and flags in the places that Deck uses.
+                request.count = 512;
                 // The name is for those who bring memory for it.
                 if request.shm_id != 0
                     && let Ok(mut memory) = Shm::open(request.shm_id as usize)
@@ -174,6 +175,7 @@ impl Disks {
                 {
                     *place = *disk.name();
                 }
+                request.shm_id = if disk.cd().is_some() { SD_INFO_DISC } else { 0 };
             }
             MSG_SD_FLUSH => disk.flush()?,
             MSG_SD_READ | MSG_SD_WRITE => {

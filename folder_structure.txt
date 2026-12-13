@@ -100,6 +100,7 @@ hollow-star-os/
 │       ├── disks/            # Disks with their partitions, and tools that test and measure them
 │       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file
 │       ├── tasks/            # Task manager: running programs, processor use, ending them
+│       ├── network/          # Network tools: card state, ping, DNS, ports, download speed
 │       ├── update/           # Updates an installed system from a USB stick (SHA-256 checked)
 │       └── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
 └── tools/

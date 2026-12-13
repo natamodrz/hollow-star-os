@@ -3,7 +3,7 @@
 
 //! Network server (`svc.net`) for wired cards: Intel PRO/100, PRO/1000 and I210, Realtek
 //! RTL8139 and RTL8101E/8168, Atheros AR8131 and AR8132.
-//! Gets an address by DHCP and offers TCP, UDP and ping sockets to programs (`MSG_NET_*`) with the
+//! Gets an address by DHCP (or uses the one in `NET_CONFIG`) and offers TCP, UDP and ping sockets to programs (`MSG_NET_*`) with the
 //! stack of `userland/netstack`. Requests that cannot be answered yet wait here, so one waiting
 //! program does not stop the others.
 
@@ -18,16 +18,18 @@ use core::cell::UnsafeCell;
 
 use libdelta::delta_abi::{
     IpcMessage, MSG_NET_ACCEPT, MSG_NET_BIND, MSG_NET_CLOSE, MSG_NET_CONNECT, MSG_NET_FETCH,
-    MSG_NET_LISTEN, MSG_NET_NAME, MSG_NET_POLL, MSG_NET_RECV, MSG_NET_SEND, MSG_NET_SHARE,
-    MSG_NET_SHUTDOWN, MSG_NET_SOCKET, MSG_NET_STATUS, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100,
-    NET_E1000, NET_ICMP, NET_IGB, NET_INLINE, NET_NONBLOCK, NET_PEEK, NET_POLL_MOST,
-    NET_REPLY_INLINE, NET_RTL8139, NET_RTL8169, NET_TCP, NET_UDP, NetReply, NetRequest, NetStatus,
-    ProcessInfo, SVC_NET, errno, pack_msg, unpack_msg,
+    MSG_NET_LISTEN, MSG_NET_NAME, MSG_NET_POLL, MSG_NET_RECV, MSG_NET_RELOAD, MSG_NET_SEND,
+    MSG_NET_SHARE, MSG_NET_SHUTDOWN, MSG_NET_SOCKET, MSG_NET_STATUS, NET_ATHEROS, NET_ATHEROS_FAST,
+    NET_AUTO, NET_CONFIG, NET_E100, NET_E1000, NET_ICMP, NET_IGB, NET_INLINE, NET_MANUAL,
+    NET_NONBLOCK, NET_OFF, NET_PEEK, NET_POLL_MOST, NET_REPLY_INLINE, NET_RTL8139, NET_RTL8169,
+    NET_TCP, NET_UDP, NetReply, NetRequest, NetStatus, ProcessInfo, SVC_NET, errno, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
-    Result, Shm, net_controller, port_create, port_recv_timeout, port_reply, println, processes,
-    service_register, uptime_ms,
+    Result, Shm, fs, net_controller, port_create, port_recv_timeout, port_reply, println,
+    processes, service_register, uptime_ms,
 };
+use netstack::config::Config;
 use netstack::{FAILED, HANGUP, Kind, NO_ADDRESS, SOCKETS, Stack};
 
 use crate::card::{Card, FRAME};
@@ -37,6 +39,48 @@ const WAITING: usize = 32;
 /// Programs that may use one socket (after `fork`).
 const OWNERS: usize = 4;
 const CLEANUP_MS: u64 = 2000;
+/// How long the server waits for the file server before it uses DHCP without the settings.
+const CONFIG_MS: u64 = 8000;
+
+/// The settings, while they are being read and after.
+struct Settings {
+    config: Config,
+    read: bool,
+    next_try: u64,
+    dhcp_started: bool,
+}
+
+impl Settings {
+    /// Reads [`NET_CONFIG`]. Returns `false` if the file server cannot answer yet, unless the
+    /// server should `give_up` and use DHCP.
+    fn load(&mut self, stack: &mut Stack, give_up: bool) -> bool {
+        let config = match fs::read(NET_CONFIG) {
+            Ok(text) => Config::parse(core::str::from_utf8(&text).unwrap_or("")),
+            Err(errno::ENOENT) => Config::default(),
+            Err(_) if !give_up => return false,
+            Err(_) => Config::default(),
+        };
+        self.config = config;
+        self.read = true;
+        match config.mode {
+            NET_MANUAL => {
+                stack.configure(config.address, config.mask, config.gateway, config.dns);
+                println!("[net]    Fixed address from the settings");
+            }
+            NET_OFF => {
+                stack.stop();
+                println!("[net]    The network is off in the settings");
+            }
+            _ => {
+                // DHCP starts again as soon as there is a cable.
+                stack.stop();
+                self.dhcp_started = false;
+            }
+        }
+        self.dhcp_started &= config.mode == NET_AUTO;
+        true
+    }
+}
 
 struct StackCell(UnsafeCell<Stack>);
 
@@ -100,17 +144,34 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
     };
     let mut waiting: [Option<Waiting>; WAITING] = [None; WAITING];
     let mut frame = [0; FRAME];
-    let (mut dhcp_started, mut shown, mut cleanup) = (false, NO_ADDRESS, 0);
+    let (mut shown, mut cleanup) = (NO_ADDRESS, 0);
+    let mut settings = Settings {
+        config: Config::default(),
+        read: false,
+        next_try: 0,
+        dhcp_started: false,
+    };
+    let (mut received, mut sent) = (0u32, 0u32);
     loop {
         let now = uptime_ms();
         let mut busy = false;
         while let Some(len) = card.receive(&mut frame) {
-            stack.receive(&frame[..len], now);
+            received = received.wrapping_add(1);
+            if settings.config.mode != NET_OFF {
+                stack.receive(&frame[..len], now);
+            }
             busy = true;
         }
-        if !dhcp_started && card.link() {
+        if !settings.read && now >= settings.next_try && !settings.load(stack, now >= CONFIG_MS) {
+            settings.next_try = now + 300;
+        }
+        if settings.read
+            && settings.config.mode == NET_AUTO
+            && !settings.dhcp_started
+            && card.link()
+        {
             stack.start_dhcp(now);
-            dhcp_started = true;
+            settings.dhcp_started = true;
         }
         stack.poll(now);
         for slot in &mut waiting {
@@ -125,13 +186,21 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
             busy = true;
         }
         while let Some(len) = stack.transmit(&mut frame) {
-            card.send(&frame[..len]);
+            if settings.config.mode != NET_OFF {
+                card.send(&frame[..len]);
+                sent = sent.wrapping_add(1);
+            }
             busy = true;
         }
         if stack.address != shown {
             shown = stack.address;
             let [a, b, c, d] = shown;
-            println!("[net]    Address {a}.{b}.{c}.{d} from DHCP");
+            let from = if settings.config.mode == NET_AUTO {
+                "from DHCP"
+            } else {
+                "fixed"
+            };
+            println!("[net]    Address {a}.{b}.{c}.{d} {from}");
         }
         if now >= cleanup {
             cleanup = now + CLEANUP_MS;
@@ -155,8 +224,20 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
                     address: stack.address,
                     gateway: stack.gateway,
                     dns: stack.dns,
+                    mask: stack.mask,
+                    mode: settings.config.mode,
+                    _pad: [0; 3],
+                    received,
+                    sent,
                 },
             ),
+            MSG_NET_RELOAD => {
+                let mut reply = IpcMessage::new(MSG_NET_RELOAD);
+                if !settings.load(stack, false) {
+                    reply.flags = errno::EAGAIN.unsigned_abs() as u32;
+                }
+                reply
+            }
             MSG_NET_FETCH => {
                 let mut reply = IpcMessage::new(MSG_NET_FETCH);
                 reply.flags = errno::ENOSYS.unsigned_abs() as u32;

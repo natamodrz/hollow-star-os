@@ -100,6 +100,7 @@ static PAINT: &[u8] = include_bytes!(env!("PROGRAM_PAINT"));
 static NOTES: &[u8] = include_bytes!(env!("PROGRAM_NOTES"));
 static DISKS: &[u8] = include_bytes!(env!("PROGRAM_DISKS"));
 static TASKS: &[u8] = include_bytes!(env!("PROGRAM_TASKS"));
+static NETWORK: &[u8] = include_bytes!(env!("PROGRAM_NETWORK"));
 static FONTS: &[u8] = include_bytes!(env!("PROGRAM_FONTS"));
 static UPDATE: &[u8] = include_bytes!(env!("PROGRAM_UPDATE"));
 static PACKAGES: &[u8] = include_bytes!(env!("PROGRAM_PACKAGES"));
@@ -924,6 +925,7 @@ impl Desktop {
             "Sounds" => SOUNDS,
             "Disks" => DISKS,
             "Tasks" => TASKS,
+            "Network" => NETWORK,
             "Fonts" => FONTS,
             "Update" => UPDATE,
             "Packages" => PACKAGES,

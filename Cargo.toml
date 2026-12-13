@@ -58,6 +58,7 @@ members = [
     "apps/install",
     "apps/utilities/disks",
     "apps/utilities/tasks",
+    "apps/utilities/network",
     "apps/utilities/fonts",
     "apps/utilities/packages",
     "apps/utilities/update",
@@ -68,7 +69,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.79"
+version = "0.7.80"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

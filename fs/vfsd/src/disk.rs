@@ -37,8 +37,8 @@ impl<'a> RemoteDisk<'a> {
         };
         let info = disk.request(MSG_SD_INFO, 0, 0)?;
         disk.sectors = info.lba;
-        disk.disc = info.count == SD_INFO_DISC;
-        disk.card = info.count == SD_INFO_CARD;
+        disk.disc = info.shm_id & SD_INFO_DISC != 0;
+        disk.card = info.shm_id & SD_INFO_CARD != 0;
         disk.name.copy_from_slice(&buffer.borrow()[..40]);
         Ok(disk)
     }

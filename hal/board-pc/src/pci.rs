@@ -4,7 +4,7 @@ use core::fmt;
 
 use hal_core::{Device, DeviceKind, DeviceList, OTHER_DEVICES, PciId, PortRange};
 
-use crate::port::{inl, outl};
+use crate::port::{inl, outl, outw};
 
 const CONFIG_ADDRESS: u16 = 0xCF8;
 const CONFIG_DATA: u16 = 0xCFC;
@@ -71,9 +71,20 @@ impl Function {
         }
     }
 
-    /// Sets command bits. Leaves the status register in the upper half alone.
+    /// Writes the 16 bits at `offset` (even), and nothing next to them.
+    fn write16(&self, offset: u8, value: u16) {
+        // SAFETY: as in `write`; the address selects the double word, the data port its half.
+        unsafe {
+            outl(CONFIG_ADDRESS, self.0 | u32::from(offset & !3));
+            outw(CONFIG_DATA + u16::from(offset & 2), value);
+        }
+    }
+
+    /// Sets command bits. Only the 16 bits of the command register are written: the status
+    /// register next to it stays alone, and virtual graphics adapters (Intel GVT-g) refuse wider
+    /// writes there.
     fn command(&self, set: u32, clear: u32) {
-        self.write(COMMAND, self.read(COMMAND) & 0xFFFF & !clear | set);
+        self.write16(COMMAND, (self.read(COMMAND) & 0xFFFF & !clear | set) as u16);
     }
 
     /// Place of a capability in the configuration registers.
@@ -285,7 +296,7 @@ impl Function {
         self.write(offset, 0xFFFF_FFFF);
         let mask = self.read(offset);
         self.write(offset, old);
-        self.write(COMMAND, command & 0xFFFF);
+        self.write16(COMMAND, command as u16);
         let mask = if old & 1 != 0 {
             mask & !3 | 0xFFFF_0000
         } else {

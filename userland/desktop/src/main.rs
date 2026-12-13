@@ -24,15 +24,15 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
     MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
-    MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT,
-    POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO,
-    SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, errno, pack_msg,
-    pointer_btn, unpack_msg,
+    MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, NET_OFF, NetStatus,
+    POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, VOLUME_DOWN, VOLUME_MUTE,
+    VOLUME_UP, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
     power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf,
-    try_wait_pid, uptime_ms,
+    spawn_elf_with, try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::i18n::tr;
@@ -266,7 +266,12 @@ struct Desktop {
     autotest: Option<bool>,
     time: Option<ClockPacket>,
     /// The network card, looked at every few seconds, and when that was.
-    network: (Option<libdelta::delta_abi::NetStatus>, u64),
+    network: (Option<NetStatus>, u64),
+    /// Automatic NTP clock synchronization (`ntp != 0` in settings).
+    ntp_auto: bool,
+    ntp_pid: Option<usize>,
+    ntp_next_ms: u64,
+    ntp_had_ip: bool,
     /// The volume, `None` without sound.
     volume: Option<u8>,
     /// Disks and discs that can be taken out: their folders and names.
@@ -377,6 +382,10 @@ fn serve() -> Result<()> {
         autotest: autotest().then_some(false),
         time: None,
         network: (None, 0),
+        ntp_auto: true,
+        ntp_pid: None,
+        ntp_next_ms: 0,
+        ntp_had_ip: false,
         removable: ([(Text::default(), Text::default()); MOST_REMOVABLE], 0),
         volume: None,
         menu: Menu::None,
@@ -706,6 +715,11 @@ impl Desktop {
             }
         }
         self.effects = settings::get(&settings, "effects") != Some("0");
+        let was_ntp = self.ntp_auto;
+        self.ntp_auto = settings::get(&settings, "ntp") != Some("0");
+        if !was_ntp && self.ntp_auto {
+            self.ntp_next_ms = 0;
+        }
         self.button = match settings::get(&settings, "power_button") {
             Some("off") => Button::Off,
             Some("none") => Button::Nothing,
@@ -1375,11 +1389,12 @@ impl Desktop {
     fn look_at_tray(&mut self) {
         const EVERY_MS: u64 = 3000;
         let now = uptime_ms();
+        self.check_ntp(now);
         if now < self.network.1 {
             return;
         }
         let network = libdelta::net::status().ok();
-        let shown = |n: Option<libdelta::delta_abi::NetStatus>| n.map(|n| (n.link, n.address));
+        let shown = |n: Option<NetStatus>| n.map(|n| (n.link, n.address));
         let volume = service_lookup(SVC_AUDIO).ok().map(|_| self.saved_volume());
         let removable = self.removable;
         self.find_removable();
@@ -1388,6 +1403,56 @@ impl Desktop {
             self.screen.change(shell::topbar_area(self.screen.area));
         }
         (self.network, self.volume) = ((network, now + EVERY_MS), volume);
+        self.maybe_start_ntp(network, now);
+    }
+
+    fn check_ntp(&mut self, now: u64) {
+        const INTERVAL_MS: u64 = 4 * 3600 * 1000;
+        const RETRY_MS: u64 = 10 * 60 * 1000;
+        let Some(pid) = self.ntp_pid else { return };
+        match try_wait_pid(pid) {
+            Err(errno::EAGAIN | errno::EPERM) => {}
+            Ok(0) => {
+                self.ntp_pid = None;
+                self.ntp_next_ms = now + INTERVAL_MS;
+                self.time = clock();
+                self.screen.change(shell::topbar_area(self.screen.area));
+            }
+            _ => {
+                self.ntp_pid = None;
+                self.ntp_next_ms = now + RETRY_MS;
+            }
+        }
+    }
+
+    fn maybe_start_ntp(&mut self, network: Option<NetStatus>, now: u64) {
+        const INTERVAL_MS: u64 = 4 * 3600 * 1000;
+        const RETRY_MS: u64 = 10 * 60 * 1000;
+        let has_ip = network.is_some_and(|n| n.address != [0; 4] && n.mode != NET_OFF);
+        if !has_ip {
+            self.ntp_had_ip = false;
+            return;
+        }
+        if self.ntp_auto && self.ntp_pid.is_none() && (!self.ntp_had_ip || now >= self.ntp_next_ms)
+        {
+            let Ok(elf) = fs::read("/system/bin/nettools") else {
+                self.ntp_next_ms = now + RETRY_MS;
+                self.ntp_had_ip = true;
+                return;
+            };
+            let user = self.user();
+            let _ = libdelta::set_child_user(0);
+            let started = spawn_elf_with("ntp", &elf, b"nettools\0ntp\0--quiet\0\0\0");
+            let _ = libdelta::set_child_user(user);
+            match started {
+                Ok(pid) => {
+                    self.ntp_pid = Some(pid);
+                    self.ntp_next_ms = now + INTERVAL_MS;
+                }
+                Err(_) => self.ntp_next_ms = now + RETRY_MS,
+            }
+        }
+        self.ntp_had_ip = true;
     }
 
     fn find_removable(&mut self) {

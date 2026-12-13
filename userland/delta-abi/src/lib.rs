@@ -484,6 +484,12 @@ pub const MSG_SOUND_SETTINGS: u64 = 0xB02;
 
 /// Any request to [`SVC_CLOCK`]. The reply is a [`ClockPacket`], or empty without a clock.
 pub const MSG_CLOCK_READ: u64 = 0xA01;
+/// Sets the clock to the [`ClockPacket`] in the message (Standard edition). If bit 0 of `flags` is
+/// set, the time comes from NTP and the driver remembers when it was synchronized.
+pub const MSG_CLOCK_SET: u64 = 0xA02;
+/// Asks when the clock was last synchronized with NTP (Standard edition). The reply is a
+/// [`ClockPacket`], or empty if it has not been synchronized since the start.
+pub const MSG_CLOCK_SYNC_INFO: u64 = 0xA03;
 pub const MSG_CLOCK_ACK: u64 = 0xAFF;
 
 /// Power management sub-commands passed to [`SyscallId::PowerControl`] and [`MSG_DESKTOP_POWER`].

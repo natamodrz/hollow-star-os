@@ -6,11 +6,15 @@
 
 mod accounts;
 mod network;
+#[path = "../../utilities/nettools/src/ntp.rs"]
+mod ntp;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{AudioPacket, KeyCode, MSG_AUDIO_SET_VOL, SVC_AUDIO, pack_msg};
-use libdelta::{Result, fs, port_call, println, service_lookup};
+use libdelta::delta_abi::{
+    AudioPacket, ClockPacket, KeyCode, MSG_AUDIO_SET_VOL, SVC_AUDIO, errno, pack_msg,
+};
+use libdelta::{Result, fs, last_clock_sync, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::field::Field;
 use libdelta_ui::i18n::{self, tr};
@@ -20,8 +24,8 @@ use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{self, SCHEMES};
 use libdelta_ui::wallpaper::{self, Picture};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, aurora,
-    font, glass, pages, settings,
+    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT, Text,
+    WARN_RED, aurora, font, glass, pages, settings,
 };
 
 const WIDTH: i32 = 660;
@@ -150,7 +154,7 @@ impl<'a> Row<'a> {
 
     /// Does something instead of changing a setting.
     fn acts(&self) -> bool {
-        self.key == "open" || self.lists_sounds()
+        self.key == "open" || self.key == "ntp_sync" || self.lists_sounds()
     }
 
     /// Whether the choices are sounds. A click on the name plays one, and a click on the dot before
@@ -214,6 +218,10 @@ impl<'a> Row<'a> {
 
     /// Place of a choice.
     fn area(&self, choice: usize) -> Rect {
+        if self.key == "ntp_sync" {
+            let width = (self.width / 2).min(190);
+            return Rect::new(LEFT, self.y + 24, width, self.choice_height());
+        }
         let columns = match self.count {
             5.. if self.key == "sounds" || self.lists_sounds() => 3,
             6.. => 5,
@@ -332,6 +340,7 @@ impl<'a> Row<'a> {
         active: bool,
         level: Option<i32>,
         typing: Option<&Field>,
+        last_sync: Option<ClockPacket>,
     ) {
         let color = if active { ACCENT_AMBER } else { MUTED };
         canvas.text(&font::BOLD, LEFT, self.y, pages::local(self.title), color);
@@ -346,7 +355,7 @@ impl<'a> Row<'a> {
         };
         for (i, (_, name)) in self.choices[..self.count].iter().enumerate() {
             let area = self.area(i);
-            let filled = if self.key == "open" {
+            let filled = if self.key == "open" || self.key == "ntp_sync" {
                 active
             } else {
                 i == chosen
@@ -391,6 +400,23 @@ impl<'a> Row<'a> {
             }
             let name = font::TEXT.shorten(name, place.w - 6);
             canvas.text_centered(&font::TEXT, place, &name, color);
+            if self.key == "ntp_sync" {
+                let x = area.x + area.w + 14;
+                let label = tr("Last synced:", "Ostatnia synchronizacja:");
+                canvas.text(&font::TEXT, x, area.y, label, MUTED);
+                let mut stamp = Text::<32>::default();
+                match last_sync {
+                    Some(t) => {
+                        let _ = write!(
+                            stamp,
+                            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                            t.year, t.month, t.day, t.hour, t.minute, t.second
+                        );
+                    }
+                    None => stamp.push_str(tr("Never", "Nigdy")),
+                }
+                canvas.text(&font::TEXT, x, area.y + 17, &stamp, TEXT);
+            }
         }
     }
 }
@@ -599,7 +625,9 @@ fn delta_main() -> usize {
     let mut sent_volume = None;
     // The page with the accounts or the network, while it is shown.
     let mut special: Option<Special> = None;
+    let mut ntp_notice: Option<(&'static str, u32)> = None;
     loop {
+        let last_sync = last_clock_sync();
         bar.height = window.canvas().height();
         if special.is_none() {
             special = Special::for_page(bar.page());
@@ -684,7 +712,7 @@ fn delta_main() -> usize {
             &rows,
             &all,
             (active, shown, typing.as_ref()),
-            saved,
+            (saved, last_sync, ntp_notice),
             (&view, scroll_bar.held(), list_bar.held()),
         );
         window.present();
@@ -842,8 +870,11 @@ fn delta_main() -> usize {
         if page != bar.selected {
             (bar.selected, active, saved, scrolled) = (page, 0, true, 0);
             bar.follow();
-            (level, typing) = (None, None);
+            (level, typing, ntp_notice) = (None, None, None);
             continue;
+        }
+        if matches!(event, Some(Event::Key(..) | Event::Click { .. })) {
+            ntp_notice = None;
         }
         let Some(row) = rows[active] else { continue };
         // Only real changes reach the driver, so that a click changes the volume once.
@@ -865,6 +896,60 @@ fn delta_main() -> usize {
             value = Some(text);
         }
         if let Some(value) = value {
+            if row.key == "ntp_sync" {
+                let busy = Some((tr("Synchronizing...", "Synchronizuję..."), MUTED));
+                draw(
+                    &mut window.canvas(),
+                    &bar,
+                    &rows,
+                    &all,
+                    (active, shown, typing.as_ref()),
+                    (true, last_sync, busy),
+                    (&view, scroll_bar.held(), list_bar.held()),
+                );
+                window.present();
+                match ntp::sync(netstack::ntp::DEFAULT_SERVER) {
+                    Ok(_) => {
+                        ntp_notice = Some((
+                            tr(
+                                "Synchronized with pool.ntp.org.",
+                                "Zsynchronizowano z pool.ntp.org.",
+                            ),
+                            OK_GREEN,
+                        ));
+                        let _ = client::settings_changed();
+                    }
+                    Err(errno::ENETUNREACH) => {
+                        ntp_notice = Some((
+                            tr("Network is unreachable.", "Sieć jest niedostępna."),
+                            WARN_RED,
+                        ));
+                        sound::play(Sound::Exclamation);
+                    }
+                    Err(errno::ETIMEDOUT) => {
+                        ntp_notice = Some((
+                            tr(
+                                "No answer from time server.",
+                                "Serwer czasu nie odpowiedział.",
+                            ),
+                            WARN_RED,
+                        ));
+                        sound::play(Sound::Exclamation);
+                    }
+                    Err(_) => {
+                        ntp_notice = Some((
+                            tr(
+                                "Synchronization failed.",
+                                "Synchronizacja nie powiodła się.",
+                            ),
+                            WARN_RED,
+                        ));
+                        sound::play(Sound::Exclamation);
+                    }
+                }
+                saved = true;
+                continue;
+            }
             saved = match row.lists_sounds() {
                 true => {
                     tested = choice.unwrap_or(0);
@@ -929,7 +1014,7 @@ fn draw(
     rows: &[Option<Row>; MAX_ROWS],
     all: &str,
     (active, level, typing): (usize, Option<i32>, Option<&Field>),
-    saved: bool,
+    (saved, last_sync, ntp_notice): (bool, Option<ClockPacket>, Option<(&'static str, u32)>),
     (view, held, list_held): (&View, bool, bool),
 ) {
     canvas.fill(canvas.clip(), BG);
@@ -940,10 +1025,21 @@ fn draw(
     for (i, row) in rows.iter().flatten().enumerate() {
         let active = i == active;
         let typing = typing.filter(|_| active);
-        row.draw(canvas, all, active, level.filter(|_| active), typing);
+        row.draw(
+            canvas,
+            all,
+            active,
+            level.filter(|_| active),
+            typing,
+            last_sync,
+        );
     }
     canvas.set_clip(whole);
     view.draw(canvas, held);
+    if let Some((notice, color)) = ntp_notice {
+        canvas.text(&font::TEXT, LEFT, canvas.height() - 28, notice, color);
+        return;
+    }
     let sounds = rows[active].is_some_and(|row| row.lists_sounds());
     let hint = match saved {
         true if typing.is_some() => tr(

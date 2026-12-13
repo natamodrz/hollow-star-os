@@ -14,6 +14,7 @@
 
 pub mod config;
 mod dhcp;
+pub mod ntp;
 mod ring;
 mod tcp;
 pub mod wire;

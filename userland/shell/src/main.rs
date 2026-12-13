@@ -41,6 +41,7 @@ net                  network card and addresses
 host <name>          address of a computer (DNS)
 ping <host> [count]  send echo requests
 wget <url> [path]    download over HTTP (to a file, or count the bytes)
+ntp [server]         synchronize the clock over NTP (default pool.ntp.org)
 reboot               restart the computer
 poweroff             switch the computer off
 'run' and 'hello' continue in the background with '&' at the end.";
@@ -164,6 +165,7 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
         "host" => network::host(rest)?,
         "ping" => network::ping(rest)?,
         "wget" => network::wget(rest)?,
+        "ntp" => network::ntp(rest)?,
         "reboot" => drop(reboot()?),
         "poweroff" => drop(power_off()?),
         _ => println!("Unknown command '{command}'. Type 'help' for commands."),

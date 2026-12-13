@@ -17,9 +17,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 pub use delta_abi;
 use delta_abi::{
     ClockPacket, ControllerInfo, DmaPageInfo, IPC_MAX_DATA, IpcMessage, MSG_CLOCK_READ,
-    MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
-    SERVICE_FOR_CHILDREN, SVC_CLOCK, SVC_UART, ScreenInfo, SdMmioInfo, SysCaps, SyscallId,
-    UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG, unpack_msg,
+    MSG_CLOCK_SET, MSG_CLOCK_SYNC_INFO, MSG_UART_READ, MSG_UART_WRITE, POWER_CMD_BUTTON,
+    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, SERVICE_FOR_CHILDREN, SVC_CLOCK, SVC_UART, ScreenInfo,
+    SdMmioInfo, SysCaps, SyscallId, UART_READ_WAIT, UartMmioInfo, WAIT_NO_HANG, pack_msg,
+    unpack_msg,
 };
 pub use shm::Shm;
 
@@ -223,11 +224,28 @@ pub fn try_wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, WAIT_NO_HANG, 0, 0])
 }
 
-/// Milliseconds since the kernel started.
 /// Date and time. `None` if the PC has no working clock.
 pub fn clock() -> Option<ClockPacket> {
     let port = service_lookup(SVC_CLOCK).ok()?;
     unpack_msg(&port_call(port, &IpcMessage::new(MSG_CLOCK_READ)).ok()?)
+}
+
+/// Sets the hardware clock (UTC). When `from_ntp` is true, `svc.clock` also records the time of
+/// this synchronization.
+pub fn set_clock(time: &ClockPacket, from_ntp: bool) -> Result<()> {
+    let port = service_lookup(SVC_CLOCK)?;
+    let mut msg = pack_msg(MSG_CLOCK_SET, time);
+    msg.flags = u32::from(from_ntp);
+    let reply = port_call(port, &msg)?;
+    unpack_msg::<ClockPacket>(&reply)
+        .map(drop)
+        .ok_or(delta_abi::errno::EINVAL)
+}
+
+/// When the clock was last synchronized with NTP since the start, if ever.
+pub fn last_clock_sync() -> Option<ClockPacket> {
+    let port = service_lookup(SVC_CLOCK).ok()?;
+    unpack_msg(&port_call(port, &IpcMessage::new(MSG_CLOCK_SYNC_INFO)).ok()?)
 }
 
 pub fn uptime_ms() -> u64 {

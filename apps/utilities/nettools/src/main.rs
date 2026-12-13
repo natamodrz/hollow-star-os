@@ -8,6 +8,8 @@
 
 extern crate libdelta_posix;
 
+mod ntp;
+
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::fmt::{self, Write};
 
@@ -115,9 +117,10 @@ pub unsafe extern "C" fn main(
         "nc" => nc(args),
         "wget" => wget(args),
         "ftp" => ftp(args),
+        "ntp" => ntp_cmd(args),
         "netcfg" => netcfg(args),
         _ => {
-            say!("Network commands: ping, host, nslookup, ifconfig, nc, wget, ftp, netcfg");
+            say!("Network commands: ping, host, nslookup, ifconfig, nc, wget, ftp, ntp, netcfg");
             2
         }
     }
@@ -906,4 +909,47 @@ fn reload() -> libdelta::Result<()> {
 fn usage(text: &str) -> c_int {
     complain!("usage: {text}");
     2
+}
+
+fn ntp_cmd(args: &[&str]) -> c_int {
+    let mut quiet = false;
+    let mut server = "";
+    for &arg in args {
+        match arg {
+            "-q" | "--quiet" => quiet = true,
+            a if a.starts_with('-') => return usage("ntp [-q] [server]"),
+            a if server.is_empty() => server = a,
+            _ => return usage("ntp [-q] [server]"),
+        }
+    }
+    let name = if server.is_empty() {
+        netstack::ntp::DEFAULT_SERVER
+    } else {
+        server
+    };
+    match ntp::sync(name) {
+        Ok(res) => {
+            if !quiet {
+                let c = res.clock;
+                say!(
+                    "NTP {name} ({}): {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC (stratum {})",
+                    Shown(res.address),
+                    c.year,
+                    c.month,
+                    c.day,
+                    c.hour,
+                    c.minute,
+                    c.second,
+                    res.stratum
+                );
+            }
+            0
+        }
+        Err(code) => {
+            if !quiet {
+                complain!("ntp: {name}: {}", reason(code));
+            }
+            1
+        }
+    }
 }

@@ -12,3 +12,4 @@ bench = false
 
 [dependencies]
 libdelta = { path = "../libdelta" }
+netstack = { path = "../netstack" }

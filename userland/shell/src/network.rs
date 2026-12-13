@@ -1,4 +1,7 @@
-//! Network commands: `net`, `host`, `ping` and `wget`.
+//! Network commands: `net`, `host`, `ping`, `wget` and `ntp`.
+
+#[path = "../../../apps/utilities/nettools/src/ntp.rs"]
+mod ntp_client;
 
 use libdelta::delta_abi::errno;
 use libdelta::net::{self, Ip, Socket};
@@ -90,6 +93,30 @@ pub fn wget(rest: &str) -> Result<()> {
     println!(
         "wget: {bytes} bytes in {ms} ms ({} KiB/s)",
         bytes as u64 * 1000 / 1024 / ms
+    );
+    Ok(())
+}
+
+pub fn ntp(rest: &str) -> Result<()> {
+    let server = rest.split_whitespace().next().unwrap_or("");
+    let name = if server.is_empty() {
+        netstack::ntp::DEFAULT_SERVER
+    } else {
+        server
+    };
+    wait(name);
+    let res = ntp_client::sync(name)?;
+    let c = res.clock;
+    println!(
+        "NTP {name} ({}): {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC (stratum {})",
+        show(res.address),
+        c.year,
+        c.month,
+        c.day,
+        c.hour,
+        c.minute,
+        c.second,
+        res.stratum
     );
     Ok(())
 }

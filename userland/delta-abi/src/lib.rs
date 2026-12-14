@@ -434,6 +434,10 @@ pub const MSG_DESKTOP_TRAY_SET: u64 = 0x783;
 pub const MSG_DESKTOP_TRAY_POLL: u64 = 0x784;
 /// Removes (hides) the calling process's tray applet from the top bar (Standard edition).
 pub const MSG_DESKTOP_TRAY_REMOVE: u64 = 0x785;
+/// Queries whether Game Mode is currently active (Standard edition).
+/// Reply `arg`: bit 0 = active, bit 1 = active due to a game window, bit 2 = active via settings.
+/// Reply `text`: title of the active game window, if any.
+pub const MSG_DESKTOP_GAME_STATE: u64 = 0x786;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Deck ignores it and answers at once).
@@ -446,6 +450,10 @@ pub const DESKTOP_POLL_TEXT: u32 = 4;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: the pointer is over something that can be clicked
 /// (Standard edition).
 pub const DESKTOP_POLL_HAND: u32 = 8;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: lock the pointer to the center of the focused
+/// window, hide the cursor, and deliver raw relative `(dx, dy)` deltas via `KeyCode::PointerDrag`
+/// until released or `Esc` is pressed (Standard edition, e.g. for 3D games / crosshair).
+pub const DESKTOP_POLL_LOCK: u32 = 16;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the picture behind all windows (Standard edition).
 pub const DESKTOP_BACKGROUND: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the program understands [`KeyCode::Resize`]
@@ -455,6 +463,9 @@ pub const DESKTOP_RESIZABLE: u32 = 2;
 pub const DESKTOP_ON_TOP: u32 = 4;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: no title bar and no border (Standard edition).
 pub const DESKTOP_BORDERLESS: u32 = 8;
+/// `flags` value for [`MSG_DESKTOP_CONNECT`]: automatically activate Game Mode while this window
+/// is open (disables blur/wallpaper motion and shows the monochrome controller icon in the tray).
+pub const DESKTOP_GAME_MODE: u32 = 16;
 /// Bits of `flags` for [`MSG_DESKTOP_CONNECT`] from here on: the width in pixels of a panel at the
 /// left edge of the window that the desktop may show as glass in a theme of glass, where its
 /// pixels have the color of panels (Standard edition).

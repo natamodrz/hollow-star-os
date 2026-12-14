@@ -209,11 +209,13 @@ icon install 68 48 34 24
 
 # Packages: a closed box with tape.
 icon packages 68 48 34 24
- poly E7B877 C98F48 24 4 44 13 24 22 4 13
- poly C98F48 9C6830 4 13 24 22 24 45 4 36
- poly B37A3C 7E5224 24 22 44 13 44 36 24 45
- poly FFD166 F4B41A 12 9.4 32 18.4 32 22 12 13
- line FFF1C9 FFD166 1.6 24 22 24 45
+ poly EBC282 D4A15A 24 5 44 14 24 23 4 14
+ poly C98F48 9E692E 4 14 24 23 24 44 4 35
+ poly A67034 784B1E 24 23 44 14 44 35 24 44
+ poly FFD166 F4B41A 12.5 10.175 18 7.7 38 16.7 32.5 19.175
+ poly F4B41A D49612 32.5 19.175 38 16.7 38 25.5 32.5 27.975
+ poly F4F1E8 D8D2C5 8 21.5 17 25.55 17 31.55 8 27.5
+ line 6E441A 5A3614 1.2 24 23 24 44
 
 icon computer 48 24
  rect 7C8BA8 4A5670 3 5 42 30 5
@@ -664,6 +666,18 @@ icon tray_offline 18
 icon tray_eject 18
  poly FFFFFF E4EBF6 24 7 42 28 6 28
  rect FFFFFF E4EBF6 6 33 36 8 2.5
+
+# Monochrome black-and-white game controller for Game Mode in the system tray.
+icon tray_gamepad 18
+ rect FFFFFF E4EBF6 5 13 38 19 9
+ circle FFFFFF E4EBF6 11 30 7
+ circle FFFFFF E4EBF6 37 30 7
+ rect 141820 141820 11 20 10 3.5 1
+ rect 141820 141820 14.2 16.8 3.5 10 1
+ circle 141820 141820 34 19 2.4
+ circle 141820 141820 38 23 2.4
+ circle 141820 141820 30 23 2.4
+ circle 141820 141820 34 27 2.4
 
 icon tray_sound 18
  poly FFFFFF E4EBF6 4 17 13 17 25 6 25 42 13 31 4 31

@@ -258,7 +258,7 @@ fn run() -> Result<()> {
     let mut color = Shm::new(size * 4)?;
     let mut depth = Shm::new(size * 4)?;
     let title = tr("3D demos", "Dema 3D");
-    let mut window = Window::open(title, WIDTH as usize, HEIGHT as usize)?;
+    let mut window = Window::game(title, WIDTH as usize, HEIGHT as usize)?;
     let start = uptime_ms();
     let mut scene = Scene::Torus;
     let (mut frames, mut since, mut rate) = (0u64, start, 0u64);

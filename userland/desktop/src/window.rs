@@ -189,6 +189,10 @@ pub struct Window {
     pub presenter: Option<IpcMessage>,
     /// Also gets movements without a button.
     pub hovers: bool,
+    /// Pointer is locked to the center of this window (hidden cursor, relative deltas).
+    pub pointer_locked: bool,
+    /// Automatically activates Game Mode while this window is visible.
+    pub game_mode: bool,
     /// What the program wants the pointer to look like.
     pub pointer: Pointer,
     pub resizable: bool,
@@ -234,6 +238,8 @@ impl Window {
             reader: None,
             presenter: None,
             hovers: false,
+            pointer_locked: false,
+            game_mode: false,
             pointer: Pointer::Arrow,
             resizable: false,
             on_top: false,

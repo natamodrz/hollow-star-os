@@ -1,14 +1,14 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_HIDDEN,
-    DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT,
-    DESKTOP_RESIZABLE, DESKTOP_SIDE_SHIFT, DesktopPacket, KeyCode, LAUNCH_ERROR,
-    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
-    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
-    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, SVC_DESKTOP, errno,
-    pack_msg, unpack_msg,
+    CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_GAME_MODE,
+    DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK,
+    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DESKTOP_SIDE_SHIFT, DesktopPacket,
+    KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
+    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET,
+    SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
@@ -137,12 +137,30 @@ pub struct Window {
     /// Where the pointer was last seen over the window, for [`Event::Scroll`].
     pub place: (i32, i32),
     pub reports_close: bool,
+    pointer_locked: bool,
 }
 
 impl Window {
     /// Opens a window for a picture of about this size. The desktop may choose a smaller one.
     pub fn open(title: &str, width: usize, height: usize) -> Result<Self> {
         Self::connect(title, width, height, 0)
+    }
+
+    /// Opens a window in Game Mode (`DESKTOP_GAME_MODE`): automatically disables blur/wallpaper
+    /// motion while open and displays the monochrome gamepad icon in the system tray.
+    pub fn game(title: &str, width: usize, height: usize) -> Result<Self> {
+        Self::connect(title, width, height, DESKTOP_GAME_MODE)
+    }
+
+    /// Locks the cursor to the center of this window (hiding it and delivering relative `(dx, dy)`
+    /// deltas in [`Event::Drag`]/[`Event::Hover`]) while focused, e.g. for 3D games / crosshairs.
+    /// Automatically released when `Esc` is pressed.
+    pub fn set_pointer_lock(&mut self, locked: bool) {
+        self.pointer_locked = locked;
+    }
+
+    pub fn pointer_locked(&self) -> bool {
+        self.pointer_locked
     }
 
     /// Like [`Self::open`], for programs that react to [`Event::Resize`].
@@ -204,6 +222,7 @@ impl Window {
             pressed: None,
             place: (-1, -1),
             reports_close: false,
+            pointer_locked: false,
             menu_bar: MenuBar {
                 port,
                 menus: 0,
@@ -380,13 +399,21 @@ impl Window {
             Pointer::Text => DESKTOP_POLL_TEXT,
             Pointer::Hand => DESKTOP_POLL_HAND,
         };
-        let flags = wait | pointer | DESKTOP_POLL_HOVER;
+        let lock = if self.pointer_locked {
+            DESKTOP_POLL_LOCK
+        } else {
+            0
+        };
+        let flags = wait | pointer | DESKTOP_POLL_HOVER | lock;
         let Ok(reply) = call(self.port, MSG_DESKTOP_POLL_KEY, flags, &request) else {
             exit(0)
         };
         let (x, y) = reply.pointer_xy();
         let (x, y, buttons) = (x as i32, y as i32, reply.key_ch);
         let kind = KeyCode::from_u8(reply.key_kind);
+        if kind == KeyCode::Esc && self.pointer_locked {
+            self.pointer_locked = false;
+        }
         if matches!(
             kind,
             KeyCode::PointerClick

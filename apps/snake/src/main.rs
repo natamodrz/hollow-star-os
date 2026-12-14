@@ -196,7 +196,7 @@ impl Game {
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let mut window = match Window::open(tr("Snake", "Wąż"), WIDTH as usize, HEIGHT as usize) {
+    let mut window = match Window::game(tr("Snake", "Wąż"), WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("Snake: no window, error {code}");

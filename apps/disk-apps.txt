@@ -16,3 +16,4 @@ tray-battery /system/tray/tray-battery
 tray-network /system/tray/tray-network
 tray-volume /system/tray/tray-volume
 tray-eject /system/tray/tray-eject
+tray-gamemode /system/tray/tray-gamemode

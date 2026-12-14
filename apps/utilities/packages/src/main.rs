@@ -90,6 +90,18 @@ fn describe(error: Error) -> &'static str {
     tr(english, polish)
 }
 
+/// Whether installing `package` touches `/system/` (drivers, system binaries, etc.).
+fn needs_admin(package: &Package) -> bool {
+    package
+        .files()
+        .flatten()
+        .any(|entry| !entry.path.starts_with("/user/"))
+}
+
+fn is_admin() -> bool {
+    fs::session().is_none_or(|session| session.admin)
+}
+
 fn install_window(window: &mut Window, path: &str) -> Result<()> {
     let data = fs::read(path);
     let parsed = data.as_deref().map(Package::parse);
@@ -101,6 +113,10 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
         Ok(Err(error)) => State::Refused(describe(*error)),
         Ok(Ok(package)) => match package.check(ARCH) {
             Err(error) => State::Refused(describe(error)),
+            Ok(()) if !is_admin() && needs_admin(package) => State::Refused(tr(
+                "Only an administrator can install system-wide packages. You can install apps only for your own account.",
+                "Tylko administrator może instalować paczki systemowe. Możesz instalować aplikacje tylko dla własnego konta.",
+            )),
             Ok(()) if missing_need(package).is_some() => State::Refused(tr(
                 "First install the packages that this one needs.",
                 "Najpierw zainstaluj paczki, których ta potrzebuje.",
@@ -150,6 +166,9 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
 
 /// Writes the files of a checked package and its record.
 fn install(package: &Package) -> Result<()> {
+    if !is_admin() && needs_admin(package) {
+        return Err(errno::EPERM);
+    }
     let old = fs::read(&record_path(package.name())).ok();
     let old_manifest = old.as_deref().and_then(|o| core::str::from_utf8(o).ok());
     let owned = |path: &str| {

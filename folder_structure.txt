@@ -106,7 +106,8 @@ hollow-star-os/
 │   │   ├── battery/          # tray-battery: battery gauge, status menu, low-battery warning
 │   │   ├── network/          # tray-network: NIC link/IP icon and menu
 │   │   ├── volume/           # tray-volume: volume/mute control and hardware volume keys
-│   │   └── eject/            # tray-eject: removable USB/disc unmount and CD/DVD tray eject (Super+E)
+│   │   ├── eject/            # tray-eject: removable USB/disc unmount and CD/DVD tray eject (Super+E)
+│   │   └── gamemode/         # tray-gamemode: monochrome game controller indicator when Game Mode is active
 │   └── utilities/            # Start → Utilities
 │       ├── disks/            # Disks with their partitions and names, tools that test them, formatting
 │       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file

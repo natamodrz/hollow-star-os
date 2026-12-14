@@ -15,16 +15,17 @@ use core::fmt::Write as _;
 use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
     AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
-    DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
-    DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
-    KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO,
-    LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
-    LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
-    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
-    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER,
-    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    DESKTOP_GAME_MODE, DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
+    DESKTOP_POLL_LOCK, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket,
+    IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE,
+    LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE,
+    LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS,
+    MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
+    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL,
+    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ,
+    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
     POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno,
     pack_msg, pointer_btn, unpack_msg,
 };
@@ -76,7 +77,8 @@ const FAREWELL_MS: u64 = 2500;
 /// Shortest time for logging out.
 const FAREWELL_MIN_MS: u64 = 1500;
 /// Programs that change the whole system, which only administrators may start.
-const FOR_ADMINS: [&str; 3] = ["Disks", "Update", "Packages"];
+/// (`Packages` allows non-admins to install user-only packages into their own `/user/` folder.)
+const FOR_ADMINS: [&str; 2] = ["Disks", "Update"];
 /// How long programs may take to end when the user logs out.
 const LOG_OUT_MS: u64 = 3000;
 const TESTS_PROGRAM: &str = "/user/desktop/Tests.hsapp/exec";
@@ -530,6 +532,24 @@ impl Desktop {
                 self.tray.poll(sender, user, *msg, &packet, uptime_ms());
                 return;
             }
+            MSG_DESKTOP_GAME_STATE => {
+                let game_win = self
+                    .windows
+                    .iter()
+                    .flatten()
+                    .find(|w| w.visible() && w.game_mode);
+                let mut flags = 0u64;
+                if game_win.is_some() {
+                    flags |= 1 | 2;
+                }
+                if self.game {
+                    flags |= 1 | 4;
+                }
+                let title = game_win.map_or("", Window::title);
+                let mut reply = DesktopPacket::with_text(title.as_bytes());
+                reply.arg = flags;
+                Ok(reply)
+            }
             MSG_DESKTOP_CONNECT => self.connect(sender, msg.flags, &packet),
             MSG_DESKTOP_PRESENT if self.hidden(sender, &packet) => {
                 let mut reply = DesktopPacket::empty();
@@ -576,6 +596,7 @@ impl Desktop {
                             0
                         };
                         window.hovers = msg.flags & DESKTOP_POLL_HOVER != 0;
+                        window.pointer_locked = msg.flags & DESKTOP_POLL_LOCK != 0;
                         window.pointer = match msg.flags {
                             flags if flags & DESKTOP_POLL_TEXT != 0 => Pointer::Text,
                             flags => Pointer::hand(flags & DESKTOP_POLL_HAND != 0),
@@ -910,6 +931,7 @@ impl Desktop {
         window.resizable = flags & DESKTOP_RESIZABLE != 0;
         window.on_top = flags & DESKTOP_ON_TOP != 0;
         window.borderless = borderless;
+        window.game_mode = flags & DESKTOP_GAME_MODE != 0;
         window.flags = flags;
         window.used = self.last_used;
         window.away = away;
@@ -1049,7 +1071,7 @@ impl Desktop {
         }
     }
 
-    /// Spawns every ELF tray daemon found in `/system/tray` and `/user/tray`.
+    /// Spawns every ELF tray daemon found in `/system/tray`, `/user/tray`, and `/user/<account>/tray`.
     fn start_tray_daemons(&mut self) {
         let user = self.user();
         if self
@@ -1060,7 +1082,16 @@ impl Desktop {
         {
             return;
         }
-        for dir in ["/system/tray", "/user/tray"] {
+        let mut account_tray = Text::<64>::default();
+        if let Some(session) = &self.session {
+            account_tray.push_str("/user/");
+            account_tray.push_str(session.name());
+            account_tray.push_str("/tray");
+        }
+        for dir in ["/system/tray", "/user/tray", &*account_tray] {
+            if dir.is_empty() {
+                continue;
+            }
             let Ok(list) = fs::list(dir) else {
                 continue;
             };
@@ -1171,10 +1202,30 @@ impl Desktop {
         windows.any(|window| window.pid == pid && window.motion.is_some())
     }
 
+    /// Whether Game Mode is active (either via `game=1` setting or a running `DESKTOP_GAME_MODE` window).
+    fn in_game_mode(&self) -> bool {
+        self.game
+            || self
+                .windows
+                .iter()
+                .flatten()
+                .any(|w| w.visible() && w.game_mode)
+    }
+
+    /// Whether the focused window currently holds pointer lock (cursor hidden & centered).
+    fn pointer_locked(&self) -> bool {
+        !self.locked()
+            && self.menu == Menu::None
+            && self
+                .focus()
+                .and_then(|i| self.windows[i].as_ref())
+                .is_some_and(|w| w.pointer_locked)
+    }
+
     /// Draws the next pictures of everything that appears or vanishes.
     fn animate(&mut self, now: u64) {
         // In game mode animations get about 20 pictures a second, so that games get the rest.
-        if self.game && now < self.now + GAME_FRAME_MS {
+        if self.in_game_mode() && now < self.now + GAME_FRAME_MS {
             return;
         }
         self.now = now;
@@ -2219,6 +2270,12 @@ impl Desktop {
             KeyCode::AltTab => self.next_window(),
             KeyCode::CtrlQ => self.close_focused(),
             _ => {
+                if key == KeyCode::Esc
+                    && let Some(window) = self.focused()
+                    && window.pointer_locked
+                {
+                    window.pointer_locked = false;
+                }
                 if let Some(window) = self.active() {
                     window.send(Event::key(key, ch));
                 }
@@ -2254,17 +2311,60 @@ impl Desktop {
 
     fn move_pointer(&mut self, report: &PointerPacket) {
         let screen = self.screen.area;
-        let (old_x, old_y) = self.pointer.unwrap_or((screen.w / 2, screen.h / 2));
         let touchpad = report.flags & POINTER_FLAG_TOUCHPAD != 0;
-        let (x, y) = self.motion[usize::from(touchpad)].step(report.x.into(), report.y.into());
-        let x = (old_x + x).clamp(0, screen.w - 1);
-        let y = (old_y + y).clamp(0, screen.h - 1);
-        if self.pointer != Some((x, y)) {
-            self.pointer = Some((x, y));
-        }
+        let (dx, dy) = self.motion[usize::from(touchpad)].step(report.x.into(), report.y.into());
         let pressed = report.buttons & !self.buttons;
         let released = self.buttons & !report.buttons;
         self.buttons = report.buttons;
+
+        if self.pointer_locked()
+            && let Some(index) = self.focus()
+            && let Some(window) = &mut self.windows[index]
+        {
+            let cx = window.content.x + window.content.w / 2;
+            let cy = window.content.y + window.content.h / 2;
+            self.pointer = Some((cx, cy));
+            if dx != 0 || dy != 0 {
+                window.send(Event {
+                    kind: KeyCode::PointerDrag,
+                    ch: report.buttons,
+                    x: dx,
+                    y: dy,
+                });
+            }
+            if pressed != 0 {
+                window.send(Event {
+                    kind: KeyCode::PointerClick,
+                    ch: pressed,
+                    x: window.content.w / 2,
+                    y: window.content.h / 2,
+                });
+            }
+            if released != 0 {
+                window.send(Event {
+                    kind: KeyCode::PointerRelease,
+                    ch: released,
+                    x: window.content.w / 2,
+                    y: window.content.h / 2,
+                });
+            }
+            if report.wheel != 0 {
+                window.send(Event {
+                    kind: KeyCode::Scroll,
+                    ch: report.wheel as u8,
+                    x: window.content.w / 2,
+                    y: window.content.h / 2,
+                });
+            }
+            return;
+        }
+
+        let (old_x, old_y) = self.pointer.unwrap_or((screen.w / 2, screen.h / 2));
+        let x = (old_x + dx).clamp(0, screen.w - 1);
+        let y = (old_y + dy).clamp(0, screen.h - 1);
+        if self.pointer != Some((x, y)) {
+            self.pointer = Some((x, y));
+        }
 
         match self.grab {
             Grab::Move(from_x, from_y) => self.drag(x - from_x, y - from_y),
@@ -2666,15 +2766,18 @@ impl Desktop {
         }
         let live = match self.menu {
             Menu::None => false,
-            Menu::Start(_) => self.start_glass_live,
+            Menu::Start(_) => self.start_glass_live && !self.in_game_mode(),
             _ => true,
         };
         if live && !below.intersect(self.menu_area(self.menu)).is_empty() {
             self.start_glass.forget();
         }
         let mut areas = self.screen.take_changes();
-        let visible =
-            self.running && self.boot.is_none() && self.end.is_none() && self.ends.is_none();
+        let visible = self.running
+            && self.boot.is_none()
+            && self.end.is_none()
+            && self.ends.is_none()
+            && !self.pointer_locked();
         let pointer = self.pointer.filter(|_| visible);
         let pointer = pointer.map(|(x, y)| (x, y, self.shape(), self.look));
         let moved = self.shown.map(|shown| shown.0) != pointer;

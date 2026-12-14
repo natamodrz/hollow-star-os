@@ -230,7 +230,7 @@ impl Game {
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let title = tr("Bounce", "Odbijanka");
-    let mut window = match Window::open(title, WIDTH as usize, HEIGHT as usize) {
+    let mut window = match Window::game(title, WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
         Err(code) => {
             println!("Bounce: no window, error {code}");

@@ -1,6 +1,8 @@
 /* Checks the POSIX layer of libdelta-posix (TBA-7 stage 2). Started as "PosixTest child", it is
  * the program on the other end of the pipes. Prints "POSIX OK" when everything works. */
 #include <ctype.h>
+#include <delta/audio.h>
+#include <delta/window.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -12,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -381,6 +384,26 @@ int main(int argc, char **argv) {
     setitimer(ITIMER_VIRTUAL, &zero, NULL);
     setitimer(ITIMER_PROF, &zero, NULL);
     check(it_ok, "setitimer/getitimer ITIMER_VIRTUAL + ITIMER_PROF");
+
+    /* Entropy: getrandom() + /dev/urandom. */
+    unsigned char r1[32] = {0}, r2[32] = {0};
+    int rand_ok = getrandom(r1, sizeof r1, 0) == (ssize_t)sizeof r1;
+    int ufd = open("/dev/urandom", O_RDONLY);
+    if (ufd >= 0) {
+        rand_ok &= read(ufd, r2, sizeof r2) == (ssize_t)sizeof r2;
+        close(ufd);
+    } else {
+        rand_ok = 0;
+    }
+    int nonzero = 0;
+    for (size_t i = 0; i < sizeof r1; i++) nonzero |= (r1[i] | r2[i]);
+    rand_ok &= nonzero != 0 && memcmp(r1, r2, sizeof r1) != 0;
+    check(rand_ok, "getrandom() and /dev/urandom entropy");
+
+    /* C audio status API (returns 0/1 if svc.audio is present, -1 with ENOENT otherwise). */
+    uint64_t frames = 0;
+    int astat = delta_audio_status(&frames);
+    check(astat >= 0 || errno == ENOENT, "delta_audio_status() C API");
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;

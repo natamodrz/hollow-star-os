@@ -71,6 +71,8 @@ pub enum Fd {
         read: u32,
         write: u32,
     },
+    /// `/dev/urandom` and `/dev/random` backed by `libdelta::entropy`.
+    Random,
 }
 
 struct Table {
@@ -181,6 +183,9 @@ pub fn set_private(fd: usize, private: bool) {
 /// Opens a file for a descriptor. Errors as negative numbers.
 fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
     let name = path.as_str();
+    if matches!(name, "/dev/urandom" | "/dev/random") {
+        return Ok(Fd::Random);
+    }
     let stat = fs::stat(name);
     if stat.as_ref().is_ok_and(|s| s.is_dir) {
         return Err(-21);
@@ -333,6 +338,10 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
     let out = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), count) };
     match get(fd) {
         Some(Fd::Terminal) => crate::terminal::read(out),
+        Some(Fd::Random) => {
+            crate::random::fill_entropy(out);
+            out.len() as isize
+        }
         Some(Fd::Pipe { id, write: false }) | Some(Fd::Pair { read: id, .. }) if count > 0 => {
             match pipe::read(id, out) {
                 Ok(len) => len as isize,
@@ -405,7 +414,7 @@ pub extern "C" fn close(fd: c_int) -> c_int {
     };
     table().fds[fd as usize] = None;
     match what {
-        Fd::Terminal => 0,
+        Fd::Terminal | Fd::Random => 0,
         Fd::Pipe { id, write } => {
             if write {
                 flush_out();
@@ -457,7 +466,7 @@ pub extern "C" fn close(fd: c_int) -> c_int {
 /// Another descriptor for the same thing.
 fn share(what: Fd) {
     match what {
-        Fd::Terminal => {}
+        Fd::Terminal | Fd::Random => {}
         Fd::Pipe { id, write } => pipe::share(id, write),
         Fd::Pair { read, write } => {
             pipe::share(read, false);
@@ -679,7 +688,7 @@ pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
                 write!(out, "{fd}=s{id}{};", if *nonblock { "n" } else { "" })
             }
             Some(Fd::Pair { read, write }) => write!(out, "{fd}=u{read},{write};"),
-            Some(Fd::File(_)) | None => Ok(()),
+            Some(Fd::File(_)) | Some(Fd::Random) | None => Ok(()),
         };
     }
 }

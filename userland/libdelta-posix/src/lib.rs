@@ -8,6 +8,7 @@
 
 #![no_std]
 
+mod audio;
 mod files;
 mod info;
 mod memory;
@@ -15,9 +16,11 @@ mod path;
 mod pipe;
 mod process;
 mod pthread;
+mod random;
 mod signal;
 mod socket;
 mod terminal;
+mod window;
 
 use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;

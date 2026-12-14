@@ -37,6 +37,15 @@ const START_HEADER: i32 = 48;
 const START_FOOTER: i32 = 36;
 const START_EDGE: i32 = 16;
 pub const START_COLUMNS: usize = 5;
+/// Maximum number of user-installed apps shown in Start.
+pub const MAX_USER_APPS: usize = 14;
+
+/// A user-installed program found in `/user/apps` (or `/user/<account>/apps`).
+#[derive(Clone, Copy, Default)]
+pub struct UserApp {
+    pub name: Text<32>,
+    pub path: Text<96>,
+}
 
 pub struct App {
     pub name: &'static str,
@@ -409,16 +418,32 @@ pub fn dock_label(canvas: &mut Canvas, dock: &Dock, slot: usize, name: &str) {
     canvas.text_centered(&font::TEXT, area, name, ACCENT_AMBER);
 }
 
-pub fn start_area(screen: Rect) -> Rect {
+fn start_max_rows(screen: Rect) -> i32 {
+    let avail = screen.h - 2 * TOPBAR_HEIGHT - START_HEADER - START_FOOTER;
+    (avail / TILE_HEIGHT).clamp(3, 5)
+}
+
+/// How many user-installed apps fit in Start on `screen`.
+pub fn start_capacity(screen: Rect) -> usize {
+    let total = start_max_rows(screen) as usize * START_COLUMNS;
+    total.saturating_sub(FOLDER + 1).min(MAX_USER_APPS)
+}
+
+pub fn start_area(screen: Rect, count: usize) -> Rect {
     let columns = (FOLDER + 1).min(START_COLUMNS) as i32;
-    let rows = (FOLDER + 1).div_ceil(START_COLUMNS) as i32;
+    let rows = (count.max(FOLDER + 1).div_ceil(START_COLUMNS) as i32).min(start_max_rows(screen));
     let w = columns * TILE_WIDTH + 2 * START_EDGE - 8;
     let h = START_HEADER + rows * TILE_HEIGHT + START_FOOTER;
     Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
 }
 
-pub fn start_tile(screen: Rect, index: usize) -> Rect {
-    let area = start_area(screen);
+/// Largest Start area possible on `screen`, for allocating [`Glass`].
+pub fn start_max_area(screen: Rect) -> Rect {
+    start_area(screen, FOLDER + 1 + start_capacity(screen))
+}
+
+pub fn start_tile(screen: Rect, count: usize, index: usize) -> Rect {
+    let area = start_area(screen, count);
     let (column, row) = (index % START_COLUMNS, index / START_COLUMNS);
     let x = area.x + START_EDGE + column as i32 * TILE_WIDTH;
     let y = area.y + START_HEADER + row as i32 * TILE_HEIGHT;
@@ -428,11 +453,15 @@ pub fn start_tile(screen: Rect, index: usize) -> Rect {
 pub fn start(
     canvas: &mut Canvas,
     screen: Rect,
+    user_apps: &[UserApp],
     selected: usize,
     glass: &mut Glass,
     scratch: &mut [u32],
 ) {
-    let area = start_area(screen);
+    let built_in = &APPS[start_apps()];
+    let extras = if in_folder() { &[] } else { user_apps };
+    let count = built_in.len() + extras.len();
+    let area = start_area(screen, count);
     shadow::MENU.draw(canvas, area, RADIUS);
     panel(canvas, area, RADIUS, glass, scratch);
     canvas.text(&font::TITLE, area.x + 16, area.y + 14, "★", ACCENT);
@@ -449,10 +478,10 @@ pub fn start(
         if theme::aurora() { TEXT } else { ACCENT_AMBER },
     );
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
-    for (i, app) in APPS[start_apps()].iter().enumerate() {
-        let tile = start_tile(screen, i);
+    let draw_tile = |canvas: &mut Canvas, i: usize, icon: &Icon, name: &str| {
+        let tile = start_tile(screen, count, i);
         if tile.intersect(canvas.clip()).is_empty() {
-            continue;
+            return;
         }
         let chosen = i == selected;
         if theme::aurora() {
@@ -469,9 +498,15 @@ pub fn start(
             canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, clear);
             canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
         }
-        canvas.icon(app.icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
+        canvas.icon(icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
         let label = Rect::new(tile.x, tile.y + 62, tile.w, 18);
-        canvas.text_centered(&font::TEXT, label, app.label(), TEXT);
+        canvas.text_centered(&font::TEXT, label, name, TEXT);
+    };
+    for (i, app) in built_in.iter().enumerate() {
+        draw_tile(canvas, i, app.icon, app.label());
+    }
+    for (j, app) in extras.iter().enumerate() {
+        draw_tile(canvas, built_in.len() + j, &icons::APP, &app.name);
     }
     let footer = Rect::new(
         area.x,

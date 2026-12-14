@@ -288,6 +288,11 @@ struct Desktop {
     /// Programs that stay in it.
     pins: Pins,
     start_glass: Glass,
+    /// Whether the blurred glass behind Start refreshes when things move below it.
+    start_glass_live: bool,
+    /// User-installed programs discovered in `/user/apps` (and `/user/<account>/apps`).
+    user_apps: [shell::UserApp; shell::MAX_USER_APPS],
+    user_app_count: usize,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
     /// Of the mouse and of the touchpad.
@@ -379,7 +384,10 @@ fn serve() -> Result<()> {
         dock_called: false,
         dock: Dock::new(area, settings::DOCK_ICON, 0),
         pins: Pins::new(""),
-        start_glass: Glass::new(shell::start_area(area))?,
+        start_glass: Glass::new(shell::start_max_area(area))?,
+        start_glass_live: true,
+        user_apps: [shell::UserApp::default(); shell::MAX_USER_APPS],
+        user_app_count: 0,
         menu_key: true,
         motion: [false, true].map(|pad| Motion::new("", pad)),
         effects: true,
@@ -700,6 +708,7 @@ impl Desktop {
         };
         let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
         self.game = settings::game_mode(&settings);
+        self.start_glass_live = !self.game && settings::get(&settings, "start_glass") != Some("0");
         let blur = if self.game {
             0
         } else {
@@ -1668,11 +1677,127 @@ impl Desktop {
         }
     }
 
+    /// Number of tiles currently shown in Start.
+    fn start_count(&self) -> usize {
+        shell::start_apps().len()
+            + if shell::in_folder() {
+                0
+            } else {
+                self.user_app_count
+            }
+    }
+
+    /// Scans `/user/apps` (and `/user/<account>/apps`) for user-installed `.hsapp` bundles or ELFs.
+    fn refresh_user_apps(&mut self) {
+        let cap = shell::start_capacity(self.screen.area);
+        let mut list = [shell::UserApp::default(); shell::MAX_USER_APPS];
+        let mut count = 0usize;
+        let mut account_dir = Text::<64>::default();
+        if let Some(session) = &self.session {
+            account_dir.push_str("/user/");
+            account_dir.push_str(session.name());
+            account_dir.push_str("/apps");
+        }
+        let dirs = ["/user/apps", &*account_dir];
+        for dir in dirs {
+            if dir.is_empty() {
+                continue;
+            }
+            let Ok(entries) = fs::list(dir) else {
+                continue;
+            };
+            let text = core::str::from_utf8(&entries).unwrap_or("");
+            for line in text.lines() {
+                if count >= cap {
+                    break;
+                }
+                let (name, path) = if let Some(raw) = line.strip_prefix("[DIR]  ") {
+                    let raw = raw.trim_end_matches('/');
+                    let Some(stem) = raw.strip_suffix(".hsapp") else {
+                        continue;
+                    };
+                    if stem.is_empty() || stem.starts_with('.') {
+                        continue;
+                    }
+                    let mut p = Text::<96>::from(dir);
+                    p.push_str("/");
+                    p.push_str(raw);
+                    p.push_str("/exec");
+                    if fs::stat(&p).is_err() {
+                        continue;
+                    }
+                    (Text::<32>::from(stem), p)
+                } else if let Some(rest) = line.strip_prefix("[FILE] ") {
+                    let raw = rest.rsplit_once(" (").map_or(rest, |(n, _)| n);
+                    if raw.is_empty() || raw.starts_with('.') {
+                        continue;
+                    }
+                    let skip = [
+                        ".txt", ".md", ".png", ".jpg", ".jpeg", ".cfg", ".json", ".hspkg", ".log",
+                        ".stheme", ".ttf", ".otf",
+                    ];
+                    if skip.iter().any(|ext| raw.ends_with(ext)) {
+                        continue;
+                    }
+                    let stem = raw
+                        .strip_suffix(".hsapp")
+                        .or_else(|| raw.strip_suffix(".elf"))
+                        .unwrap_or(raw);
+                    let mut p = Text::<96>::from(dir);
+                    p.push_str("/");
+                    p.push_str(raw);
+                    (Text::<32>::from(stem), p)
+                } else {
+                    continue;
+                };
+                if list[..count].iter().any(|a| *a.name == *name) {
+                    continue;
+                }
+                list[count] = shell::UserApp { name, path };
+                count += 1;
+            }
+        }
+        list[..count].sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+        self.user_apps = list;
+        self.user_app_count = count;
+    }
+
+    fn launch_user_app(&mut self, app: shell::UserApp) {
+        let started = fs::read(&app.path).and_then(|elf| {
+            if !elf.starts_with(b"\x7fELF") {
+                return Err(errno::EINVAL);
+            }
+            let user = self.user();
+            let free = self.children.iter_mut().find(|c| c.is_none());
+            let slot = free.ok_or(errno::ENOMEM)?;
+            let pid = spawn_elf(&app.name, &elf)?;
+            *slot = Some(Child {
+                pid,
+                app: None,
+                argument: Text::default(),
+                kind: 0,
+                user,
+            });
+            Ok(())
+        });
+        if let Err(code) = started {
+            println!("[screen] {} did not start: error {code}", &*app.name);
+            let mut msg = Text::<96>::default();
+            let _ = write!(
+                msg,
+                "{} {}",
+                &*app.name,
+                tr("could not start.", "nie uruchomił się.")
+            );
+            let _ = self.message(LAUNCH_ERROR, &msg);
+        }
+    }
+
     fn menu_area(&self, menu: Menu) -> Rect {
         let screen = self.screen.area;
         match menu {
             Menu::None => Rect::new(0, 0, 0, 0),
-            Menu::Start(_) => shell::start_area(screen),
+            Menu::Start(_) => shell::start_area(screen, self.start_count()),
             Menu::Tray(pid, _) => {
                 let labels = self.labels(menu);
                 let labels = &labels.all()[..labels.1];
@@ -1710,12 +1835,16 @@ impl Desktop {
 
     fn set_menu(&mut self, menu: Menu) {
         if let (Menu::Start(old), Menu::Start(new)) = (self.menu, menu) {
+            let count = self.start_count();
             for tile in [old, new] {
-                let tile = shell::start_tile(self.screen.area, tile);
+                let tile = shell::start_tile(self.screen.area, count, tile);
                 self.screen.change_top(tile);
             }
             self.menu = menu;
             return;
+        }
+        if matches!(menu, Menu::Start(_)) && !matches!(self.menu, Menu::Start(_)) {
+            self.refresh_user_apps();
         }
         if menu == Menu::None {
             shell::open_folder(false);
@@ -1746,9 +1875,12 @@ impl Desktop {
         let screen = self.screen.area;
         match self.menu {
             Menu::None => None,
-            Menu::Start(_) => (0..shell::start_apps().len())
-                .find(|i| shell::start_tile(screen, *i).contains(x, y))
-                .map(Menu::Start),
+            Menu::Start(_) => {
+                let count = self.start_count();
+                (0..count)
+                    .find(|i| shell::start_tile(screen, count, *i).contains(x, y))
+                    .map(Menu::Start)
+            }
             Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) | Menu::Tray(..) | Menu::App(_) => {
                 let count = self.labels(self.menu).1;
                 let item = menu::hit(self.menu_area(self.menu), count, x, y)?;
@@ -1765,15 +1897,26 @@ impl Desktop {
 
     fn choose(&mut self, menu: Menu) {
         // Closing the menu leaves the folder, so find the program first.
-        let first = shell::start_apps().start;
+        let in_folder = shell::in_folder();
+        let built_in = shell::start_apps();
+        let old_cover = self.menu_cover(self.menu);
         self.set_menu(Menu::None);
         sound::play(Sound::Command);
         match menu {
             Menu::Start(index) => {
-                let app = first + index;
+                if !in_folder && index >= built_in.len() {
+                    let user_idx = index - built_in.len();
+                    if user_idx < self.user_app_count {
+                        let app = self.user_apps[user_idx];
+                        self.launch_user_app(app);
+                    }
+                    return;
+                }
+                let app = built_in.start + index;
                 if app == shell::FOLDER {
                     shell::open_folder(true);
-                    self.screen.change_top(shell::start_area(self.screen.area));
+                    self.start_glass.forget();
+                    self.screen.change_top(old_cover);
                     return self.set_menu(Menu::Start(0));
                 }
                 self.open(APPS[app].name)
@@ -2004,7 +2147,7 @@ impl Desktop {
         }
         let (selected, count) = match self.menu {
             Menu::None => (0, 0),
-            Menu::Start(selected) => (selected, shell::start_apps().len()),
+            Menu::Start(selected) => (selected, self.start_count()),
             Menu::System(selected)
             | Menu::Bar(_, selected)
             | Menu::Dock(_, selected)
@@ -2053,8 +2196,11 @@ impl Desktop {
                 KeyCode::Esc | KeyCode::Backspace
                     if matches!(self.menu, Menu::Start(_)) && shell::in_folder() =>
                 {
+                    let old_cover = self.menu_cover(self.menu);
                     shell::open_folder(false);
-                    self.screen.change_top(shell::start_area(self.screen.area));
+                    self.start_glass.forget();
+                    self.screen.change_top(old_cover);
+                    self.screen.change_top(self.menu_cover(Menu::Start(0)));
                     return self.set_menu(Menu::Start(shell::FOLDER));
                 }
                 KeyCode::Esc => return self.set_menu(Menu::None),
@@ -2271,9 +2417,12 @@ impl Desktop {
         if self.menu != Menu::None {
             return match self.menu_entry(x, y) {
                 Some(Menu::Start(index)) if right => {
-                    let app = shell::start_apps().start + index;
-                    if app != shell::FOLDER {
-                        self.pin(app);
+                    let built_in = shell::start_apps();
+                    if index < built_in.len() {
+                        let app = built_in.start + index;
+                        if app != shell::FOLDER {
+                            self.pin(app);
+                        }
                     }
                 }
                 Some(entry) => self.choose(entry),
@@ -2515,8 +2664,12 @@ impl Desktop {
         if !below.intersect(dock.area()).is_empty() {
             self.dock_glass.forget();
         }
-        let popup = !matches!(self.menu, Menu::None | Menu::Start(_));
-        if popup && !below.intersect(self.menu_area(self.menu)).is_empty() {
+        let live = match self.menu {
+            Menu::None => false,
+            Menu::Start(_) => self.start_glass_live,
+            _ => true,
+        };
+        if live && !below.intersect(self.menu_area(self.menu)).is_empty() {
             self.start_glass.forget();
         }
         let mut areas = self.screen.take_changes();
@@ -2735,6 +2888,7 @@ impl Desktop {
                 shell::start(
                     &mut canvas,
                     screen,
+                    &self.user_apps[..self.user_app_count],
                     selected,
                     &mut self.start_glass,
                     scratch,

@@ -18,6 +18,7 @@ theme = Theme|Motyw; classic Classic|Klasyczny; aurora Aurora|Aurora
 aurora_color = Color of the Aurora|Kolor Aurory
 accent = Color|Kolor
 blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 %
+start_glass = Live glass in Start|Żywe szkło w Start; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
 [Wallpaper|Tapeta]
 icon = picture

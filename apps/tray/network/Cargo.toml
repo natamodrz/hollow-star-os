@@ -1,0 +1,15 @@
+[package]
+name = "tray-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System tray network status daemon"
+
+[[bin]]
+name = "tray-network"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

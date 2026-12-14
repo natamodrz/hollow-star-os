@@ -1,0 +1,15 @@
+[package]
+name = "tray-volume"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System tray audio volume control daemon"
+
+[[bin]]
+name = "tray-volume"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

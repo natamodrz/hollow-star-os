@@ -3,8 +3,6 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering as Atomic};
 
-use libdelta::delta_abi::power::{POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket};
-use libdelta::delta_abi::{ClockPacket, NetStatus};
 use libdelta::{Result, Shm};
 use libdelta_ui::client::{self, pixels};
 use libdelta_ui::glass as clear;
@@ -12,8 +10,8 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::menu;
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT,
-    Rect, TEXT, Text, WARN_RED, font, settings, shadow, theme,
+    ACCENT, ACCENT_AMBER, ACCENT_DIM, BG, BORDER, CYAN, Canvas, MUTED, PANEL, PANEL_ALT, Rect,
+    TEXT, Text, font, settings, shadow, theme,
 };
 
 use crate::window::Edge;
@@ -247,7 +245,7 @@ pub enum Open {
     /// The menu of the program, under its name.
     App,
     Tab(usize),
-    Tray(Tray),
+    Tray(u64),
 }
 
 /// Titles of the menus in the top bar.
@@ -263,157 +261,13 @@ pub fn tab_area(title: &str, tabs: &Tabs, index: usize) -> Rect {
     Rect::new(x, 3, width(&tabs[index]), TOPBAR_HEIGHT - 7)
 }
 
-/// Things at the right end of the top bar: the system tray.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tray {
-    Clock,
-    Battery,
-    Network,
-    Volume,
-    /// Disks and discs that can be taken out.
-    Eject,
-}
-
-/// What the tray shows.
-#[derive(Clone, Copy, Default)]
-pub struct TrayState {
-    pub time: Option<ClockPacket>,
-    pub battery: Option<PowerStatusPacket>,
-    /// `None` without a network card.
-    pub network: Option<NetStatus>,
-    /// `None` without sound.
-    pub volume: Option<u8>,
-    /// Whether a disk or disc can be taken out.
-    pub eject: bool,
-}
-
-/// Size of the small pictures in the tray.
-const TRAY_ICON: i32 = 18;
-/// Inside each thing, left and right; between two things it is twice as much.
-const TRAY_GAP: i32 = 9;
-
-impl TrayState {
-    fn clock_text(&self) -> Option<Text<24>> {
-        let time = self.time?;
-        let mut text = Text::<24>::default();
-        let (day, month) = (time.day, time.month);
-        let _ = write!(
-            text,
-            "{:02}:{:02}   {day:02}.{month:02}",
-            time.hour, time.minute
-        );
-        Some(text)
-    }
-
-    fn volume_text(&self) -> Option<Text<8>> {
-        let mut text = Text::<8>::default();
-        let _ = write!(text, "{}%", self.volume?);
-        Some(text)
-    }
-
-    fn battery_text(&self) -> Option<Text<8>> {
-        let mut text = Text::<8>::default();
-        let _ = write!(text, "{}%", self.battery?.percent);
-        Some(text)
-    }
-
-    /// The things of the tray and their places, from the right edge of the screen.
-    pub fn items(&self, screen: Rect) -> ([Option<(Tray, Rect)>; 5], usize) {
-        let mut list = [None; 5];
-        let mut count = 0;
-        let mut right = screen.w - 8;
-        let mut add = |tray: Tray, width: i32| {
-            let area = Rect::new(
-                right - width - TRAY_GAP,
-                3,
-                width + 2 * TRAY_GAP,
-                TOPBAR_HEIGHT - 7,
-            );
-            list[count] = Some((tray, area));
-            count += 1;
-            right = area.x;
-        };
-        if let Some(text) = self.clock_text() {
-            add(Tray::Clock, font::BOLD.width(&text));
-        }
-        if let Some(text) = self.battery_text() {
-            add(Tray::Battery, font::BOLD.width(&text) + 34);
-        }
-        if self.network.is_some() {
-            add(Tray::Network, TRAY_ICON);
-        }
-        if let Some(text) = self.volume_text() {
-            add(Tray::Volume, TRAY_ICON + 4 + font::BOLD.width(&text));
-        }
-        if self.eject {
-            add(Tray::Eject, TRAY_ICON);
-        }
-        (list, count)
-    }
-
-    /// The thing of the tray at a point.
-    pub fn at(&self, screen: Rect, x: i32, y: i32) -> Option<(Tray, Rect)> {
-        let (items, _) = self.items(screen);
-        items
-            .into_iter()
-            .flatten()
-            .find(|(_, area)| area.contains(x, y))
-    }
-
-    fn draw(&self, canvas: &mut Canvas, screen: Rect, open: Option<Tray>) {
-        let (items, _) = self.items(screen);
-        for (tray, area) in items.into_iter().flatten() {
-            if open == Some(tray) {
-                canvas.rounded(area, 6, ACCENT_DIM, 255);
-            }
-            let inner = area.x + TRAY_GAP;
-            let icon_y = area.y + (area.h - TRAY_ICON) / 2;
-            match tray {
-                Tray::Clock => {
-                    if let Some(text) = self.clock_text() {
-                        canvas.text(&font::BOLD, inner, 10, &text, TEXT);
-                    }
-                }
-                Tray::Battery => {
-                    if let Some(battery) = &self.battery {
-                        draw_battery(canvas, area.x + area.w - TRAY_GAP, battery);
-                    }
-                }
-                Tray::Network => {
-                    let online = self
-                        .network
-                        .is_some_and(|n| n.link != 0 && n.address != [0; 4]);
-                    let icon = if online {
-                        &icons::TRAY_WIRED
-                    } else {
-                        &icons::TRAY_OFFLINE
-                    };
-                    canvas.icon(icon, inner, icon_y, TRAY_ICON);
-                }
-                Tray::Eject => canvas.icon(&icons::TRAY_EJECT, inner, icon_y, TRAY_ICON),
-                Tray::Volume => {
-                    let muted = self.volume == Some(0);
-                    let icon = if muted {
-                        &icons::TRAY_MUTE
-                    } else {
-                        &icons::TRAY_SOUND
-                    };
-                    canvas.icon(icon, inner, icon_y, TRAY_ICON);
-                    if let Some(text) = self.volume_text() {
-                        canvas.text(&font::BOLD, inner + TRAY_ICON + 4, 10, &text, TEXT);
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// `open` is the number of the menu that is open.
 pub fn topbar(
     canvas: &mut Canvas,
     screen: Rect,
     title: &str,
-    tray: &TrayState,
+    tray: &crate::tray::TrayStore,
+    user: u32,
     tabs: &Tabs,
     open: Open,
 ) {
@@ -438,35 +292,10 @@ pub fn topbar(
         canvas.text(&font::TEXT, area.x + 10, 10, tab, TEXT);
     }
     let tray_open = match open {
-        Open::Tray(tray) => Some(tray),
+        Open::Tray(pid) => Some(pid),
         _ => None,
     };
-    tray.draw(canvas, screen, tray_open);
-}
-
-/// `right`: where the text ends.
-fn draw_battery(canvas: &mut Canvas, right: i32, battery: &PowerStatusPacket) {
-    const LOW: u8 = 15;
-    let connected = battery.flags & (POWER_FLAG_EXTERNAL | POWER_FLAG_CHARGING) != 0;
-    let color = match battery.percent {
-        _ if connected => OK_GREEN,
-        0..=LOW => WARN_RED,
-        _ => TEXT,
-    };
-    let mut text = Text::<8>::default();
-    let _ = write!(text, "{}%", battery.percent);
-    let x = right - font::BOLD.width(&text);
-    canvas.text(&font::BOLD, x, 10, &text, TEXT);
-    let case = Rect::new(x - 34, 9, 25, 13);
-    canvas.outline(case, 4, TEXT);
-    canvas.rounded(Rect::new(case.x + case.w + 1, 13, 2, 5), 1, TEXT, 255);
-    let width = (case.w - 6) * i32::from(battery.percent) / 100;
-    let charge = Rect::new(case.x + 3, case.y + 3, width.max(2), case.h - 6);
-    canvas.rounded(charge, 2.min(charge.w / 2), color, 255);
-    if battery.flags & POWER_FLAG_CHARGING != 0 {
-        const SIZE: i32 = 15;
-        canvas.icon(&icons::CHARGING, case.x + (case.w - SIZE) / 2, 8, SIZE);
-    }
+    tray.draw(canvas, screen, user, tray_open);
 }
 
 /// Place of the dock and its icons.

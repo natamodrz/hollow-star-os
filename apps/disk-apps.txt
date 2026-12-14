@@ -11,3 +11,8 @@ nettools /system/bin/nettools
 snake /system/apps/Snake.hsapp/exec
 bounce /system/apps/Bounce.hsapp/exec
 demo3d /system/apps/Demo3D.hsapp/exec
+tray-clock /system/tray/tray-clock
+tray-battery /system/tray/tray-battery
+tray-network /system/tray/tray-network
+tray-volume /system/tray/tray-volume
+tray-eject /system/tray/tray-eject

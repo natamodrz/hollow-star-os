@@ -423,6 +423,17 @@ pub const MSG_DESKTOP_START_STEP: u64 = 0x781;
 /// The active window follows the pointer until the button is released, as if its title bar was held
 /// (Standard edition).
 pub const MSG_DESKTOP_MOVE: u64 = 0x782;
+/// Registers or updates the calling process's tray applet in the top bar (Standard edition).
+/// `DesktopPacket`: `arg` = sort order (smaller = further right), `text` = label, `width`/`height`
+/// = optional ARGB32 icon pixels (`<= 64x22`), `flags` low 16 bits = byte length of `\n`-separated
+/// menu items at offset 0 of `shm_id` (pixels follow at 4-byte aligned offset).
+pub const MSG_DESKTOP_TRAY_SET: u64 = 0x783;
+/// Waits for an event on the calling process's tray applet (Standard edition): `flags` may set
+/// [`DESKTOP_POLL_WAIT`] with `arg` = timeout in ms. Reply: `width` = [`KeyCode`], `height` = char/arg,
+/// `arg` = menu item index.
+pub const MSG_DESKTOP_TRAY_POLL: u64 = 0x784;
+/// Removes (hides) the calling process's tray applet from the top bar (Standard edition).
+pub const MSG_DESKTOP_TRAY_REMOVE: u64 = 0x785;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Deck ignores it and answers at once).

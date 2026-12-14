@@ -1,0 +1,15 @@
+[package]
+name = "tray-battery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System tray battery status and low-battery warning daemon"
+
+[[bin]]
+name = "tray-battery"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

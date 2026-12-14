@@ -7,10 +7,12 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
     MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
     MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
-    SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, SVC_DESKTOP, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
+use crate::icons::Icon;
 use crate::{Canvas, Rect, Text, i18n, press, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,5 +569,138 @@ fn call(port: usize, tag: u64, flags: u32, request: &DesktopPacket) -> Result<De
         Err(reply.status as isize)
     } else {
         Ok(reply)
+    }
+}
+
+/// Largest custom icon width and height for a tray applet, in pixels.
+pub const TRAY_MAX_ICON_W: usize = 64;
+pub const TRAY_MAX_ICON_H: usize = 22;
+/// Maximum byte length of `\n`-separated menu items for a tray applet.
+pub const TRAY_MAX_MENU: usize = 1024;
+const TRAY_SHM_BYTES: usize = 8192;
+
+/// Event delivered by `svc.desktop` to a tray applet daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayEvent {
+    /// Applet clicked directly (when it has no menu items).
+    Click,
+    /// Menu item at this 0-based index was chosen.
+    Menu(usize),
+    /// Desktop settings changed (language, theme, time zone, volume, ...).
+    Settings,
+    /// Hardware volume key pressed (`VOLUME_MUTE`, `VOLUME_DOWN`, `VOLUME_UP`).
+    Volume(u8),
+    /// Desktop shortcut forwarded to tray applets (e.g. `'e'` for `Super+E`).
+    SuperLetter(char),
+    /// The user logged out; session applets should exit cleanly.
+    SessionEnd,
+}
+
+/// Connection of a tray applet daemon (or any app) to the top bar of `svc.desktop`.
+pub struct TrayIcon {
+    port: usize,
+    shm: Shm,
+    order: u64,
+    visible: bool,
+}
+
+impl TrayIcon {
+    /// Connects to `svc.desktop` and allocates the shared buffer for icon pixels and menu text.
+    /// `order` sorts applets from the right edge (smaller = further right; 100+ for third-party apps).
+    pub fn new(order: u64) -> Result<Self> {
+        let port = service_lookup(SVC_DESKTOP)?;
+        let shm = Shm::new(TRAY_SHM_BYTES)?;
+        shm.allow(port)?;
+        Ok(Self {
+            port,
+            shm,
+            order,
+            visible: false,
+        })
+    }
+
+    /// Shows or updates the applet in the top bar. `icon` is optional `(argb32_pixels, width, height)`.
+    pub fn update(
+        &mut self,
+        icon: Option<(&[u32], u32, u32)>,
+        label: &str,
+        menu: &[&str],
+    ) -> Result<()> {
+        let mut menu_len = 0usize;
+        {
+            let buf: &mut [u8] = &mut self.shm;
+            for (i, item) in menu.iter().enumerate() {
+                if i > 0 && menu_len < TRAY_MAX_MENU {
+                    buf[menu_len] = b'\n';
+                    menu_len += 1;
+                }
+                let bytes = item.as_bytes();
+                let take = bytes.len().min(TRAY_MAX_MENU - menu_len);
+                buf[menu_len..menu_len + take].copy_from_slice(&bytes[..take]);
+                menu_len += take;
+            }
+            let (w, h) = match icon {
+                Some((pixels, w, h)) => {
+                    let w = (w as usize).min(TRAY_MAX_ICON_W);
+                    let h = (h as usize).min(TRAY_MAX_ICON_H);
+                    let offset = (menu_len + 3) & !3;
+                    let count = (w * h).min(pixels.len()).min((buf.len() - offset) / 4);
+                    for (i, &px) in pixels[..count].iter().enumerate() {
+                        buf[offset + i * 4..offset + i * 4 + 4].copy_from_slice(&px.to_le_bytes());
+                    }
+                    (w as u32, h as u32)
+                }
+                None => (0, 0),
+            };
+            let mut request = DesktopPacket::with_text(label.as_bytes());
+            request.shm_id = self.shm.id() as u64;
+            request.width = w;
+            request.height = h;
+            request.arg = self.order;
+            call(self.port, MSG_DESKTOP_TRAY_SET, menu_len as u32, &request)?;
+        }
+        self.visible = true;
+        Ok(())
+    }
+
+    /// Hides the applet from the top bar without exiting the daemon.
+    pub fn hide(&mut self) -> Result<()> {
+        if !self.visible {
+            return Ok(());
+        }
+        let _ = call(
+            self.port,
+            MSG_DESKTOP_TRAY_REMOVE,
+            0,
+            &DesktopPacket::empty(),
+        );
+        self.visible = false;
+        Ok(())
+    }
+
+    /// Waits up to `timeout_ms` for an event from `svc.desktop`.
+    pub fn event(&mut self, timeout_ms: u64) -> Option<TrayEvent> {
+        let mut request = DesktopPacket::empty();
+        request.arg = timeout_ms;
+        let flags = if timeout_ms > 0 { DESKTOP_POLL_WAIT } else { 0 };
+        let reply = call(self.port, MSG_DESKTOP_TRAY_POLL, flags, &request).ok()?;
+        let code = KeyCode::from_u8(reply.width as u8);
+        match code {
+            KeyCode::PointerClick => Some(TrayEvent::Click),
+            KeyCode::MenuAction => Some(TrayEvent::Menu(reply.arg as usize)),
+            KeyCode::Settings => Some(TrayEvent::Settings),
+            KeyCode::Volume => Some(TrayEvent::Volume(reply.height as u8)),
+            KeyCode::SuperLetter => Some(TrayEvent::SuperLetter(reply.height as u8 as char)),
+            KeyCode::SessionEnd => Some(TrayEvent::SessionEnd),
+            _ => None,
+        }
+    }
+}
+
+/// Converts a vector [`Icon`] at `size` into `0xAARRGGBB` pixels for [`TrayIcon::update`].
+pub fn icon_to_argb(icon: &Icon, size: usize, out: &mut [u32]) {
+    let pixels = icon.pixels(size as i32);
+    for (dst, &[r, g, b, a]) in out.iter_mut().zip(pixels.iter()) {
+        *dst = u32::from_be_bytes([a, r, g, b]);
     }
 }

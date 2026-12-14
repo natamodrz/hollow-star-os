@@ -7,33 +7,31 @@
 mod queue;
 mod screen;
 mod shell;
+mod tray;
 mod window;
 
 use core::fmt::Write as _;
 
-use libdelta::delta_abi::power::{
-    MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket as Battery,
-};
+use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
-    AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, ClockPacket, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
+    AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
     DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_TEXT,
     DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket,
     KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO,
     LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT,
-    LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_SET_VOL, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
-    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY,
-    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
-    MSG_DESKTOP_START_STEP, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SD_INFO, MSG_SOUND_SETTINGS,
-    NET_OFF, NetStatus, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
-    POWER_CMD_SHUTDOWN, PointerPacket, SD_INFO_DISC, SVC_AUDIO, SVC_BLK, SVC_DESKTOP, SVC_KBD,
-    SVC_SOUNDS, SdIoPacket, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, errno, pack_msg, pointer_btn,
-    unpack_msg,
+    LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
+    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER,
+    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno,
+    pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, clock, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
+    Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
     power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf,
-    spawn_elf_with, try_wait_pid, uptime_ms,
+    try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::i18n::tr;
@@ -44,18 +42,17 @@ use libdelta_ui::{Rect, Text, accounts, menu, settings, shadow, theme, wallpaper
 use queue::Event;
 use screen::Screen;
 use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
+use tray::TrayStore;
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
 const MAX_WINDOWS: usize = 24;
-/// Disks and discs in the menu of the tray that takes them out.
-const MOST_REMOVABLE: usize = 6;
 /// Presses of the power button closer together than this count once.
 const BUTTON_REPEAT_MS: u64 = 1500;
 /// Time between pictures of animations in game mode.
 const GAME_FRAME_MS: u64 = 50;
 /// How long the last step of the start is shown at most.
 const BOOT_MAX_MS: u64 = 10_000;
-const MAX_CHILDREN: usize = 32;
+const MAX_CHILDREN: usize = 48;
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
 /// The sound has started after the first time, and is cut off after the second one.
@@ -167,8 +164,8 @@ enum Menu {
     Bar(usize, usize),
     /// The one of a dock slot, and the item.
     Dock(usize, usize),
-    /// The one of a thing in the system tray, and the item.
-    Tray(shell::Tray, usize),
+    /// The one of a thing in the system tray (owner PID), and the item.
+    Tray(u64, usize),
     /// The one under the name of the program, and the item.
     App(usize),
 }
@@ -227,8 +224,6 @@ struct Desktop {
     running: bool,
     /// Step of the start that is shown until there is something else to see, and since when.
     boot: Option<(i32, u64)>,
-    battery: Option<Battery>,
-    battery_warned: bool,
     /// When the power button was pressed last.
     last_button: u64,
     /// Game mode (`game=1`): see [`settings::game_mode`].
@@ -265,22 +260,10 @@ struct Desktop {
     clip_user: u32,
     /// Whether the boot menu asked for the automatic tests, and whether they have started.
     autotest: Option<bool>,
-    time: Option<ClockPacket>,
-    tz: Text<32>,
-    /// The network card, looked at every few seconds, and when that was.
-    network: (Option<NetStatus>, u64),
-    /// Automatic NTP clock synchronization (`ntp != 0` in settings).
-    ntp_auto: bool,
-    ntp_server: Text<64>,
-    ntp_pid: Option<usize>,
-    ntp_next_ms: u64,
-    ntp_had_ip: bool,
-    /// The volume, `None` without sound.
-    volume: Option<u8>,
-    /// Disks and discs that can be taken out: their folders and names.
-    removable: ([(Text<16>, Text<40>); MOST_REMOVABLE], usize),
-    /// Whether the computer has a CD or DVD drive (probed once from `svc.blk`).
-    has_cd: Option<bool>,
+    /// Independent system-tray applets registered by Ring-3 daemons/apps.
+    tray: TrayStore,
+    /// User whose tray daemons have been spawned for the current login session.
+    tray_user: Option<u32>,
     menu: Menu,
     /// When the menu was opened, while it appears.
     menu_start: Option<u64>,
@@ -307,8 +290,6 @@ struct Desktop {
     start_glass: Glass,
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
-    /// Volume before the mute key, which the key brings back.
-    unmuted: i32,
     /// Of the mouse and of the touchpad.
     motion: [Motion; 2],
     /// Animations.
@@ -365,8 +346,6 @@ fn serve() -> Result<()> {
         children: [None; MAX_CHILDREN],
         running: false,
         boot: Some((0, 0)),
-        battery: None,
-        battery_warned: false,
         game: false,
         last_button: 0,
         reload_for: None,
@@ -385,17 +364,8 @@ fn serve() -> Result<()> {
         others: false,
         clip_user: 0,
         autotest: autotest().then_some(false),
-        time: None,
-        tz: Text::from("UTC"),
-        network: (None, 0),
-        ntp_auto: true,
-        ntp_server: Text::from(settings::DEFAULT_NTP_SERVER),
-        ntp_pid: None,
-        ntp_next_ms: 0,
-        ntp_had_ip: false,
-        removable: ([(Text::default(), Text::default()); MOST_REMOVABLE], 0),
-        has_cd: None,
-        volume: None,
+        tray: TrayStore::new(),
+        tray_user: None,
         menu: Menu::None,
         menu_start: None,
         now: 0,
@@ -411,7 +381,6 @@ fn serve() -> Result<()> {
         pins: Pins::new(""),
         start_glass: Glass::new(shell::start_area(area))?,
         menu_key: true,
-        unmuted: 50,
         motion: [false, true].map(|pad| Motion::new("", pad)),
         effects: true,
         look: shell::Pointer::NORMAL,
@@ -489,23 +458,8 @@ fn serve() -> Result<()> {
                 answer(&request, Ok(DesktopPacket::empty()));
             }
         }
+        desktop.tray.wake_expired(now);
     }
-}
-
-/// `number` in decimal digits, written into `buffer`.
-fn format_number(number: u32, buffer: &mut [u8; 4]) -> &str {
-    let mut len = 0;
-    let mut rest = number.min(9999);
-    loop {
-        buffer[len] = b'0' + (rest % 10) as u8;
-        len += 1;
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    buffer[..len].reverse();
-    core::str::from_utf8(&buffer[..len]).unwrap_or("0")
 }
 
 fn sounds_play() -> bool {
@@ -546,11 +500,27 @@ impl Desktop {
             return answer(msg, Err(errno::EPERM));
         }
         let result = match msg.tag {
-            MSG_POWER_STATUS => {
-                self.battery = unpack_msg(msg).filter(|battery: &Battery| battery.present != 0);
-                self.warn_of_battery();
-                self.screen.change(shell::topbar_area(self.screen.area));
+            MSG_POWER_STATUS => Ok(DesktopPacket::empty()),
+            MSG_DESKTOP_TRAY_SET => {
+                let user = libdelta::process_user(sender as usize).unwrap_or(0);
+                self.tray.set(sender, user, msg.flags, &packet).map(|()| {
+                    self.screen.change(shell::topbar_area(self.screen.area));
+                    DesktopPacket::empty()
+                })
+            }
+            MSG_DESKTOP_TRAY_REMOVE => {
+                if self.tray.hide(sender) {
+                    if matches!(self.menu, Menu::Tray(pid, _) if pid == sender) {
+                        self.set_menu(Menu::None);
+                    }
+                    self.screen.change(shell::topbar_area(self.screen.area));
+                }
                 Ok(DesktopPacket::empty())
+            }
+            MSG_DESKTOP_TRAY_POLL => {
+                let user = libdelta::process_user(sender as usize).unwrap_or(0);
+                self.tray.poll(sender, user, *msg, &packet, uptime_ms());
+                return;
             }
             MSG_DESKTOP_CONNECT => self.connect(sender, msg.flags, &packet),
             MSG_DESKTOP_PRESENT if self.hidden(sender, &packet) => {
@@ -723,19 +693,6 @@ impl Desktop {
             }
         }
         self.effects = settings::get(&settings, "effects") != Some("0");
-        let was_ntp = self.ntp_auto;
-        self.ntp_auto = settings::get(&settings, "ntp") != Some("0");
-        let new_server = Text::from(settings::ntp_server(&settings));
-        if (!was_ntp && self.ntp_auto) || (self.ntp_auto && new_server != self.ntp_server) {
-            self.ntp_next_ms = 0;
-        }
-        self.ntp_server = new_server;
-        let new_tz = Text::from(settings::timezone(&settings));
-        if new_tz != self.tz {
-            self.tz = new_tz;
-            self.time = clock().map(|t| settings::local_time(t, &self.tz));
-            self.screen.change(shell::topbar_area(self.screen.area));
-        }
         self.button = match settings::get(&settings, "power_button") {
             Some("off") => Button::Off,
             Some("none") => Button::Nothing,
@@ -799,6 +756,8 @@ impl Desktop {
         for window in self.windows.iter_mut().chain([&mut self.home]).flatten() {
             window.send(Event::key(KeyCode::Settings, 0));
         }
+        self.tray
+            .broadcast(Some(self.user()), KeyCode::Settings, 0, 0);
         self.start_home();
         self.screen.change(self.screen.area);
     }
@@ -1075,6 +1034,59 @@ impl Desktop {
         {
             println!("[screen] {name} did not start: error {code}");
         }
+        if !self.setup && !self.login && self.tray_user != Some(self.user()) {
+            self.tray_user = Some(self.user());
+            self.start_tray_daemons();
+        }
+    }
+
+    /// Spawns every ELF tray daemon found in `/system/tray` and `/user/tray`.
+    fn start_tray_daemons(&mut self) {
+        let user = self.user();
+        if self
+            .children
+            .iter()
+            .flatten()
+            .any(|c| &*c.argument == "tray" && c.user == user)
+        {
+            return;
+        }
+        for dir in ["/system/tray", "/user/tray"] {
+            let Ok(list) = fs::list(dir) else {
+                continue;
+            };
+            let text = core::str::from_utf8(&list).unwrap_or("");
+            for line in text.lines() {
+                let Some(rest) = line.strip_prefix("[FILE] ") else {
+                    continue;
+                };
+                let name = rest.rsplit_once(" (").map_or(rest, |(name, _)| name);
+                let mut path = Text::<96>::from(dir);
+                path.push_str("/");
+                path.push_str(name);
+                let Ok(elf) = fs::read(&path) else {
+                    continue;
+                };
+                if !elf.starts_with(b"\x7fELF") {
+                    continue;
+                }
+                let Some(free) = self.children.iter_mut().find(|c| c.is_none()) else {
+                    break;
+                };
+                match spawn_elf(name, &elf) {
+                    Ok(pid) => {
+                        *free = Some(Child {
+                            pid,
+                            app: None,
+                            argument: Text::from("tray"),
+                            kind: 0,
+                            user,
+                        });
+                    }
+                    Err(code) => println!("[screen] tray {name} did not start: error {code}"),
+                }
+            }
+        }
     }
 
     /// Whether the program with this argument is behind all windows, with a picture.
@@ -1135,6 +1147,12 @@ impl Desktop {
             self.windows[i..].rotate_left(1);
             self.grab = Grab::None;
             self.screen.change(self.screen.area);
+        }
+        if self.tray.remove(pid) {
+            if matches!(self.menu, Menu::Tray(t, _) if t == pid) {
+                self.set_menu(Menu::None);
+            }
+            self.screen.change(shell::topbar_area(self.screen.area));
         }
     }
 
@@ -1212,22 +1230,6 @@ impl Desktop {
         }
     }
 
-    /// Says once that the battery is almost empty.
-    fn warn_of_battery(&mut self) {
-        const LOW: u8 = 10;
-        let power = POWER_FLAG_CHARGING | POWER_FLAG_EXTERNAL;
-        let low = |battery: &Battery| battery.percent <= LOW && battery.flags & power == 0;
-        if !self.battery.as_ref().is_some_and(low) {
-            self.battery_warned = false;
-        } else if self.running && !self.battery_warned {
-            let text = tr(
-                "The battery is almost empty. Plug in the charger.",
-                "Bateria jest prawie pusta. Podłącz ładowarkę.",
-            );
-            self.battery_warned = self.message(LAUNCH_WARNING, text).is_ok();
-        }
-    }
-
     /// Forgets programs that ended without closing their window.
     fn cleanup(&mut self) {
         let ended = |pid| !matches!(try_wait_pid(pid), Err(errno::EAGAIN | errno::EPERM));
@@ -1272,15 +1274,14 @@ impl Desktop {
                 self.remove(pid);
             }
         }
+        let (tray_pids, tray_count) = self.tray.pids();
+        for &pid in &tray_pids[..tray_count] {
+            if self.child(pid).is_none() && ended(pid as usize) {
+                self.remove(pid);
+            }
+        }
         if self.running {
             self.start_home();
-            let time = clock().map(|t| settings::local_time(t, &self.tz));
-            let minute = |t: Option<ClockPacket>| t.map(|t| (t.day, t.hour, t.minute));
-            if minute(time) != minute(self.time) {
-                self.screen.change(shell::topbar_area(self.screen.area));
-            }
-            self.time = time;
-            self.look_at_tray();
         }
     }
 
@@ -1390,280 +1391,6 @@ impl Desktop {
         })
     }
 
-    /// What the system tray shows.
-    fn tray(&self) -> shell::TrayState {
-        shell::TrayState {
-            time: self.time,
-            battery: self.battery,
-            network: self.network.0,
-            volume: self.volume,
-            eject: self.has_cd.unwrap_or(false) || self.removable.1 > 0,
-        }
-    }
-
-    /// Asks the network card about its state every few seconds, and reads the volume.
-    fn look_at_tray(&mut self) {
-        const EVERY_MS: u64 = 3000;
-        let now = uptime_ms();
-        self.check_ntp(now);
-        if now < self.network.1 {
-            return;
-        }
-        let network = libdelta::net::status().ok();
-        let shown = |n: Option<NetStatus>| n.map(|n| (n.link, n.address));
-        let volume = service_lookup(SVC_AUDIO).ok().map(|_| self.saved_volume());
-        let had_cd = self.has_cd;
-        let has_cd = self.has_cd_drive();
-        let removable = self.removable;
-        self.find_removable();
-        let changed = removable.1 != self.removable.1 || had_cd != Some(has_cd);
-        if shown(network) != shown(self.network.0) || volume != self.volume || changed {
-            self.screen.change(shell::topbar_area(self.screen.area));
-        }
-        (self.network, self.volume) = ((network, now + EVERY_MS), volume);
-        self.maybe_start_ntp(network, now);
-    }
-
-    fn check_ntp(&mut self, now: u64) {
-        const INTERVAL_MS: u64 = 4 * 3600 * 1000;
-        const RETRY_MS: u64 = 10 * 60 * 1000;
-        let Some(pid) = self.ntp_pid else { return };
-        match try_wait_pid(pid) {
-            Err(errno::EAGAIN | errno::EPERM) => {}
-            Ok(0) => {
-                self.ntp_pid = None;
-                self.ntp_next_ms = now + INTERVAL_MS;
-                self.time = clock().map(|t| settings::local_time(t, &self.tz));
-                self.screen.change(shell::topbar_area(self.screen.area));
-            }
-            _ => {
-                self.ntp_pid = None;
-                self.ntp_next_ms = now + RETRY_MS;
-            }
-        }
-    }
-
-    fn maybe_start_ntp(&mut self, network: Option<NetStatus>, now: u64) {
-        const INTERVAL_MS: u64 = 4 * 3600 * 1000;
-        const RETRY_MS: u64 = 10 * 60 * 1000;
-        let has_ip = network.is_some_and(|n| n.address != [0; 4] && n.mode != NET_OFF);
-        if !has_ip {
-            self.ntp_had_ip = false;
-            return;
-        }
-        if self.ntp_auto && self.ntp_pid.is_none() && (!self.ntp_had_ip || now >= self.ntp_next_ms)
-        {
-            let Ok(elf) = fs::read("/system/bin/nettools") else {
-                self.ntp_next_ms = now + RETRY_MS;
-                self.ntp_had_ip = true;
-                return;
-            };
-            let mut args = [0u8; 96];
-            let prefix = b"nettools\0ntp\0--quiet\0";
-            let srv = self.ntp_server.as_bytes();
-            let len = prefix.len() + srv.len().min(args.len() - prefix.len() - 3);
-            args[..prefix.len()].copy_from_slice(prefix);
-            args[prefix.len()..len].copy_from_slice(&srv[..len - prefix.len()]);
-            let user = self.user();
-            let _ = libdelta::set_child_user(0);
-            let started = spawn_elf_with("ntp", &elf, &args[..len + 3]);
-            let _ = libdelta::set_child_user(user);
-            match started {
-                Ok(pid) => {
-                    self.ntp_pid = Some(pid);
-                    self.ntp_next_ms = now + INTERVAL_MS;
-                }
-                Err(_) => self.ntp_next_ms = now + RETRY_MS,
-            }
-        }
-        self.ntp_had_ip = true;
-    }
-
-    fn find_removable(&mut self) {
-        let mut found = ([(Text::default(), Text::default()); MOST_REMOVABLE], 0);
-        let _ = fs::disks(|disk| {
-            if fs::can_eject(disk.path)
-                && let Some(place) = found.0.get_mut(found.1)
-            {
-                let name = match disk.name {
-                    "" if fs::is_disc(disk.path) => tr("Disc", "Płyta"),
-                    "" => tr("USB disk", "Dysk USB"),
-                    name => name,
-                };
-                *place = (Text::from(disk.path), Text::from(name));
-                found.1 += 1;
-            }
-        });
-        self.removable = found;
-    }
-
-    fn has_cd_drive(&mut self) -> bool {
-        if let Some(has) = self.has_cd {
-            return has;
-        }
-        let Ok(blk) = service_lookup(SVC_BLK) else {
-            return false;
-        };
-        let mut found = false;
-        for number in 0..8 {
-            let packet = SdIoPacket {
-                lba: 0,
-                shm_id: 0,
-                count: 0,
-                status: number,
-            };
-            let Ok(reply) = port_call(blk, &pack_msg(MSG_SD_INFO, &packet)) else {
-                break;
-            };
-            let Some(info) = unpack_msg::<SdIoPacket>(&reply) else {
-                break;
-            };
-            if info.status != 0 {
-                break;
-            }
-            if info.shm_id & SD_INFO_DISC != 0 {
-                found = true;
-                break;
-            }
-        }
-        self.has_cd = Some(found);
-        found
-    }
-
-    /// Opens the CD/DVD tray, unmounting a mounted disc first if one is in.
-    fn open_tray(&mut self) {
-        self.find_removable();
-        let (list, count) = self.removable;
-        let path = list[..count]
-            .iter()
-            .find(|(path, _)| fs::is_disc(path))
-            .map_or("/dev/cd", |(path, _)| &**path);
-        if let Err(code) = fs::eject(path) {
-            println!("[screen] {path} tray did not open: error {code}");
-        }
-        self.find_removable();
-        self.screen.change(shell::topbar_area(self.screen.area));
-    }
-
-    /// Takes out a disk or disc, or opens the CD/DVD tray when a drive exists. Super+E and tray menu.
-    fn eject(&mut self, index: Option<usize>) {
-        if index.is_none() && self.has_cd_drive() {
-            return self.open_tray();
-        }
-        self.find_removable();
-        let (list, count) = self.removable;
-        let list = &list[..count];
-        let disc = list.iter().position(|(path, _)| fs::is_disc(path));
-        let Some((path, name)) = index
-            .or(disc)
-            .or((count > 0).then_some(0))
-            .and_then(|i| list.get(i))
-        else {
-            return;
-        };
-        match fs::eject(path) {
-            Ok(()) if !fs::is_disc(path) => {
-                let mut text = Text::<96>::default();
-                let _ = write!(
-                    text,
-                    "{} {}",
-                    tr("You can unplug now:", "Możesz już odłączyć:"),
-                    &**name
-                );
-                let _ = self.message(LAUNCH_NOTICE, &text);
-            }
-            Ok(()) => {}
-            Err(code) => println!("[screen] {} was not taken out: error {code}", &**path),
-        }
-        self.find_removable();
-        self.screen.change(shell::topbar_area(self.screen.area));
-    }
-
-    fn saved_volume(&self) -> u8 {
-        let volume = settings::get(&settings::load(), "vol").and_then(|v| v.parse::<u8>().ok());
-        volume.unwrap_or(50).min(100)
-    }
-
-    /// Entries of the menu of a thing in the tray.
-    fn tray_labels(&self, tray: shell::Tray, labels: &mut Labels) {
-        let mut line = Text::<40>::default();
-        match tray {
-            shell::Tray::Clock => {
-                if let Some(time) = self.time {
-                    let _ = write!(line, "{:02}.{:02}.{}", time.day, time.month, time.year);
-                    labels.add(&line);
-                }
-                labels.add(tr("Clock settings", "Ustawienia zegara"));
-            }
-            shell::Tray::Battery => {
-                if let Some(battery) = self.battery {
-                    let state = if battery.flags & POWER_FLAG_CHARGING != 0 {
-                        tr("charging", "ładuje się")
-                    } else if battery.flags & POWER_FLAG_EXTERNAL != 0 {
-                        tr("plugged in", "podłączona")
-                    } else {
-                        tr("in use", "w użyciu")
-                    };
-                    let name = tr("Battery", "Bateria");
-                    let _ = write!(line, "{name} {}%, {state}", battery.percent);
-                    labels.add(&line);
-                }
-                labels.add(tr("Power settings", "Ustawienia zasilania"));
-            }
-            shell::Tray::Network => {
-                match self.network.0 {
-                    Some(n) if n.link == 0 => {
-                        labels.add(tr("Cable not connected", "Kabel nie jest podłączony"))
-                    }
-                    Some(n) if n.address == [0; 4] => {
-                        labels.add(tr("Waiting for an address", "Czekam na adres"))
-                    }
-                    Some(n) => {
-                        let [a, b, c, d] = n.address;
-                        let _ = write!(line, "{} {a}.{b}.{c}.{d}", tr("Address", "Adres"));
-                        labels.add(&line);
-                    }
-                    None => {}
-                }
-                labels.add(tr("Network settings", "Ustawienia sieci"));
-                labels.add(tr("Network tools", "Narzędzia sieciowe"));
-            }
-            shell::Tray::Volume => {
-                let volume = self.volume.unwrap_or(0);
-                let _ = write!(line, "{} {volume}%", tr("Volume", "Głośność"));
-                labels.add(&line);
-                labels.add(tr("Louder\t+5%", "Głośniej\t+5%"));
-                labels.add(tr("Quieter\t−5%", "Ciszej\t−5%"));
-                labels.add(match volume {
-                    0 => tr("Sound on", "Włącz dźwięk"),
-                    _ => tr("Mute", "Wycisz"),
-                });
-                labels.add(tr("Sound settings", "Ustawienia dźwięku"));
-            }
-            shell::Tray::Eject => {
-                let (list, count) = &self.removable;
-                let list = &list[..*count];
-                let has_cd = self.has_cd.unwrap_or(false);
-                // Super+E opens the CD/DVD tray whenever a drive exists, otherwise takes out USB.
-                for (i, (_, name)) in list.iter().enumerate() {
-                    line = Text::default();
-                    let _ = write!(line, "{} {}", tr("Eject", "Wysuń"), &**name);
-                    if !has_cd && i == 0 {
-                        let _ = write!(line, "\tSuper+E");
-                    }
-                    labels.add(&line);
-                }
-                if has_cd {
-                    labels.add(tr(
-                        "Open the drive tray\tSuper+E",
-                        "Otwórz tacę napędu\tSuper+E",
-                    ));
-                }
-                labels.add(tr("Disks", "Dyski"));
-            }
-        }
-    }
-
     /// Name of the program whose window is active, for the menu under it.
     fn app_title(&self) -> Text<40> {
         let window = self.focus().and_then(|i| self.windows[i].as_ref());
@@ -1704,77 +1431,6 @@ impl Desktop {
             }
             _ => self.close_focused(),
         }
-    }
-
-    /// Does what an entry of the menu of a thing in the tray says.
-    fn choose_tray(&mut self, tray: shell::Tray, item: usize) {
-        // The first line of the clock, battery and network only tells.
-        let first = match tray {
-            shell::Tray::Clock => usize::from(self.time.is_some()),
-            shell::Tray::Battery => usize::from(self.battery.is_some()),
-            shell::Tray::Network => usize::from(self.network.0.is_some()),
-            shell::Tray::Volume => 1,
-            shell::Tray::Eject => 0,
-        };
-        let open = |desktop: &mut Self, what: &str| {
-            let (name, argument) = what.split_once(':').unwrap_or((what, ""));
-            if let Err(code) = desktop.launch(name, argument) {
-                println!("[screen] {name} did not start: error {code}");
-            }
-        };
-        match (tray, item.checked_sub(first)) {
-            (shell::Tray::Clock, Some(_)) => open(self, "Settings:Clock"),
-            (shell::Tray::Battery, Some(_)) => open(self, "Settings:Power"),
-            (shell::Tray::Network, Some(0)) => open(self, "Settings:Network"),
-            (shell::Tray::Network, Some(_)) => open(self, "Network"),
-            (shell::Tray::Volume, Some(0)) => self.volume_key(VOLUME_UP),
-            (shell::Tray::Volume, Some(1)) => self.volume_key(VOLUME_DOWN),
-            (shell::Tray::Volume, Some(2)) => self.volume_key(VOLUME_MUTE),
-            (shell::Tray::Volume, Some(_)) => open(self, "Settings:Sounds"),
-            (shell::Tray::Eject, Some(i)) if i < self.removable.1 => self.eject(Some(i)),
-            (shell::Tray::Eject, Some(i))
-                if self.has_cd.unwrap_or(false) && i == self.removable.1 =>
-            {
-                self.open_tray()
-            }
-            (shell::Tray::Eject, Some(_)) => open(self, "Disks"),
-            (_, None) => {}
-        }
-    }
-
-    /// A volume key: 5% steps, mute and back. Saved like the slider in Settings.
-    fn volume_key(&mut self, which: u8) {
-        let old = settings::load();
-        let volume = settings::get(&old, "vol").and_then(|v| v.parse::<i32>().ok());
-        let volume = volume.unwrap_or(50).clamp(0, 100);
-        let new = match which {
-            VOLUME_MUTE if volume > 0 => {
-                self.unmuted = volume;
-                0
-            }
-            VOLUME_MUTE => self.unmuted,
-            VOLUME_DOWN => (volume - 5).max(0),
-            VOLUME_UP => (volume + 5).min(100),
-            _ => return,
-        };
-        let mut request = AudioPacket::EMPTY;
-        request.volume = new as u8;
-        if let Ok(audio) = service_lookup(SVC_AUDIO) {
-            let _ = port_call(audio, &pack_msg(MSG_AUDIO_SET_VOL, &request));
-        }
-        let mut text = [0u8; 4];
-        let text = format_number(new as u32, &mut text);
-        if let Err(code) = settings::save(&settings::set(&old, "vol", text)) {
-            println!("[screen] The volume was not saved: error {code}");
-        }
-        if let Ok(port) = service_lookup(SVC_SOUNDS) {
-            let _ = port_send(port, &IpcMessage::new(MSG_SOUND_SETTINGS));
-        }
-        for window in self.windows.iter_mut().flatten() {
-            window.send(Event::key(KeyCode::Settings, 0));
-        }
-        self.volume = Some(new as u8);
-        self.screen.change(shell::topbar_area(self.screen.area));
     }
 
     /// Keeps a program in the dock, or not any more.
@@ -1910,7 +1566,7 @@ impl Desktop {
                 }
                 Err(_) => labels.add(tr("Keys and mouse", "Klawisze i mysz")),
             },
-            Menu::Tray(tray, _) => self.tray_labels(tray, &mut labels),
+            Menu::Tray(pid, _) => self.tray.menu_items(pid, |s| labels.add(s)),
             Menu::App(_) => {
                 let name = self.app_title();
                 let mut about = Text::<40>::from(tr("About ", "O programie "));
@@ -2017,11 +1673,11 @@ impl Desktop {
         match menu {
             Menu::None => Rect::new(0, 0, 0, 0),
             Menu::Start(_) => shell::start_area(screen),
-            Menu::Tray(tray, _) => {
+            Menu::Tray(pid, _) => {
                 let labels = self.labels(menu);
                 let labels = &labels.all()[..labels.1];
-                let (items, _) = self.tray().items(screen);
-                let item = items.into_iter().flatten().find(|(t, _)| *t == tray);
+                let (items, _) = self.tray.items(screen, self.user());
+                let item = items.into_iter().flatten().find(|(p, _)| *p == pid);
                 let right = item.map_or(screen.w - 6, |(_, area)| area.x + area.w);
                 // As wide as the menu would be at the left edge, ending under its thing.
                 let wide = menu::area(0, 0, labels, screen).w;
@@ -2123,7 +1779,7 @@ impl Desktop {
                 self.open(APPS[app].name)
             }
             Menu::Bar(bar, item) => self.choose_bar(bar, item),
-            Menu::Tray(tray, item) => self.choose_tray(tray, item),
+            Menu::Tray(pid, item) => self.tray.send(pid, KeyCode::MenuAction, 0, item as u64),
             Menu::App(item) => self.choose_app(item),
             Menu::Dock(slot, 0) => self.open_or_close(slot),
             Menu::Dock(slot, _) => {
@@ -2176,6 +1832,13 @@ impl Desktop {
             home.close();
         }
         if how == Leaving::LogOut {
+            let target = if self.ends.is_some() {
+                None
+            } else {
+                Some(self.user())
+            };
+            self.tray.broadcast(target, KeyCode::SessionEnd, 0, 0);
+            self.tray_user = None;
             self.say_farewell(self.ends);
         }
         self.screen.change(self.screen.area);
@@ -2305,7 +1968,9 @@ impl Desktop {
 
     fn key(&mut self, key: KeyCode, ch: u8) {
         if key == KeyCode::Volume {
-            return self.volume_key(ch);
+            return self
+                .tray
+                .broadcast(Some(self.user()), KeyCode::Volume, u32::from(ch), 0);
         }
         if self.locked() {
             if let Some(window) = self.active() {
@@ -2322,7 +1987,14 @@ impl Desktop {
                 let open = matches!(self.menu, Menu::Start(_));
                 return self.set_menu(if open { Menu::None } else { Menu::Start(0) });
             }
-            KeyCode::SuperLetter if ch == b'e' => return self.eject(None),
+            KeyCode::SuperLetter if ch == b'e' => {
+                return self.tray.broadcast(
+                    Some(self.user()),
+                    KeyCode::SuperLetter,
+                    u32::from(ch),
+                    0,
+                );
+            }
             KeyCode::SuperLetter => return,
             KeyCode::F2 if self.menu_key => {
                 let open = matches!(self.menu, Menu::System(_));
@@ -2611,13 +2283,13 @@ impl Desktop {
         }
         if !self.locked() && shell::topbar_area(screen).contains(x, y) {
             let title = self.app_title();
-            if let Some((tray, _)) = self.tray().at(screen, x, y) {
-                let open = matches!(self.menu, Menu::Tray(t, _) if t == tray);
-                self.set_menu(if open {
-                    Menu::None
+            if let Some((pid, _)) = self.tray.at(screen, self.user(), x, y) {
+                if self.tray.has_menu(pid) {
+                    let open = matches!(self.menu, Menu::Tray(p, _) if p == pid);
+                    self.set_menu(if open { Menu::None } else { Menu::Tray(pid, 0) });
                 } else {
-                    Menu::Tray(tray, 0)
-                });
+                    self.tray.send(pid, KeyCode::PointerClick, 0, 0);
+                }
             } else if !title.is_empty() && shell::title_area(&title).contains(x, y) {
                 let open = matches!(self.menu, Menu::App(_));
                 self.set_menu(if open { Menu::None } else { Menu::App(0) });
@@ -2797,7 +2469,11 @@ impl Desktop {
             Grab::None => {}
         }
         let bar = y < TOPBAR_HEIGHT && !self.locked();
-        if bar && (shell::logo_area().contains(x, y) || self.tab_at(x, y).is_some()) {
+        if bar
+            && (shell::logo_area().contains(x, y)
+                || self.tab_at(x, y).is_some()
+                || self.tray.at(self.screen.area, self.user(), x, y).is_some())
+        {
             return hand(true);
         }
         if bar || self.menu != Menu::None {
@@ -2952,7 +2628,7 @@ impl Desktop {
         let labels = self.labels(self.menu);
         let menu_place = self.menu_area(self.menu);
         let tabs = self.tabs();
-        let tray = self.tray();
+        let user = self.user();
         let scratch = pixels(&mut self.scratch);
         let flight = pixels(&mut self.flight);
         let half = (screen.w * TITLE_HEIGHT) as usize;
@@ -3030,7 +2706,7 @@ impl Desktop {
                 Menu::App(_) => shell::Open::App,
                 _ => shell::Open::Nothing,
             };
-            shell::topbar(&mut canvas, screen, title, &tray, &tabs, open);
+            shell::topbar(&mut canvas, screen, title, &self.tray, user, &tabs, open);
         }
         if !locked && !dock.area().intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));

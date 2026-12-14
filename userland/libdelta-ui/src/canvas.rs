@@ -395,6 +395,29 @@ impl<'a> Canvas<'a> {
         (units as f32 * scale) as i32
     }
 
+    /// Draws `0xAARRGGBB` pixels with per-pixel alpha, clipped to the canvas.
+    pub fn argb(&mut self, x: i32, y: i32, w: i32, h: i32, pixels: &[u32]) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        for row_idx in 0..h {
+            let src_start = (row_idx * w) as usize;
+            let Some(src) = pixels.get(src_start..src_start + w as usize) else {
+                break;
+            };
+            let (x0, row) = self.row(y + row_idx, x, x + w);
+            let visible = src.iter().skip((x0 - x) as usize);
+            for (dst, &px) in row.iter_mut().zip(visible) {
+                let alpha = (px >> 24) as u8;
+                if alpha == 255 {
+                    *dst = px & 0x00FF_FFFF;
+                } else if alpha > 0 {
+                    *dst = lerp_color(*dst, px & 0x00FF_FFFF, alpha);
+                }
+            }
+        }
+    }
+
     /// Draws an icon with the given height, which must be one of its sizes.
     pub fn icon(&mut self, icon: &Icon, x: i32, y: i32, size: i32) {
         self.faded_icon(icon, x, y, size, 255);

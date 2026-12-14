@@ -100,6 +100,12 @@ hollow-star-os/
 │   ├── system/               # Window with facts about the computer
 │   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)
 │   ├── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
+│   ├── tray/                 # Independent system-tray applet daemons spawned from /system/tray and /user/tray
+│   │   ├── clock/            # tray-clock: local time, date menu, automatic SNTP sync
+│   │   ├── battery/          # tray-battery: battery gauge, status menu, low-battery warning
+│   │   ├── network/          # tray-network: NIC link/IP icon and menu
+│   │   ├── volume/           # tray-volume: volume/mute control and hardware volume keys
+│   │   └── eject/            # tray-eject: removable USB/disc unmount and CD/DVD tray eject (Super+E)
 │   └── utilities/            # Start → Utilities
 │       ├── disks/            # Disks with their partitions and names, tools that test them, formatting
 │       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file

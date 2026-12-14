@@ -1,0 +1,15 @@
+[package]
+name = "tray-clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System tray clock and automatic SNTP synchronization daemon"
+
+[[bin]]
+name = "tray-clock"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

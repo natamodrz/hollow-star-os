@@ -1,0 +1,15 @@
+[package]
+name = "tray-eject"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System tray removable media and CD/DVD eject daemon"
+
+[[bin]]
+name = "tray-eject"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

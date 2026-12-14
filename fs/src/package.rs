@@ -24,13 +24,15 @@ use crate::sha256;
 pub const MAGIC: &[u8; 8] = b"HSPKG\0\x01\0";
 /// Folders that packages may fill. Drivers ([`EXTENSIONS`]) get the hardware, so the Packages
 /// program asks twice before it installs one.
-pub const PLACES: [&str; 6] = [
+pub const PLACES: [&str; 8] = [
     "/user/apps/",
     "/user/sounds/",
     "/user/Fonts/",
+    "/user/tray/",
     "/system/Library/Extensions/",
     "/system/bin/",
     "/system/etc/",
+    "/system/tray/",
 ];
 /// Drivers from disk: `<Name>.dkex/Info` and `<Name>.dkex/exec`, started by `init`.
 pub const EXTENSIONS: &str = "/system/Library/Extensions/";

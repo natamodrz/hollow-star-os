@@ -130,7 +130,13 @@ architectures.
    into the repository.
 
 **Forbidden:** `./delta.sh run`; committing images, packages or files from `target/`; paths in a
-package outside `/user/apps/`, `/user/sounds/`, `/user/Fonts/`.
+package outside `/user/apps/`, `/user/sounds/`, `/user/Fonts/`, `/user/tray/` (or `/system/tray/`).
+
+**Tray applets:** Any program or background daemon can register a system-tray icon and popup menu
+in the top bar via `libdelta_ui::client::TrayIcon` (`MSG_DESKTOP_TRAY_SET` / `POLL` / `REMOVE`).
+ELFs placed in `/system/tray/` or `/user/tray/` are started automatically by `svc.desktop` on login
+and receive `TrayEvent::SessionEnd` on logout. Use `order >= 100` for third-party applets
+(built-in applets use `10..=50`).
 
 **Done when:** `./delta.sh ci` passes and the image built by `./delta.sh build` contains
 `/system/apps/<Name>.hsapp/exec` (`apps/disk-apps.txt` has the line that puts it there).

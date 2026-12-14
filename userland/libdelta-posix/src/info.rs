@@ -98,7 +98,7 @@ pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
     match files::get(fd) {
         Some(Fd::Terminal) => fill(out, S_IFCHR, 0),
         Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0),
-        Some(Fd::Socket { .. }) => fill(out, S_IFSOCK, 0),
+        Some(Fd::Socket { .. }) | Some(Fd::Pair { .. }) => fill(out, S_IFSOCK, 0),
         Some(Fd::File(_)) => fill(out, S_IFREG, files::size(fd)),
         None => fail(files::EBADF),
     }

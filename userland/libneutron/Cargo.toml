@@ -1,0 +1,10 @@
+[package]
+name = "libneutron"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Neutron declarative UI framework with CSS-like stylesheets and responsive layout for Hollow Star OS"
+
+[dependencies]
+libdelta = { path = "../libdelta" }
+libdelta-ui = { path = "../libdelta-ui" }

@@ -88,10 +88,15 @@ struct Start {
 impl Start {
     /// The ends of pipes that the program gets.
     fn pipes(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
-        self.plan.iter().flatten().filter_map(|what| match what {
-            Fd::Pipe { id, write } => Some((*id, *write)),
-            _ => None,
-        })
+        self.plan
+            .iter()
+            .flatten()
+            .flat_map(|what| match what {
+                Fd::Pipe { id, write } => [Some((*id, *write)), None],
+                Fd::Pair { read, write } => [Some((*read, false)), Some((*write, true))],
+                _ => [None, None],
+            })
+            .flatten()
     }
 
     /// The sockets that the program gets.

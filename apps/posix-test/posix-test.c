@@ -5,12 +5,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -27,6 +30,25 @@ static void check(int ok, const char *what) {
 }
 
 /* Reads the pipe to its end; writes upper-case text to stdout; ends with 7. */
+static pthread_mutex_t test_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t test_once = PTHREAD_ONCE_INIT;
+static pthread_key_t test_key;
+static int test_once_count;
+static int test_shared_sum;
+
+static void init_once_fn(void) { test_once_count++; }
+
+static void *worker_thread(void *arg) {
+    int val = *(int *)arg;
+    pthread_once(&test_once, init_once_fn);
+    pthread_setspecific(test_key, arg);
+    pthread_yield();
+    pthread_mutex_lock(&test_mutex);
+    test_shared_sum += val;
+    pthread_mutex_unlock(&test_mutex);
+    return pthread_getspecific(test_key);
+}
+
 static int child(int argc, char **argv) {
     char folder[64];
     printf("child: %s, TEST_VAR=%s, folder %s\n", argc > 2 ? argv[2] : "-", getenv("TEST_VAR"),
@@ -290,6 +312,75 @@ int main(int argc, char **argv) {
     }
     check(waitpid(timed, &status, 0) == timed && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM,
           "SIGALRM ends a program without a handler");
+
+    /* mmap (anonymous + file-backed MAP_SHARED via shm_open) and mprotect. */
+    char *anon = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int mmap_ok = anon != MAP_FAILED && anon[0] == 0;
+    if (mmap_ok) {
+        strcpy(anon, "delta-mmap");
+        mmap_ok = strcmp(anon, "delta-mmap") == 0 && mprotect(anon, 4096, PROT_READ) == 0 &&
+                  munmap(anon, 4096) == 0;
+    }
+    check(mmap_ok, "mmap MAP_ANONYMOUS + mprotect + munmap");
+
+    int sfd = shm_open("/posix_shm_test", O_CREAT | O_RDWR | O_TRUNC, 0600);
+    int shm_ok = 0;
+    if (sfd >= 0) {
+        write(sfd, "hello-shm-0000", 14);
+        char *sm = mmap(NULL, 14, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+        if (sm != MAP_FAILED && memcmp(sm, "hello-shm", 9) == 0) {
+            memcpy(sm, "HELLO-SHM", 9);
+            if (msync(sm, 14, MS_SYNC) == 0 && munmap(sm, 14) == 0) {
+                char verify[16] = {0};
+                lseek(sfd, 0, SEEK_SET);
+                if (read(sfd, verify, 9) == 9 && memcmp(verify, "HELLO-SHM", 9) == 0) shm_ok = 1;
+            }
+        }
+        close(sfd);
+        shm_unlink("/posix_shm_test");
+    }
+    check(shm_ok, "shm_open + file-backed mmap MAP_SHARED + msync");
+
+    /* AF_UNIX bidirectional socketpair. */
+    int sp[2] = {-1, -1};
+    int sp_ok = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0) {
+        char b1[8] = {0}, b2[8] = {0};
+        if (write(sp[0], "ping", 4) == 4 && read(sp[1], b1, 4) == 4 &&
+            write(sp[1], "pong", 4) == 4 && read(sp[0], b2, 4) == 4 &&
+            memcmp(b1, "ping", 4) == 0 && memcmp(b2, "pong", 4) == 0) {
+            sp_ok = 1;
+        }
+        close(sp[0]);
+        close(sp[1]);
+    }
+    check(sp_ok, "socketpair(AF_UNIX, SOCK_STREAM) bidirectional");
+
+    /* POSIX threads: create, mutex, once, TLS key, yield, join. */
+    int pth_ok = 0;
+    if (pthread_key_create(&test_key, NULL) == 0) {
+        pthread_t t1 = 0, t2 = 0;
+        int a1 = 17, a2 = 25;
+        void *r1 = NULL, *r2 = NULL;
+        if (pthread_create(&t1, NULL, worker_thread, &a1) == 0 &&
+            pthread_create(&t2, NULL, worker_thread, &a2) == 0 &&
+            pthread_join(t1, &r1) == 0 && pthread_join(t2, &r2) == 0) {
+            pth_ok = test_shared_sum == 42 && test_once_count == 1 && r1 == &a1 && r2 == &a2;
+        }
+        pthread_key_delete(test_key);
+    }
+    check(pth_ok, "pthreads (create, mutex, once, TLS key, join)");
+
+    /* ITIMER_VIRTUAL and ITIMER_PROF get/set. */
+    struct itimerval vt = {{0, 0}, {0, 50000}}, vt_old = {{0, 0}, {0, 0}};
+    int it_ok = setitimer(ITIMER_VIRTUAL, &vt, NULL) == 0 &&
+                getitimer(ITIMER_VIRTUAL, &vt_old) == 0 &&
+                setitimer(ITIMER_PROF, &vt, NULL) == 0 &&
+                getitimer(ITIMER_PROF, &vt_old) == 0;
+    struct itimerval zero = {{0, 0}, {0, 0}};
+    setitimer(ITIMER_VIRTUAL, &zero, NULL);
+    setitimer(ITIMER_PROF, &zero, NULL);
+    check(it_ok, "setitimer/getitimer ITIMER_VIRTUAL + ITIMER_PROF");
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;

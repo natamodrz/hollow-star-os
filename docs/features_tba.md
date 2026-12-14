@@ -25,7 +25,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-1** | Boot logo, rozdzielczość i pulpit z oknami | M6 | Pulpit PC z Topbarem, Dockiem, oknem Start i wieloma oknami | 🟡 Częściowo |
 | **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji | 🟡 Częściowo |
 | **TBA-2** | DWM i grafika GPU | TBA-1 | Płynna kompozycja okien, na początku na CPU, potem na Intel GMA | 🟡 Częściowo |
-| **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS | ⬜ Nierozpoczęty |
+| **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS | ✅ Gotowe (0.7.96: `userland/libneutron` + `apps/calculator` w oknie o zmiennym rozmiarze) |
 | **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | 🟡 Etap 1 (0.7.58), strona Konta (0.7.59), nowy ekran logowania (0.7.60), więcej kont w kreatorze (0.7.61), uprawnienia etap 1 (0.7.62), ekran logowania od nowa (0.7.63) |
 | **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała | ⬜ Nierozpoczęty |
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
@@ -106,12 +106,11 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 
 ## TBA-3 — Framework Neutron
 
-**Stan:** ⬜ Nierozpoczęty.
-- `libneutron.dylib`: cykl życia aplikacji, kontrolki, listy, okna dialogowe i menu w Topbarze.
-- Arkusze stylów podobne do CSS (`flex`, `grid`, `padding`, `border-radius`, `transition`).
-- Układ musi reagować na zmianę rozmiaru okna, czego Deck nie potrzebuje.
-- API zgodne z Deckiem, żeby ta sama aplikacja kompilowała się dla ARM64, `x86` i `x86_64`.
-- **Gotowe, gdy:** jedna aplikacja systemowa działa na Neutronie w oknie o zmiennym rozmiarze.
+**Stan:** ✅ Gotowe (0.7.96).
+- `userland/libneutron`: cykl życia aplikacji (`NeutronApp` z oknem o zmiennym rozmiarze), kontrolki (`Container`, `Label`, `Button`, `Toggle`, `Progress`, `ListItem`), okna dialogowe (`Dialog`) i menu w Topbarze.
+- Arkusze stylów podobne do CSS (`StyleSheet::parse`: `flex`, `grid`, `grid-template-columns`, `padding`, `margin`, `gap`, `border-radius`, `transition`, zmienne motywu `var(--*)`).
+- Układ reaguje na zmianę rozmiaru okna (`Tree::layout`), a API `#![no_std]` jest przenośne na ARM64, `x86` i `x86_64`.
+- **Gotowe, gdy:** jedna aplikacja systemowa działa na Neutronie w oknie o zmiennym rozmiarze (`apps/calculator`, 0.7.96).
 
 ## TBA-4 — Użytkownicy i ekran logowania
 
@@ -169,7 +168,8 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Zrobione w 0.7.49:** wpisywany tekst jest widoczny w Bashu i ash (bug 7): `fflush` naprawdę wypisuje, `poll`/`select` pytają terminal o wpisane klawisze, `O_NONBLOCK` na terminalu.
 - **Zrobione w 0.7.50 (lista życzeń, punkt 2):** `alarm`, `ualarm`, `setitimer`/`getitimer` (`ITIMER_REAL`, co 10 ms) i `SIGALRM` z jądra; `sleep`, `usleep`, `nanosleep`, `poll` i `select` kończą się po obsłużonym sygnale (`EINTR`, pozostały czas), więc Ctrl+C przerywa `sleep` w ash, a `read -t` w Bashu działa. Terminal od razu wie o zmianie `ISIG` (`tcsetattr`), a znaki dla programu przerwanego sygnałem nie giną.
 - **Zrobione w 0.7.55 (lista życzeń, punkty 4 i 33):** Bash i BusyBox są na każdym dysku systemu w `/system/bin` (ustawienia Basha w `/system/etc/bash.bashrc`), Terminal uruchamia zawsze Basha, a wybór powłoki zniknął z Ustawień. `star>` zostaje tylko na porcie szeregowym jako konsola awaryjna i do testów. Paczki `.hspkg` mogą instalować programy wiersza poleceń do `/system/bin` (i ich ustawienia do `/system/etc`); `PATH=/system/bin:/user/bin`.
-- **Brakuje jeszcze:** liczby zmiennoprzecinkowe w C, wątki, `ITIMER_VIRTUAL`/`ITIMER_PROF`.
+- **Zrobione w 0.7.96:** `mmap`/`munmap`/`mprotect`/`msync`/`mlock`/`munlock` + `shm_open`/`shm_unlink` (`sys/mman.h`), dwukierunkowe `socketpair(AF_UNIX, ...)` (`Fd::Pair`), kooperatywne wątki `pthread.h` (`pthread_create`/`join`/`detach`/`exit`, muteksy, zmienne warunkowe, rwlock, `pthread_once`, klucze TLS na `x86` i `x86_64`) oraz `ITIMER_VIRTUAL`/`ITIMER_PROF` — wszystko sprawdzone w `apps/posix-test` na obu architekturach.
+- **Brakuje jeszcze:** liczby zmiennoprzecinkowe w C (FPU w jądrze), serwer Wayland/Xwayland.
 - **Etap 3:** Toybox lub BusyBox, potem Bash (pobranie źródeł za zgodą użytkownika).
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.
 - BusyBox lub Toybox oraz Bash w Terminalu.

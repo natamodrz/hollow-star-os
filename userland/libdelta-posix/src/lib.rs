@@ -14,6 +14,7 @@ mod memory;
 mod path;
 mod pipe;
 mod process;
+mod pthread;
 mod signal;
 mod socket;
 mod terminal;

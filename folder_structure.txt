@@ -63,7 +63,8 @@ hollow-star-os/
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
-│   └── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts); defaults.cfg = default values of settings (/system/config/defaults.cfg)
+│   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts); defaults.cfg = default values of settings (/system/config/defaults.cfg)
+│   └── libneutron/           # Neutron declarative UI framework (TBA-3): CSS-like StyleSheet, Flex/Grid responsive layout, widgets, dialogs, NeutronApp
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
 │   ├── src/image.rs          # Places the program in memory

@@ -534,16 +534,53 @@ pub unsafe extern "C" fn getpeername(fd: c_int, address: *mut c_void, length: *m
     }
 }
 
+/// Creates a connected pair of bidirectional local `AF_UNIX` sockets backed by two `svc.pipe` pipes.
+///
 /// # Safety
-/// Nothing is written.
+/// `fds` must point to at least 2 writable `c_int` slots.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn socketpair(
-    _domain: c_int,
-    _kind: c_int,
+    domain: c_int,
+    kind: c_int,
     _protocol: c_int,
-    _fds: *mut c_int,
+    fds: *mut c_int,
 ) -> c_int {
-    fail(code::EOPNOTSUPP)
+    const AF_UNIX: c_int = 1;
+    const SOCK_CLOEXEC: c_int = 0o2000000;
+    const SOCK_NONBLOCK: c_int = 0o4000;
+    if domain != AF_UNIX || fds.is_null() {
+        return fail(code::EOPNOTSUPP);
+    }
+    let base_kind = kind & !(SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if base_kind != SOCK_STREAM && base_kind != SOCK_DGRAM {
+        return fail(code::EOPNOTSUPP);
+    }
+    let Ok(p0) = crate::pipe::create() else {
+        return fail(code::ENOMEM);
+    };
+    let Ok(p1) = crate::pipe::create() else {
+        crate::pipe::close(p0, false);
+        crate::pipe::close(p0, true);
+        return fail(code::ENOMEM);
+    };
+    let private = kind & SOCK_CLOEXEC != 0;
+    match files::open_pair(p1, p0, p0, p1, private) {
+        Ok((a, b)) => {
+            // SAFETY: caller provides space for 2 `c_int` descriptors.
+            unsafe {
+                fds.write(a);
+                fds.add(1).write(b);
+            }
+            0
+        }
+        Err(err) => {
+            crate::pipe::close(p0, false);
+            crate::pipe::close(p0, true);
+            crate::pipe::close(p1, false);
+            crate::pipe::close(p1, true);
+            fail(err)
+        }
+    }
 }
 
 fn done(result: Result<(), isize>) -> c_int {

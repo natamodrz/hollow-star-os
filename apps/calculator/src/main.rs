@@ -1,23 +1,20 @@
 #![no_std]
 #![no_main]
 
-//! Calculator with exact decimal numbers.
+//! Calculator with exact decimal numbers, powered by the Neutron UI framework (`libneutron`).
 
 mod number;
 
 use libdelta::delta_abi::{CLIPBOARD_SIZE, KeyCode};
 use libdelta::println;
-use libdelta_ui::client::{self, Event, MenuBar, Pointer, Window};
+use libdelta_ui::Text;
+use libdelta_ui::client::{self, MenuBar};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::{ACCENT, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font};
+use libneutron::{AppEvent, NeutronApp, Style, StyleSheet, Tree, Widget};
 use number::Number;
 
-const WIDTH: i32 = 272;
-const HEIGHT: i32 = 352;
-const EDGE: i32 = 14;
-const COLUMNS: i32 = 4;
-const ROWS: i32 = KEYS.len() as i32 / COLUMNS;
-const KEYS_TOP: i32 = 94;
+const WIDTH: usize = 272;
+const HEIGHT: usize = 352;
 /// Longest number that can be typed.
 const DIGITS: usize = 15;
 
@@ -26,6 +23,22 @@ const KEYS: [char; 20] = [
     'c', '<', '%', '/', '7', '8', '9', '*', '4', '5', '6', '-', '1', '2', '3', '+', 'n', '0', '.',
     '=',
 ];
+
+/// Declarative Neutron CSS stylesheet for the resizable Calculator window.
+const STYLE_CSS: &str = "
+.root { display: flex; flex-direction: column; padding: 14px; gap: 12px; background: var(--bg); }
+.display { display: flex; flex-direction: row; height: 66px; padding: 10px; background: var(--panel); border-color: var(--border); border-radius: 9px; }
+.op { width: 26px; font-size: title; color: var(--accent); align-items: center; }
+.value { flex-grow: 1; font-size: title; color: var(--text); align-items: end; }
+.keypad { display: grid; grid-template-columns: 4; gap: 6px; flex-grow: 1; }
+.key { background: var(--panel); color: var(--accent); border-color: var(--border); border-radius: 8px; font-size: title; transition: 90ms; }
+.key:hover { border-color: var(--accent); background: var(--panel-alt); }
+.digit { background: var(--panel-alt); color: var(--text); }
+.digit:hover { border-color: var(--accent); }
+.muted { color: var(--muted); }
+.eq { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.eq:hover { background: var(--accent-amber); }
+";
 
 #[derive(Default)]
 struct Calculator {
@@ -69,7 +82,6 @@ impl Calculator {
         }
     }
 
-    /// Changes the number on the display.
     fn change(&mut self, with: impl Fn(Number) -> Option<Number>) {
         match Number::parse(&self.entry) {
             Some(value) => {
@@ -95,7 +107,6 @@ impl Calculator {
         };
     }
 
-    /// What the display shows.
     fn shown(&self) -> Text<24> {
         let mut text = match self.result {
             _ if !self.entry.is_empty() => self.entry,
@@ -112,38 +123,61 @@ impl Calculator {
         text
     }
 
-    fn draw(&self, canvas: &mut Canvas) {
-        canvas.fill(canvas.clip(), BG);
-        let display = Rect::new(EDGE, EDGE, canvas.width() - 2 * EDGE, 66);
-        canvas.rounded(display, 9, PANEL, 255);
-        canvas.outline(display, 9, BORDER);
-        let text = self.shown();
-        // The last digits stay visible.
-        let clip = canvas.clip();
-        canvas.set_clip(display.grow(-8));
-        let x = display.x + display.w - 14 - font::TITLE.width(&text);
-        canvas.text(&font::TITLE, x, display.y + 30, &text, TEXT);
-        canvas.set_clip(clip);
-        if let Some(operation) = self.operation {
-            let area = Rect::new(display.x + 8, display.y + 6, 22, 26);
-            canvas.text_centered(&font::TITLE, area, label(operation), ACCENT);
-        }
+    fn build_ui(&self, sheet: &StyleSheet, tree: &mut Tree<32>) {
+        let root = tree.add(
+            None,
+            Widget::Container,
+            sheet.resolve(Style::default(), &[".root"]),
+            None,
+        );
+        let display = tree.add(
+            Some(root),
+            Widget::Container,
+            sheet.resolve(Style::default(), &[".display"]),
+            None,
+        );
+        let op_str = self.operation.map_or("", label);
+        tree.add(
+            Some(display),
+            Widget::Label(Text::from(op_str)),
+            sheet.resolve(Style::default(), &[".op"]),
+            None,
+        );
+        let shown = self.shown();
+        tree.add(
+            Some(display),
+            Widget::Label(Text::from(&*shown)),
+            sheet.resolve(Style::default(), &[".value"]),
+            None,
+        );
+        let keypad = tree.add(
+            Some(root),
+            Widget::Container,
+            sheet.resolve(Style::default(), &[".keypad"]),
+            None,
+        );
         for (i, key) in KEYS.into_iter().enumerate() {
-            let area = key_area(canvas, i);
-            let color = match key {
-                '=' => ACCENT,
-                '0'..='9' | '.' | 'n' => PANEL_ALT,
-                _ => PANEL,
+            let (base_sel, hover_sel): (&[&str], &[&str]) = match key {
+                '=' => (&[".key", ".eq"], &[".key", ".eq", ".eq:hover"]),
+                '0'..='9' | '.' => (&[".key", ".digit"], &[".key", ".digit", ".digit:hover"]),
+                'n' => (
+                    &[".key", ".digit", ".muted"],
+                    &[".key", ".digit", ".digit:hover"],
+                ),
+                '<' | 'c' | '%' => (&[".key", ".muted"], &[".key", ".muted", ".key:hover"]),
+                _ => (&[".key"], &[".key", ".key:hover"]),
             };
-            canvas.rounded(area, 8, color, 255);
-            canvas.outline(area, 8, BORDER);
-            let color = match key {
-                '=' => BG,
-                '0'..='9' | '.' => TEXT,
-                'n' | '<' | 'c' | '%' => MUTED,
-                _ => ACCENT,
-            };
-            canvas.text_centered(&font::TITLE, area, label(key), color);
+            let style = sheet.resolve(Style::default(), base_sel);
+            let hover = sheet.resolve(style, hover_sel);
+            tree.add(
+                Some(keypad),
+                Widget::Button {
+                    label: Text::from(label(key)),
+                    action: i as u32,
+                },
+                style,
+                Some(hover),
+            );
         }
     }
 }
@@ -165,20 +199,6 @@ fn label(key: char) -> &'static str {
     }
 }
 
-fn key_area(canvas: &Canvas, index: usize) -> Rect {
-    let (column, row) = (index as i32 % COLUMNS, index as i32 / COLUMNS);
-    let x = |column| EDGE + column * (canvas.width() - 2 * EDGE) / COLUMNS;
-    let y = |row| KEYS_TOP + row * (canvas.height() - KEYS_TOP - EDGE / 2) / ROWS;
-    let (left, top) = (x(column), y(row));
-    Rect::new(left, top, x(column + 1) - left, y(row + 1) - top).grow(-3)
-}
-
-fn key_at(canvas: &Canvas, x: i32, y: i32) -> Option<char> {
-    let mut keys = KEYS.into_iter().enumerate();
-    let hit = keys.find(|(i, _)| key_area(canvas, *i).contains(x, y));
-    hit.map(|(_, key)| key)
-}
-
 fn menus(bar: &mut MenuBar) {
     bar.menu(tr("Edit", "Edycja"))
         .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
@@ -188,53 +208,54 @@ fn menus(bar: &mut MenuBar) {
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let mut window = match Window::growable("Calculator", WIDTH as usize, HEIGHT as usize) {
-        Ok(window) => window,
+    let mut app = match NeutronApp::<32>::open("Calculator", WIDTH, HEIGHT) {
+        Ok(app) => app,
         Err(code) => {
             println!("No window: error {code}");
             return 1;
         }
     };
-    window.set_menus(menus);
+    app.set_menus(menus);
+    let sheet = StyleSheet::parse(STYLE_CSS);
     let mut calculator = Calculator::default();
     calculator.press('c');
-    loop {
-        calculator.draw(&mut window.canvas());
-        window.present();
-        let event = window.event(60_000);
-        if let Some(Event::Hover { x, y }) = event {
-            window.pointer = Pointer::hand(key_at(&window.canvas(), x, y).is_some());
-            continue;
-        }
-        match event {
-            Some(Event::Key(KeyCode::Char, key)) => calculator.press(match key {
-                ',' => '.',
-                'C' => 'c',
-                key => key,
-            }),
-            Some(Event::Key(KeyCode::Enter, _)) => calculator.press('='),
-            Some(Event::Key(KeyCode::Backspace, _)) => calculator.press('<'),
-            Some(Event::Key(KeyCode::CtrlC, _)) => {
-                let _ = client::copy(&calculator.shown());
-            }
-            Some(Event::Key(KeyCode::CtrlV, _)) => {
-                let mut buffer = [0; CLIPBOARD_SIZE];
-                let text = client::paste(&mut buffer).unwrap_or("");
-                for key in text.trim().chars().take(20) {
-                    match key {
-                        '0'..='9' | '.' => calculator.press(key),
-                        ',' => calculator.press('.'),
-                        _ => {}
+
+    let _ = app.run(
+        &mut calculator,
+        |calc, tree| calc.build_ui(&sheet, tree),
+        |_app, calc, event| {
+            match event {
+                AppEvent::Action(i) => {
+                    if let Some(&key) = KEYS.get(i as usize) {
+                        calc.press(key);
                     }
                 }
-            }
-            Some(Event::Key(KeyCode::Esc, _)) => return 0,
-            Some(Event::Click { x, y, .. }) => {
-                if let Some(key) = key_at(&window.canvas(), x, y) {
-                    calculator.press(key);
+                AppEvent::Key(KeyCode::Char, key) => calc.press(match key {
+                    ',' => '.',
+                    'C' => 'c',
+                    key => key,
+                }),
+                AppEvent::Key(KeyCode::Enter, _) => calc.press('='),
+                AppEvent::Key(KeyCode::Backspace, _) => calc.press('<'),
+                AppEvent::Key(KeyCode::CtrlC, _) => {
+                    let _ = client::copy(&calc.shown());
                 }
+                AppEvent::Key(KeyCode::CtrlV, _) => {
+                    let mut buffer = [0; CLIPBOARD_SIZE];
+                    let text = client::paste(&mut buffer).unwrap_or("");
+                    for key in text.trim().chars().take(20) {
+                        match key {
+                            '0'..='9' | '.' => calc.press(key),
+                            ',' => calc.press('.'),
+                            _ => {}
+                        }
+                    }
+                }
+                AppEvent::Key(KeyCode::Esc, _) => return false,
+                AppEvent::Settings | AppEvent::Resize(..) | AppEvent::Key(..) => {}
             }
-            _ => {}
-        }
-    }
+            true
+        },
+    );
+    0
 }

@@ -309,9 +309,51 @@ pub struct Itimerval {
 }
 
 const ITIMER_REAL: c_int = 0;
+const ITIMER_VIRTUAL: c_int = 1;
+const ITIMER_PROF: c_int = 2;
+const SIGVTALRM: c_int = 26;
+const SIGPROF: c_int = 27;
 
-/// The interval of the running timer, which the kernel does not give back.
+/// The interval of the running `ITIMER_REAL` timer, which the kernel does not give back.
 static INTERVAL: Global<usize> = Global::new(0);
+
+#[derive(Clone, Copy)]
+struct SoftTimer {
+    deadline_ms: u64,
+    interval_ms: u64,
+}
+
+static SOFT_TIMERS: Global<[SoftTimer; 2]> = Global::new(
+    [SoftTimer {
+        deadline_ms: 0,
+        interval_ms: 0,
+    }; 2],
+);
+
+fn soft_index(which: c_int) -> Option<(usize, c_int)> {
+    match which {
+        ITIMER_VIRTUAL => Some((0, SIGVTALRM)),
+        ITIMER_PROF => Some((1, SIGPROF)),
+        _ => None,
+    }
+}
+
+/// Checks soft `ITIMER_VIRTUAL`/`ITIMER_PROF` timers and raises their signal if expired.
+pub fn check_soft_timers() {
+    let now = libdelta::uptime_ms();
+    // SAFETY: single-process POSIX state.
+    let timers = unsafe { &mut *SOFT_TIMERS.get() };
+    for (i, sig) in [(0, SIGVTALRM), (1, SIGPROF)] {
+        if timers[i].deadline_ms != 0 && now >= timers[i].deadline_ms {
+            timers[i].deadline_ms = if timers[i].interval_ms > 0 {
+                now.saturating_add(timers[i].interval_ms)
+            } else {
+                0
+            };
+            raise(sig);
+        }
+    }
+}
 
 /// Starts the timer (`first_ms = 0` stops it) and returns the ms left of the old one.
 fn alarm_ms(first_ms: usize, every_ms: usize) -> usize {
@@ -348,7 +390,25 @@ pub extern "C" fn ualarm(micros: u32, interval: u32) -> u32 {
 /// `old` is null or can be written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getitimer(which: c_int, old: *mut Itimerval) -> c_int {
-    if which != ITIMER_REAL || old.is_null() {
+    if old.is_null() {
+        return fail(code::EINVAL);
+    }
+    if let Some((idx, _)) = soft_index(which) {
+        check_soft_timers();
+        let now = libdelta::uptime_ms();
+        // SAFETY: single-process POSIX state; `old` is writable.
+        unsafe {
+            let t = (*SOFT_TIMERS.get())[idx];
+            let left = t.deadline_ms.saturating_sub(now) as usize;
+            let every = if left > 0 { t.interval_ms as usize } else { 0 };
+            old.write(Itimerval {
+                interval: from_ms(every),
+                value: from_ms(left),
+            });
+        }
+        return 0;
+    }
+    if which != ITIMER_REAL {
         return fail(code::EINVAL);
     }
     let left = syscall(SyscallId::SignalAlarm, [0, 0, 1, 0]).unwrap_or(0);
@@ -363,7 +423,7 @@ pub unsafe extern "C" fn getitimer(which: c_int, old: *mut Itimerval) -> c_int {
     0
 }
 
-/// Only `ITIMER_REAL`; the others have no clock of the time a program runs.
+/// Supports `ITIMER_REAL` (kernel alarm), plus `ITIMER_VIRTUAL` and `ITIMER_PROF`.
 ///
 /// # Safety
 /// `new` can be read, `old` is null or can be written.
@@ -373,13 +433,51 @@ pub unsafe extern "C" fn setitimer(
     new: *const Itimerval,
     old: *mut Itimerval,
 ) -> c_int {
-    if which != ITIMER_REAL || new.is_null() {
+    if new.is_null() {
+        return fail(code::EINVAL);
+    }
+    // SAFETY: the caller passes a readable value.
+    let new = unsafe { new.read() };
+    if let Some((idx, _)) = soft_index(which) {
+        let now = libdelta::uptime_ms();
+        // SAFETY: single-process POSIX state.
+        let prev = unsafe {
+            let timers = &mut *SOFT_TIMERS.get();
+            let prev = timers[idx];
+            let first = to_ms(&new.value) as u64;
+            let every = to_ms(&new.interval) as u64;
+            timers[idx] = SoftTimer {
+                deadline_ms: if first > 0 {
+                    now.saturating_add(first)
+                } else {
+                    0
+                },
+                interval_ms: if first > 0 { every } else { 0 },
+            };
+            prev
+        };
+        if !old.is_null() {
+            let left = prev.deadline_ms.saturating_sub(now) as usize;
+            let every = if left > 0 {
+                prev.interval_ms as usize
+            } else {
+                0
+            };
+            // SAFETY: `old` is writable.
+            unsafe {
+                old.write(Itimerval {
+                    interval: from_ms(every),
+                    value: from_ms(left),
+                });
+            }
+        }
+        return 0;
+    }
+    if which != ITIMER_REAL {
         return fail(code::EINVAL);
     }
     // SAFETY: as above.
     let every_before = unsafe { *INTERVAL.get() };
-    // SAFETY: the caller passes a readable value.
-    let new = unsafe { new.read() };
     let left = alarm_ms(to_ms(&new.value), to_ms(&new.interval));
     if !old.is_null() {
         let every = if left > 0 { every_before } else { 0 };

@@ -26,6 +26,7 @@ members = [
     "userland/shell",
     "userland/selftest",
     "userland/libdelta-ui",
+    "userland/libneutron",
     "userland/libmedia",
     "userland/libaml",
     "userland/libvector",
@@ -79,7 +80,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.95"
+version = "0.7.96"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

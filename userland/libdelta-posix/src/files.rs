@@ -66,6 +66,11 @@ pub enum Fd {
         id: u32,
         nonblock: bool,
     },
+    /// A bidirectional local `AF_UNIX` socket pair backed by two `svc.pipe` ends.
+    Pair {
+        read: u32,
+        write: u32,
+    },
 }
 
 struct Table {
@@ -298,10 +303,12 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
             to_screen(data);
             count as isize
         }
-        Some(Fd::Pipe { id, write: true }) => match pipe::write(id, data) {
-            Ok(count) => count as isize,
-            Err(error) => fail(error) as isize,
-        },
+        Some(Fd::Pipe { id, write: true }) | Some(Fd::Pair { write: id, .. }) => {
+            match pipe::write(id, data) {
+                Ok(count) => count as isize,
+                Err(error) => fail(error) as isize,
+            }
+        }
         Some(Fd::Socket { .. }) => socket::send_bytes(fd, data, 0, None),
         Some(Fd::File(_)) => {
             let Some(file) = file(fd) else {
@@ -326,11 +333,13 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
     let out = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), count) };
     match get(fd) {
         Some(Fd::Terminal) => crate::terminal::read(out),
-        Some(Fd::Pipe { id, write: false }) if count > 0 => match pipe::read(id, out) {
-            Ok(len) => len as isize,
-            Err(error) => fail(error) as isize,
-        },
-        Some(Fd::Pipe { write: false, .. }) => 0,
+        Some(Fd::Pipe { id, write: false }) | Some(Fd::Pair { read: id, .. }) if count > 0 => {
+            match pipe::read(id, out) {
+                Ok(len) => len as isize,
+                Err(error) => fail(error) as isize,
+            }
+        }
+        Some(Fd::Pipe { write: false, .. }) | Some(Fd::Pair { .. }) => 0,
         Some(Fd::Socket { .. }) => match socket::receive_bytes(fd, out, 0) {
             Ok((len, ..)) => len as isize,
             Err(error) => fail(error) as isize,
@@ -404,6 +413,12 @@ pub extern "C" fn close(fd: c_int) -> c_int {
             pipe::close(id, write);
             0
         }
+        Fd::Pair { read, write } => {
+            flush_out();
+            pipe::close(read, false);
+            pipe::close(write, true);
+            0
+        }
         Fd::Socket { id, .. } => {
             let _ = libdelta::net::close(id);
             0
@@ -444,6 +459,10 @@ fn share(what: Fd) {
     match what {
         Fd::Terminal => {}
         Fd::Pipe { id, write } => pipe::share(id, write),
+        Fd::Pair { read, write } => {
+            pipe::share(read, false);
+            pipe::share(write, true);
+        }
         Fd::Socket { id, .. } => {
             let _ = libdelta::net::share(id);
         }
@@ -577,22 +596,67 @@ pub extern "C" fn isatty(fd: c_int) -> c_int {
     }
 }
 
+/// Allocates two connected bidirectional local descriptors (`AF_UNIX` `socketpair`).
+pub fn open_pair(
+    r0: u32,
+    w0: u32,
+    r1: u32,
+    w1: u32,
+    private: bool,
+) -> Result<(c_int, c_int), isize> {
+    let first = free_fd(0).ok_or(code::ENOMEM)?;
+    install(
+        first,
+        Fd::Pair {
+            read: r0,
+            write: w0,
+        },
+    );
+    let Some(second) = free_fd(0) else {
+        table().fds[first] = None;
+        return Err(code::ENOMEM);
+    };
+    install(
+        second,
+        Fd::Pair {
+            read: r1,
+            write: w1,
+        },
+    );
+    table().private[first] = private;
+    table().private[second] = private;
+    Ok((first as c_int, second as c_int))
+}
+
 /// Lets go of every end of a pipe, so that readers see the end and writers that nobody reads.
 pub fn close_pipes() {
     for place in table().fds.iter_mut() {
-        if let Some(Fd::Pipe { id, write }) = *place {
-            pipe::close(id, write);
-            *place = None;
+        match *place {
+            Some(Fd::Pipe { id, write }) => {
+                pipe::close(id, write);
+                *place = None;
+            }
+            Some(Fd::Pair { read, write }) => {
+                pipe::close(read, false);
+                pipe::close(write, true);
+                *place = None;
+            }
+            _ => {}
         }
     }
 }
 
 /// The ends of pipes in the descriptor table, one per descriptor.
 pub fn pipe_ends() -> impl Iterator<Item = (u32, bool)> {
-    table().fds.into_iter().filter_map(|what| match what {
-        Some(Fd::Pipe { id, write }) => Some((id, write)),
-        _ => None,
-    })
+    table()
+        .fds
+        .into_iter()
+        .flat_map(|what| match what {
+            Some(Fd::Pipe { id, write }) => [Some((id, write)), None],
+            Some(Fd::Pair { read, write }) => [Some((read, false)), Some((write, true))],
+            _ => [None, None],
+        })
+        .flatten()
 }
 
 /// The sockets in the descriptor table, one per descriptor.
@@ -614,6 +678,7 @@ pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
             Some(Fd::Socket { id, nonblock }) => {
                 write!(out, "{fd}=s{id}{};", if *nonblock { "n" } else { "" })
             }
+            Some(Fd::Pair { read, write }) => write!(out, "{fd}=u{read},{write};"),
             Some(Fd::File(_)) | None => Ok(()),
         };
     }
@@ -655,6 +720,13 @@ pub fn take_inherited(text: &str) {
                 let nonblock = rest.ends_with('n');
                 if let Ok(id) = rest.trim_end_matches('n').parse() {
                     install(fd, Fd::Socket { id, nonblock });
+                }
+            }
+            Some('u') => {
+                if let Some((r, w)) = chars.as_str().split_once(',')
+                    && let (Ok(read), Ok(write)) = (r.parse(), w.parse())
+                {
+                    install(fd, Fd::Pair { read, write });
                 }
             }
             Some('o') => {

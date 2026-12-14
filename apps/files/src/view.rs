@@ -193,6 +193,7 @@ pub struct View {
     grip: Option<Grip>,
     last_click: (usize, u64),
     time: Option<ClockPacket>,
+    tz: Text<32>,
     /// Where the clock of the desktop is, in percent of the free space.
     clock_place: [i32; 2],
     change: Rect,
@@ -227,9 +228,10 @@ impl View {
         if home {
             items::prepare();
         }
+        let all = settings::load();
         let mut view = Self {
             screen: Rect::new(0, 0, width, height),
-            dock_icon: settings::dock_icon(&settings::load()),
+            dock_icon: settings::dock_icon(&all),
             home,
             dir: path.unwrap_or(Path::from(DESKTOP)),
             items: [None; MAX_ITEMS],
@@ -254,6 +256,7 @@ impl View {
             grip: None,
             last_click: (0, 0),
             time: None,
+            tz: Text::from(settings::timezone(&all)),
             clock_place: clock_place(),
             change: Rect::new(0, 0, 0, 0),
             movement: Movement::NONE,
@@ -281,7 +284,7 @@ impl View {
     /// Reads the directory again if it has changed.
     pub fn refresh(&mut self) {
         if self.home {
-            let time = clock();
+            let time = clock().map(|t| settings::local_time(t, &self.tz));
             let minute = |t: Option<ClockPacket>| t.map(|t| (t.day, t.hour, t.minute));
             if minute(time) != minute(self.time) {
                 self.change(self.clock_area());
@@ -768,7 +771,10 @@ impl View {
                 self.change_all();
             }
             Event::Settings => {
-                self.dock_icon = settings::dock_icon(&settings::load());
+                let all = settings::load();
+                self.dock_icon = settings::dock_icon(&all);
+                self.tz = Text::from(settings::timezone(&all));
+                self.time = clock().map(|t| settings::local_time(t, &self.tz));
                 self.clock_place = clock_place();
                 self.start_movement();
                 self.change_all();

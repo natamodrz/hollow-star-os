@@ -16,7 +16,7 @@ use libdelta::delta_abi::{
 };
 use libdelta::{Result, fs, last_clock_sync, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
-use libdelta_ui::field::Field;
+use libdelta_ui::field::{self, Field};
 use libdelta_ui::i18n::{self, tr};
 use libdelta_ui::scroll::{self, ScrollBar, View};
 use libdelta_ui::sidebar::{self, Sidebar};
@@ -35,8 +35,9 @@ const LEFT: i32 = sidebar::WIDTH + 24;
 const WIDEST: i32 = 680;
 const TOP: i32 = 56;
 const GAP: i32 = 10;
-const MAX_ROWS: usize = 7;
+const MAX_ROWS: usize = 8;
 const MAX_CHOICES: usize = Sound::ALL.len();
+const SERVER_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-:";
 const KNOB: i32 = 18;
 /// Width of the number right of a slider.
 const VALUE: i32 = 64;
@@ -216,14 +217,36 @@ impl<'a> Row<'a> {
         found.unwrap_or(if other { self.count } else { 0 })
     }
 
+    /// Whether this row edits a text value with a [`Field`].
+    fn is_text(&self) -> bool {
+        self.key == "ntp_server"
+    }
+
+    fn field_area(&self) -> Rect {
+        Rect::new(
+            LEFT,
+            self.y + 24,
+            (self.width - 110).max(160),
+            field::HEIGHT,
+        )
+    }
+
+    fn save_area(&self) -> Rect {
+        let f = self.field_area();
+        Rect::new(f.x + f.w + 10, f.y, 100, f.h)
+    }
+
     /// Place of a choice.
     fn area(&self, choice: usize) -> Rect {
+        if self.is_text() {
+            return self.field_area();
+        }
         if self.key == "ntp_sync" {
             let width = (self.width / 2).min(190);
             return Rect::new(LEFT, self.y + 24, width, self.choice_height());
         }
         let columns = match self.count {
-            5.. if self.key == "sounds" || self.lists_sounds() => 3,
+            5.. if self.key == "sounds" || self.lists_sounds() || self.key == "tz" => 3,
             6.. => 5,
             _ => self.count.max(1),
         };
@@ -238,6 +261,7 @@ impl<'a> Row<'a> {
         match self.key {
             "accent" | "aurora_color" => 62,
             "theme" | "picture" => 118,
+            "tz" => 38,
             _ => 34,
         }
     }
@@ -250,7 +274,8 @@ impl<'a> Row<'a> {
 
     fn contains(&self, x: i32, y: i32) -> bool {
         let slider = [self.track(), self.value_area(), self.reset_area()];
-        (self.slider.is_some_and(|s| s.known) && self.reset_area().contains(x, y))
+        (self.is_text() && (self.field_area().contains(x, y) || self.save_area().contains(x, y)))
+            || (self.slider.is_some_and(|s| s.known) && self.reset_area().contains(x, y))
             || (self.slider.is_some() && slider[..2].iter().any(|area| area.contains(x, y)))
             || (0..self.count).any(|choice| self.area(choice).contains(x, y))
     }
@@ -344,6 +369,31 @@ impl<'a> Row<'a> {
     ) {
         let color = if active { ACCENT_AMBER } else { MUTED };
         canvas.text(&font::BOLD, LEFT, self.y, pages::local(self.title), color);
+        if self.is_text() {
+            let field_rect = self.field_area();
+            match typing {
+                Some(field) => field.draw(canvas, field_rect, true, settings::DEFAULT_NTP_SERVER),
+                None => Field::new(settings::ntp_server(all), None).draw(
+                    canvas,
+                    field_rect,
+                    false,
+                    settings::DEFAULT_NTP_SERVER,
+                ),
+            }
+            let save = self.save_area();
+            let editing = typing.is_some();
+            canvas.rounded(save, 8, if editing { ACCENT } else { PANEL_ALT }, 255);
+            if !editing {
+                canvas.outline(save, 8, if active { ACCENT } else { BORDER });
+            }
+            canvas.text_centered(
+                &font::TEXT,
+                save,
+                tr("Save", "Zapisz"),
+                if editing { BG } else { TEXT },
+            );
+            return;
+        }
         if let Some(slider) = &self.slider {
             let level = level.unwrap_or(self.level(all, slider));
             return self.draw_slider(canvas, slider, level, typing);
@@ -403,13 +453,22 @@ impl<'a> Row<'a> {
                 let x = area.x + area.w + 14;
                 let label = tr("Last synced:", "Ostatnia synchronizacja:");
                 canvas.text(&font::TEXT, x, area.y, label, MUTED);
-                let mut stamp = Text::<32>::default();
+                let mut stamp = Text::<40>::default();
+                let tz = settings::timezone(all);
                 match last_sync {
                     Some(t) => {
+                        let local = settings::local_time(t, tz);
+                        let tz_name = settings::tz_label(t, tz);
                         let _ = write!(
                             stamp,
-                            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-                            t.year, t.month, t.day, t.hour, t.minute, t.second
+                            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {}",
+                            local.year,
+                            local.month,
+                            local.day,
+                            local.hour,
+                            local.minute,
+                            local.second,
+                            &*tz_name
                         );
                     }
                     None => stamp.push_str(tr("Never", "Nigdy")),
@@ -624,7 +683,7 @@ fn delta_main() -> usize {
     let mut sent_volume = None;
     // The page with the accounts or the network, while it is shown.
     let mut special: Option<Special> = None;
-    let mut ntp_notice: Option<(&'static str, u32)> = None;
+    let mut ntp_notice: Option<(Text<80>, u32)> = None;
     loop {
         let last_sync = last_clock_sync();
         bar.height = window.canvas().height();
@@ -716,7 +775,7 @@ fn delta_main() -> usize {
             &rows,
             &all,
             (active, shown, typing.as_ref()),
-            (saved, last_sync, ntp_notice),
+            (saved, last_sync, ntp_notice.as_ref()),
             (&view, scroll_bar.held(), list_bar.held()),
         );
         window.present();
@@ -750,6 +809,45 @@ fn delta_main() -> usize {
         {
             scrolled = first;
             continue;
+        }
+        // While a text setting (such as the NTP server) is typed, keys and its Save button go to it.
+        if let (Some(field), Some(text_row)) = (&mut typing, row.filter(|r| r.is_text())) {
+            let mut commit = false;
+            match &event {
+                Some(Event::Key(KeyCode::Enter, _)) => commit = true,
+                Some(Event::Key(KeyCode::Esc, _)) => {
+                    typing = None;
+                    continue;
+                }
+                Some(Event::Key(key, letter)) => {
+                    field.key(*key, *letter);
+                    continue;
+                }
+                Some(Event::Click { x, y, .. }) if text_row.save_area().contains(*x, *y) => {
+                    commit = true;
+                }
+                Some(Event::Click { x, y, .. }) if text_row.field_area().contains(*x, *y) => {
+                    continue;
+                }
+                _ => {}
+            }
+            if commit {
+                let raw = field.text.trim();
+                let addr = if raw.is_empty() {
+                    settings::DEFAULT_NTP_SERVER
+                } else {
+                    raw
+                };
+                saved = text_row.choose(addr).is_ok();
+                if saved {
+                    ntp_notice = Some((
+                        Text::from(tr("Server address saved.", "Zapisano adres serwera.")),
+                        OK_GREEN,
+                    ));
+                }
+                typing = None;
+                continue;
+            }
         }
         // While a number is typed, keys belong to it.
         if let (Some(field), Some(Event::Key(key, letter)), Some((_, slider))) =
@@ -814,7 +912,11 @@ fn delta_main() -> usize {
                 KeyCode::Right if choices > 1 && chosen == choices => Some(0),
                 KeyCode::Right if choices > 1 => Some((chosen + 1) % choices),
                 KeyCode::Enter if acts && choices > 0 => Some(chosen),
-                // Enter on a slider lets the number be typed.
+                // Enter on a slider lets the number be typed; on a text row edits the field.
+                KeyCode::Enter if row.is_some_and(|r| r.is_text()) => {
+                    typing = Some(Field::new(settings::ntp_server(&all), Some(SERVER_CHARS)));
+                    None
+                }
                 KeyCode::Enter if slider.is_some() => {
                     typing = slider.map(|(row, slider)| typed(row.level(&all, &slider)));
                     None
@@ -841,6 +943,13 @@ fn delta_main() -> usize {
             Some(Event::Click { x, y, .. }) => {
                 page = bar.hit(x, y).unwrap_or(page);
                 for (i, row) in rows.iter().flatten().enumerate() {
+                    if row.is_text()
+                        && (row.field_area().contains(x, y) || row.save_area().contains(x, y))
+                    {
+                        active = i;
+                        typing = Some(Field::new(settings::ntp_server(&all), Some(SERVER_CHARS)));
+                        continue;
+                    }
                     let Some(slider) = &row.slider else { continue };
                     if row.track().contains(x, y) {
                         // A click alone is a change too, even if no release follows (touchpads).
@@ -901,51 +1010,55 @@ fn delta_main() -> usize {
         }
         if let Some(value) = value {
             if row.key == "ntp_sync" {
-                let busy = Some((tr("Synchronizing...", "Synchronizuję..."), MUTED));
+                let busy = Some((
+                    Text::from(tr("Synchronizing...", "Synchronizuję...")),
+                    MUTED,
+                ));
                 draw(
                     &mut window.canvas(),
                     &bar,
                     &rows,
                     &all,
                     (active, shown, typing.as_ref()),
-                    (true, last_sync, busy),
+                    (true, last_sync, busy.as_ref()),
                     (&view, scroll_bar.held(), list_bar.held()),
                 );
                 window.present();
-                match ntp::sync(netstack::ntp::DEFAULT_SERVER) {
+                let server = settings::ntp_server(&all);
+                match ntp::sync(server) {
                     Ok(_) => {
-                        ntp_notice = Some((
-                            tr(
-                                "Synchronized with pool.ntp.org.",
-                                "Zsynchronizowano z pool.ntp.org.",
-                            ),
-                            OK_GREEN,
-                        ));
+                        let mut msg = Text::<80>::default();
+                        let _ = write!(
+                            msg,
+                            "{} {server}.",
+                            tr("Synchronized with", "Zsynchronizowano z")
+                        );
+                        ntp_notice = Some((msg, OK_GREEN));
                         let _ = client::settings_changed();
                     }
                     Err(errno::ENETUNREACH) => {
                         ntp_notice = Some((
-                            tr("Network is unreachable.", "Sieć jest niedostępna."),
+                            Text::from(tr("Network is unreachable.", "Sieć jest niedostępna.")),
                             WARN_RED,
                         ));
                         sound::play(Sound::Exclamation);
                     }
                     Err(errno::ETIMEDOUT) => {
                         ntp_notice = Some((
-                            tr(
+                            Text::from(tr(
                                 "No answer from time server.",
                                 "Serwer czasu nie odpowiedział.",
-                            ),
+                            )),
                             WARN_RED,
                         ));
                         sound::play(Sound::Exclamation);
                     }
                     Err(_) => {
                         ntp_notice = Some((
-                            tr(
+                            Text::from(tr(
                                 "Synchronization failed.",
                                 "Synchronizacja nie powiodła się.",
-                            ),
+                            )),
                             WARN_RED,
                         ));
                         sound::play(Sound::Exclamation);
@@ -1018,7 +1131,7 @@ fn draw(
     rows: &[Option<Row>; MAX_ROWS],
     all: &str,
     (active, level, typing): (usize, Option<i32>, Option<&Field>),
-    (saved, last_sync, ntp_notice): (bool, Option<ClockPacket>, Option<(&'static str, u32)>),
+    (saved, last_sync, ntp_notice): (bool, Option<ClockPacket>, Option<&(Text<80>, u32)>),
     (view, held, list_held): (&View, bool, bool),
 ) {
     canvas.fill(canvas.clip(), BG);
@@ -1042,11 +1155,16 @@ fn draw(
     view.draw(canvas, held);
     let hint_area = Rect::new(LEFT, canvas.height() - 28, canvas.width() - LEFT - 12, 24);
     if let Some((notice, color)) = ntp_notice {
-        canvas.text_wrapped(&font::TEXT, hint_area, notice, color, Align::Left);
+        canvas.text_wrapped(&font::TEXT, hint_area, notice, *color, Align::Left);
         return;
     }
     let sounds = rows[active].is_some_and(|row| row.lists_sounds());
+    let editing_text = typing.is_some() && rows[active].is_some_and(|row| row.is_text());
     let hint = match saved {
+        true if editing_text => tr(
+            "Type the server address   [Enter] Save   [Esc] Cancel",
+            "Wpisz adres serwera   [Enter] Zapisz   [Esc] Anuluj",
+        ),
         true if typing.is_some() => tr(
             "Type the number   [Enter] Save   [Esc] Cancel",
             "Wpisz liczbę   [Enter] Zapisz   [Esc] Anuluj",

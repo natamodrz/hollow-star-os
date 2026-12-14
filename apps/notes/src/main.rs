@@ -163,6 +163,8 @@ impl Notes {
             }
             DATE => {
                 if let Some(time) = clock() {
+                    let all = settings::load();
+                    let time = settings::local_time(time, settings::timezone(&all));
                     let mut text = Text::<32>::default();
                     let (day, month, year) = (time.day, time.month, time.year);
                     let (hour, minute) = (time.hour, time.minute);

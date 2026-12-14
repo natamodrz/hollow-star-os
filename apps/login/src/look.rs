@@ -398,7 +398,7 @@ fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rec
     if seen == 0 {
         return;
     }
-    let all = Rect::new(x - 220, y, 440, STAR + 80).intersect(screen);
+    let all = Rect::new(x - 220, y, 440, words_at + 76).intersect(screen);
     if seen < 256 {
         canvas.save(all, pixels(&mut login.below));
     }
@@ -429,11 +429,12 @@ fn emblem(canvas: &mut Canvas, login: &mut Login, place: (i32, i32), screen: Rec
                 "Możesz teraz wyłączyć komputer przyciskiem.",
             ),
         };
-        let line = Rect::new(all.x + 16, y + words_at, all.w - 32, 56);
-        let used = canvas.text_wrapped(&font::TITLE, line, words, WHITE, Align::Center);
+        let used = Canvas::wrapped_height(&font::TITLE, all.w - 32, words);
+        let line = Rect::new(all.x + 16, y + words_at + 3, all.w - 32, used);
+        canvas.text_wrapped(&font::TITLE, line, words, WHITE, Align::Center);
         if kind < 3 {
             let colors = [Colors::of(login.is_aurora()).star[2], 0x0058_6580];
-            dots(canvas, screen.w / 2 - 15, line.y + used + 8, colors, now);
+            dots(canvas, screen.w / 2 - 15, line.y + used + 6, colors, now);
         }
     }
     if seen < 256 {

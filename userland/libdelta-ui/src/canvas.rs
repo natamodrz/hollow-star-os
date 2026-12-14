@@ -280,18 +280,12 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn text_centered(&mut self, font: &Font, area: Rect, text: &str, color: u32) {
-        let pad = if area.w > 24 && area.h >= font.capitals + Self::line_step(font) {
-            5
-        } else if area.w > 16 {
-            2
-        } else {
-            0
-        };
-        if !text.contains('\n') && font.width(text) <= area.w - 2 * pad {
+        if !text.contains('\n') && font.width(text) <= area.w {
             let x = area.x + (area.w - font.width(text)) / 2;
             self.text(font, x, area.y + (area.h - font.capitals) / 2, text, color);
             return;
         }
+        let pad = if area.w > 24 { 4 } else { 0 };
         let area = Rect::new(area.x + pad, area.y, (area.w - 2 * pad).max(1), area.h);
         self.text_wrapped(font, area, text, color, Align::Center);
     }
@@ -827,5 +821,17 @@ mod tests {
         assert!(!ellipsis);
         assert!(!part1.is_empty() && !part2.is_empty());
         assert!(font::TEXT.width(part1) <= 60);
+
+        // Exact-width rects (such as the boot screen EMBLEM and LOGO) must draw in full.
+        for (f, label) in [(&font::EMBLEM, "★"), (&font::LOGO, "Hollow Star OS")] {
+            let w = f.width(label);
+            let mut buf = std::vec![0u32; (w as usize + 20) * 120];
+            let mut c = Canvas::new(&mut buf, w as usize + 20);
+            c.text_centered(f, Rect::new(10, 5, w, 110), label, 0xFF_FFFF);
+            assert!(
+                buf.iter().any(|&p| p != 0),
+                "boot logo text missing: {label}"
+            );
+        }
     }
 }

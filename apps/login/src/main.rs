@@ -73,6 +73,7 @@ pub struct Login {
     base: Picture,
     sky: Movement,
     time: Option<ClockPacket>,
+    tz: Text<32>,
     /// What the frame covers, while it vanishes.
     below: Shm,
     /// An account was picked, so that its wallpaper is wanted.
@@ -182,6 +183,7 @@ fn show(
         base: behind,
         sky,
         time: None,
+        tz: Text::from(settings::timezone(&settings)),
         below,
         picked: false,
         wallpaper,
@@ -387,7 +389,7 @@ impl Login {
         if !self.is_aurora() {
             self.sky.step(now);
             if self.time.is_none() || now / 1000 != now.saturating_sub(ms) / 1000 {
-                self.time = clock();
+                self.time = clock().map(|t| settings::local_time(t, &self.tz));
             }
         }
         // Part of the rest that is done in this step, 0..=256: about 9/10 in 250 ms.

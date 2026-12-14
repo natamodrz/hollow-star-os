@@ -31,8 +31,10 @@ screen_x = Move the picture sideways|Przesunięcie obrazu w poziomie; -100..100 
 screen_y = Move the picture down|Przesunięcie obrazu w pionie; -100..100 px
 [Clock|Zegar]
 icon = clock
+tz = Time zone|Strefa czasowa; UTC UTC; Europe/Warsaw Warsaw (CET/CEST)|Warszawa (CET/CEST); Europe/London London (GMT/BST)|Londyn (GMT/BST); Europe/Kyiv Kyiv (EET/EEST)|Kijów (EET/EEST); Europe/Moscow Moscow (UTC+3)|Moskwa (UTC+3); Asia/Dubai Dubai (UTC+4)|Dubaj (UTC+4); Asia/Kolkata India (UTC+5:30)|Indie (UTC+5:30); Asia/Tokyo Tokyo (UTC+9)|Tokio (UTC+9); Australia/Sydney Sydney (UTC+10/+11)|Sydney (UTC+10/+11); America/New_York New York (EST/EDT)|Nowy Jork (EST/EDT); America/Chicago Chicago (CST/CDT)|Chicago (CST/CDT); America/Los_Angeles Los Angeles (PST/PDT)|Los Angeles (PST/PDT)
 ntp = Automatic time (NTP)|Automatyczny czas (NTP); 1 On|Włączony; 0 Off|Wyłączony
-ntp_sync = Time server (pool.ntp.org)|Serwer czasu (pool.ntp.org); sync Sync now|Synchronizuj teraz
+ntp_server = Time server (NTP)|Serwer czasu (NTP)
+ntp_sync = Synchronize now|Synchronizuj teraz; sync Sync now|Synchronizuj teraz
 clock_x = On the desktop, sideways|Położenie na pulpicie w poziomie; 0..100 %
 clock_y = On the desktop, up or down|Położenie na pulpicie w pionie; 0..100 %
 [Dock|Dock]

@@ -28,7 +28,7 @@ pub fn look(settings: &str, curtains: bool) -> Look {
     let dark = match settings::get(settings, "aurora_time") {
         Some("light") => 0,
         Some("dark") => 16,
-        _ => darkness_now(),
+        _ => darkness_now(settings),
     };
     Look {
         color: color(settings),
@@ -38,12 +38,16 @@ pub fn look(settings: &str, curtains: bool) -> Look {
 }
 
 #[cfg(target_os = "none")]
-fn darkness_now() -> u8 {
-    libdelta::clock().map_or(0, |time| aurora::darkness(time.hour, time.minute))
+fn darkness_now(settings: &str) -> u8 {
+    let tz = settings::timezone(settings);
+    libdelta::clock().map_or(0, |time| {
+        let local = settings::local_time(time, tz);
+        aurora::darkness(local.hour, local.minute)
+    })
 }
 
 #[cfg(not(target_os = "none"))]
-fn darkness_now() -> u8 {
+fn darkness_now(_settings: &str) -> u8 {
     0
 }
 

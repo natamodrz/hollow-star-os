@@ -266,10 +266,12 @@ struct Desktop {
     /// Whether the boot menu asked for the automatic tests, and whether they have started.
     autotest: Option<bool>,
     time: Option<ClockPacket>,
+    tz: Text<32>,
     /// The network card, looked at every few seconds, and when that was.
     network: (Option<NetStatus>, u64),
     /// Automatic NTP clock synchronization (`ntp != 0` in settings).
     ntp_auto: bool,
+    ntp_server: Text<64>,
     ntp_pid: Option<usize>,
     ntp_next_ms: u64,
     ntp_had_ip: bool,
@@ -384,8 +386,10 @@ fn serve() -> Result<()> {
         clip_user: 0,
         autotest: autotest().then_some(false),
         time: None,
+        tz: Text::from("UTC"),
         network: (None, 0),
         ntp_auto: true,
+        ntp_server: Text::from(settings::DEFAULT_NTP_SERVER),
         ntp_pid: None,
         ntp_next_ms: 0,
         ntp_had_ip: false,
@@ -721,8 +725,16 @@ impl Desktop {
         self.effects = settings::get(&settings, "effects") != Some("0");
         let was_ntp = self.ntp_auto;
         self.ntp_auto = settings::get(&settings, "ntp") != Some("0");
-        if !was_ntp && self.ntp_auto {
+        let new_server = Text::from(settings::ntp_server(&settings));
+        if (!was_ntp && self.ntp_auto) || (self.ntp_auto && new_server != self.ntp_server) {
             self.ntp_next_ms = 0;
+        }
+        self.ntp_server = new_server;
+        let new_tz = Text::from(settings::timezone(&settings));
+        if new_tz != self.tz {
+            self.tz = new_tz;
+            self.time = clock().map(|t| settings::local_time(t, &self.tz));
+            self.screen.change(shell::topbar_area(self.screen.area));
         }
         self.button = match settings::get(&settings, "power_button") {
             Some("off") => Button::Off,
@@ -1262,7 +1274,7 @@ impl Desktop {
         }
         if self.running {
             self.start_home();
-            let time = clock();
+            let time = clock().map(|t| settings::local_time(t, &self.tz));
             let minute = |t: Option<ClockPacket>| t.map(|t| (t.day, t.hour, t.minute));
             if minute(time) != minute(self.time) {
                 self.screen.change(shell::topbar_area(self.screen.area));
@@ -1421,7 +1433,7 @@ impl Desktop {
             Ok(0) => {
                 self.ntp_pid = None;
                 self.ntp_next_ms = now + INTERVAL_MS;
-                self.time = clock();
+                self.time = clock().map(|t| settings::local_time(t, &self.tz));
                 self.screen.change(shell::topbar_area(self.screen.area));
             }
             _ => {
@@ -1446,9 +1458,15 @@ impl Desktop {
                 self.ntp_had_ip = true;
                 return;
             };
+            let mut args = [0u8; 96];
+            let prefix = b"nettools\0ntp\0--quiet\0";
+            let srv = self.ntp_server.as_bytes();
+            let len = prefix.len() + srv.len().min(args.len() - prefix.len() - 3);
+            args[..prefix.len()].copy_from_slice(prefix);
+            args[prefix.len()..len].copy_from_slice(&srv[..len - prefix.len()]);
             let user = self.user();
             let _ = libdelta::set_child_user(0);
-            let started = spawn_elf_with("ntp", &elf, b"nettools\0ntp\0--quiet\0\0\0");
+            let started = spawn_elf_with("ntp", &elf, &args[..len + 3]);
             let _ = libdelta::set_child_user(user);
             match started {
                 Ok(pid) => {

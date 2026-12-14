@@ -955,7 +955,8 @@ fn draw(canvas: &mut Canvas, disks: &Disks) {
         canvas.rounded(button, 8, PANEL_ALT, 255);
         canvas.outline(button, 8, BORDER);
         let color = if disks.usable(*tool) { TEXT } else { MUTED };
-        canvas.text_centered(&font::BOLD, button, tool.label(), color);
+        let label_area = Rect::new(button.x + 5, button.y, (button.w - 10).max(1), button.h);
+        canvas.text_centered(&font::BOLD, label_area, tool.label(), color);
     }
     if let Some(choice) = disks.format {
         draw_dialog(canvas, disks, choice);

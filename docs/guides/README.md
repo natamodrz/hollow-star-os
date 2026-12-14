@@ -1,5 +1,8 @@
 # Guides
 
+> [!TIP]
+> The full beginner-friendly documentation with screenshots, code samples, Polish translations (`pl/`), and dedicated AI agent documentation (`agentic/`) lives in the companion repository: **[natamodrz/hollow-star-os-docs](https://github.com/natamodrz/hollow-star-os-docs)**.
+
 Three guides for people and AI agents. Each has the same technical content twice:
 
 - **For people:** explanations and an example walked through step by step.

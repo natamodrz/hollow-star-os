@@ -7,9 +7,11 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
 
 ---
 
-## Demo Gallery
+## Documentation & Demo Gallery
 
-> Screenshots and hardware photos from `/Users/nataniel/project/demo photos/hollow-star-os/` will be placed under `docs/demo/` once graphical framebuffer milestones (`M6`+) are reached.
+- **Full Beginner Documentation (English & Polish, with screenshots & code samples):** [natamodrz/hollow-star-os-docs](https://github.com/natamodrz/hollow-star-os-docs) ([Polish / Polski](https://github.com/natamodrz/hollow-star-os-docs/blob/main/pl/README.md))
+- **Dedicated AI Agent Documentation (`agentic/`):** [natamodrz/hollow-star-os-docs/tree/main/agentic](https://github.com/natamodrz/hollow-star-os-docs/tree/main/agentic)
+- **In-repo developer guides & architecture:** [docs/guides/README.md](docs/guides/README.md), [docs/architecture.md](docs/architecture.md)
 
 ---
 

@@ -336,8 +336,8 @@ struct Desktop {
     slot: Option<usize>,
     /// Active snap-to-edge preview while dragging a resizable window.
     snap: Option<SnapZone>,
-    /// Last cursor `(shape, look)` uploaded to the hardware cursor plane.
-    hw_cursor_shape: Option<(Shape, shell::Pointer)>,
+    /// Last cursor `(shape, look, hot_x, hot_y)` uploaded to the hardware cursor plane.
+    hw_cursor_shape: Option<(Shape, shell::Pointer, i32, i32)>,
 }
 
 #[unsafe(no_mangle)]
@@ -2963,23 +2963,18 @@ impl Desktop {
         // Hardware cursor plane (Intel HD): moving the pointer needs zero framebuffer redraws.
         if self.screen.has_hw_cursor() {
             if let Some(drawn @ (x, y, shape, look)) = pointer {
-                if self.hw_cursor_shape != Some((shape, look)) {
-                    let mut buf = [0u32; 64 * 64];
-                    let mut cur_canvas = libdelta_ui::Canvas::new(&mut buf, 64);
-                    // Render cursor into 64×64 buffer (opaque pixels get alpha=0xFF).
-                    look.draw(&mut cur_canvas, 0, 0, shape);
-                    for px in &mut buf {
-                        if *px != 0 {
-                            *px |= 0xFF00_0000;
+                let (hot_x, hot_y) = match self.hw_cursor_shape {
+                    Some((s, l, hx, hy)) if s == shape && l == look => (hx, hy),
+                    _ => {
+                        let (buf, hx, hy) = look.hw_bitmap(shape);
+                        if self.screen.set_cursor_image(&buf) {
+                            self.hw_cursor_shape = Some((shape, look, hx, hy));
                         }
+                        (hx, hy)
                     }
-                    if self.screen.set_cursor_image(&buf) {
-                        self.hw_cursor_shape = Some((shape, look));
-                    }
-                }
+                };
                 if self.screen.has_hw_cursor() {
-                    let hot = look.area(0, 0);
-                    self.screen.move_cursor(x + hot.x, y + hot.y, true);
+                    self.screen.move_cursor(x - hot_x, y - hot_y, true);
                     self.shown = Some((drawn, Rect::new(0, 0, 0, 0)));
                     for area in &mut areas {
                         if !area.is_empty() {

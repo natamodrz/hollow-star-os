@@ -906,6 +906,48 @@ impl Pointer {
         self.size / 8 + 2
     }
 
+    /// Renders `shape` into a 64×64 premultiplied ARGB32 hardware cursor buffer and returns
+    /// `(pixels, hot_x, hot_y)` so the display plane can be placed at `(x - hot_x, y - hot_y)`.
+    /// Uses dual black/white background rendering to recover exact anti-aliased alpha, black
+    /// outlines, soft drop shadows, and glass translucency.
+    pub fn hw_bitmap(&self, shape: Shape) -> ([u32; 64 * 64], i32, i32) {
+        use client::Pointer::{Arrow, Hand, Text};
+        let (at_x, at_y) = match shape {
+            Shape::Program(Arrow) => (2, 1),
+            Shape::Program(Hand) => (10, 2),
+            Shape::Program(Text) | Shape::Move | Shape::Edge(_) => (12, 12),
+        };
+        // Place the icon at (2, 2) inside the 64×64 buffer so all cursor sizes (32/44/56) fit
+        // without clipping on any side, and return the exact hotspot offset.
+        let hot_x = (self.size * at_x / 24 + 2).clamp(0, 63);
+        let hot_y = (self.size * at_y / 24 + 2).clamp(0, 63);
+        let mut blk = [0x0000_0000u32; 64 * 64];
+        let mut wht = [0x00FF_FFFFu32; 64 * 64];
+        {
+            let mut c = Canvas::new(&mut blk, 64);
+            self.draw(&mut c, hot_x, hot_y, shape);
+        }
+        {
+            let mut c = Canvas::new(&mut wht, 64);
+            self.draw(&mut c, hot_x, hot_y, shape);
+        }
+        let mut out = [0u32; 64 * 64];
+        for i in 0..(64 * 64) {
+            let b = blk[i];
+            let w = wht[i];
+            let dr = ((w >> 16) & 0xFF).saturating_sub((b >> 16) & 0xFF);
+            let dg = ((w >> 8) & 0xFF).saturating_sub((b >> 8) & 0xFF);
+            let db = (w & 0xFF).saturating_sub(b & 0xFF);
+            let alpha = 255u32.saturating_sub((dr + dg + db + 1) / 3);
+            out[i] = if alpha == 0 {
+                0
+            } else {
+                (alpha << 24) | (b & 0x00FF_FFFF)
+            };
+        }
+        (out, hot_x, hot_y)
+    }
+
     pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, shape: Shape) {
         use client::Pointer::{Arrow, Hand, Text};
         let size = self.size;

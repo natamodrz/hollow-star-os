@@ -3187,6 +3187,17 @@ impl Desktop {
                 radius,
             };
             let focused = focus == Some(i);
+            if focused
+                && let Some(r) = snap_box
+                && !r.intersect(area).is_empty()
+            {
+                let preview = r.grow(-6);
+                if preview.w > 24 && preview.h > 24 {
+                    canvas.rounded(preview, 10, 0xDCE6F5, 34);
+                    canvas.outline(preview, 10, 0xE8EFFA);
+                    canvas.outline(preview.grow(-1), 9, 0xB8C8E0);
+                }
+            }
             let outer = window.outer();
             let Some(pose) = window.pose(self.now) else {
                 window.draw_shadow(&mut canvas, focused, outer, 255);
@@ -3209,11 +3220,6 @@ impl Desktop {
         }
         if !self.running {
             return;
-        }
-        if let Some(r) = snap_box {
-            canvas.frame(r, 0xF4B41A);
-            canvas.frame(r.grow(-1), 0xFFD166);
-            canvas.frame(r.grow(-2), 0xF4B41A);
         }
         if let Some((end, _)) = self.end {
             if self.plain {

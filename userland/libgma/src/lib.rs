@@ -9,6 +9,7 @@
 
 pub mod cursor;
 pub mod flip;
+pub mod rcs;
 
 /// Bytes of memory for commands.
 pub const RING: u32 = 16 * 1024;

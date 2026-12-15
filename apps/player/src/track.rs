@@ -166,8 +166,13 @@ impl Track {
             let frame_idx = self.sent / spf;
             self.sent = frame_idx * spf;
             let approx = info.first_frame + frame_idx * u64::from(info.avg_frame_bytes);
-            *pos = find_mp3_sync(file, approx.min(file.size()), info.sample_rate)
-                .unwrap_or(info.first_frame);
+            *pos = find_mp3_sync(
+                file,
+                approx.min(file.size()),
+                info.sample_rate,
+                info.channels,
+            )
+            .unwrap_or(info.first_frame);
         }
         // Earlier than the driver has started if the place is far in the file.
         self.start = Some(now.frames_mixed.wrapping_sub(self.paused_at * DRIVER_RATE));
@@ -272,13 +277,18 @@ impl Track {
                     }
                     let mut h = [0u8; 4];
                     file.read(*pos, &mut h);
-                    let hdr = match FrameHeader::parse(&h) {
+                    let hdr = match FrameHeader::parse(&h).filter(|hdr| {
+                        hdr.sample_rate == info.sample_rate && hdr.channels == info.channels
+                    }) {
                         Some(hdr) => hdr,
-                        None => match find_mp3_sync(file, *pos, info.sample_rate) {
+                        None => match find_mp3_sync(file, *pos, info.sample_rate, info.channels) {
                             Some(synced) => {
                                 *pos = synced;
                                 file.read(*pos, &mut h);
-                                match FrameHeader::parse(&h) {
+                                match FrameHeader::parse(&h).filter(|hdr| {
+                                    hdr.sample_rate == info.sample_rate
+                                        && hdr.channels == info.channels
+                                }) {
                                     Some(hdr) => hdr,
                                     None => {
                                         frame_out.fill(0);
@@ -359,8 +369,9 @@ fn decode(
     }
 }
 
-/// Finds the next valid MP3 frame sync from `start` with matching `sample_rate`.
-fn find_mp3_sync(file: &mut File, start: u64, sample_rate: u32) -> Option<u64> {
+/// Finds the next valid MP3 frame sync from `start` with matching `sample_rate` and `channels`,
+/// confirming a second valid frame header follows to avoid false syncs in payload data.
+fn find_mp3_sync(file: &mut File, start: u64, sample_rate: u32, channels: u8) -> Option<u64> {
     let mut buf = [0u8; 2048];
     let limit = file.size();
     let mut base = start;
@@ -373,8 +384,22 @@ fn find_mp3_sync(file: &mut File, start: u64, sample_rate: u32) -> Option<u64> {
         for i in 0..=n - 4 {
             if let Some(hdr) = FrameHeader::parse(&buf[i..i + 4])
                 && hdr.sample_rate == sample_rate
+                && hdr.channels == channels
             {
-                return Some(base + i as u64);
+                let pos = base + i as u64;
+                let next_pos = pos + hdr.frame_bytes as u64;
+                if next_pos + 4 <= limit {
+                    let mut next_h = [0u8; 4];
+                    file.read(next_pos, &mut next_h);
+                    if let Some(nh) = FrameHeader::parse(&next_h)
+                        && nh.sample_rate == sample_rate
+                        && nh.channels == channels
+                    {
+                        return Some(pos);
+                    }
+                } else {
+                    return Some(pos);
+                }
             }
         }
         base += (n - 3) as u64;

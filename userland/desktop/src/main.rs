@@ -4,6 +4,7 @@
 //! Desktop server (`svc.desktop`): shows the windows of all programs, and passes keyboard and
 //! pointer events on to them.
 
+mod notify;
 mod queue;
 mod screen;
 mod shell;
@@ -22,10 +23,10 @@ use libdelta::delta_abi::{
     LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS,
     MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
     MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL,
-    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
+    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER,
+    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
     POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno,
     pack_msg, pointer_btn, unpack_msg,
 };
@@ -40,9 +41,10 @@ use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, accounts, menu, settings, shadow, theme, wallpaper};
+use notify::NotifyStore;
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, Dock, End, Glass, Pins, START_COLUMNS, Shape, TOPBAR_HEIGHT, Tabs};
+use shell::{APPS, Dock, End, Glass, Pins, Shape, StartOrder, TOPBAR_HEIGHT, Tabs};
 use tray::TrayStore;
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
@@ -207,6 +209,8 @@ enum Grab {
     /// A file is dragged to a window.
     /// With the number of files.
     File(Text<64>, &'static Icon, u32),
+    /// A Start menu tile is being dragged to reorder it (`from_index`, `press_x`, `press_y`).
+    StartTile(usize, i32, i32),
 }
 
 struct Desktop {
@@ -264,6 +268,7 @@ struct Desktop {
     autotest: Option<bool>,
     /// Independent system-tray applets registered by Ring-3 daemons/apps.
     tray: TrayStore,
+    notifs: NotifyStore,
     /// User whose tray daemons have been spawned for the current login session.
     tray_user: Option<u32>,
     menu: Menu,
@@ -292,6 +297,8 @@ struct Desktop {
     start_glass: Glass,
     /// Whether the blurred glass behind Start refreshes when things move below it.
     start_glass_live: bool,
+    /// User's custom ordering of built-in Start tiles (`/user/config/start-order`).
+    start_order: StartOrder,
     /// User-installed programs discovered in `/user/apps` (and `/user/<account>/apps`).
     user_apps: [shell::UserApp; shell::MAX_USER_APPS],
     user_app_count: usize,
@@ -372,6 +379,7 @@ fn serve() -> Result<()> {
         clip_user: 0,
         autotest: autotest().then_some(false),
         tray: TrayStore::new(),
+        notifs: NotifyStore::default(),
         tray_user: None,
         menu: Menu::None,
         menu_start: None,
@@ -388,6 +396,7 @@ fn serve() -> Result<()> {
         pins: Pins::new(""),
         start_glass: Glass::new(shell::start_max_area(area))?,
         start_glass_live: true,
+        start_order: StartOrder::default(),
         user_apps: [shell::UserApp::default(); shell::MAX_USER_APPS],
         user_app_count: 0,
         menu_key: true,
@@ -458,6 +467,9 @@ fn serve() -> Result<()> {
             desktop.cleanup();
             desktop.finish_leaving(now);
             desktop.warn_of_memory();
+        }
+        if let Some(area) = desktop.notifs.expire(now, desktop.screen.area) {
+            desktop.screen.change_top(area);
         }
         desktop.animate(now);
         desktop.draw();
@@ -549,6 +561,23 @@ impl Desktop {
                 let mut reply = DesktopPacket::with_text(title.as_bytes());
                 reply.arg = flags;
                 Ok(reply)
+            }
+            MSG_DESKTOP_NOTIFY => {
+                if let Ok(shm) = Shm::open(packet.shm_id as usize) {
+                    let len = (packet.width as usize).min(shm.len()).min(256);
+                    let raw = core::str::from_utf8(&shm[..len]).unwrap_or("");
+                    let (title, body) = raw.split_once('\n').unwrap_or((raw, ""));
+                    let dirty = self.notifs.push(
+                        title,
+                        body,
+                        msg.flags,
+                        packet.arg,
+                        uptime_ms(),
+                        self.screen.area,
+                    );
+                    self.screen.change_top(dirty);
+                }
+                Ok(DesktopPacket::empty())
             }
             MSG_DESKTOP_CONNECT => self.connect(sender, msg.flags, &packet),
             MSG_DESKTOP_PRESENT if self.hidden(sender, &packet) => {
@@ -730,6 +759,8 @@ impl Desktop {
         let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
         self.game = settings::game_mode(&settings);
         self.start_glass_live = !self.game && settings::get(&settings, "start_glass") != Some("0");
+        shell::set_start_large(settings::get(&settings, "start_large") == Some("1"));
+        self.start_order = StartOrder::load();
         let blur = if self.game {
             0
         } else {
@@ -1974,7 +2005,11 @@ impl Desktop {
                     }
                     return;
                 }
-                let app = built_in.start + index;
+                let app = if in_folder {
+                    built_in.start + index
+                } else {
+                    self.start_order.app_at(index)
+                };
                 if app == shell::FOLDER {
                     shell::open_folder(true);
                     self.start_glass.forget();
@@ -2224,7 +2259,7 @@ impl Desktop {
         };
         if count > 0 {
             let columns = match self.menu {
-                Menu::Start(_) => START_COLUMNS,
+                Menu::Start(_) => shell::start_columns(),
                 _ => 1,
             };
             // The menus beside this one.
@@ -2393,6 +2428,14 @@ impl Desktop {
                 self.screen.change(shell::dragged_area(old_x, old_y));
                 self.screen.change(shell::dragged_area(x, y));
             }
+            Grab::StartTile(_, sx, sy) => {
+                if ((x - sx).abs() > 8 || (y - sy).abs() > 8)
+                    && let Some(Menu::Start(hover)) = self.menu_entry(x, y)
+                    && hover < shell::start_apps().len()
+                {
+                    self.set_menu(Menu::Start(hover));
+                }
+            }
             Grab::None if (x, y) != (old_x, old_y) && self.menu == Menu::None => {
                 let under = self.window_at(x, y);
                 if under == self.focus() && self.active().is_some_and(|w| w.hovers) {
@@ -2405,6 +2448,22 @@ impl Desktop {
             match core::mem::replace(&mut self.grab, Grab::None) {
                 Grab::Content => self.send_pointer(KeyCode::PointerRelease, released, x, y),
                 Grab::File(path, ..) => self.drop_file(path, x, y),
+                Grab::StartTile(from, sx, sy) => {
+                    let dragged = (x - sx).abs() > 8 || (y - sy).abs() > 8;
+                    if dragged {
+                        if let Some(Menu::Start(to)) = self.menu_entry(x, y)
+                            && to < shell::start_apps().len()
+                            && to != from
+                        {
+                            self.start_order.move_tile(from, to);
+                            self.start_order.save();
+                            self.set_menu(Menu::Start(to));
+                            self.screen.change_top(self.menu_cover(Menu::Start(to)));
+                        }
+                    } else {
+                        self.choose(Menu::Start(from));
+                    }
+                }
                 _ => {}
             }
         }
@@ -2531,16 +2590,45 @@ impl Desktop {
     fn press(&mut self, buttons: u8, x: i32, y: i32) {
         let screen = self.screen.area;
         let right = buttons & pointer_btn::RIGHT != 0;
+        if !self.locked()
+            && let Some(dirty) = self.notifs.click(x, y, screen)
+        {
+            return self.screen.change_top(dirty);
+        }
         if self.menu != Menu::None {
+            if matches!(self.menu, Menu::Start(_))
+                && !right
+                && shell::start_expand_button(screen, self.start_count()).contains(x, y)
+            {
+                let old_cover = self.menu_cover(self.menu);
+                let next = !shell::is_start_large();
+                shell::set_start_large(next);
+                let cur = settings::load();
+                let updated = settings::set(&cur, "start_large", if next { "1" } else { "0" });
+                let _ = settings::save(&updated);
+                self.start_glass.forget();
+                self.screen.change_top(old_cover);
+                self.screen.change_top(self.menu_cover(self.menu));
+                return;
+            }
             return match self.menu_entry(x, y) {
                 Some(Menu::Start(index)) if right => {
                     let built_in = shell::start_apps();
                     if index < built_in.len() {
-                        let app = built_in.start + index;
+                        let app = if shell::in_folder() {
+                            built_in.start + index
+                        } else {
+                            self.start_order.app_at(index)
+                        };
                         if app != shell::FOLDER {
                             self.pin(app);
                         }
                     }
+                }
+                Some(Menu::Start(index))
+                    if !right && !shell::in_folder() && index < shell::start_apps().len() =>
+                {
+                    self.grab = Grab::StartTile(index, x, y);
                 }
                 Some(entry) => self.choose(entry),
                 None if self.menu_area(self.menu).contains(x, y) => {}
@@ -2731,7 +2819,7 @@ impl Desktop {
             Grab::Move(..) => return Shape::Move,
             Grab::Resize(edge, ..) => return Shape::Edge(edge),
             Grab::Content => return program(active),
-            Grab::File(..) => return arrow,
+            Grab::File(..) | Grab::StartTile(..) => return arrow,
             Grab::None => {}
         }
         let bar = y < TOPBAR_HEIGHT && !self.locked();
@@ -3008,6 +3096,7 @@ impl Desktop {
                 shell::start(
                     &mut canvas,
                     screen,
+                    &self.start_order,
                     &self.user_apps[..self.user_app_count],
                     selected,
                     &mut self.start_glass,
@@ -3036,6 +3125,10 @@ impl Desktop {
         }
         if let (Some((x, y)), Grab::File(_, icon, count)) = (self.pointer, self.grab) {
             shell::dragged(&mut canvas, icon, count, x, y);
+        }
+        if !locked && self.notifs.any() {
+            let blur = self.start_glass.blur.min(255) as u8;
+            self.notifs.draw(&mut canvas, screen, area, blur);
         }
     }
 }

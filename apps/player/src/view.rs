@@ -352,8 +352,8 @@ impl Player {
                     "Wybierz „+” obok utworu, żeby go tu dodać",
                 ),
                 None => tr(
-                    "Copy music (M4A, WAV) to the Music folder",
-                    "Skopiuj muzykę (M4A, WAV) do folderu Muzyka",
+                    "Copy music (MP3, M4A, WAV) to the Music folder",
+                    "Skopiuj muzykę (MP3, M4A, WAV) do folderu Muzyka",
                 ),
             };
             canvas.text_centered(&font::TEXT, area, text, MUTED);

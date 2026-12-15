@@ -204,14 +204,19 @@ impl Track {
             let _ = write!(name, "Track {:02}.wav", index + 1);
             return name;
         }
-        let _ = write!(name, "{:02} ", index + 1);
+        let mut clean = Path::default();
         for character in title.chars() {
-            let _ = name.write_char(match character {
+            let _ = clean.write_char(match character {
                 '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
                 other => other,
             });
         }
-        let _ = name.write_str(".wav");
+        let clean = clean.as_str().trim_matches([' ', '.']);
+        if clean.is_empty() {
+            let _ = write!(name, "Track {:02}.wav", index + 1);
+            return name;
+        }
+        let _ = write!(name, "{:02} {clean}.wav", index + 1);
         name
     }
 

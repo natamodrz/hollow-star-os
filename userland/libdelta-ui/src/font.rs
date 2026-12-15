@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn all_needed_characters_exist() {
         let polish = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ";
-        let special = "€£¥¢©®™°±×÷≠≤≥½¼¾²³µ§¶•…–—„”“‘’«»‹›←→↑↓✓¿¡ß";
+        let special = "€£¥¢©®™°±×÷≠≤≥½¼¾²³µ§¶•…–—„”“‘’«»‹›←→↑↓✓¿¡ß≈∞√πΩΔ∑‰¹⁰·¬†‡№♪äöüÄÖÜéèêëáàâçíîïñôúùûýčšžřěůø";
         for font in [&TEXT, &BOLD, &TITLE, &MONO] {
             for c in (' '..='~').chain(polish.chars()).chain(special.chars()) {
                 let glyph = font.glyph(c).expect("a glyph");
@@ -120,7 +120,7 @@ mod tests {
                 );
             }
         }
-        for (accent, plain) in ['é', 'Ü', 'č', 'ø'].into_iter().zip("eUco".chars()) {
+        for (accent, plain) in ['å', 'Å', 'ő', 'ű'].into_iter().zip("aAou".chars()) {
             let glyph = TEXT.glyph(accent).expect("a glyph");
             assert_eq!(glyph.character, plain);
         }

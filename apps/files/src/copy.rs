@@ -3,7 +3,7 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{KeyCode, LAUNCH_COPY, errno};
+use libdelta::delta_abi::{KeyCode, LAUNCH_COPY, NOTIFY_OK, errno};
 use libdelta::fs::{self, PART};
 use libdelta::{Result, uptime_ms};
 use libdelta_ui::client::{self, Event, Window};
@@ -92,7 +92,16 @@ pub fn run(job: &str) -> Result<()> {
         }
     }
     match result {
-        Err(CANCELLED) | Ok(()) => Ok(()),
+        Ok(()) => {
+            client::notify_kind(
+                tr("Copy finished", "Kopiowanie zakończone"),
+                &progress.dir,
+                NOTIFY_OK,
+                4000,
+            );
+            Ok(())
+        }
+        Err(CANCELLED) => Ok(()),
         Err(code) => {
             let _ = client::show_error(&progress.file, code);
             Err(code)

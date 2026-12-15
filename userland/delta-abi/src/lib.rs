@@ -438,6 +438,13 @@ pub const MSG_DESKTOP_TRAY_REMOVE: u64 = 0x785;
 /// Reply `arg`: bit 0 = active, bit 1 = active due to a game window, bit 2 = active via settings.
 /// Reply `text`: title of the active game window, if any.
 pub const MSG_DESKTOP_GAME_STATE: u64 = 0x786;
+/// Shows a system toast notification in the top-right corner of the desktop (Standard edition).
+/// `shm_id` holds UTF-8 `"title\nbody"` (`w` bytes), `arg` = duration in ms (`0` = default 4500),
+/// `flags` = kind (`NOTIFY_INFO = 0`, `NOTIFY_OK = 1`, `NOTIFY_WARN = 2`).
+pub const MSG_DESKTOP_NOTIFY: u64 = 0x787;
+pub const NOTIFY_INFO: u32 = 0;
+pub const NOTIFY_OK: u32 = 1;
+pub const NOTIFY_WARN: u32 = 2;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Deck ignores it and answers at once).
@@ -1286,7 +1293,7 @@ const _: () = assert!(core::mem::size_of::<KbdPacket>() <= IPC_MAX_DATA);
 
 /// Extra typographic and symbol characters carried in the single-byte `ch` field of [`KbdPacket`]
 /// and [`DesktopPacket::key_ch`] without changing packet sizes (Standard edition).
-pub const SPECIAL_KEY_CHARS: [(u8, char); 43] = [
+pub const SPECIAL_KEY_CHARS: [(u8, char); 89] = [
     (0x80, '€'),
     (0x81, '£'),
     (0x82, '¥'),
@@ -1330,6 +1337,54 @@ pub const SPECIAL_KEY_CHARS: [(u8, char); 43] = [
     (0xBA, '¿'),
     (0xBB, '¡'),
     (0xBD, 'ß'),
+    // Additional math, typographic, and music symbols
+    (0xA2, '≈'),
+    (0xA4, '∞'),
+    (0xA5, '√'),
+    (0xA7, 'π'),
+    (0xA8, 'Ω'),
+    (0xA9, 'Δ'),
+    (0xAA, '∑'),
+    (0xAB, '‰'),
+    (0xAD, '¹'),
+    (0xAE, '⁰'),
+    (0xBE, '·'),
+    (0xC0, '¬'),
+    (0xC1, '†'),
+    (0xC2, '‡'),
+    (0xC3, '№'),
+    (0xC4, '♪'),
+    // Common European diacritics (German, French, Spanish, Czech, Slovak, Nordic)
+    (0xC5, 'ä'),
+    (0xC7, 'ö'),
+    (0xC8, 'ü'),
+    (0xC9, 'Ä'),
+    (0xCB, 'Ö'),
+    (0xCC, 'Ü'),
+    (0xCD, 'é'),
+    (0xCE, 'è'),
+    (0xCF, 'ê'),
+    (0xD0, 'ë'),
+    (0xD2, 'á'),
+    (0xD4, 'à'),
+    (0xD5, 'â'),
+    (0xD6, 'ç'),
+    (0xD7, 'í'),
+    (0xD8, 'î'),
+    (0xD9, 'ï'),
+    (0xDA, 'ñ'),
+    (0xDB, 'ô'),
+    (0xDC, 'ú'),
+    (0xDD, 'ù'),
+    (0xDE, 'û'),
+    (0xDF, 'ý'),
+    (0xE0, 'č'),
+    (0xE1, 'š'),
+    (0xE2, 'ž'),
+    (0xE3, 'ř'),
+    (0xE4, 'ě'),
+    (0xE5, 'ů'),
+    (0xE7, 'ø'),
 ];
 
 const POLISH_KEY_CHARS: [(u8, char); 18] = [

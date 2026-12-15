@@ -385,7 +385,7 @@ cmd_usb() {
         *=*) err "Skipped (= in the name): $file" ;;
         *) files+=("$file=/boot/music/$(music_name "$file")") ;;
       esac
-    done < <(find "$MUSIC" -type f \( -iname '*.m4a' -o -iname '*.wav' \) -print0 | sort -z)
+    done < <(find "$MUSIC" -type f \( -iname '*.m4a' -o -iname '*.wav' -o -iname '*.mp3' \) -print0 | sort -z)
   fi
   cargo run --quiet --offline --package vfs-core --example mkdisk --target "$host_target" -- \
     --usb "$grub" "$image" tools/grub.cfg=/boot/hollow-star/grub.cfg "${files[@]}"
@@ -658,7 +658,7 @@ cmd_put() {
   fi
   for file in "$@"; do
     case "$file" in
-      *.m4a) files+=("$file=/user/music/$(music_name "$file")") ;;
+      *.m4a|*.mp3) files+=("$file=/user/music/$(music_name "$file")") ;;
       *) files+=("$file=/user/desktop/$(basename "$file")") ;;
     esac
   done
@@ -734,7 +734,7 @@ case "${1:-}" in
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
     echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"
-    echo "  MUSIC=<folder>          Copies its .m4a and .wav files (what the Player plays) into music/ on the USB stick (usb)"
+    echo "  MUSIC=<folder>          Copies its .mp3, .m4a and .wav files (what the Player plays) into music/ on the USB stick (usb)"
     echo "  PORTS=\"<names>\"         Puts more ports (ports/<name>) on the disks; Bash and BusyBox are always in /system/bin"
     echo "  DECK=1                  Puts ARM64 programs of ../hollow-star-os-deck on test disks"
     echo "  NETBOOT_ADDRESS=...     Address of the computer that runs tools/netboot.py"

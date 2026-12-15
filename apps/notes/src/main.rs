@@ -23,8 +23,8 @@ use text::{Document, LINE_HEIGHT};
 const HEADER: i32 = 30;
 const MARGIN: i32 = 14;
 const SAVE_MS: u64 = 1000;
-const PICKER_COLS: usize = 9;
-const PICKER_CELL: i32 = 30;
+const PICKER_COLS: usize = 13;
+const PICKER_CELL: i32 = 28;
 const PICKER_PAD: i32 = 8;
 // Items of the menus that have no key.
 const OPEN: char = 'o';

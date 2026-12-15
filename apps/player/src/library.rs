@@ -6,7 +6,7 @@ use libdelta::delta_abi::errno;
 use libdelta::{Result, Shm, fs, vm_allocate};
 use libdelta_ui::Text;
 use libmedia::mp4::{Part, Song as Media, Sound, Source};
-use libmedia::{aac, jpeg, wav};
+use libmedia::{aac, jpeg, mp3, wav};
 
 use crate::file::File;
 
@@ -131,7 +131,7 @@ fn ending(name: &str) -> &str {
 
 pub fn is_song(name: &str) -> bool {
     let ending = ending(name);
-    ["wav", "m4a"]
+    ["wav", "m4a", "mp3"]
         .iter()
         .any(|e| ending.eq_ignore_ascii_case(e))
 }
@@ -258,6 +258,14 @@ impl Library {
             song.title = text(&mut file, tags.title).unwrap_or(song.title);
             song.artist = text(&mut file, tags.artist).unwrap_or_default();
             song.seconds = seconds;
+        } else if let Some((info, tags)) = mp3::probe(&mut file) {
+            if !tags.title.is_empty() {
+                song.title = Text::from(tags.title.as_str());
+            }
+            if !tags.artist.is_empty() {
+                song.artist = Text::from(tags.artist.as_str());
+            }
+            song.seconds = info.seconds();
         }
         true
     }

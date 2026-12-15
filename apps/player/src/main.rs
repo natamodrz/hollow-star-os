@@ -9,10 +9,11 @@ mod track;
 mod view;
 mod visual;
 
-use libdelta::delta_abi::KeyCode;
-use libdelta::{Result, println};
+use core::fmt::Write;
+use libdelta::delta_abi::{KeyCode, LAUNCH_COPY, NOTIFY_INFO, NOTIFY_WARN};
+use libdelta::{Result, fs, println, uptime_ms};
 use libdelta_ui::Text;
-use libdelta_ui::client::{Event, MenuBar, Pointer, Window};
+use libdelta_ui::client::{self, Event, MenuBar, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::ScrollBar;
 use library::{LARGE, Library, MAX_LISTS, Name, Songs};
@@ -29,6 +30,7 @@ const REMOVE: char = '-';
 const REFRESH: char = 'r';
 const VISUAL: char = 'v';
 const DISC: char = 'c';
+const COPY_CD: char = 'k';
 
 pub struct Player {
     library: &'static mut Library,
@@ -116,6 +118,102 @@ impl Player {
         self.open_list(None);
         self.disc = true;
         self.shown = self.library.discs;
+    }
+
+    /// Copies all tracks on `/cd` into `/user/music/<Album>/`, preserving UTF-8 special characters
+    /// in titles while sanitizing forbidden path characters and fitting within `VFS_MAX_PATH`.
+    fn copy_cd_to_folder(&mut self) {
+        if self.library.discs.len() == 0 {
+            client::notify_kind(
+                tr("Audio CD", "Płyta Audio CD"),
+                tr(
+                    "No tracks found on the CD.",
+                    "Nie znaleziono utworów na płycie CD.",
+                ),
+                NOTIFY_WARN,
+                4000,
+            );
+            return;
+        }
+        // Derive album folder name from `/proc/disks` label of `/cd` (or "Audio CD").
+        let mut raw_label: Text<48> = Text::default();
+        if let Ok(disks) = fs::read("/proc/disks")
+            && let Ok(text) = core::str::from_utf8(&disks)
+        {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("/cd ") {
+                    let parts: [&str; 4] = {
+                        let mut p = [""; 4];
+                        for (slot, word) in p.iter_mut().zip(rest.splitn(4, ' ')) {
+                            *slot = word;
+                        }
+                        p
+                    };
+                    let label = parts[3].trim();
+                    if !label.is_empty() {
+                        raw_label.push_str(label);
+                    }
+                    break;
+                }
+            }
+        }
+        let mut folder_name: Text<24> = Text::default();
+        for ch in raw_label.chars() {
+            let safe = match ch {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+                c if c.is_control() => continue,
+                c => c,
+            };
+            let mut buf = [0u8; 4];
+            let s = safe.encode_utf8(&mut buf);
+            if folder_name.len() + s.len() > 22 {
+                break;
+            }
+            folder_name.push_str(s);
+        }
+        let clean = folder_name.trim_matches([' ', '.']);
+        let album = if clean.is_empty() { "Audio CD" } else { clean };
+        let _ = fs::make_dir("/user/music");
+        let mut dest: Text<64> = Text::default();
+        let _ = write!(dest, "/user/music/{album}");
+        let _ = fs::make_dir(&dest);
+
+        let mut job: Text<2048> = Text::default();
+        let _ = writeln!(job, "{}", &*dest);
+        let mut count = 0usize;
+        for i in 0..self.library.discs.len() {
+            if let Some(song_idx) = self.library.discs.get(i) {
+                let path = &*self.library.songs[song_idx].path;
+                if writeln!(job, "{path}").is_ok() {
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        let mut job_path: Text<64> = Text::default();
+        let _ = write!(job_path, "/user/.copy-{}", uptime_ms());
+        if fs::write(&job_path, job.as_bytes()).is_ok()
+            && client::open_path(LAUNCH_COPY, &job_path).is_ok()
+        {
+            client::notify_kind(
+                tr("Copying Audio CD", "Kopiowanie płyty Audio CD"),
+                &dest,
+                NOTIFY_INFO,
+                3500,
+            );
+        } else {
+            client::notify_kind(
+                tr("Audio CD", "Płyta Audio CD"),
+                tr(
+                    "Could not start copying.",
+                    "Nie udało się rozpocząć kopiowania.",
+                ),
+                NOTIFY_WARN,
+                4000,
+            );
+        }
     }
 
     /// Looks for music again, for example after a disc or a stick was put in. The song that
@@ -314,6 +412,7 @@ impl Player {
             (_, REFRESH) | (KeyCode::Function, '\u{5}') => self.refresh(),
             (_, VISUAL) => self.visual = self.visual.next(),
             (_, DISC) => self.open_disc(),
+            (_, COPY_CD) => self.copy_cd_to_folder(),
             (_, DELETE_LIST) => {
                 if let Some(list) = self.list {
                     self.failed = self.library.delete(list).is_err();
@@ -381,7 +480,12 @@ fn menus(bar: &mut MenuBar) {
         .item(tr("Visualizations\tV", "Wizualizacje\tV"), key, VISUAL);
     bar.menu(tr("Library", "Biblioteka"))
         .item(tr("Refresh\tF5", "Odśwież\tF5"), key, REFRESH)
-        .item(tr("CD or DVD\tC", "Płyta CD/DVD\tC"), key, DISC);
+        .item(tr("CD or DVD\tC", "Płyta CD/DVD\tC"), key, DISC)
+        .item(
+            tr("Copy CD to folder\tK", "Kopiuj płytę CD do folderu\tK"),
+            key,
+            COPY_CD,
+        );
     bar.menu(tr("Playlist", "Playlista"))
         .item(tr("New playlist…\tN", "Nowa playlista…\tN"), key, NEW_LIST)
         .item(tr("Add this song…\t+", "Dodaj ten utwór…\t+"), key, ADD)

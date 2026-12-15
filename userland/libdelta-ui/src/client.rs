@@ -6,9 +6,9 @@ use libdelta::delta_abi::{
     DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DESKTOP_SIDE_SHIFT, DesktopPacket,
     KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
     MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET,
-    SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE,
+    MSG_DESKTOP_TRAY_SET, NOTIFY_INFO, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
@@ -485,6 +485,42 @@ pub fn power(command: usize) -> Result<()> {
     let mut request = DesktopPacket::empty();
     request.arg = command as u64;
     call(port, MSG_DESKTOP_POWER, 0, &request).map(drop)
+}
+
+/// Shows a system toast notification in the top-right corner of the desktop.
+pub fn notify(title: &str, body: &str) {
+    notify_kind(title, body, NOTIFY_INFO, 4500);
+}
+
+/// Shows a system toast notification with an explicit kind (`NOTIFY_INFO`, `NOTIFY_OK`,
+/// `NOTIFY_WARN`) and duration in milliseconds (`0` = default 4500 ms).
+pub fn notify_kind(title: &str, body: &str, kind: u32, timeout_ms: u64) {
+    let Ok(port) = service_lookup(SVC_DESKTOP) else {
+        return;
+    };
+    let len = (title.len() + 1 + body.len()).min(256);
+    let Ok(mut shm) = Shm::new(len.max(1)) else {
+        return;
+    };
+    let mut pos = 0;
+    let tlen = title.len().min(len);
+    shm[..tlen].copy_from_slice(&title.as_bytes()[..tlen]);
+    pos += tlen;
+    if pos < len && !body.is_empty() {
+        shm[pos] = b'\n';
+        pos += 1;
+        let blen = body.len().min(len - pos);
+        shm[pos..pos + blen].copy_from_slice(&body.as_bytes()[..blen]);
+        pos += blen;
+    }
+    if shm.allow(port).is_err() {
+        return;
+    }
+    let mut request = DesktopPacket::empty();
+    request.shm_id = shm.id() as u64;
+    request.width = pos as u32;
+    request.arg = timeout_ms;
+    let _ = call(port, MSG_DESKTOP_NOTIFY, kind, &request);
 }
 
 /// Tells the desktop and all open programs that the settings have changed.

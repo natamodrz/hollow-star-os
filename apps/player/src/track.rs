@@ -7,6 +7,7 @@ use libdelta::delta_abi::{
 use libdelta::{Result, Shm, fs, port_call, service_lookup, vm_allocate};
 use libdelta_ui::sound::Wav;
 use libmedia::aac::{Config, Decoder, FRAME};
+use libmedia::mp3::{FrameHeader, MAX_FRAME_BYTES, MAX_FRAME_SAMPLES, Mp3Decoder, Mp3Info};
 use libmedia::mp4::{Cursor, Song, Sound, Source};
 
 use crate::file::File;
@@ -24,10 +25,10 @@ const FRAMES: usize = 20;
 /// Longest frame that AAC allows for two channels.
 const LONGEST_FRAME: usize = 1536;
 
-#[expect(clippy::large_enum_variant, reason = "there is only one and no heap")]
 enum Format {
     Wav(Wav),
     Aac(File, Song, Config, Cursor),
+    Mp3(File, Mp3Info, u64),
 }
 
 pub struct Track {
@@ -35,6 +36,7 @@ pub struct Track {
     path: Path,
     format: Option<Format>,
     decoder: &'static mut Decoder,
+    mp3: &'static mut Mp3Decoder,
     /// Length in moments.
     moments: u64,
     /// What the driver had played in total when this would have been at its start.
@@ -54,11 +56,15 @@ impl Track {
         let memory = vm_allocate(size_of::<Decoder>().div_ceil(PAGE_SIZE))?;
         // SAFETY: nobody else uses the new pages, and all fields may be zero.
         let decoder = unsafe { &mut *memory.cast::<Decoder>() };
+        let mp3_mem = vm_allocate(size_of::<Mp3Decoder>().div_ceil(PAGE_SIZE))?;
+        // SAFETY: nobody else uses the new pages, and all fields may be zero.
+        let mp3 = unsafe { &mut *mp3_mem.cast::<Mp3Decoder>() };
         Ok(Self {
             audio: service_lookup(SVC_AUDIO).ok(),
             path: Path::default(),
             format: None,
             decoder,
+            mp3,
             moments: 0,
             start: None,
             paused_at: 0,
@@ -85,12 +91,19 @@ impl Track {
             }
             None => {
                 let header = fs::read_part(path, 0, HEADER)?;
-                let wav = Wav::parse(&header).ok_or(errno::EINVAL)?;
-                let size = header[wav.start - 4..wav.start].first_chunk();
-                let size = u32::from_le_bytes(*size.ok_or(errno::EINVAL)?).into();
-                let room = file.size() - wav.start as u64;
-                self.moments = room.min(size) / frame(&wav);
-                Format::Wav(wav)
+                if let Some(wav) = Wav::parse(&header) {
+                    let size = header[wav.start - 4..wav.start].first_chunk();
+                    let size = u32::from_le_bytes(*size.ok_or(errno::EINVAL)?).into();
+                    let room = file.size() - wav.start as u64;
+                    self.moments = room.min(size) / frame(&wav);
+                    Format::Wav(wav)
+                } else if let Some((info, _)) = libmedia::mp3::probe(&mut file) {
+                    self.moments = info.total_moments;
+                    let start = info.first_frame;
+                    Format::Mp3(file, info, start)
+                } else {
+                    return Err(errno::EINVAL);
+                }
             }
         };
         self.format = Some(format);
@@ -105,6 +118,7 @@ impl Track {
         match &self.format {
             Some(Format::Wav(wav)) => u64::from(wav.rate).max(1),
             Some(Format::Aac(_, _, config, _)) => config.rate.into(),
+            Some(Format::Mp3(_, info, _)) => u64::from(info.sample_rate).max(1),
             None => 1,
         }
     }
@@ -146,6 +160,14 @@ impl Track {
                 let mut unused = [0; 2 * FRAME];
                 decode(file, song, cursor, self.decoder, &mut unused);
             }
+        } else if let Some(Format::Mp3(file, info, pos)) = &mut self.format {
+            self.mp3.reset();
+            let spf = u64::from(info.samples_per_frame).max(1);
+            let frame_idx = self.sent / spf;
+            self.sent = frame_idx * spf;
+            let approx = info.first_frame + frame_idx * u64::from(info.avg_frame_bytes);
+            *pos = find_mp3_sync(file, approx.min(file.size()), info.sample_rate)
+                .unwrap_or(info.first_frame);
         }
         // Earlier than the driver has started if the place is far in the file.
         self.start = Some(now.frames_mixed.wrapping_sub(self.paused_at * DRIVER_RATE));
@@ -234,6 +256,66 @@ impl Track {
                 }
                 (part, channels, (FRAMES * FRAME) as u64)
             }
+            Some(Format::Mp3(file, info, pos)) => {
+                let channels = u16::from(info.channels);
+                let spf = usize::from(info.samples_per_frame);
+                let size = spf * usize::from(channels);
+                let mut part = Shm::new(FRAMES * size * 2)?;
+                // SAFETY: every bit pattern is a valid `i16`.
+                let samples = unsafe { part.align_to_mut::<i16>().1 };
+                let mut raw = [0u8; MAX_FRAME_BYTES];
+                let mut produced = 0u64;
+                for frame_out in samples.chunks_exact_mut(size) {
+                    if *pos + 4 > file.size() {
+                        frame_out.fill(0);
+                        continue;
+                    }
+                    let mut h = [0u8; 4];
+                    file.read(*pos, &mut h);
+                    let hdr = match FrameHeader::parse(&h) {
+                        Some(hdr) => hdr,
+                        None => match find_mp3_sync(file, *pos, info.sample_rate) {
+                            Some(synced) => {
+                                *pos = synced;
+                                file.read(*pos, &mut h);
+                                match FrameHeader::parse(&h) {
+                                    Some(hdr) => hdr,
+                                    None => {
+                                        frame_out.fill(0);
+                                        continue;
+                                    }
+                                }
+                            }
+                            None => {
+                                *pos = file.size();
+                                frame_out.fill(0);
+                                continue;
+                            }
+                        },
+                    };
+                    let fbytes = hdr.frame_bytes.min(MAX_FRAME_BYTES);
+                    if *pos + fbytes as u64 > file.size() {
+                        *pos = file.size();
+                        frame_out.fill(0);
+                        continue;
+                    }
+                    file.read(*pos, &mut raw[..fbytes]);
+                    *pos += fbytes as u64;
+                    let mut tmp = [0i16; MAX_FRAME_SAMPLES * 2];
+                    if let Some(n) = self.mp3.decode_frame(&raw[..fbytes], &mut tmp) {
+                        let copy = n.min(frame_out.len());
+                        frame_out[..copy].copy_from_slice(&tmp[..copy]);
+                        frame_out[copy..].fill(0);
+                    } else {
+                        frame_out.fill(0);
+                    }
+                    produced += spf as u64;
+                }
+                if produced == 0 {
+                    return Err(errno::EIO);
+                }
+                (part, channels, produced)
+            }
             None => return Err(errno::EINVAL),
         })
     }
@@ -275,6 +357,29 @@ fn decode(
     if !decoded {
         out.fill(0);
     }
+}
+
+/// Finds the next valid MP3 frame sync from `start` with matching `sample_rate`.
+fn find_mp3_sync(file: &mut File, start: u64, sample_rate: u32) -> Option<u64> {
+    let mut buf = [0u8; 2048];
+    let limit = file.size();
+    let mut base = start;
+    for _ in 0..4 {
+        if base + 4 > limit {
+            return None;
+        }
+        let n = ((limit - base) as usize).min(buf.len());
+        file.read(base, &mut buf[..n]);
+        for i in 0..=n - 4 {
+            if let Some(hdr) = FrameHeader::parse(&buf[i..i + 4])
+                && hdr.sample_rate == sample_rate
+            {
+                return Some(base + i as u64);
+            }
+        }
+        base += (n - 3) as u64;
+    }
+    None
 }
 
 impl Drop for Track {

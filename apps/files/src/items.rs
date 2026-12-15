@@ -74,7 +74,7 @@ impl Kind {
         match name.rsplit_once('.').map_or("", |n| n.1) {
             "hsapp" | "elf" => Self::App,
             _ if is_dir => Self::Folder,
-            "wav" | "WAV" | "m4a" => Self::Sound,
+            "wav" | "WAV" | "m4a" | "M4A" | "mp3" | "MP3" => Self::Sound,
             "stheme" => Self::SoundTheme,
             "png" | "PNG" | "jpg" | "JPG" | "jpeg" | "JPEG" => Self::Picture,
             "ttf" | "TTF" => Self::Font,
@@ -182,13 +182,28 @@ pub fn free_path(dir: &str, name: &str) -> Result<Path> {
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name, ""),
     };
-    let mut path = join(dir, name)?;
+    // Keep the full path within `VFS_MAX_PATH` (64 bytes), shortening at a UTF-8 boundary when
+    // copying long or multi-byte special-character titles (such as Audio CD tracks) into a folder.
+    let prefix = if dir == "/" { 1 } else { dir.len() + 1 };
+    fn fit(s: &str, prefix: usize, ending_len: usize, extra: usize) -> &str {
+        let budget = 64usize.saturating_sub(prefix + ending_len + extra);
+        let mut end = budget.min(s.len());
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].trim_end_matches([' ', '.'])
+    }
+    let short = fit(stem, prefix, ending.len(), 0);
+    let mut initial = Text::<64>::default();
+    let _ = write!(initial, "{short}{ending}");
+    let mut path = join(dir, &initial)?;
     for number in 2..1000 {
         if fs::stat(&path).is_err() {
             return Ok(path);
         }
+        let short = fit(stem, prefix, ending.len(), 5);
         let mut name = Text::<80>::default();
-        let _ = write!(name, "{stem} {number}{ending}");
+        let _ = write!(name, "{short} {number}{ending}");
         path = join(dir, &name)?;
     }
     Err(errno::EINVAL)

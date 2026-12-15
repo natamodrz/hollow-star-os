@@ -33,12 +33,121 @@ const RADIUS: i32 = 12;
 
 const TILE_WIDTH: i32 = 88;
 const TILE_HEIGHT: i32 = 94;
+const TILE_WIDTH_LARGE: i32 = 104;
+const TILE_HEIGHT_LARGE: i32 = 108;
 const START_HEADER: i32 = 48;
 const START_FOOTER: i32 = 36;
 const START_EDGE: i32 = 16;
 pub const START_COLUMNS: usize = 5;
+const START_COLUMNS_LARGE: usize = 6;
 /// Maximum number of user-installed apps shown in Start.
 pub const MAX_USER_APPS: usize = 14;
+
+static START_LARGE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_start_large(large: bool) {
+    START_LARGE.store(large, Atomic::Relaxed);
+}
+
+pub fn is_start_large() -> bool {
+    START_LARGE.load(Atomic::Relaxed)
+}
+
+pub fn start_columns() -> usize {
+    if is_start_large() {
+        START_COLUMNS_LARGE
+    } else {
+        START_COLUMNS
+    }
+}
+
+fn tile_size() -> (i32, i32) {
+    if is_start_large() {
+        (TILE_WIDTH_LARGE, TILE_HEIGHT_LARGE)
+    } else {
+        (TILE_WIDTH, TILE_HEIGHT)
+    }
+}
+
+/// Persisted order of the main Start menu tiles (`0..=FOLDER`).
+pub struct StartOrder {
+    order: [usize; FOLDER + 1],
+}
+
+impl Default for StartOrder {
+    fn default() -> Self {
+        Self {
+            order: core::array::from_fn(|i| i),
+        }
+    }
+}
+
+impl StartOrder {
+    const FILE: &'static str = "/user/config/start-order";
+
+    pub fn load() -> Self {
+        let mut me = Self::default();
+        let Ok(raw) = libdelta::fs::read(Self::FILE) else {
+            return me;
+        };
+        let Ok(text) = core::str::from_utf8(&raw) else {
+            return me;
+        };
+        let mut used = [false; FOLDER + 1];
+        let mut out = [0usize; FOLDER + 1];
+        let mut len = 0usize;
+        for name in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(idx) = (0..=FOLDER).find(|&i| APPS[i].name == name)
+                && !used[idx]
+            {
+                used[idx] = true;
+                out[len] = idx;
+                len += 1;
+            }
+        }
+        for (i, &seen) in used.iter().enumerate() {
+            if !seen {
+                out[len] = i;
+                len += 1;
+            }
+        }
+        me.order = out;
+        me
+    }
+
+    pub fn save(&self) {
+        let mut text: Text<256> = Text::default();
+        for (i, &app) in self.order.iter().enumerate() {
+            if i > 0 {
+                text.push_str(",");
+            }
+            text.push_str(APPS[app].name);
+        }
+        let _ = libdelta::fs::make_dir("/user/config");
+        let _ = libdelta::fs::write(Self::FILE, text.as_bytes());
+    }
+
+    pub fn app_at(&self, index: usize) -> usize {
+        self.order.get(index).copied().unwrap_or(index)
+    }
+
+    pub fn move_tile(&mut self, from: usize, to: usize) {
+        if from >= self.order.len() || to >= self.order.len() || from == to {
+            return;
+        }
+        let item = self.order[from];
+        if from < to {
+            for i in from..to {
+                self.order[i] = self.order[i + 1];
+            }
+        } else {
+            for i in (to + 1..=from).rev() {
+                self.order[i] = self.order[i - 1];
+            }
+        }
+        self.order[to] = item;
+    }
+}
 
 /// A user-installed program found in `/user/apps` (or `/user/<account>/apps`).
 #[derive(Clone, Copy, Default)]
@@ -419,40 +528,57 @@ pub fn dock_label(canvas: &mut Canvas, dock: &Dock, slot: usize, name: &str) {
 }
 
 fn start_max_rows(screen: Rect) -> i32 {
+    let (_, th) = tile_size();
     let avail = screen.h - 2 * TOPBAR_HEIGHT - START_HEADER - START_FOOTER;
-    (avail / TILE_HEIGHT).clamp(3, 5)
+    (avail / th).clamp(3, 5)
 }
 
 /// How many user-installed apps fit in Start on `screen`.
 pub fn start_capacity(screen: Rect) -> usize {
-    let total = start_max_rows(screen) as usize * START_COLUMNS;
+    let total = start_max_rows(screen) as usize * start_columns();
     total.saturating_sub(FOLDER + 1).min(MAX_USER_APPS)
 }
 
 pub fn start_area(screen: Rect, count: usize) -> Rect {
-    let columns = (FOLDER + 1).min(START_COLUMNS) as i32;
-    let rows = (count.max(FOLDER + 1).div_ceil(START_COLUMNS) as i32).min(start_max_rows(screen));
-    let w = columns * TILE_WIDTH + 2 * START_EDGE - 8;
-    let h = START_HEADER + rows * TILE_HEIGHT + START_FOOTER;
+    let cols = start_columns();
+    let (tw, th) = tile_size();
+    let columns = (FOLDER + 1).min(cols) as i32;
+    let rows = (count.max(FOLDER + 1).div_ceil(cols) as i32).min(start_max_rows(screen));
+    let w = (columns * tw + 2 * START_EDGE - 8).min(screen.w - 16);
+    let h = (START_HEADER + rows * th + START_FOOTER).min(screen.h - 2 * TOPBAR_HEIGHT);
     Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
+}
+
+/// Clickable toggle button in the top-right header of Start to enlarge/shrink the menu.
+pub fn start_expand_button(screen: Rect, count: usize) -> Rect {
+    let area = start_area(screen, count);
+    Rect::new(area.x + area.w - 40, area.y + 10, 26, 22)
 }
 
 /// Largest Start area possible on `screen`, for allocating [`Glass`].
 pub fn start_max_area(screen: Rect) -> Rect {
-    start_area(screen, FOLDER + 1 + start_capacity(screen))
+    let avail = screen.h - 2 * TOPBAR_HEIGHT - START_HEADER - START_FOOTER;
+    let max_rows = (avail / TILE_HEIGHT_LARGE).clamp(3, 5);
+    let w = (START_COLUMNS_LARGE as i32 * TILE_WIDTH_LARGE + 2 * START_EDGE - 8).min(screen.w - 16);
+    let h = (START_HEADER + max_rows * TILE_HEIGHT_LARGE + START_FOOTER)
+        .min(screen.h - 2 * TOPBAR_HEIGHT);
+    Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
 }
 
 pub fn start_tile(screen: Rect, count: usize, index: usize) -> Rect {
     let area = start_area(screen, count);
-    let (column, row) = (index % START_COLUMNS, index / START_COLUMNS);
-    let x = area.x + START_EDGE + column as i32 * TILE_WIDTH;
-    let y = area.y + START_HEADER + row as i32 * TILE_HEIGHT;
-    Rect::new(x, y, TILE_WIDTH - 8, TILE_HEIGHT - 8)
+    let cols = start_columns();
+    let (tw, th) = tile_size();
+    let (column, row) = (index % cols, index / cols);
+    let x = area.x + START_EDGE + column as i32 * tw;
+    let y = area.y + START_HEADER + row as i32 * th;
+    Rect::new(x, y, tw - 8, th - 8)
 }
 
 pub fn start(
     canvas: &mut Canvas,
     screen: Rect,
+    order: &StartOrder,
     user_apps: &[UserApp],
     selected: usize,
     glass: &mut Glass,
@@ -477,7 +603,13 @@ pub fn start(
         },
         if theme::aurora() { TEXT } else { ACCENT_AMBER },
     );
+    let btn = start_expand_button(screen, count);
+    canvas.rounded(btn, 6, PANEL_ALT, 210);
+    canvas.outline(btn, 6, BORDER);
+    let btn_label = if is_start_large() { "-" } else { "+" };
+    canvas.text_centered(&font::BOLD, btn, btn_label, ACCENT_AMBER);
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
+    let large = is_start_large();
     let draw_tile = |canvas: &mut Canvas, i: usize, icon: &Icon, name: &str| {
         let tile = start_tile(screen, count, i);
         if tile.intersect(canvas.clip()).is_empty() {
@@ -498,11 +630,22 @@ pub fn start(
             canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, clear);
             canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
         }
-        canvas.icon(icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
-        let label = Rect::new(tile.x, tile.y + 62, tile.w, 18);
+        let icon_size = if large { 56 } else { 48 };
+        canvas.icon(
+            icon,
+            tile.x + (tile.w - icon_size) / 2,
+            tile.y + if large { 11 } else { 9 },
+            icon_size,
+        );
+        let label = Rect::new(tile.x, tile.y + if large { 74 } else { 62 }, tile.w, 18);
         canvas.text_centered(&font::TEXT, label, name, TEXT);
     };
-    for (i, app) in built_in.iter().enumerate() {
+    for i in 0..built_in.len() {
+        let app = if in_folder() {
+            &built_in[i]
+        } else {
+            &APPS[order.app_at(i)]
+        };
         draw_tile(canvas, i, app.icon, app.label());
     }
     for (j, app) in extras.iter().enumerate() {
@@ -515,8 +658,8 @@ pub fn start(
         START_FOOTER - 6,
     );
     let hint = tr(
-        "[Enter] Open    [Esc] Close    [Right click] Pin to the dock",
-        "[Enter] Otwórz    [Esc] Zamknij    [Prawy przycisk] Przypnij do docka",
+        "[Enter] Open   [Drag] Move   [Right click] Pin   [+] Size",
+        "[Enter] Otwórz   [Przeciągnij] Przesuń   [Prawy] Przypnij   [+] Rozmiar",
     );
     canvas.text_centered(&font::TEXT, footer, hint, CYAN);
 }
@@ -607,7 +750,7 @@ pub struct Glass {
     pixels: Shm,
     area: Rect,
     /// In pixels. With 0, nothing can be seen through the panel, which is faster.
-    blur: usize,
+    pub blur: usize,
 }
 
 impl Glass {

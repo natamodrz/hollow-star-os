@@ -13,7 +13,6 @@ static CHILD: &[u8] = include_bytes!(env!("PROGRAM_SELFTEST"));
 
 /// Exit codes of processes stopped by a CPU exception.
 const STOPPED: usize = 128;
-const NO_FPU: usize = STOPPED + 7;
 const PROTECTION_FAULT: usize = STOPPED + 13;
 const PAGE_FAULT: usize = STOPPED + 14;
 
@@ -33,7 +32,7 @@ pub fn run() {
     check(port, JOB_WRITE_PROTECTED, PAGE_FAULT);
     check(port, JOB_DISABLE_INTERRUPTS, PROTECTION_FAULT);
     check(port, JOB_USE_PORT, PROTECTION_FAULT);
-    check(port, JOB_USE_FPU, NO_FPU);
+    check(port, JOB_USE_FPU, OK);
     if data_is_not_executable() {
         check(port, JOB_RUN_DATA, PAGE_FAULT);
     }

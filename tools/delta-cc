@@ -7,8 +7,8 @@
 It behaves like `cc`: with -c, -S or -E it only compiles; with -r it joins objects into one;
 otherwise it also links a static
 program for /system/apps/<Name>.hsapp/exec with libc.a from tools/delta-sysroot.sh (built on first
-use). `-lm`, `-lpthread` and similar find empty libraries. There is no floating point: the
-programs are built with -mgeneral-regs-only, like the rest of the system.
+use). `-lm`, `-lpthread` and similar find empty libraries (math and pthread live in libc.a).
+Hardware x87/SSE floating point is enabled.
 
 Environment: DELTA_ARCH (x86_64 or x86), DELTA_HOST_CC (clang to use), DELTA_CC_VERBOSE=1.
 """
@@ -28,7 +28,7 @@ if ARCH not in ("x86", "x86_64"):
 TARGET = (["--target=x86_64-unknown-none-elf", "-mno-red-zone"] if ARCH == "x86_64"
           else ["--target=i686-unknown-none-elf", "-march=i686"])
 SYSROOT = os.path.join(ROOT, "target", "delta-sysroot", ARCH)
-FLAGS = ["-ffreestanding", "-nostdlibinc", "-fPIE", "-mgeneral-regs-only",
+FLAGS = ["-ffreestanding", "-nostdlibinc", "-fPIE",
          "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-ffunction-sections",
          "-fdata-sections", "-D__hollow_star__", "-D__delta__"]
 SOURCE = (".c", ".s", ".S", ".i")

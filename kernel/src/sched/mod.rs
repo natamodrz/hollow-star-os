@@ -1,5 +1,6 @@
 //! Kernel threads: runs the decisions of `sched-core` on real CPUs.
 
+use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use hal_core::{DeviceList, PAGE_SIZE, PhysAddr, PortRange};
@@ -25,6 +26,17 @@ static SCHED: IrqSpinLock<Scheduler> = IrqSpinLock::new(Scheduler::new());
 /// Stack pointers of switched-out threads. Kept outside `SCHED` because `switch_context` writes
 /// them after the lock is released.
 static SAVED_SP: [AtomicUsize; MAX_THREADS] = [const { AtomicUsize::new(0) }; MAX_THREADS];
+
+/// Per-thread FPU/SSE save area. Accessed only while interrupts are disabled on the CPU that
+/// exclusively owns the thread slot (during `activate` or `prepare` before the thread is ready).
+struct FpuSlot(UnsafeCell<arch::fpu::FpuState>);
+
+// SAFETY: a thread slot's FPU state is only touched by `prepare` (before the thread is runnable)
+// and by `activate` (with interrupts off, exclusively by the CPU switching from/to that thread).
+unsafe impl Sync for FpuSlot {}
+
+static FPU_STATES: [FpuSlot; MAX_THREADS] =
+    [const { FpuSlot(UnsafeCell::new(arch::fpu::FpuState::new())) }; MAX_THREADS];
 
 /// What a CPU needs besides the stack pointer to run a thread. Set before the thread becomes ready.
 struct Extra {
@@ -381,6 +393,12 @@ fn activate(switch: Switch) {
         &ports,
     );
     check_guard(switch.from);
+    // SAFETY: interrupts are off; `switch.from` is exclusively on this CPU and `switch.to` is not
+    // running on any CPU until this switch finishes.
+    unsafe {
+        arch::fpu::save(FPU_STATES[switch.from].0.get());
+        arch::fpu::restore(FPU_STATES[switch.to].0.get());
+    }
     let space = to.space.load(Ordering::Relaxed);
     if space != from.space.load(Ordering::Relaxed) {
         let space = match space {
@@ -435,6 +453,13 @@ fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize
     extra.signals.start(signals);
     // A timer of the thread that had this slot before does not ring here.
     SIGNAL_TIMERS.lock()[id.slot()] = None;
+    // SAFETY: the thread in `id.slot()` is not runnable yet, so this CPU has exclusive access.
+    unsafe {
+        FPU_STATES[id.slot()]
+            .0
+            .get()
+            .write(arch::fpu::FpuState::new())
+    };
     // SAFETY: `stack` is a fresh page-aligned allocation owned by this thread.
     let sp = unsafe { arch::prepare_stack(stack + STACK_PAGES * PAGE_SIZE, entry, arg) };
     SAVED_SP[id.slot()].store(sp, Ordering::Relaxed);

@@ -28,7 +28,7 @@ objects=()
 for source in userland/libdelta-posix/src/c/*.c; do
   object="$root/obj/$(basename "${source%.c}").o"
   "${DELTA_HOST_CC:-clang}" "${clang_target[@]}" -std=c11 -O2 -ffreestanding -nostdlibinc -fPIE \
-    -mgeneral-regs-only -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections \
+    -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections \
     -I "$root/include" -c "$source" -o "$object"
   objects+=("$object")
 done

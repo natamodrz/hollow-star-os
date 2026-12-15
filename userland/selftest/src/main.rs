@@ -39,7 +39,7 @@ fn delta_main() -> usize {
             unsafe { asm!("out dx, al", in("dx") 0x3F8u16, in("al") b'!') }
         }
         JOB_USE_FPU => {
-            // SAFETY: the CPU must refuse this.
+            // SAFETY: hardware x87/SSE FPU is enabled and saved per thread; `fninit` must succeed.
             unsafe { asm!("fninit") }
         }
         JOB_RUN_DATA => {

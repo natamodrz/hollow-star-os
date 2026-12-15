@@ -6,8 +6,10 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -30,6 +32,19 @@ static int failures;
 static void check(int ok, const char *what) {
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) failures++;
+}
+
+static void *fpu_worker(void *arg) {
+    double seed = *(double *)arg;
+    double acc = seed;
+    for (int i = 1; i <= 500; i++) {
+        double a = sin(acc * 0.01 + (double)i * 0.003);
+        double b = cos(acc * 0.01 + (double)i * 0.003);
+        acc += (a * a + b * b) * 0.5;
+        if ((i & 31) == 0) sched_yield();
+    }
+    *(double *)arg = acc;
+    return arg;
 }
 
 /* Reads the pipe to its end; writes upper-case text to stdout; ends with 7. */
@@ -409,6 +424,35 @@ int main(int argc, char **argv) {
     uint64_t frames = 0;
     int astat = delta_audio_status(&frames);
     check(astat >= 0 || errno == ENOENT, "delta_audio_status() C API");
+
+    /* Hardware FPU/SSE + libm + strtod accuracy. */
+    char *dend = NULL;
+    double parsed = strtod(" -12.75e2!", &dend);
+    int math_ok = fabs(sqrt(2.0) - M_SQRT2) < 1e-12 &&
+                  fabs(sin(M_PI / 6.0) - 0.5) < 1e-12 &&
+                  fabs(cos(M_PI / 3.0) - 0.5) < 1e-12 &&
+                  fabs(atan2(1.0, 1.0) - M_PI_4) < 1e-12 &&
+                  fabs(pow(2.0, 10.0) - 1024.0) < 1e-9 &&
+                  fabs(log(M_E) - 1.0) < 1e-12 &&
+                  fabs(exp(1.0) - M_E) < 1e-12 &&
+                  floor(-2.3) == -3.0 && ceil(2.3) == 3.0 &&
+                  fabs(fmod(5.5, 2.0) - 1.5) < 1e-12 &&
+                  fabsf(sqrtf(9.0f) - 3.0f) < 1e-6f &&
+                  fabsf(sinf(0.5f) - (float)sin(0.5)) < 1e-6f &&
+                  fabs(parsed - (-1275.0)) < 1e-9 && dend != NULL && *dend == '!';
+    check(math_ok, "hardware FPU/SSE + libm + strtod");
+
+    /* Concurrent SMP FPU/SSE state isolation across threads. */
+    double fa = 1.25, fb = 7.5;
+    pthread_t ft1 = 0, ft2 = 0;
+    int fpu_smp_ok = 0;
+    if (pthread_create(&ft1, NULL, fpu_worker, &fa) == 0 &&
+        pthread_create(&ft2, NULL, fpu_worker, &fb) == 0 &&
+        pthread_join(ft1, NULL) == 0 && pthread_join(ft2, NULL) == 0) {
+        /* Each thread adds 500 * 0.5 = 250.0 to its seed (since sin^2 + cos^2 == 1). */
+        fpu_smp_ok = fabs(fa - 251.25) < 1e-9 && fabs(fb - 257.5) < 1e-9;
+    }
+    check(fpu_smp_ok, "SMP concurrent FPU/SSE context save/restore");
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;

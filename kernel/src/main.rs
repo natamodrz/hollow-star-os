@@ -66,6 +66,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let layout = KernelLayout::from_linker();
     // The board has read all firmware tables by now.
     let arch_tables = arch::init_tables();
+    let fpu_sse = arch::fpu::init_bsp();
 
     let total_ram_mib = boot_info.total_usable_ram_bytes() / (1024 * 1024);
     let usable_regions = boot_info
@@ -144,8 +145,11 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
         }
         let _ = writeln!(
             out,
-            "[arch]   {} (GDT={} entries, IDT={} gates)",
-            arch_tables.mode_str, arch_tables.gdt_entries, arch_tables.idt_entries
+            "[arch]   {} (GDT={} entries, IDT={} gates, FPU={})",
+            arch_tables.mode_str,
+            arch_tables.gdt_entries,
+            arch_tables.idt_entries,
+            if fpu_sse { "x87+SSE" } else { "x87" }
         );
     }
 

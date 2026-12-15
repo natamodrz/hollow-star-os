@@ -54,8 +54,8 @@ struct Process {
     exit_code: Option<usize>,
     devices: DeviceList,
     name: [u8; PROCESS_NAME],
-    /// Registers that a copy made by [`fork`] starts with.
-    resume: Option<arch::UserState>,
+    /// Registers and FPU/SSE state that a copy made by [`fork`] starts with.
+    resume: Option<(arch::UserState, arch::fpu::FpuState)>,
     /// The account the process works for (`0` = the system), and the one its new programs get.
     user: u32,
     child_user: u32,
@@ -530,6 +530,7 @@ pub fn fork(state: arch::UserState) -> isize {
         exit(KILLED_EXIT_CODE);
     }
     let me = current();
+    let fpu = arch::fpu::capture_current();
     let Some(space) = me.space.copy_private() else {
         return errno::ENOMEM;
     };
@@ -555,7 +556,7 @@ pub fn fork(state: arch::UserState) -> isize {
         if let Ok(pid) = started
             && let Some(process) = table.get(pid)
         {
-            process.resume = Some(state);
+            process.resume = Some((state, fpu));
         }
         started
     };
@@ -573,9 +574,12 @@ pub fn fork(state: arch::UserState) -> isize {
 fn start_copy(pid: usize) {
     let state = TABLE.lock().get(pid as u64).and_then(|p| p.resume.take());
     match state {
-        // SAFETY: the scheduler activated this thread's own address space, and `state` lies on
-        // its stack.
-        Some(state) => unsafe { arch::resume_user(&raw const state) },
+        Some((state, fpu)) => {
+            arch::fpu::load_current(&fpu);
+            // SAFETY: the scheduler activated this thread's own address space, and `state` lies on
+            // its stack.
+            unsafe { arch::resume_user(&raw const state) }
+        }
         None => exit(KILLED_EXIT_CODE),
     }
 }
@@ -611,6 +615,7 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
     sched::switch_space(space);
     // SAFETY: the only thread of this process just moved to the new space.
     unsafe { me.space.destroy() };
+    arch::fpu::reset_current();
     if compat32 {
         // SAFETY: the new space is active and belongs to this thread.
         unsafe { arch::enter_user32(entry, STACK_TOP, 0) }

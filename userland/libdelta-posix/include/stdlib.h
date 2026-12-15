@@ -37,6 +37,8 @@ char *realpath(const char *path, char *out);
 unsigned long strtoul(const char *s, char **end, int base);
 unsigned long long strtoull(const char *s, char **end, int base);
 double strtod(const char *s, char **end);
+float strtof(const char *s, char **end);
+double atof(const char *s);
 long long atoll(const char *s);
 long long llabs(long long x);
 void *bsearch(const void *key, const void *items, size_t count, size_t size, int (*compare)(const void *, const void *));

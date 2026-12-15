@@ -40,7 +40,7 @@ pub fn embed(names: &[&str]) {
 }
 
 /// Compiles a program written in C, with the C part of `libdelta-posix`, and links it in.
-/// `sources` lie next to `Cargo.toml`. Programs are built without floating point, like Rust ones.
+/// `sources` lie next to `Cargo.toml`. Hardware x87/SSE floating point is enabled for C programs.
 #[allow(dead_code)]
 pub fn compile_c(sources: &[&str]) {
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "none" {
@@ -87,7 +87,6 @@ pub fn compile_c(sources: &[&str]) {
                 "-ffreestanding",
                 "-nostdlibinc",
                 "-fPIE",
-                "-mgeneral-regs-only",
                 "-fno-stack-protector",
                 "-fno-asynchronous-unwind-tables",
                 "-ffunction-sections",

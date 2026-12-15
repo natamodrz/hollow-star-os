@@ -187,6 +187,10 @@ pub const MSG_FB_CURSOR_MOVE: u64 = 0x412;
 /// Queries or runs a `PIPE_CONTROL` fence self-test on the Haswell 3D Render Command Streamer
 /// (`RCS0`, Standard edition only). Returns `status = 0` when 3D GPU is active, `-ENODEV` otherwise.
 pub const MSG_FB_GPU_3D_PING: u64 = 0x413;
+/// Submits a 3D triangle batch in `shm_id` (`[Gpu3dHeader | Vertex[N] | output pixels]`) to the
+/// Haswell 3D `RCS0` engine (Standard edition only). Returns `status = 0` on GPU render, `-ENODEV`
+/// when no 3D hardware is active so callers fall back to CPU rasterization.
+pub const MSG_FB_GPU_3D_DRAW: u64 = 0x414;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 /// `hw_active` values of `drv-fb` on the Standard edition: the CPU draws, or the blitter copies. The
 /// others tell why it does not.
@@ -1066,6 +1070,31 @@ pub struct BlitterInfo {
     pub engine: [usize; 3],
     /// Registers of the 3D Render Command Streamer (`RCS0` at BAR0 + `0x02000`, Haswell), or 0.
     pub rcs: usize,
+}
+
+/// Magic identifier (`"PGD3"`) for [`Gpu3dHeader`] shared-memory draw packets (`MSG_FB_GPU_3D_DRAW`).
+pub const GPU3D_MAGIC: u32 = 0x3344_4750;
+pub const GPU3D_FLAG_ALPHA_BLEND: u32 = 1 << 0;
+pub const GPU3D_FLAG_VIEWPORT_NDC: u32 = 1 << 1;
+pub const GPU3D_FLAG_CLEAR: u32 = 1 << 2;
+/// Byte offset of the interleaved `Vertex[vertex_count]` array inside a `MSG_FB_GPU_3D_DRAW` Shm.
+pub const GPU3D_VERTEX_OFFSET: usize = 64;
+
+/// Header at offset 0 of the `Shm` buffer passed to [`MSG_FB_GPU_3D_DRAW`] (Standard edition).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Gpu3dHeader {
+    pub magic: u32,
+    pub width: u32,
+    pub height: u32,
+    pub vertex_count: u32,
+    /// `libgma::rcs::Topology` value (e.g. `4` = `TriList`, `5` = `TriStrip`, `6` = `TriFan`).
+    pub topology: u32,
+    pub flags: u32,
+    /// `0x00RRGGBB` clear color when [`GPU3D_FLAG_CLEAR`] is set.
+    pub clear_color: u32,
+    /// Solid RGBA color `[r, g, b, a]` in `0.0..=1.0` for the Gen7.5 EU pixel shader.
+    pub solid_rgba: [f32; 4],
 }
 
 /// Non-cacheable DMA buffer descriptor returned by [`SyscallId::AllocDmaPage`].

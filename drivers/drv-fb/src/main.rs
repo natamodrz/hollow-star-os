@@ -15,8 +15,8 @@ use gma::Gma;
 use libdelta::delta_abi::{
     BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE, FB_STOPPED,
     FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE, MSG_FB_GET_INFO,
-    MSG_FB_GPU_3D_PING, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, ScreenInfo, errno, pack_msg,
-    unpack_msg,
+    MSG_FB_GPU_3D_DRAW, MSG_FB_GPU_3D_PING, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB,
+    ScreenInfo, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, println, screen_info, service_register,
@@ -310,6 +310,26 @@ fn serve() -> Result<()> {
                                         if flip.copies() { FB_FLIP_COPY } else { FB_FLIP };
                                 }
                                 Err(errno::ENODEV)
+                            }
+                        } else {
+                            Err(errno::ENODEV)
+                        }
+                    }
+                    MSG_FB_GPU_3D_DRAW => {
+                        if let Some(flip) = &mut screen.flip {
+                            match Shm::open(packet.shm_id as usize) {
+                                Ok(mut buf) => {
+                                    if flip.draw_3d(&screen.info, &mut buf) {
+                                        Ok(())
+                                    } else {
+                                        if screen.state == FB_FLIP_3D && !flip.has_3d() {
+                                            screen.state =
+                                                if flip.copies() { FB_FLIP_COPY } else { FB_FLIP };
+                                        }
+                                        Err(errno::ENODEV)
+                                    }
+                                }
+                                Err(e) => Err(e),
                             }
                         } else {
                             Err(errno::ENODEV)

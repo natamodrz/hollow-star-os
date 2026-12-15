@@ -103,6 +103,96 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
+/// 44 KiB Gen7.5 3D state, shader, vertex, and batch heap layout inside `BLITTER_EXTRA`.
+///
+/// Relative to the start of the 44 KiB heap (`+84 KiB` inside the 128 KiB `BLITTER_EXTRA` tail):
+/// - `+0x0000` (4 KiB): Surface State (`RENDER_SURFACE_STATE` at `+0x00`, PS Binding Table at `+0x40`)
+/// - `+0x1000` (4 KiB): Dynamic State (`BLEND` `+0x00`, `CC` `+0x40`, `DS` `+0x80`, `VP_CC` `+0xC0`, `VP_SF_CLIP` `+0x100`)
+/// - `+0x2000` (4 KiB): EU Instruction Heap (64-byte aligned Gen7.5 SIMD8 Pixel Shader at `+0x00`)
+/// - `+0x3000` (16 KiB): Vertex Buffer (up to `MAX_VERTICES = 512` interleaved 32-byte vertices)
+/// - `+0x7000` (16 KiB): Primary 3D Batch Buffer (`BatchBuilder` -> `MI_BATCH_BUFFER_END`)
+pub struct HeapLayout;
+
+impl HeapLayout {
+    pub const TOTAL_BYTES: usize = 44 << 10;
+    pub const SURFACE_OFF: usize = 0x0000;
+    pub const BINDING_TABLE_REL: u32 = 0x0040;
+    pub const DYNAMIC_OFF: usize = 0x1000;
+    pub const BLEND_REL: u32 = 0x0000;
+    pub const CC_REL: u32 = 0x0040;
+    pub const DS_REL: u32 = 0x0080;
+    pub const VP_CC_REL: u32 = 0x00C0;
+    pub const VP_SF_CLIP_REL: u32 = 0x0100;
+    pub const INSTRUCTION_OFF: usize = 0x2000;
+    pub const VERTEX_OFF: usize = 0x3000;
+    pub const VERTEX_BYTES: usize = 16 << 10;
+    pub const MAX_VERTICES: usize = Self::VERTEX_BYTES / core::mem::size_of::<Vertex>();
+    pub const BATCH_OFF: usize = 0x7000;
+    pub const BATCH_DWORDS: usize = (16 << 10) / 4;
+
+    pub const fn state_bases(heap_ggtt: u32) -> StateBases {
+        StateBases {
+            general: heap_ggtt,
+            surface: heap_ggtt + Self::SURFACE_OFF as u32,
+            dynamic: heap_ggtt + Self::DYNAMIC_OFF as u32,
+            indirect: heap_ggtt,
+            instruction: heap_ggtt + Self::INSTRUCTION_OFF as u32,
+        }
+    }
+
+    pub const fn state_pointers() -> StatePointers {
+        StatePointers {
+            binding_table_ps: Self::BINDING_TABLE_REL,
+            blend_state: Self::BLEND_REL,
+            cc_state: Self::CC_REL,
+            depth_stencil_state: Self::DS_REL,
+            viewport_cc: Self::VP_CC_REL,
+            viewport_sf_clip: Self::VP_SF_CLIP_REL,
+        }
+    }
+}
+
+/// Encodes a 6-instruction (96-byte, 24-dword) Intel Gen7.5 (Haswell) EU SIMD8 Pixel Shader
+/// kernel that writes constant RGBA `[r, g, b, a]` to Render Target 0 (`B8G8R8X8_UNORM`) and
+/// terminates with `EOT` (Haswell PRM Vol. 7 "Render Target Write" + Vol. 2a ISA).
+pub fn encode_ps_solid_rgba(rgba: [f32; 4]) -> [u32; 24] {
+    // Instruction 0: mov(8) g112<1>UD g0<8,8,1>UD { align1, nomask }
+    let mov_hdr = [
+        0x0060_0201,
+        (112 << 16) | (1 << 10) | (1 << 5) | 1,
+        (3 << 20) | (3 << 17) | (1 << 15),
+        0,
+    ];
+    // Helper: mov(8) g{reg}<1>F imm_f32 { align1 }
+    let mov_imm_f32 = |reg: u32, val: f32| -> [u32; 4] {
+        [
+            0x0060_0001,
+            (reg << 16) | (1 << 10) | (7 << 7) | (3 << 5) | (7 << 2) | 1,
+            0,
+            val.to_bits(),
+        ]
+    };
+    let mov_r = mov_imm_f32(113, rgba[0]);
+    let mov_g = mov_imm_f32(114, rgba[1]);
+    let mov_b = mov_imm_f32(115, rgba[2]);
+    let mov_a = mov_imm_f32(116, rgba[3]);
+    // Instruction 5: sendc(8) null g112<8,8,1>UD RenderCache(0x5) RTWrite SIMD8 EOT
+    let sendc_eot = [
+        (0x5 << 24) | (3 << 21) | 0x32,
+        (1 << 10) | (1 << 5),
+        (3 << 20) | (3 << 17) | (1 << 15) | (112 << 4),
+        (1 << 31) | (5 << 25) | (1 << 19) | (0xC << 14) | (1 << 12) | 0x0C,
+    ];
+    let mut out = [0u32; 24];
+    out[0..4].copy_from_slice(&mov_hdr);
+    out[4..8].copy_from_slice(&mov_r);
+    out[8..12].copy_from_slice(&mov_g);
+    out[12..16].copy_from_slice(&mov_b);
+    out[16..20].copy_from_slice(&mov_a);
+    out[20..24].copy_from_slice(&sendc_eot);
+    out
+}
+
 /// Encodes a Gen7.5 `RENDER_SURFACE_STATE` (8 dwords, 32-byte aligned) for a linear 32-bit RT.
 pub fn encode_render_surface_state(rt: RenderTarget) -> [u32; 8] {
     let w = rt.width.saturating_sub(1) & 0x3FFF;
@@ -427,5 +517,19 @@ mod tests {
             storage[dwords - 1] == MI_BATCH_BUFFER_END
                 || storage[dwords - 2] == MI_BATCH_BUFFER_END
         );
+    }
+
+    #[test]
+    fn eu_ps_solid_rgba_sets_eot_render_cache_and_color_bits() {
+        let kernel = encode_ps_solid_rgba([1.0, 0.5, 0.25, 1.0]);
+        assert_eq!(kernel[7], 1.0f32.to_bits());
+        assert_eq!(kernel[11], 0.5f32.to_bits());
+        assert_eq!(kernel[15], 0.25f32.to_bits());
+        assert_eq!(kernel[19], 1.0f32.to_bits());
+        // Last instruction is SENDC (0x32) to SFID 0x5 (Render Cache) with EOT (bit 31).
+        assert_eq!(kernel[20] & 0x7F, 0x32);
+        assert_eq!((kernel[20] >> 24) & 0xF, 0x5);
+        assert_ne!(kernel[23] & (1 << 31), 0);
+        assert_eq!(HeapLayout::MAX_VERTICES, 512);
     }
 }

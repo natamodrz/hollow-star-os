@@ -290,10 +290,19 @@ GLenum glGetError(void) { return GL_NO_ERROR; }
 void glFlush(void) {}
 void glFinish(void) {}
 
+extern int delta_gpu_available(void);
+extern int delta_gpu_draw_triangles(
+    unsigned int width, unsigned int height, unsigned int *pixels,
+    const float *verts, unsigned int vertex_count, unsigned int topology,
+    unsigned int flags, unsigned int clear_color, const float *solid_rgba);
+
 const GLubyte *glGetString(GLenum name) {
     switch (name) {
         case GL_VENDOR:     return (const GLubyte *)"Hollow Star OS";
-        case GL_RENDERER:   return (const GLubyte *)"Delta SoftGL ES 1.1";
+        case GL_RENDERER:
+            return (const GLubyte *)(delta_gpu_available()
+                ? "Intel HD Haswell 3D (RCS0) / Delta GLES 1.1"
+                : "Delta SoftGL ES 1.1 (x87/SSE)");
         case GL_VERSION:    return (const GLubyte *)"OpenGL ES-CM 1.1";
         case GL_EXTENSIONS: return (const GLubyte *)"";
         default:            return (const GLubyte *)"";

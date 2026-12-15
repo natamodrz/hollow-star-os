@@ -4,10 +4,14 @@
 use core::ptr::{read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 
-use libdelta::delta_abi::{FB_BAD_MEMORY, FB_BAD_WAIT, ScreenInfo};
+use libdelta::delta_abi::{
+    FB_BAD_MEMORY, FB_BAD_WAIT, GPU3D_FLAG_CLEAR, GPU3D_MAGIC, GPU3D_VERTEX_OFFSET, Gpu3dHeader,
+    ScreenInfo,
+};
 use libgma::Area;
 use libgma::cursor::{CURSOR_BYTES, CursorPlane};
 use libgma::flip::{Areas, Flipper, Registers};
+use libgma::gen75::{HeapLayout, RenderTarget, Vertex};
 
 use crate::engine::{EXTRA, Engine};
 use crate::gma::{memory_works, wait};
@@ -195,5 +199,125 @@ impl Flip {
         };
         cursor.move_to(x, y, visible);
         true
+    }
+
+    /// Renders a 3D triangle batch on the Haswell `RCS0` engine into the hidden GGTT buffer,
+    /// copies the rendered `width × height` pixels back into `shm`, and restores the hidden
+    /// buffer so display double-buffering stays consistent.
+    pub fn draw_3d(&mut self, screen: &ScreenInfo, shm: &mut [u8]) -> bool {
+        if self.render.is_none() || shm.len() < core::mem::size_of::<Gpu3dHeader>() {
+            return false;
+        }
+        // SAFETY: `Gpu3dHeader` is `#[repr(C)]` plain data and `shm.len() >= size_of::<Gpu3dHeader>()`.
+        let header = unsafe { core::ptr::read_unaligned(shm.as_ptr() as *const Gpu3dHeader) };
+        if header.magic != GPU3D_MAGIC
+            || header.width == 0
+            || header.height == 0
+            || header.width > screen.width
+            || header.height > screen.height
+            || header.vertex_count == 0
+            || header.vertex_count as usize > HeapLayout::MAX_VERTICES
+        {
+            return false;
+        }
+        let vert_bytes = header.vertex_count as usize * core::mem::size_of::<Vertex>();
+        let pixels_off = (GPU3D_VERTEX_OFFSET + vert_bytes).next_multiple_of(64);
+        let row_bytes = header.width as usize * 4;
+        let pixels_bytes = row_bytes.saturating_mul(header.height as usize);
+        if shm.len() < pixels_off.saturating_add(pixels_bytes) {
+            return false;
+        }
+        if self.prepare().is_none() {
+            return false;
+        }
+        let hidden = self.flipper.hidden();
+        let target_cpu = self.pictures[hidden];
+        let target_ggtt = self.places[hidden];
+        let pitch = self.pitch as usize;
+
+        // 1. Seed the hidden buffer with either `clear_color` or the caller's existing pixels.
+        if header.flags & GPU3D_FLAG_CLEAR != 0 {
+            for y in 0..header.height as usize {
+                let dst = (target_cpu + y * pitch) as *mut u32;
+                for x in 0..header.width as usize {
+                    // SAFETY: `width <= screen.width` and `height <= screen.height` inside `target_cpu`.
+                    unsafe { write_volatile(dst.add(x), header.clear_color) };
+                }
+            }
+        } else {
+            for y in 0..header.height as usize {
+                let src = &shm[pixels_off + y * row_bytes..pixels_off + (y + 1) * row_bytes];
+                // SAFETY: `row_bytes <= pitch` and `y < screen.height` inside `target_cpu`.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        src.as_ptr(),
+                        (target_cpu + y * pitch) as *mut u8,
+                        row_bytes,
+                    );
+                }
+            }
+        }
+        fence(Ordering::SeqCst);
+
+        // 2. Execute the Gen7.5 3D pipeline on `RCS0`.
+        let rt = RenderTarget {
+            ggtt_addr: target_ggtt,
+            width: header.width,
+            height: header.height,
+            pitch: self.pitch,
+        };
+        let verts = &shm[GPU3D_VERTEX_OFFSET..GPU3D_VERTEX_OFFSET + vert_bytes];
+        let ok = self
+            .render
+            .as_mut()
+            .is_some_and(|r| r.draw_batch(rt, &header, verts));
+        fence(Ordering::SeqCst);
+
+        // 3. Copy rendered pixels back into the caller's `Shm`.
+        if ok {
+            for y in 0..header.height as usize {
+                let dst = &mut shm[pixels_off + y * row_bytes..pixels_off + (y + 1) * row_bytes];
+                // SAFETY: `row_bytes <= pitch` and `y < screen.height` inside `target_cpu`.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (target_cpu + y * pitch) as *const u8,
+                        dst.as_mut_ptr(),
+                        row_bytes,
+                    );
+                }
+            }
+        } else if let Some(render) = &mut self.render {
+            render.stop();
+            self.render = None;
+        }
+
+        // 4. Restore the hidden buffer from the front buffer so Flipper's state remains intact.
+        let area = Area {
+            x: 0,
+            y: 0,
+            w: header.width,
+            h: header.height,
+        };
+        let (from_ggtt, to_ggtt) = (self.places[1 - hidden], self.places[hidden]);
+        let restored = if let Some(engine) = &mut self.engine {
+            engine.copy(from_ggtt, to_ggtt, self.pitch, area);
+            engine.finish()
+        } else {
+            false
+        };
+        if !restored {
+            let front_cpu = self.pictures[1 - hidden];
+            for y in 0..header.height as usize {
+                // SAFETY: both `front_cpu` and `target_cpu` hold `screen.height * pitch` bytes.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (front_cpu + y * pitch) as *const u8,
+                        (target_cpu + y * pitch) as *mut u8,
+                        row_bytes,
+                    );
+                }
+            }
+        }
+        ok
     }
 }

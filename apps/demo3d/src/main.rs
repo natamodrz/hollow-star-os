@@ -6,8 +6,12 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::KeyCode;
-use libdelta::{Result, Shm, println, uptime_ms};
+use libdelta::delta_abi::{
+    FB_FLIP_3D, FbPacket, GPU3D_FLAG_CLEAR, GPU3D_FLAG_VIEWPORT_NDC, GPU3D_MAGIC,
+    GPU3D_VERTEX_OFFSET, Gpu3dHeader, KeyCode, MSG_FB_GET_INFO, MSG_FB_GPU_3D_DRAW, SVC_FB,
+    pack_msg, unpack_msg,
+};
+use libdelta::{Result, Shm, port_call, println, service_lookup, uptime_ms};
 use libdelta_ui::client::{Event, Window, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{BG, MUTED, Text, font};
@@ -33,6 +37,7 @@ enum Scene {
     Torus,
     Waves,
     Planets,
+    GpuTriangle,
 }
 
 impl Scene {
@@ -41,6 +46,7 @@ impl Scene {
             Self::Torus => tr("Torus", "Torus"),
             Self::Waves => tr("Waves", "Fale"),
             Self::Planets => tr("Planets", "Planety"),
+            Self::GpuTriangle => tr("GPU 3D", "GPU 3D"),
         }
     }
 
@@ -48,7 +54,8 @@ impl Scene {
         match self {
             Self::Torus => Self::Waves,
             Self::Waves => Self::Planets,
-            Self::Planets => Self::Torus,
+            Self::Planets => Self::GpuTriangle,
+            Self::GpuTriangle => Self::Torus,
         }
     }
 }
@@ -225,7 +232,108 @@ fn draw(gl: &mut Gl, meshes: &mut Meshes, scene: Scene, ms: u64) {
                 gl.pop_matrix();
             }
         }
+        Scene::GpuTriangle => {
+            gl.disable(LIGHTING);
+            gl.translatex(0, 0, -4 * ONE);
+            gl.rotatex(turn(ms, 45), 0, 0, ONE);
+            let tri = [
+                Vertex {
+                    position: [0, ONE, 0],
+                    normal: [0, 0, ONE],
+                    color: 0xF4B41A,
+                    texture: [0, 0],
+                },
+                Vertex {
+                    position: [-ONE, -ONE * 3 / 4, 0],
+                    normal: [0, 0, ONE],
+                    color: 0xFFD166,
+                    texture: [0, 0],
+                },
+                Vertex {
+                    position: [ONE, -ONE * 3 / 4, 0],
+                    normal: [0, 0, ONE],
+                    color: 0x5CE1E6,
+                    texture: [0, 0],
+                },
+            ];
+            gl.draw_elements(Mode::Triangles, &tri, &[0, 1, 2]);
+        }
     }
+}
+
+fn has_gpu_3d() -> Option<usize> {
+    let port = service_lookup(SVC_FB).ok()?;
+    let reply = port_call(port, &pack_msg(MSG_FB_GET_INFO, &FbPacket::empty())).ok()?;
+    let info: FbPacket = unpack_msg(&reply)?;
+    (info.hw_active == FB_FLIP_3D).then_some(port)
+}
+
+/// Renders a rotating golden triangle on the Haswell `RCS0` 3D engine via `MSG_FB_GPU_3D_DRAW`.
+fn draw_gpu_triangle(port: usize, gpu_shm: &mut Shm, out: &mut [u32], ms: u64) -> bool {
+    let (sin_f, cos_f) = sin_cos(turn(ms, 45));
+    let s = sin_f as f32 / ONE as f32;
+    let c = cos_f as f32 / ONE as f32;
+    let rot = |x: f32, y: f32| -> [f32; 2] { [x * c - y * s, x * s + y * c] };
+    let color = [0.96_f32, 0.71, 0.10, 1.0];
+    let p0 = rot(0.0, 0.7);
+    let p1 = rot(-0.65, -0.55);
+    let p2 = rot(0.65, -0.55);
+    let verts: [[f32; 8]; 3] = [
+        [
+            p0[0], p0[1], 0.5, 1.0, color[0], color[1], color[2], color[3],
+        ],
+        [
+            p1[0], p1[1], 0.5, 1.0, color[0], color[1], color[2], color[3],
+        ],
+        [
+            p2[0], p2[1], 0.5, 1.0, color[0], color[1], color[2], color[3],
+        ],
+    ];
+    let header = Gpu3dHeader {
+        magic: GPU3D_MAGIC,
+        width: WIDTH as u32,
+        height: PICTURE as u32,
+        vertex_count: 3,
+        topology: 4, // TriList
+        flags: GPU3D_FLAG_VIEWPORT_NDC | GPU3D_FLAG_CLEAR,
+        clear_color: SPACE,
+        solid_rgba: color,
+    };
+    let vert_bytes = 3 * 32;
+    let pixels_off = (GPU3D_VERTEX_OFFSET + vert_bytes).next_multiple_of(64);
+    let pixels_bytes = out.len() * 4;
+    if gpu_shm.len() < pixels_off + pixels_bytes {
+        return false;
+    }
+    // SAFETY: `gpu_shm` is sized to hold `Gpu3dHeader`, 3 vertices, and `out.len() * 4` pixels.
+    unsafe {
+        core::ptr::write_unaligned(gpu_shm.as_mut_ptr() as *mut Gpu3dHeader, header);
+        core::ptr::copy_nonoverlapping(
+            verts.as_ptr() as *const u8,
+            gpu_shm.as_mut_ptr().add(GPU3D_VERTEX_OFFSET),
+            vert_bytes,
+        );
+    }
+    let mut req = FbPacket::empty();
+    req.shm_id = gpu_shm.id() as u64;
+    let Ok(reply) = port_call(port, &pack_msg(MSG_FB_GPU_3D_DRAW, &req)) else {
+        return false;
+    };
+    let Some(ack) = unpack_msg::<FbPacket>(&reply) else {
+        return false;
+    };
+    if ack.status != 0 {
+        return false;
+    }
+    // SAFETY: `out` has `pixels_bytes` writable bytes and `gpu_shm` holds the rendered pixels.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            gpu_shm.as_ptr().add(pixels_off),
+            out.as_mut_ptr() as *mut u8,
+            pixels_bytes,
+        );
+    }
+    true
 }
 
 #[unsafe(no_mangle)]
@@ -257,6 +365,12 @@ fn run() -> Result<()> {
     let size = (WIDTH * PICTURE) as usize;
     let mut color = Shm::new(size * 4)?;
     let mut depth = Shm::new(size * 4)?;
+    let mut gpu_port = has_gpu_3d();
+    let mut gpu_shm = gpu_port.and_then(|port| {
+        let shm = Shm::new(256 + size * 4).ok()?;
+        shm.allow(port).ok()?;
+        Some(shm)
+    });
     let title = tr("3D demos", "Dema 3D");
     let mut window = Window::game(title, WIDTH as usize, HEIGHT as usize)?;
     let start = uptime_ms();
@@ -264,7 +378,19 @@ fn run() -> Result<()> {
     let (mut frames, mut since, mut rate) = (0u64, start, 0u64);
     loop {
         let ms = uptime_ms() - start;
+        let gpu_drew = if scene == Scene::GpuTriangle
+            && let (Some(port), Some(shm)) = (gpu_port, gpu_shm.as_mut())
         {
+            if draw_gpu_triangle(port, shm, &mut pixels(&mut color)[..size], ms) {
+                true
+            } else {
+                gpu_port = None;
+                false
+            }
+        } else {
+            false
+        };
+        if !gpu_drew {
             let mut gl = Gl::new(
                 &mut pixels(&mut color)[..size],
                 &mut pixels(&mut depth)[..size],
@@ -285,11 +411,16 @@ fn run() -> Result<()> {
         canvas.fill(canvas.clip(), BG);
         canvas.image(0, 0, &pixels(&mut color)[..size], WIDTH as usize);
         let mut text = Text::<120>::default();
+        let backend = if gpu_port.is_some() {
+            "GPU RCS0"
+        } else {
+            "CPU"
+        };
         let _ = write!(
             text,
-            "{}  ·  {rate} {}  ·  [Tab] {}  [Esc] {}",
+            "{} ({backend})  ·  {rate} {}  ·  [Tab] {}  [Esc] {}",
             scene.name(),
-            tr("pictures/s", "klatek/s"),
+            tr("fps", "kl./s"),
             tr("Next", "Dalej"),
             tr("Close", "Zamknij")
         );
@@ -301,6 +432,7 @@ fn run() -> Result<()> {
             Some(Event::Key(KeyCode::Char, '1')) => scene = Scene::Torus,
             Some(Event::Key(KeyCode::Char, '2')) => scene = Scene::Waves,
             Some(Event::Key(KeyCode::Char, '3')) => scene = Scene::Planets,
+            Some(Event::Key(KeyCode::Char, '4')) => scene = Scene::GpuTriangle,
             _ => {}
         }
     }

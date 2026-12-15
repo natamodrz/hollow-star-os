@@ -759,7 +759,13 @@ impl Desktop {
         let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
         self.game = settings::game_mode(&settings);
         self.start_glass_live = !self.game && settings::get(&settings, "start_glass") != Some("0");
-        shell::set_start_large(settings::get(&settings, "start_large") == Some("1"));
+        let cols = settings::get(&settings, "start_cols")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5);
+        let rows = settings::get(&settings, "start_rows")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4);
+        shell::set_start_grid(cols, rows);
         self.start_order = StartOrder::load();
         let blur = if self.game {
             0
@@ -2259,7 +2265,7 @@ impl Desktop {
         };
         if count > 0 {
             let columns = match self.menu {
-                Menu::Start(_) => shell::start_columns(),
+                Menu::Start(_) => shell::start_columns_for(self.screen.area),
                 _ => 1,
             };
             // The menus beside this one.
@@ -2596,21 +2602,6 @@ impl Desktop {
             return self.screen.change_top(dirty);
         }
         if self.menu != Menu::None {
-            if matches!(self.menu, Menu::Start(_))
-                && !right
-                && shell::start_expand_button(screen, self.start_count()).contains(x, y)
-            {
-                let old_cover = self.menu_cover(self.menu);
-                let next = !shell::is_start_large();
-                shell::set_start_large(next);
-                let cur = settings::load();
-                let updated = settings::set(&cur, "start_large", if next { "1" } else { "0" });
-                let _ = settings::save(&updated);
-                self.start_glass.forget();
-                self.screen.change_top(old_cover);
-                self.screen.change_top(self.menu_cover(self.menu));
-                return;
-            }
             return match self.menu_entry(x, y) {
                 Some(Menu::Start(index)) if right => {
                     let built_in = shell::start_apps();

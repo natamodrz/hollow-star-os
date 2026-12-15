@@ -19,7 +19,8 @@ aurora_color = Color of the Aurora|Kolor Aurory
 accent = Color|Kolor
 blur = Blur behind panels (0% is fastest)|Rozmycie za panelami (0% działa najszybciej); 0..100 %
 start_glass = Live glass in Start|Żywe szkło w Start; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
-start_large = Start menu size|Rozmiar menu Start; 0 Normal|Zwykły; 1 Large|Powiększony
+start_cols = Start menu columns|Kolumny w menu Start; 4..8
+start_rows = Start menu rows|Wiersze w menu Start; 3..6
 effects = Animations|Animacje; 1 On|Włączone; 0 Off (faster)|Wyłączone (szybciej)
 [Wallpaper|Tapeta]
 icon = picture

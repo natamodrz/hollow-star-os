@@ -1,7 +1,7 @@
 //! Top bar, dock, Start and pointer.
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, Ordering as Atomic};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering as Atomic};
 
 use libdelta::{Result, Shm};
 use libdelta_ui::client::{self, pixels};
@@ -33,40 +33,48 @@ const RADIUS: i32 = 12;
 
 const TILE_WIDTH: i32 = 88;
 const TILE_HEIGHT: i32 = 94;
-const TILE_WIDTH_LARGE: i32 = 104;
-const TILE_HEIGHT_LARGE: i32 = 108;
 const START_HEADER: i32 = 48;
 const START_FOOTER: i32 = 36;
 const START_EDGE: i32 = 16;
 pub const START_COLUMNS: usize = 5;
-const START_COLUMNS_LARGE: usize = 6;
+const START_ROWS_DEFAULT: usize = 4;
+const START_COLS_MIN: usize = 4;
+const START_COLS_MAX: usize = 8;
+const START_ROWS_MIN: usize = 3;
+const START_ROWS_MAX: usize = 6;
 /// Maximum number of user-installed apps shown in Start.
-pub const MAX_USER_APPS: usize = 14;
+pub const MAX_USER_APPS: usize = 32;
 
-static START_LARGE: AtomicBool = AtomicBool::new(false);
+static START_COLS: AtomicUsize = AtomicUsize::new(START_COLUMNS);
+static START_ROWS: AtomicUsize = AtomicUsize::new(START_ROWS_DEFAULT);
 
-pub fn set_start_large(large: bool) {
-    START_LARGE.store(large, Atomic::Relaxed);
-}
-
-pub fn is_start_large() -> bool {
-    START_LARGE.load(Atomic::Relaxed)
+pub fn set_start_grid(cols: usize, rows: usize) {
+    START_COLS.store(cols.clamp(START_COLS_MIN, START_COLS_MAX), Atomic::Relaxed);
+    START_ROWS.store(rows.clamp(START_ROWS_MIN, START_ROWS_MAX), Atomic::Relaxed);
 }
 
 pub fn start_columns() -> usize {
-    if is_start_large() {
-        START_COLUMNS_LARGE
-    } else {
-        START_COLUMNS
-    }
+    START_COLS.load(Atomic::Relaxed)
 }
 
-fn tile_size() -> (i32, i32) {
-    if is_start_large() {
-        (TILE_WIDTH_LARGE, TILE_HEIGHT_LARGE)
-    } else {
-        (TILE_WIDTH, TILE_HEIGHT)
-    }
+fn start_fit_cols(screen: Rect) -> usize {
+    let avail = (screen.w - 24 - 2 * START_EDGE + 8).max(TILE_WIDTH);
+    (avail / TILE_WIDTH) as usize
+}
+
+fn start_fit_rows(screen: Rect) -> usize {
+    let avail = (screen.h - 2 * TOPBAR_HEIGHT - START_HEADER - START_FOOTER).max(TILE_HEIGHT);
+    (avail / TILE_HEIGHT) as usize
+}
+
+pub fn start_columns_for(screen: Rect) -> usize {
+    let max_c = start_fit_cols(screen).clamp(START_COLS_MIN, START_COLS_MAX);
+    start_columns().min(max_c)
+}
+
+fn start_rows_for(screen: Rect) -> usize {
+    let max_r = start_fit_rows(screen).clamp(START_ROWS_MIN, START_ROWS_MAX);
+    START_ROWS.load(Atomic::Relaxed).min(max_r)
 }
 
 /// Persisted order of the main Start menu tiles (`0..=FOLDER`).
@@ -527,52 +535,37 @@ pub fn dock_label(canvas: &mut Canvas, dock: &Dock, slot: usize, name: &str) {
     canvas.text_centered(&font::TEXT, area, name, ACCENT_AMBER);
 }
 
-fn start_max_rows(screen: Rect) -> i32 {
-    let (_, th) = tile_size();
-    let avail = screen.h - 2 * TOPBAR_HEIGHT - START_HEADER - START_FOOTER;
-    (avail / th).clamp(3, 5)
-}
-
 /// How many user-installed apps fit in Start on `screen`.
 pub fn start_capacity(screen: Rect) -> usize {
-    let total = start_max_rows(screen) as usize * start_columns();
+    let total = start_rows_for(screen) * start_columns_for(screen);
     total.saturating_sub(FOLDER + 1).min(MAX_USER_APPS)
 }
 
-pub fn start_area(screen: Rect, count: usize) -> Rect {
-    let cols = start_columns();
-    let (tw, th) = tile_size();
-    let columns = (FOLDER + 1).min(cols) as i32;
-    let rows = (count.max(FOLDER + 1).div_ceil(cols) as i32).min(start_max_rows(screen));
-    let w = (columns * tw + 2 * START_EDGE - 8).min(screen.w - 16);
-    let h = (START_HEADER + rows * th + START_FOOTER).min(screen.h - 2 * TOPBAR_HEIGHT);
+pub fn start_area(screen: Rect, _count: usize) -> Rect {
+    let cols = start_columns_for(screen) as i32;
+    let rows = start_rows_for(screen) as i32;
+    let w = (cols * TILE_WIDTH + 2 * START_EDGE - 8).min(screen.w - 16);
+    let h = (START_HEADER + rows * TILE_HEIGHT + START_FOOTER).min(screen.h - 2 * TOPBAR_HEIGHT);
     Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
-}
-
-/// Clickable toggle button in the top-right header of Start to enlarge/shrink the menu.
-pub fn start_expand_button(screen: Rect, count: usize) -> Rect {
-    let area = start_area(screen, count);
-    Rect::new(area.x + area.w - 40, area.y + 10, 26, 22)
 }
 
 /// Largest Start area possible on `screen`, for allocating [`Glass`].
 pub fn start_max_area(screen: Rect) -> Rect {
-    let avail = screen.h - 2 * TOPBAR_HEIGHT - START_HEADER - START_FOOTER;
-    let max_rows = (avail / TILE_HEIGHT_LARGE).clamp(3, 5);
-    let w = (START_COLUMNS_LARGE as i32 * TILE_WIDTH_LARGE + 2 * START_EDGE - 8).min(screen.w - 16);
-    let h = (START_HEADER + max_rows * TILE_HEIGHT_LARGE + START_FOOTER)
-        .min(screen.h - 2 * TOPBAR_HEIGHT);
+    let max_cols = start_fit_cols(screen).clamp(START_COLS_MIN, START_COLS_MAX) as i32;
+    let max_rows = start_fit_rows(screen).clamp(START_ROWS_MIN, START_ROWS_MAX) as i32;
+    let w = (max_cols * TILE_WIDTH + 2 * START_EDGE - 8).min(screen.w - 16);
+    let h =
+        (START_HEADER + max_rows * TILE_HEIGHT + START_FOOTER).min(screen.h - 2 * TOPBAR_HEIGHT);
     Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
 }
 
 pub fn start_tile(screen: Rect, count: usize, index: usize) -> Rect {
     let area = start_area(screen, count);
-    let cols = start_columns();
-    let (tw, th) = tile_size();
+    let cols = start_columns_for(screen);
     let (column, row) = (index % cols, index / cols);
-    let x = area.x + START_EDGE + column as i32 * tw;
-    let y = area.y + START_HEADER + row as i32 * th;
-    Rect::new(x, y, tw - 8, th - 8)
+    let x = area.x + START_EDGE + column as i32 * TILE_WIDTH;
+    let y = area.y + START_HEADER + row as i32 * TILE_HEIGHT;
+    Rect::new(x, y, TILE_WIDTH - 8, TILE_HEIGHT - 8)
 }
 
 pub fn start(
@@ -603,13 +596,7 @@ pub fn start(
         },
         if theme::aurora() { TEXT } else { ACCENT_AMBER },
     );
-    let btn = start_expand_button(screen, count);
-    canvas.rounded(btn, 6, PANEL_ALT, 210);
-    canvas.outline(btn, 6, BORDER);
-    let btn_label = if is_start_large() { "-" } else { "+" };
-    canvas.text_centered(&font::BOLD, btn, btn_label, ACCENT_AMBER);
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
-    let large = is_start_large();
     let draw_tile = |canvas: &mut Canvas, i: usize, icon: &Icon, name: &str| {
         let tile = start_tile(screen, count, i);
         if tile.intersect(canvas.clip()).is_empty() {
@@ -630,17 +617,12 @@ pub fn start(
             canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, clear);
             canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
         }
-        let icon_size = if large { 56 } else { 48 };
-        canvas.icon(
-            icon,
-            tile.x + (tile.w - icon_size) / 2,
-            tile.y + if large { 11 } else { 9 },
-            icon_size,
-        );
-        let label = Rect::new(tile.x, tile.y + if large { 74 } else { 62 }, tile.w, 18);
+        canvas.icon(icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
+        let label = Rect::new(tile.x, tile.y + 62, tile.w, 18);
         canvas.text_centered(&font::TEXT, label, name, TEXT);
     };
-    for i in 0..built_in.len() {
+    let max_tiles = start_rows_for(screen) * start_columns_for(screen);
+    for i in 0..built_in.len().min(max_tiles) {
         let app = if in_folder() {
             &built_in[i]
         } else {
@@ -649,7 +631,11 @@ pub fn start(
         draw_tile(canvas, i, app.icon, app.label());
     }
     for (j, app) in extras.iter().enumerate() {
-        draw_tile(canvas, built_in.len() + j, &icons::APP, &app.name);
+        let idx = built_in.len() + j;
+        if idx >= max_tiles {
+            break;
+        }
+        draw_tile(canvas, idx, &icons::APP, &app.name);
     }
     let footer = Rect::new(
         area.x,
@@ -658,8 +644,8 @@ pub fn start(
         START_FOOTER - 6,
     );
     let hint = tr(
-        "[Enter] Open   [Drag] Move   [Right click] Pin   [+] Size",
-        "[Enter] Otwórz   [Przeciągnij] Przesuń   [Prawy] Przypnij   [+] Rozmiar",
+        "[Enter] Open   [Drag] Move   [Right click] Pin to the dock",
+        "[Enter] Otwórz   [Przeciągnij] Przesuń   [Prawy] Przypnij do docka",
     );
     canvas.text_centered(&font::TEXT, footer, hint, CYAN);
 }

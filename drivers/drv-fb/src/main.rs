@@ -13,8 +13,8 @@ use flip::Flip;
 use gma::Gma;
 use libdelta::delta_abi::{
     BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_COPY, FB_MORE, FB_STOPPED, FbPacket,
-    IpcMessage, MSG_FB_ACK, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB,
-    ScreenInfo, errno, pack_msg, unpack_msg,
+    IpcMessage, MSG_FB_ACK, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE, MSG_FB_GET_INFO,
+    MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, println, screen_info, service_register,
@@ -264,6 +264,35 @@ fn serve() -> Result<()> {
                     MSG_FB_SET_POSITION => {
                         screen.set_position(&packet);
                         Ok(())
+                    }
+                    MSG_FB_CURSOR_IMAGE => {
+                        if let Some(flip) = &mut screen.flip {
+                            let shm = Shm::open(packet.shm_id as usize);
+                            match shm {
+                                Ok(buf) if flip.set_cursor_image(&buf) => Ok(()),
+                                Ok(_) => Err(errno::EINVAL),
+                                Err(e) => Err(e),
+                            }
+                        } else {
+                            Err(errno::ENODEV)
+                        }
+                    }
+                    MSG_FB_CURSOR_MOVE => {
+                        if let Some(flip) = &mut screen.flip {
+                            let [x, y, visible, _] = packet.dirty;
+                            let [sx, sy] = screen.shift;
+                            if flip.move_cursor(
+                                i32::from(x as i16) + sx,
+                                i32::from(y as i16) + sy,
+                                visible != 0,
+                            ) {
+                                Ok(())
+                            } else {
+                                Err(errno::ENODEV)
+                            }
+                        } else {
+                            Err(errno::ENODEV)
+                        }
                     }
                     _ => Err(errno::ENOSYS),
                 };

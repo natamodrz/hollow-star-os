@@ -178,6 +178,12 @@ pub const GPU_MEM_MAP_MAX: usize = 4 * 1024 * 1024;
 /// Moves the picture on the screen (Standard edition only): `dirty[0]` pixels to the right and
 /// `dirty[1]` down, both as `i16`. The rest of the screen is black.
 pub const MSG_FB_SET_POSITION: u64 = 0x410;
+/// Uploads a 64×64 ARGB32 hardware cursor bitmap from `shm_id` (Standard edition only).
+/// Returns `status = 0` when a hardware cursor plane is active, or `-ENODEV` for software fallback.
+pub const MSG_FB_CURSOR_IMAGE: u64 = 0x411;
+/// Moves or hides the hardware cursor (`dirty = [x as u16, y as u16, visible as u16, 0]`,
+/// Standard edition only).
+pub const MSG_FB_CURSOR_MOVE: u64 = 0x412;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 /// `hw_active` values of `drv-fb` on the Standard edition: the CPU draws, or the blitter copies. The
 /// others tell why it does not.

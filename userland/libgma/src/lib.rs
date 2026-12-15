@@ -7,6 +7,7 @@
 //! The adapter reads commands from a ring of memory. We write them at its tail, and it moves the
 //! head. Newer adapters show two pictures in turn instead, see [`flip`].
 
+pub mod cursor;
 pub mod flip;
 
 /// Bytes of memory for commands.
@@ -29,10 +30,13 @@ const GO_ON: u32 = 1 << 8 << 16;
 const FLUSH: u32 = 0x04 << 23;
 const SCAN_LINES: u32 = 0x12 << 23;
 const WAIT: u32 = 0x03 << 23;
-/// Copies all four bytes of each pixel between two places given by x and y.
+/// Copies all four bytes of each pixel between two places given by x and y (`XY_SRC_COPY_BLT`).
 const COPY: u32 = 2 << 29 | 0x53 << 22 | 3 << 20 | 6;
+/// Fills a rectangle with a solid 32-bit color (`XY_COLOR_BLT`, 6 dwords = 4 payload dwords).
+const COLOR_FILL: u32 = 2 << 29 | 0x50 << 22 | 3 << 20 | 4;
 const PIXELS_32: u32 = 3 << 24;
 const KEEP_SOURCE: u32 = 0xCC << 16;
+const SOLID_PATTERN: u32 = 0xF0 << 16;
 
 /// Ends all writes of the newer blitters, forgets old places, and then writes a number to memory.
 const FLUSH_AND_TELL: u32 = 0x26 << 23 | 1 << 18 | 1 << 14 | 2;
@@ -158,6 +162,23 @@ impl<H: Hardware> Blitter<H> {
     /// `from` and `to`. With `output`, `to` is on the screen and the copy waits until the screen
     /// does not read that area. Returns at once. There must be room.
     pub fn copy(&mut self, from: u32, to: u32, pitch: u32, area: Area, output: Option<Output>) {
+        self.blit(from, pitch, area.x, area.y, to, pitch, area, output);
+    }
+
+    /// Copies a rectangle from `(src_x, src_y)` in `from` (`from_pitch` bytes/row) to `dst` in
+    /// `to` (`to_pitch` bytes/row). Used for both screen copies and GPU window composition.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit(
+        &mut self,
+        from: u32,
+        from_pitch: u32,
+        src_x: u32,
+        src_y: u32,
+        to: u32,
+        to_pitch: u32,
+        dst: Area,
+        output: Option<Output>,
+    ) {
         if RING - self.tail < LONGEST {
             for offset in (self.tail..RING).step_by(4) {
                 self.hardware.put(offset, 0);
@@ -168,21 +189,46 @@ impl<H: Hardware> Blitter<H> {
         let mut len = 0;
         // As in the Linux driver, lower areas are not worth it, and after a whole screen the
         // blitter needs some time to start.
-        if let Some(output) = output.filter(|_| area.h > 4) {
-            let last = area.y + area.h - 1 - if area.h == output.rows { 2 } else { 0 };
-            let lines = [SCAN_LINES | output.pipe << 20, area.y << 16 | last];
+        if let Some(output) = output.filter(|_| dst.h > 4) {
+            let last = dst.y + dst.h - 1 - if dst.h == output.rows { 2 } else { 0 };
+            let lines = [SCAN_LINES | output.pipe << 20, dst.y << 16 | last];
             commands[..2].copy_from_slice(&lines);
             // They always come in pairs.
             commands[2..4].copy_from_slice(&lines);
             commands[4] = WAIT | 1 << (1 + 4 * output.pipe);
             len = 5;
         }
-        let start = area.y << 16 | area.x;
-        let end = (area.y + area.h) << 16 | (area.x + area.w);
-        let format = PIXELS_32 | KEEP_SOURCE | pitch;
-        let copy = [COPY, format, start, end, to, start, pitch, from];
+        let dst_start = dst.y << 16 | dst.x;
+        let dst_end = (dst.y + dst.h) << 16 | (dst.x + dst.w);
+        let src_start = src_y << 16 | src_x;
+        let format = PIXELS_32 | KEEP_SOURCE | to_pitch;
+        let copy = [
+            COPY, format, dst_start, dst_end, to, src_start, from_pitch, from,
+        ];
         commands[len..len + copy.len()].copy_from_slice(&copy);
         len += copy.len();
+        self.submit_tail(&mut commands, len);
+    }
+
+    /// Fills `area` in `to` (`pitch` bytes/row) with solid 32-bit `color` (`0x00RRGGBB`) using
+    /// `XY_COLOR_BLT`.
+    pub fn fill(&mut self, to: u32, pitch: u32, area: Area, color: u32) {
+        if RING - self.tail < LONGEST {
+            for offset in (self.tail..RING).step_by(4) {
+                self.hardware.put(offset, 0);
+            }
+            self.tail = 0;
+        }
+        let mut commands = [0; LONGEST as usize / 4];
+        let start = area.y << 16 | area.x;
+        let end = (area.y + area.h) << 16 | (area.x + area.w);
+        let format = PIXELS_32 | SOLID_PATTERN | pitch;
+        let cmd = [COLOR_FILL, format, start, end, to, color];
+        commands[..cmd.len()].copy_from_slice(&cmd);
+        self.submit_tail(&mut commands, cmd.len());
+    }
+
+    fn submit_tail(&mut self, commands: &mut [u32; LONGEST as usize / 4], mut len: usize) {
         self.copies = self.copies.wrapping_add(1);
         match self.counter {
             Some(place) => {

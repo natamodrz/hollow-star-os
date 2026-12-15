@@ -6,6 +6,7 @@ use core::sync::atomic::{Ordering, fence};
 
 use libdelta::delta_abi::{FB_BAD_MEMORY, FB_BAD_WAIT, ScreenInfo};
 use libgma::Area;
+use libgma::cursor::{CURSOR_BYTES, CursorPlane};
 use libgma::flip::{Areas, Flipper, Registers};
 
 use crate::engine::Engine;
@@ -33,6 +34,8 @@ pub struct Flip {
     pitch: u32,
     /// Copies what the hidden picture misses, if the adapter can do that.
     engine: Option<Engine>,
+    /// Hardware 64×64 ARGB cursor plane + its CPU-accessible 16 KiB buffer in `info.memory`.
+    cursor: Option<(CursorPlane<Planes>, usize)>,
 }
 
 impl Flip {
@@ -58,6 +61,7 @@ impl Flip {
             places,
             pitch: screen.pitch,
             engine: None,
+            cursor: None,
         };
         // Shows the black picture for a moment.
         flip.draw(all);
@@ -70,6 +74,20 @@ impl Flip {
             return Err(FB_BAD_WAIT);
         }
         flip.engine = Engine::open(screen);
+        // Place the 16 KiB 64×64 ARGB cursor buffer inside the upper 32 KiB of `EXTRA` (64 KiB
+        // at the tail of `info.memory`), which does not overlap the backbuffer or `Engine`'s ring.
+        const EXTRA: usize = 64 << 10;
+        const CURSOR_OFF: usize = 32 << 10;
+        if let Some(extra_start) = info.bytes.checked_sub(EXTRA)
+            && bytes <= extra_start
+        {
+            let cur_cpu = info.memory + extra_start + CURSOR_OFF;
+            let cur_gpu = info.place + (extra_start + CURSOR_OFF) as u32;
+            flip.cursor = Some((
+                CursorPlane::new(Planes(info.registers), info.pipe, cur_gpu),
+                cur_cpu,
+            ));
+        }
         Ok(flip)
     }
 
@@ -122,6 +140,35 @@ impl Flip {
     }
 
     pub fn stop(&mut self) {
+        if let Some((cursor, _)) = &mut self.cursor {
+            cursor.hide();
+        }
         self.flipper.stop();
+    }
+
+    /// Uploads a 64×64 ARGB32 cursor bitmap (`CURSOR_BYTES` bytes) into the hardware cursor buffer.
+    pub fn set_cursor_image(&mut self, pixels: &[u8]) -> bool {
+        let Some((cursor, buf)) = &mut self.cursor else {
+            return false;
+        };
+        if pixels.len() < CURSOR_BYTES {
+            return false;
+        }
+        // SAFETY: `buf` points to the dedicated 16 KiB cursor buffer inside `info.memory`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(pixels.as_ptr(), *buf as *mut u8, CURSOR_BYTES);
+        }
+        fence(Ordering::SeqCst);
+        cursor.commit_image();
+        true
+    }
+
+    /// Moves or hides the hardware cursor plane without redrawing the framebuffer.
+    pub fn move_cursor(&mut self, x: i32, y: i32, visible: bool) -> bool {
+        let Some((cursor, _)) = &mut self.cursor else {
+            return false;
+        };
+        cursor.move_to(x, y, visible);
+        true
     }
 }

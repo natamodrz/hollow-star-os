@@ -1,7 +1,8 @@
 //! Picture of the whole screen, and which parts of it have changed.
 
 use libdelta::delta_abi::{
-    FB_MORE, FbPacket, MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, errno,
+    FB_FLIP, FB_FLIP_COPY, FB_MORE, FbPacket, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE,
+    MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, errno,
 };
 use libdelta::delta_abi::{pack_msg, unpack_msg};
 use libdelta::{Result, Shm, port_call, service_lookup, sleep, uptime_ms};
@@ -19,6 +20,8 @@ pub struct Screen {
     changes: [Rect; 4],
     /// Contains everything that changed below the dock and Start.
     below: Rect,
+    /// 64×64 ARGB32 shared buffer for Intel HD hardware cursor (`None` when using software cursor).
+    cursor: Option<Shm>,
 }
 
 /// Adds an area, together with others that are close.
@@ -54,12 +57,20 @@ impl Screen {
         let info: FbPacket = unpack_msg(&reply).ok_or(errno::EIO)?;
         let frame = Shm::new((info.width * info.height * 4) as usize)?;
         frame.allow(port)?;
+        let cursor = if matches!(info.hw_active, FB_FLIP | FB_FLIP_COPY) {
+            Shm::new(64 * 64 * 4)
+                .ok()
+                .filter(|buf| buf.allow(port).is_ok())
+        } else {
+            None
+        };
         Ok(Self {
             port,
             frame,
             area: Rect::new(0, 0, info.width as i32, info.height as i32),
             changes: [Rect::new(0, 0, 0, 0); 4],
             below: Rect::new(0, 0, 0, 0),
+            cursor,
         })
     }
 
@@ -100,5 +111,38 @@ impl Screen {
         request.dirty = [area.x, area.y, area.w, area.h].map(|v| v as u16);
         request._pad[0] = if more { FB_MORE } else { 0 };
         let _ = port_call(self.port, &pack_msg(MSG_FB_PRESENT, &request));
+    }
+
+    pub fn has_hw_cursor(&self) -> bool {
+        self.cursor.is_some()
+    }
+
+    /// Uploads a 64×64 ARGB32 cursor bitmap (`0xAARRGGBB`) to the hardware cursor plane.
+    /// Falls back permanently to software cursor if the display driver rejects it.
+    pub fn set_cursor_image(&mut self, argb: &[u32; 64 * 64]) -> bool {
+        let Some(buf) = &mut self.cursor else {
+            return false;
+        };
+        pixels(buf)[..64 * 64].copy_from_slice(argb);
+        let mut request = FbPacket::empty();
+        request.shm_id = buf.id() as u64;
+        let ok = port_call(self.port, &pack_msg(MSG_FB_CURSOR_IMAGE, &request))
+            .ok()
+            .and_then(|reply| unpack_msg::<FbPacket>(&reply))
+            .is_some_and(|reply| reply.status == 0);
+        if !ok {
+            self.cursor = None;
+        }
+        ok
+    }
+
+    /// Moves or hides the hardware cursor plane without redrawing the screen.
+    pub fn move_cursor(&self, x: i32, y: i32, visible: bool) {
+        if self.cursor.is_none() {
+            return;
+        }
+        let mut request = FbPacket::empty();
+        request.dirty = [x as i16 as u16, y as i16 as u16, u16::from(visible), 0];
+        let _ = port_call(self.port, &pack_msg(MSG_FB_CURSOR_MOVE, &request));
     }
 }

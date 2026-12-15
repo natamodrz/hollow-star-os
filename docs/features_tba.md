@@ -65,7 +65,7 @@ Stan sprawdzony 15 grudnia 2026 (wersja 0.7.105). Etapy **TBA-3** i **TBA-14** s
 
 ## TBA-1 — Boot logo, rozdzielczość i pulpit z oknami
 
-**Stan:** 🟡 Częściowo. Gotowe: logo startowe z postępem, własna rozdzielczość matrycy netbooka, Topbar (z niezależnymi daemonami apletów od 0.7.94), Dock z przypinaniem, Start (z aplikacjami użytkownika od 0.7.95, kolejnością kafelków i siatką kolumn/wierszy w Ustawieniach od 0.7.104), powiadomienia systemowe (0.7.101), Game Mode z blokadą kursora (0.7.97), wiele okien, `Alt+Tab`, chowanie Docka i muzyka w tle (WAV/M4A/MP3/Audio CD, naprawiony dekoder MP3 w 0.7.105). Brakuje przyciągania okien do krawędzi i wyboru rozdzielczości w Ustawieniach.
+**Stan:** 🟡 Częściowo. Gotowe: logo startowe z postępem, własna rozdzielczość matrycy netbooka, Topbar (z niezależnymi daemonami apletów od 0.7.94), Dock z przypinaniem, Start (z aplikacjami użytkownika od 0.7.95, kolejnością kafelków i siatką kolumn/wierszy w Ustawieniach od 0.7.104), powiadomienia systemowe (0.7.101), Game Mode z blokadą kursora i szybkim bezpośrednim blitem (0.7.97, 0.7.108), przyciąganie okien do krawędzi ekranu (snapping lewo/prawo/maksymalizacja w 0.7.108), wiele okien, `Alt+Tab`, chowanie Docka i muzyka w tle (WAV/M4A/MP3/Audio CD, naprawiony dekoder MP3 w 0.7.105). Brakuje wyboru rozdzielczości w Ustawieniach.
 - **Boot logo** z paskiem postępu zamiast logów; logi pod klawiszem `Esc`.
 - **Rozdzielczość:** natywny tryb matrycy (`1024×600`, `1280×800`, `1366×768`) wybierany przy starcie przez VBE lub GOP. Zmiana w Ustawieniach działa po restarcie, bo VBE i GOP są dostępne tylko podczas rozruchu. Zmiana na żywo wymaga sterownika karty graficznej (TBA-2).
 - **Pulpit:** Topbar (po lewej `★` i menu aktywnej aplikacji, po prawej zegar, bateria i sieć), duży zegar z datą i okno Start.
@@ -95,7 +95,7 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 
 ## TBA-2 — DWM i grafika GPU
 
-**Stan:** 🟡 Częściowo. Gotowe: kompozycja tylko zmienionych obszarów, własna rozdzielczość matrycy GMA, blitter (czeka na test na netbooku) oraz OpenGL ES 1.0 rysowany przez procesor (`userland/libgl`, strona 3D w Testach). Brakuje `drv-gma`, VSync, sprzętowego kursora i 3D na karcie graficznej.
+**Stan:** 🟡 Częściowo. Gotowe: kompozycja tylko zmienionych obszarów + szybki bezpośredni blit dla okien Game Mode (0.7.108), własna rozdzielczość matrycy GMA, podwójne buforowanie VSync i sprzętowy kursor 64×64 ARGB dla Intel HD (`libgma/src/cursor.rs`, `drv-fb` w 0.7.108), blitter `XY_SRC_COPY_BLT`/`XY_COLOR_BLT` oraz OpenGL ES 1.0 (Rust `userland/libgl`) i OpenGL ES 1.1 (C/C++ `libGLESv1_CM.a` z FPU/SSE od 0.7.107). Brakuje `drv-gma` ze zmianą rozdzielczości na żywo i sprzętowego 3D na karcie graficznej.
 - **2.1 CPU:** kompozycja tylko zmienionych obszarów, animacje taktowane czasem (`libdelta_ui::anim` z Decka). SSE2 tam, gdzie procesor je ma.
 - **2.2 Tryb graficzny:** własna rozdzielczość matrycy jest gotowa (`hal/board-pc/src/gma.rs`, działa na netbooku). Zostaje `drv-gma` dla Intel GMA 950 i 3150, czyli układów z większości netbooków. Zmiana rozdzielczości na żywo, VSync i sprzętowy kursor.
 - **2.2b Intel HD (2.–4. generacja Core, np. ThinkPad L540):** etap 1 gotowy w 0.7.70: dwa obrazy przełączane w takt ekranu, bez rwania (`hal/board-pc/src/igfx.rs`, `userland/libgma/src/flip.rs`), działa na L540 (test 2026-12-12). Następne etapy: jasność ekranu, sprzętowy kursor, zmiana rozdzielczości i drugi ekran, potem 3D.

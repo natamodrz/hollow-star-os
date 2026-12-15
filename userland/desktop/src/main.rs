@@ -213,6 +213,14 @@ enum Grab {
     StartTile(usize, i32, i32),
 }
 
+/// Screen edge snap target previewed while dragging a resizable window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapZone {
+    Left,
+    Right,
+    Maximize,
+}
+
 struct Desktop {
     screen: Screen,
     /// From the lowest to the top one.
@@ -326,6 +334,10 @@ struct Desktop {
     clips: [(Shm, usize); 2],
     /// Dock slot under the pointer.
     slot: Option<usize>,
+    /// Active snap-to-edge preview while dragging a resizable window.
+    snap: Option<SnapZone>,
+    /// Last cursor `(shape, look)` uploaded to the hardware cursor plane.
+    hw_cursor_shape: Option<(Shape, shell::Pointer)>,
 }
 
 #[unsafe(no_mangle)]
@@ -415,6 +427,8 @@ fn serve() -> Result<()> {
             (Shm::new(CLIPBOARD_SIZE)?, 0),
         ],
         slot: None,
+        snap: None,
+        hw_cursor_shape: None,
     };
     println!("[screen] Desktop with {}x{} pixels", area.w, area.h);
     desktop.screen.change(area);
@@ -2425,7 +2439,10 @@ impl Desktop {
         }
 
         match self.grab {
-            Grab::Move(from_x, from_y) => self.drag(x - from_x, y - from_y),
+            Grab::Move(from_x, from_y) => {
+                self.drag(x - from_x, y - from_y);
+                self.update_snap_preview(x, y);
+            }
             Grab::Resize(edge, from, start) => self.resize(edge, x - from.0, y - from.1, start),
             Grab::Content if (x, y) != (old_x, old_y) => {
                 self.send_pointer(KeyCode::PointerDrag, report.buttons, x, y);
@@ -2452,6 +2469,13 @@ impl Desktop {
         }
         if released != 0 {
             match core::mem::replace(&mut self.grab, Grab::None) {
+                Grab::Move(..) => {
+                    if let Some(zone) = self.snap.take() {
+                        let preview = self.snap_rect(zone, false);
+                        self.screen.change_top(preview);
+                        self.apply_snap(zone);
+                    }
+                }
                 Grab::Content => self.send_pointer(KeyCode::PointerRelease, released, x, y),
                 Grab::File(path, ..) => self.drop_file(path, x, y),
                 Grab::StartTile(from, sx, sy) => {
@@ -2559,6 +2583,62 @@ impl Desktop {
         if old != new {
             let both = before.union(window.covered());
             self.screen.change(both);
+        }
+    }
+
+    fn snap_rect(&self, zone: SnapZone, borderless: bool) -> Rect {
+        let room = self.room(borderless);
+        match zone {
+            SnapZone::Left => Rect::new(room.x, room.y, room.w / 2, room.h),
+            SnapZone::Right => Rect::new(room.x + room.w / 2, room.y, room.w - room.w / 2, room.h),
+            SnapZone::Maximize => self.full_room(borderless),
+        }
+    }
+
+    fn update_snap_preview(&mut self, x: i32, y: i32) {
+        let resizable = self.focused().is_some_and(|w| w.resizable);
+        let screen = self.screen.area;
+        let next = if !resizable {
+            None
+        } else if x <= 6 {
+            Some(SnapZone::Left)
+        } else if x >= screen.w - 7 {
+            Some(SnapZone::Right)
+        } else if y <= TOPBAR_HEIGHT + 4 {
+            Some(SnapZone::Maximize)
+        } else {
+            None
+        };
+        if next != self.snap {
+            if let Some(old) = self.snap {
+                self.screen.change_top(self.snap_rect(old, false));
+            }
+            self.snap = next;
+            if let Some(new) = next {
+                self.screen.change_top(self.snap_rect(new, false));
+            }
+        }
+    }
+
+    fn apply_snap(&mut self, zone: SnapZone) {
+        let Some(index) = self.focus() else { return };
+        if zone == SnapZone::Maximize {
+            self.fill(index);
+            return;
+        }
+        let borderless = self.windows[index].as_ref().is_some_and(|w| w.borderless);
+        let target = self.snap_rect(zone, borderless);
+        if let Some(window) = &mut self.windows[index] {
+            let old = window.covered();
+            let top_pad = if borderless { 0 } else { TITLE_HEIGHT };
+            let side_pad = if borderless { 0 } else { 1 };
+            window.content.x = target.x + side_pad;
+            window.content.y = target.y + top_pad;
+            let cw = (target.w - 2 * side_pad).max(MIN_WIDTH);
+            let ch = (target.h - top_pad - side_pad).max(MIN_HEIGHT);
+            window.resize(cw, ch);
+            self.screen.change(old.union(window.covered()));
+            sound::play(Sound::Maximize);
         }
     }
 
@@ -2880,6 +2960,55 @@ impl Desktop {
         if !moved && areas.iter().all(|area| area.is_empty()) {
             return;
         }
+        // Hardware cursor plane (Intel HD): moving the pointer needs zero framebuffer redraws.
+        if self.screen.has_hw_cursor() {
+            if let Some(drawn @ (x, y, shape, look)) = pointer {
+                if self.hw_cursor_shape != Some((shape, look)) {
+                    let mut buf = [0u32; 64 * 64];
+                    let mut cur_canvas = libdelta_ui::Canvas::new(&mut buf, 64);
+                    // Render cursor into 64×64 buffer (opaque pixels get alpha=0xFF).
+                    look.draw(&mut cur_canvas, 0, 0, shape);
+                    for px in &mut buf {
+                        if *px != 0 {
+                            *px |= 0xFF00_0000;
+                        }
+                    }
+                    if self.screen.set_cursor_image(&buf) {
+                        self.hw_cursor_shape = Some((shape, look));
+                    }
+                }
+                if self.screen.has_hw_cursor() {
+                    let hot = look.area(0, 0);
+                    self.screen.move_cursor(x + hot.x, y + hot.y, true);
+                    self.shown = Some((drawn, Rect::new(0, 0, 0, 0)));
+                    for area in &mut areas {
+                        if !area.is_empty() {
+                            *area = self.with_glass(*area);
+                            self.draw_area(*area);
+                        }
+                    }
+                    let mut areas = areas.into_iter().filter(|area| !area.is_empty()).peekable();
+                    while let Some(area) = areas.next() {
+                        self.screen.show(area, areas.peek().is_some());
+                    }
+                    return;
+                }
+            } else {
+                self.screen.move_cursor(0, 0, false);
+                self.shown = None;
+                for area in &mut areas {
+                    if !area.is_empty() {
+                        *area = self.with_glass(*area);
+                        self.draw_area(*area);
+                    }
+                }
+                let mut areas = areas.into_iter().filter(|area| !area.is_empty()).peekable();
+                while let Some(area) = areas.next() {
+                    self.screen.show(area, areas.peek().is_some());
+                }
+                return;
+            }
+        }
         let old = self.shown.take().map(|shown| shown.1);
         if let Some(old) = old {
             self.screen.canvas().restore(old, pixels(&mut self.under));
@@ -2908,9 +3037,38 @@ impl Desktop {
         }
     }
 
+    /// Returns the topmost visible window index when a Game Mode window completely covers `area`
+    /// with no menus, overlays, or drag previews above it (direct zero-overhead blit fast-path).
+    fn direct_game_window(&self, area: Rect) -> Option<usize> {
+        if self.locked()
+            || self.boot.is_some()
+            || self.end.is_some()
+            || !self.running
+            || self.menu != Menu::None
+            || self.snap.is_some()
+            || self.notifs.any()
+            || !matches!(self.grab, Grab::None | Grab::Content)
+        {
+            return None;
+        }
+        let top = self
+            .windows
+            .iter()
+            .rposition(|w| w.as_ref().is_some_and(Window::visible))?;
+        let win = self.windows[top].as_ref()?;
+        if win.game_mode && win.motion.is_none() && win.content.intersect(area) == area {
+            Some(top)
+        } else {
+            None
+        }
+    }
+
     /// Adds the panels that this area touches and that need a new background, which is made from
     /// all that is below them.
     fn with_glass(&self, mut area: Rect) -> Rect {
+        if self.direct_game_window(area).is_some() {
+            return area.intersect(self.screen.area);
+        }
         let dock = self.dock.area();
         let start = self.menu_area(self.menu);
         let panels = [(dock, &self.dock_glass), (start, &self.start_glass)];
@@ -2941,6 +3099,14 @@ impl Desktop {
     }
 
     fn draw_area(&mut self, area: Rect) {
+        if let Some(top) = self.direct_game_window(area) {
+            let mut canvas = self.screen.canvas();
+            canvas.set_clip(area);
+            if let Some(window) = &mut self.windows[top] {
+                window.draw_content(&mut canvas);
+            }
+            return;
+        }
         let locked = self.locked();
         let screen = self.screen.area;
         let focus = self.focus();
@@ -2981,6 +3147,7 @@ impl Desktop {
         let menu_place = self.menu_area(self.menu);
         let tabs = self.tabs();
         let user = self.user();
+        let snap_box = self.snap.map(|zone| self.snap_rect(zone, false));
         let scratch = pixels(&mut self.scratch);
         let flight = pixels(&mut self.flight);
         let half = (screen.w * TITLE_HEIGHT) as usize;
@@ -3042,6 +3209,11 @@ impl Desktop {
         }
         if !self.running {
             return;
+        }
+        if let Some(r) = snap_box {
+            canvas.frame(r, 0xF4B41A);
+            canvas.frame(r.grow(-1), 0xFFD166);
+            canvas.frame(r.grow(-2), 0xF4B41A);
         }
         if let Some((end, _)) = self.end {
             if self.plain {

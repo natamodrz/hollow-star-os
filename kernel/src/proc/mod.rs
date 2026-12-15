@@ -4,6 +4,8 @@ pub mod user;
 
 use core::ops::Range;
 
+#[cfg(target_arch = "x86_64")]
+use delta_abi::elf_machine::EM_386;
 use delta_abi::elf_machine::EM_AARCH64;
 use delta_abi::{
     ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, START_INFO, START_INFO_MAX,
@@ -89,6 +91,7 @@ struct UserThreadSlot {
     entry: usize,
     stack_top: usize,
     arg: usize,
+    compat32: bool,
     exited: bool,
     retval: usize,
     joiner: Option<ThreadId>,
@@ -102,6 +105,7 @@ impl UserThreadSlot {
         entry: 0,
         stack_top: 0,
         arg: 0,
+        compat32: false,
         exited: false,
         retval: 0,
         joiner: None,
@@ -184,7 +188,18 @@ fn spawn_as(
     devices: DeviceList,
     start: &[u8],
 ) -> Result<u64, isize> {
-    let (space, entry) = prepare(elf, start)?;
+    let (space, entry, compat32) = prepare(elf, start)?;
+    let enter: fn(usize) = if compat32 {
+        |entry| {
+            // SAFETY: the scheduler activated this thread's own address space.
+            unsafe { arch::enter_user32(entry, STACK_TOP, 0) }
+        }
+    } else {
+        |entry| {
+            // SAFETY: the scheduler activated this thread's own address space.
+            unsafe { arch::enter_user(entry, STACK_TOP) }
+        }
+    };
     let started = {
         let mut table = TABLE.lock();
         let pid = match fixed {
@@ -195,19 +210,7 @@ fn spawn_as(
             }
         };
         start_process(
-            &mut table,
-            pid,
-            parent,
-            false,
-            space,
-            priority,
-            devices,
-            name,
-            |entry| {
-                // SAFETY: the scheduler activated this thread's own address space.
-                unsafe { arch::enter_user(entry, STACK_TOP) }
-            },
-            entry,
+            &mut table, pid, parent, false, space, priority, devices, name, enter, entry,
         )
     };
     if started.is_err() {
@@ -281,14 +284,21 @@ fn start_process(
     Ok(pid)
 }
 
-/// A new address space with the program and its start information, and the entry point.
-fn prepare(elf: &[u8], start: &[u8]) -> Result<(Space, usize), isize> {
+/// A new address space with the program and its start information, entry point, and whether it
+/// runs in 32-bit compatibility mode on `x86_64`.
+fn prepare(elf: &[u8], start: &[u8]) -> Result<(Space, usize, bool), isize> {
     // ARM64 programs run in `arm64-runner`, which finds them at `ARM64_PROGRAM`.
-    let (program, guest) = match Program::parse(elf, MACHINE) {
-        Ok(program) => (program, None),
+    // On `x86_64`, 32-bit IA-32 (`EM_386`) ELF32 binaries run natively in compatibility mode.
+    let (program, guest, compat32) = match Program::parse(elf, MACHINE) {
+        Ok(program) => (program, None, false),
+        #[cfg(target_arch = "x86_64")]
+        Err(ElfError::OtherMachine(EM_386)) => {
+            let prog32 = Program::parse(elf, EM_386).map_err(|_| errno::EINVAL)?;
+            (prog32, None, true)
+        }
         Err(ElfError::OtherMachine(EM_AARCH64)) if elf.len() <= ARM64_PROGRAM_MAX => {
             let runner = Program::parse(ARM64_RUNNER, MACHINE).map_err(|_| errno::ENOSYS)?;
-            (runner, Some(elf))
+            (runner, Some(elf), false)
         }
         Err(ElfError::OtherMachine(_)) => return Err(errno::ENOSYS),
         Err(ElfError::Malformed) => return Err(errno::EINVAL),
@@ -304,7 +314,7 @@ fn prepare(elf: &[u8], start: &[u8]) -> Result<(Space, usize), isize> {
         unsafe { space.destroy() };
         return Err(code);
     }
-    Ok((space, entry))
+    Ok((space, entry, compat32))
 }
 
 fn load(space: Space, program: &Program<'_>, start: &[u8]) -> Result<(), isize> {
@@ -581,7 +591,7 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
         info,
         info_len,
     } = request;
-    let (space, entry) = with_copy(me, (elf, elf_len), (info, info_len), prepare)?;
+    let (space, entry, compat32) = with_copy(me, (elf, elf_len), (info, info_len), prepare)?;
     // SAFETY: nothing runs in the new space yet.
     let pages = unsafe { space.private_pages() };
     {
@@ -601,8 +611,13 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
     sched::switch_space(space);
     // SAFETY: the only thread of this process just moved to the new space.
     unsafe { me.space.destroy() };
-    // SAFETY: the new space is active and belongs to this thread.
-    unsafe { arch::enter_user(entry, STACK_TOP) }
+    if compat32 {
+        // SAFETY: the new space is active and belongs to this thread.
+        unsafe { arch::enter_user32(entry, STACK_TOP, 0) }
+    } else {
+        // SAFETY: the new space is active and belongs to this thread.
+        unsafe { arch::enter_user(entry, STACK_TOP) }
+    }
 }
 
 /// Ends the current process (and any sibling threads sharing its address space).
@@ -733,6 +748,7 @@ pub fn thread_create(
     entry: usize,
     stack_top: usize,
     arg: usize,
+    compat32: bool,
 ) -> Result<usize, isize> {
     if !PROGRAM_AREA.contains(&entry) || stack_top <= PAGE_SIZE || stack_top > USER_END {
         return Err(errno::EINVAL);
@@ -747,16 +763,14 @@ pub fn thread_create(
     };
 
     // Prepare ABI-compliant initial stack frame in the shared user address space.
-    #[cfg(target_arch = "x86_64")]
-    let sp = {
-        let sp = (stack_top & !15).checked_sub(8).ok_or(errno::EINVAL)?;
-        user::write_value(me.space, sp, &0usize)?;
-        sp
-    };
-    #[cfg(target_arch = "x86")]
-    let sp = {
+    let use_32 = compat32 || cfg!(target_arch = "x86");
+    let sp = if use_32 {
         let sp = (stack_top & !15).checked_sub(20).ok_or(errno::EINVAL)?;
         user::write_value(me.space, sp, &[0u32, arg as u32])?;
+        sp
+    } else {
+        let sp = (stack_top & !15).checked_sub(8).ok_or(errno::EINVAL)?;
+        user::write_value(me.space, sp, &0usize)?;
         sp
     };
 
@@ -774,6 +788,7 @@ pub fn thread_create(
             entry,
             stack_top: sp,
             arg,
+            compat32: use_32,
             exited: false,
             retval: 0,
             joiner: None,
@@ -804,15 +819,21 @@ pub fn thread_create(
 
 fn start_secondary_thread(slot_idx: usize) {
     let me = sched::current();
-    let (entry, stack_top, arg) = {
+    let (entry, stack_top, arg, compat32) = {
         let mut threads = THREADS.lock();
         let s = &mut threads.slots[slot_idx];
         s.thread = Some(me);
-        (s.entry, s.stack_top, s.arg)
+        (s.entry, s.stack_top, s.arg, s.compat32)
     };
-    // SAFETY: this thread shares its process's active address space, and `stack_top` was
-    // validated and initialized in `thread_create`.
-    unsafe { arch::enter_user_arg(entry, stack_top, arg) }
+    if compat32 {
+        // SAFETY: this thread shares its process's active address space, and `stack_top` was
+        // validated and initialized in `thread_create`.
+        unsafe { arch::enter_user32(entry, stack_top, arg) }
+    } else {
+        // SAFETY: this thread shares its process's active address space, and `stack_top` was
+        // validated and initialized in `thread_create`.
+        unsafe { arch::enter_user_arg(entry, stack_top, arg) }
+    }
 }
 
 /// Exits only the calling thread (if secondary), or exits the whole process (if main thread).
@@ -847,7 +868,7 @@ pub fn thread_exit(retval: usize) -> ! {
 
 /// Waits for secondary thread `tid` of the same process to exit and optionally writes its return
 /// value to `out_ptr`.
-pub fn thread_join(me: Current, tid: usize, out_ptr: usize) -> Result<(), isize> {
+pub fn thread_join(me: Current, tid: usize, out_ptr: usize, compat32: bool) -> Result<(), isize> {
     if tid == 0 || tid == get_tid(me) {
         return Err(errno::EDEADLK);
     }
@@ -874,7 +895,11 @@ pub fn thread_join(me: Current, tid: usize, out_ptr: usize) -> Result<(), isize>
         };
         if let Some(retval) = done {
             if out_ptr != 0 {
-                user::write_value(me.space, out_ptr, &retval)?;
+                if compat32 {
+                    user::write_value(me.space, out_ptr, &(retval as u32))?;
+                } else {
+                    user::write_value(me.space, out_ptr, &retval)?;
+                }
             }
             return Ok(());
         }

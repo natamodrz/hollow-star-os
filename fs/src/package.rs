@@ -146,6 +146,7 @@ impl<'a> Package<'a> {
         match self.get("arch").unwrap_or("any") {
             "any" => {}
             wanted if wanted == arch => {}
+            "x86" if arch == "x86_64" => {}
             "x86" | "x86_64" => return Err(Error::WrongArch),
             _ => return Err(Error::Manifest("arch")),
         }

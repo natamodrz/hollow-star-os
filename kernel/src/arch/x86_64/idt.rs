@@ -101,17 +101,37 @@ extern "C" fn rust_exception_handler_x64(frame: &TrapFrame64) -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn rust_irq_handler_x64(frame: &mut TrapFrame64) {
     if frame.vector as u8 == SYSCALL_VECTOR {
-        if frame.rax as usize == delta_abi::SyscallId::Fork as usize {
+        let compat32 = frame.cs == super::gdt::USER_CODE32;
+        let id = if compat32 {
+            (frame.rax as u32) as usize
+        } else {
+            frame.rax as usize
+        };
+        if id == delta_abi::SyscallId::Fork as usize {
             let mut copy = *frame;
             copy.rax = 0;
-            frame.rax = crate::proc::fork(super::context::UserState(copy)) as u64;
+            let pid = crate::proc::fork(super::context::UserState(copy));
+            frame.rax = if compat32 {
+                (pid as i32 as u32) as u64
+            } else {
+                pid as u64
+            };
             return;
         }
-        if frame.rax as usize == delta_abi::SyscallId::SignalReturn as usize {
+        if id == delta_abi::SyscallId::SignalReturn as usize {
             super::signal::restore(frame);
         } else {
-            let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10].map(|r| r as usize);
-            frame.rax = crate::syscall::dispatch(frame.rax as usize, args) as u64;
+            let args = if compat32 {
+                [frame.rbx, frame.rcx, frame.rdx, frame.rdi].map(|r| (r as u32) as usize)
+            } else {
+                [frame.rdi, frame.rsi, frame.rdx, frame.r10].map(|r| r as usize)
+            };
+            let ret = crate::syscall::dispatch_mode(id, args, compat32);
+            frame.rax = if compat32 {
+                (ret as i32 as u32) as u64
+            } else {
+                ret as u64
+            };
         }
     } else {
         crate::irq::handle_vector(frame.vector as u8);
@@ -248,6 +268,12 @@ isr64_common_exc:
     pop rdx
     pop rcx
     pop rbx
+    cmp qword ptr [rsp + 32], 0x2B
+    jne 1f
+    mov ax, 0x1B
+    mov ds, ax
+    mov es, ax
+1:
     pop rax
     add rsp, 16
     iretq
@@ -288,6 +314,12 @@ isr64_common_irq:
     pop rdx
     pop rcx
     pop rbx
+    cmp qword ptr [rsp + 32], 0x2B
+    jne 1f
+    mov ax, 0x1B
+    mov ds, ax
+    mov es, ax
+1:
     pop rax
     add rsp, 16
     iretq

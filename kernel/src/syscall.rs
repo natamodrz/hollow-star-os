@@ -15,7 +15,13 @@ use crate::proc::{self, Current, user};
 use crate::{board, extensions, hardware, ipc, irq, log, power, sched, shm, signal, smp};
 
 /// Runs system call `id` and returns its result or a negative error code.
+#[allow(dead_code)]
 pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
+    dispatch_mode(id, args, false)
+}
+
+/// Runs system call `id` with `compat32 = true` for 32-bit IA-32 processes running on `x86_64`.
+pub fn dispatch_mode(id: usize, args: [usize; 4], compat32: bool) -> isize {
     let Some(id) = SyscallId::from_raw(id) else {
         return errno::ENOSYS;
     };
@@ -23,7 +29,7 @@ pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
     if sched::doomed() {
         proc::exit(proc::KILLED_EXIT_CODE);
     }
-    let result = run(proc::current(), id, args);
+    let result = run(proc::current(), id, args, compat32);
     if sched::doomed() {
         proc::exit(proc::KILLED_EXIT_CODE);
     }
@@ -33,7 +39,32 @@ pub fn dispatch(id: usize, args: [usize; 4]) -> isize {
     }
 }
 
-fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, isize> {
+fn read_spawn_request(
+    me: Current,
+    addr: usize,
+    compat32: bool,
+) -> Result<delta_abi::SpawnRequest, isize> {
+    if compat32 {
+        let raw: [u32; 6] = user::read_value(me.space, addr)?;
+        Ok(delta_abi::SpawnRequest {
+            name: raw[0] as usize,
+            name_len: raw[1] as usize,
+            elf: raw[2] as usize,
+            elf_len: raw[3] as usize,
+            info: raw[4] as usize,
+            info_len: raw[5] as usize,
+        })
+    } else {
+        user::read_value(me.space, addr)
+    }
+}
+
+fn run(
+    me: Current,
+    id: SyscallId,
+    [a, b, c, d]: [usize; 4],
+    compat32: bool,
+) -> Result<usize, isize> {
     let done = |()| 0;
     match id {
         SyscallId::Exit => proc::exit(a),
@@ -45,16 +76,16 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         // `a` and `b` are the program's name, which the kernel does not need.
         SyscallId::SpawnElf => proc::spawn_from_user(me, (a, b), c, d).map(|pid| pid as usize),
         SyscallId::SpawnElfWith => {
-            let request = user::read_value(me.space, a)?;
+            let request = read_spawn_request(me, a, compat32)?;
             proc::spawn_with_args(me, request).map(|pid| pid as usize)
         }
         // The architecture code sends `Fork` to `proc::fork` with the registers of the caller.
         SyscallId::Fork => Err(errno::ENOSYS),
         SyscallId::Exec => {
-            let request = user::read_value(me.space, a)?;
+            let request = read_spawn_request(me, a, compat32)?;
             proc::exec(me, request).map(|never| match never {})
         }
-        SyscallId::WaitPid => wait(me, a as u64, b, c),
+        SyscallId::WaitPid => wait(me, a as u64, b, c, compat32),
         SyscallId::GetSysCaps => user::write_value(me.space, a, &system_info()).map(done),
         SyscallId::PowerControl => match a {
             POWER_CMD_REBOOT => board::reboot(),
@@ -107,7 +138,7 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
 
         SyscallId::ShmCreate => {
             let (id, address) = shm::create(me, a)?;
-            shm_result(me, id, b, address)?;
+            shm_result(me, id, b, address, compat32)?;
             Ok(id)
         }
         SyscallId::ShmAllowPort => {
@@ -116,7 +147,7 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
         }
         SyscallId::ShmMap => {
             let (address, size) = shm::map(me, a)?;
-            shm_result(me, a, b, address)?;
+            shm_result(me, a, b, address, compat32)?;
             Ok(size)
         }
         SyscallId::ShmUnmap => shm::unmap(me, a).map(done),
@@ -150,9 +181,9 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             let times: [u64; 8] = core::array::from_fn(sched::busy_ticks);
             user::write_value(me.space, a, &times).map(|()| smp::online())
         }
-        SyscallId::ThreadCreate => proc::thread_create(me, a, b, c),
+        SyscallId::ThreadCreate => proc::thread_create(me, a, b, c, compat32),
         SyscallId::ThreadExit => proc::thread_exit(a),
-        SyscallId::ThreadJoin => proc::thread_join(me, a, b).map(done),
+        SyscallId::ThreadJoin => proc::thread_join(me, a, b, compat32).map(done),
         SyscallId::GetTid => Ok(proc::get_tid(me)),
         SyscallId::ThreadSleep => {
             if a == 0 {
@@ -237,8 +268,19 @@ fn pci_devices(me: Current, to: usize, most: usize) -> Result<usize, isize> {
 }
 
 /// Tells the program where a shared region is, or undoes the mapping.
-fn shm_result(me: Current, id: usize, to: usize, address: usize) -> Result<(), isize> {
-    user::write_value(me.space, to, &address).inspect_err(|_| {
+fn shm_result(
+    me: Current,
+    id: usize,
+    to: usize,
+    address: usize,
+    compat32: bool,
+) -> Result<(), isize> {
+    let written = if compat32 {
+        user::write_value(me.space, to, &(address as u32))
+    } else {
+        user::write_value(me.space, to, &address)
+    };
+    written.inspect_err(|_| {
         let _ = shm::unmap(me, id);
     })
 }
@@ -380,10 +422,20 @@ fn disk_controller(me: Current, index: usize) -> Result<SdMmioInfo, isize> {
 }
 
 /// `WaitPid`: the exit code of a child; with pid `0` (any child) its pid goes to `pid_out`.
-fn wait(me: Current, pid: u64, flags: usize, pid_out: usize) -> Result<usize, isize> {
+fn wait(
+    me: Current,
+    pid: u64,
+    flags: usize,
+    pid_out: usize,
+    compat32: bool,
+) -> Result<usize, isize> {
     let (found, code) = proc::wait(me, pid, flags)?;
     if pid == 0 && pid_out != 0 {
-        user::write_value(me.space, pid_out, &(found as usize))?;
+        if compat32 {
+            user::write_value(me.space, pid_out, &(found as u32))?;
+        } else {
+            user::write_value(me.space, pid_out, &(found as usize))?;
+        }
     }
     Ok(code)
 }

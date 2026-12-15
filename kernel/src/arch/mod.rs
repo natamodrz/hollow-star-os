@@ -21,7 +21,7 @@ use x86_64 as imp;
 
 pub use imp::ap::control_regs;
 pub use imp::context::{
-    UserState, enter_user, enter_user_arg, prepare_stack, resume_user, switch_context,
+    UserState, enter_user, enter_user_arg, enter_user32, prepare_stack, resume_user, switch_context,
 };
 pub use imp::gdt::cpu_index;
 pub use imp::init_secondary_tables;

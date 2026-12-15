@@ -25,6 +25,14 @@ unsafe extern "C" {
     /// The current thread must own the active address space and `stack_top` must point to a valid
     /// user stack.
     pub fn enter_user_arg(entry: usize, stack_top: usize, arg: usize) -> !;
+    /// Continues in Ring 3 32-bit compatibility mode (`CS = 0x2B`, `DS/ES/SS = 0x1B`) with
+    /// `eax = arg`.
+    ///
+    /// # Safety
+    ///
+    /// The current thread must own the active address space and `stack_top` must point to a valid
+    /// 32-bit user stack below 4 GiB.
+    pub fn enter_user32(entry: usize, stack_top: usize, arg: usize) -> !;
     /// Continues in Ring 3 with the registers in `*state`.
     ///
     /// # Safety
@@ -98,13 +106,45 @@ enter_user_arg:
     xor r15d, r15d
     iretq
 
+.global enter_user32
+enter_user32:
+    cli
+    mov ax, 0x1B                  /* user data segment (required in 32-bit compat mode) */
+    mov ds, ax
+    mov es, ax
+    xor eax, eax
+    mov fs, ax
+    mov gs, ax
+    push 0x1B                     /* user data segment */
+    push rsi
+    push 0x202                    /* interrupts enabled */
+    push 0x2B                     /* user 32-bit compat code segment */
+    push rdi
+    mov eax, edx
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
 .global resume_user
 resume_user:
     cli
     mov rsp, rdi
-    xor eax, eax
+    mov ax, 0x1B                  /* valid for both 64-bit and 32-bit compat Ring 3 */
     mov ds, ax
     mov es, ax
+    xor eax, eax
     mov fs, ax
     mov gs, ax
     pop r15

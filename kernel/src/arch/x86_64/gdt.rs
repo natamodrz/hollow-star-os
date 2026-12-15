@@ -6,8 +6,11 @@ use hal_core::MAX_CPUS;
 
 use crate::arch::tss;
 
+/// Ring-3 32-bit compatibility-mode code segment selector (`GDT[5] | RPL 3`).
+pub const USER_CODE32: u64 = 0x2B;
+
 /// GDT index of CPU 0's TSS; each CPU uses two entries.
-const FIRST_TSS: usize = 5;
+const FIRST_TSS: usize = 6;
 pub const GDT_ENTRIES: usize = FIRST_TSS + 2 * MAX_CPUS;
 
 #[repr(C, packed)]
@@ -26,9 +29,10 @@ static mut GDT64: GdtTable64 = GdtTable64 {
         let mut gdt = [0; GDT_ENTRIES];
         gdt[1] = 0x00AF_9A00_0000_FFFF; // 0x08: Kernel Code 64
         gdt[2] = 0x00CF_9200_0000_FFFF; // 0x10: Kernel Data
-        gdt[3] = 0x00CF_F200_0000_FFFF; // 0x18: User Data (Ring 3, before User Code for SYSRET)
-        gdt[4] = 0x00AF_FA00_0000_FFFF; // 0x20: User Code 64 (Ring 3)
-        gdt // 0x28..: one 16-byte TSS descriptor per CPU, filled by `init`
+        gdt[3] = 0x00CF_F200_0000_FFFF; // 0x18: User Data (Ring 3, 32-bit & 64-bit)
+        gdt[4] = 0x00AF_FA00_0000_FFFF; // 0x20: User Code 64 (Ring 3, L=1)
+        gdt[5] = 0x00CF_FA00_0000_FFFF; // 0x28: User Code 32 (Ring 3, D/B=1, compat mode)
+        gdt // 0x30..: one 16-byte TSS descriptor per CPU, filled by `init`
     },
 };
 

@@ -603,13 +603,24 @@ cmd_smoke() {
     --target "$(rustc -vV | awk '/^host:/ {print $2}')" -- \
     target/smoke.iso "target/smoke-disc.txt=Disc note.txt"
   for a in $(selected_arches); do
-    EXTRA_FILES="target/arm64-test.elf=/system/apps/Arm64.hsapp/exec" make_disk "$a" "target/smoke-$a.img"
+    local extra="target/arm64-test.elf=/system/apps/Arm64.hsapp/exec"
+    local extra_expect=""
+    local extra_cmd=()
+    local hello32="$(program_dir x86)/hello-c"
+    if [ "$a" = "x86_64" ] && [ -f "$hello32" ]; then
+      extra="$extra $hello32=/system/apps/Hello32.hsapp/exec"
+      extra_expect=";Hex 0xbeef.*4 bytes in a pointer"
+      extra_cmd=("run /system/apps/Hello32.hsapp")
+    fi
+    EXTRA_FILES="$extra" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
+    # On x86_64, a 32-bit x86 program (`Hello32.hsapp`) runs natively in IA-32 compatibility mode.
     # A program in C writes a file and reads it back (TBA-7).
     # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5$extra_expect" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
+      "${extra_cmd[@]}" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \
       "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp" \
       "cat /cd/Disc note.txt" "run /system/bin/bash --version"

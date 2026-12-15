@@ -34,6 +34,16 @@ unsafe extern "C" {
     pub fn resume_user(state: *const UserState) -> !;
 }
 
+/// Alias for 32-bit user entry on native `x86`.
+///
+/// # Safety
+///
+/// Same requirements as [`enter_user_arg`].
+pub unsafe fn enter_user32(entry: usize, stack_top: usize, arg: usize) -> ! {
+    // SAFETY: caller upholds `enter_user_arg` invariants.
+    unsafe { enter_user_arg(entry, stack_top, arg) }
+}
+
 /// Registers of a program at a system call, with which a copy of it continues (`fork`).
 #[derive(Clone, Copy)]
 #[repr(C)]

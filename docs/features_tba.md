@@ -26,21 +26,21 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-1.5** | Instalator na dysk | M5, M6 | Instalacja z pendrive'a, CD lub DVD na HDD i SSD bez uszkodzenia istniejących partycji | 🟡 Częściowo |
 | **TBA-2** | DWM i grafika GPU | TBA-1 | Płynna kompozycja okien, na początku na CPU, potem na Intel GMA | 🟡 Częściowo |
 | **TBA-3** | Framework Neutron | TBA-1 | Wspólne kontrolki i style podobne do CSS | ✅ Gotowe (0.7.96: `userland/libneutron` + `apps/calculator` w oknie o zmiennym rozmiarze) |
-| **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | 🟡 Etap 1 (0.7.58), strona Konta (0.7.59), nowy ekran logowania (0.7.60), więcej kont w kreatorze (0.7.61), uprawnienia etap 1 (0.7.62), ekran logowania od nowa (0.7.63) |
+| **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | 🟡 Etap 1 + konta + nowy ekran logowania + uprawnienia + blokada `Win+L` i przełączanie kont (0.7.58–0.7.100) |
 | **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała | ⬜ Nierozpoczęty |
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
-| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (0.7.28: warstwa POSIX, potoki, `posix_spawn`; 0.7.31: `fork`, `exec`) |
+| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (POSIX + `fork`/`exec` + Bash/BusyBox + `mmap`/`socketpair` + 1:1 SMP `pthread` 0.7.100 + API C audio/okna/entropia 0.7.98 + 32-bit na `x86_64` 0.7.103; brakuje Wayland/X11) |
 | **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` | ⬜ Nierozpoczęty |
 | **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall i skaner integralności | ⬜ Nierozpoczęty |
 | **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet | ⬜ Nierozpoczęty |
 | **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI | 🟡 Częściowo |
-| **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | ⬜ Nierozpoczęty |
+| **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | 🟡 Częściowo (0.7.99: strumieniowy updater z paskiem postępu, SHA-256, kopia `.old` i `system-<arch>.hspkg`; brakuje podpisów TBA-9 i auto-rollbacku) |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem | 🟡 Częściowo |
-| **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | 🟡 Poradniki gotowe |
+| **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | ✅ Gotowe (poradniki w `docs/guides/` + osobne repozytorium `hollow-star-os-docs` EN/PL i `agentic/`) |
 | **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | ⬜ Nierozpoczęty |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` | ⬜ Nierozpoczęty |
 | **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia | ⬜ Nierozpoczęty |
-| **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | 🟡 Etap 2 gotowy |
+| **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | 🟡 Etap 2 gotowy + instalacja per-użytkownik bez admina (0.7.97) + aplikacje w Start (0.7.95) |
 | **TBA-19** | Zwykłe komputery (amd64) | M6 | Standard działa też na stacjonarnych komputerach i laptopach | 🟡 Częściowo |
 | **TBA-20** | Grafika wektorowa | M6 | Ikony i czcionki ostre w każdej wielkości | 🟡 Częściowo |
 | **TBA-21** | Wi-Fi i sieć przewodowa | M6 | Ethernet z TCP/IP, potem Wi-Fi | 🟡 W toku |
@@ -49,7 +49,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-24** | Sterowniki z paczek | TBA-18 | Sterowniki spoza projektu instaluje się jak programy, bez zmian w jądrze | 🟡 Częściowo |
 | **TBA-25** | NVIDIA GeForce 9600 GT | TBA-24 | Obraz i przyspieszenie 2D na karcie 9600 GT 512 MB | ⬜ Później |
 
-Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w całości gotowy: „Gotowe, gdy” wymaga testu na prawdziwym komputerze.
+Stan sprawdzony 15 grudnia 2026 (wersja 0.7.105). Etapy **TBA-3** i **TBA-14** są gotowe; pozostałe są w toku lub czekają na testy na fizycznym sprzęcie.
 
 ---
 
@@ -65,7 +65,7 @@ Stan sprawdzony 5 grudnia 2026 (wersja 0.7.0). Żaden etap nie jest jeszcze w ca
 
 ## TBA-1 — Boot logo, rozdzielczość i pulpit z oknami
 
-**Stan:** 🟡 Częściowo. Gotowe: logo startowe z postępem, własna rozdzielczość matrycy netbooka, Topbar, Dock z przypinaniem, Start, wiele okien, `Alt+Tab`, chowanie Docka i muzyka w tle (sprawdzone na netbooku). Brakuje przyciągania okien do krawędzi i wyboru rozdzielczości w Ustawieniach.
+**Stan:** 🟡 Częściowo. Gotowe: logo startowe z postępem, własna rozdzielczość matrycy netbooka, Topbar (z niezależnymi daemonami apletów od 0.7.94), Dock z przypinaniem, Start (z aplikacjami użytkownika od 0.7.95, kolejnością kafelków i siatką kolumn/wierszy w Ustawieniach od 0.7.104), powiadomienia systemowe (0.7.101), Game Mode z blokadą kursora (0.7.97), wiele okien, `Alt+Tab`, chowanie Docka i muzyka w tle (WAV/M4A/MP3/Audio CD, naprawiony dekoder MP3 w 0.7.105). Brakuje przyciągania okien do krawędzi i wyboru rozdzielczości w Ustawieniach.
 - **Boot logo** z paskiem postępu zamiast logów; logi pod klawiszem `Esc`.
 - **Rozdzielczość:** natywny tryb matrycy (`1024×600`, `1280×800`, `1366×768`) wybierany przy starcie przez VBE lub GOP. Zmiana w Ustawieniach działa po restarcie, bo VBE i GOP są dostępne tylko podczas rozruchu. Zmiana na żywo wymaga sterownika karty graficznej (TBA-2).
 - **Pulpit:** Topbar (po lewej `★` i menu aktywnej aplikacji, po prawej zegar, bateria i sieć), duży zegar z datą i okno Start.
@@ -168,7 +168,7 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - **Zrobione w 0.7.49:** wpisywany tekst jest widoczny w Bashu i ash (bug 7): `fflush` naprawdę wypisuje, `poll`/`select` pytają terminal o wpisane klawisze, `O_NONBLOCK` na terminalu.
 - **Zrobione w 0.7.50 (lista życzeń, punkt 2):** `alarm`, `ualarm`, `setitimer`/`getitimer` (`ITIMER_REAL`, co 10 ms) i `SIGALRM` z jądra; `sleep`, `usleep`, `nanosleep`, `poll` i `select` kończą się po obsłużonym sygnale (`EINTR`, pozostały czas), więc Ctrl+C przerywa `sleep` w ash, a `read -t` w Bashu działa. Terminal od razu wie o zmianie `ISIG` (`tcsetattr`), a znaki dla programu przerwanego sygnałem nie giną.
 - **Zrobione w 0.7.55 (lista życzeń, punkty 4 i 33):** Bash i BusyBox są na każdym dysku systemu w `/system/bin` (ustawienia Basha w `/system/etc/bash.bashrc`), Terminal uruchamia zawsze Basha, a wybór powłoki zniknął z Ustawień. `star>` zostaje tylko na porcie szeregowym jako konsola awaryjna i do testów. Paczki `.hspkg` mogą instalować programy wiersza poleceń do `/system/bin` (i ich ustawienia do `/system/etc`); `PATH=/system/bin:/user/bin`.
-- **Zrobione w 0.7.96:** `mmap`/`munmap`/`mprotect`/`msync`/`mlock`/`munlock` + `shm_open`/`shm_unlink` (`sys/mman.h`), dwukierunkowe `socketpair(AF_UNIX, ...)` (`Fd::Pair`), kooperatywne wątki `pthread.h` (`pthread_create`/`join`/`detach`/`exit`, muteksy, zmienne warunkowe, rwlock, `pthread_once`, klucze TLS na `x86` i `x86_64`) oraz `ITIMER_VIRTUAL`/`ITIMER_PROF` — wszystko sprawdzone w `apps/posix-test` na obu architekturach.
+- **Zrobione w 0.7.96–0.7.103:** `mmap`/`munmap`/`mprotect`/`msync`/`mlock`/`munlock` + `shm_open`/`shm_unlink` (`sys/mman.h`), dwukierunkowe `socketpair(AF_UNIX, ...)` (`Fd::Pair`), `ITIMER_VIRTUAL`/`ITIMER_PROF` (0.7.96); API C dla gier i portów (`<sys/random.h>`, `/dev/urandom`, `<delta/audio.h>`, `<delta/window.h>` w 0.7.98); **prawdziwa wielowątkowość jądra 1:1 SMP** (`ThreadCreate`/`Exit`/`Join`/`GetTid`/`Sleep` + `pthread.h` na wątkach jądra w 0.7.100) oraz **natywna zgodność aplikacji 32-bitowych `EM_386` na `x86_64`** (0.7.103) — wszystko sprawdzone w `apps/posix-test` i `Hello32.hsapp` na obu architekturach.
 - **Brakuje jeszcze:** liczby zmiennoprzecinkowe w C (FPU w jądrze), serwer Wayland/Xwayland.
 - **Etap 3:** Toybox lub BusyBox, potem Bash (pobranie źródeł za zgodą użytkownika).
 - `libdelta-posix`: pliki, potoki, `malloc`, wątki i gniazda.
@@ -216,7 +216,9 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 
 ## TBA-12 — Aktualizacje OTA
 
-**Stan:** ⬜ Nierozpoczęty.
+**Stan:** 🟡 Częściowo (0.7.99).
+- **Zrobione (0.7.99):** nieblokująca aplikacja `Aktualizacja` (`apps/utilities/update`) ze strumieniowym pobieraniem/kopiowaniem w porcjach `256 KiB` i paskiem postępu, weryfikacją SHA-256 i nagłówka ELF przed zapisem, atomową podmianą `kernel-<arch>.elf` (z zachowaniem `kernel-<arch>.old.elf`), synchronizacją `/system/tray/*`, `/system/bin/*` i `/system/etc/*` przez `system-<arch>.hspkg` oraz zachowaniem `/user` i innych partycji.
+- **Brakuje:** podpisów Ed25519 przez Guardiana (TBA-9), pobierania wprost z GitHub Releases po HTTPS i automatycznego powrotu w GRUB-ie po nieudanym starcie.
 - Pobieranie z GitHub Releases, osobno dla `x86` i `x86_64`.
 - Weryfikacja podpisu przez Guardiana przed zapisem.
 - Dwa zestawy systemu na dysku. Po nieudanym starcie program rozruchowy wraca do poprzedniego.
@@ -233,8 +235,8 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 
 ## TBA-14 — Dokumentacja dla ludzi i agentów AI
 
-**Stan:** 🟡 Poradniki i skrypty gotowe w 0.7.30, czeka na próbę nowej osoby i agenta.
-- **Zrobione (0.7.30):** `docs/guides/` (`apps.md`, `porting-linux.md`, `drivers.md`, `README.md`), przykład `apps/hello-window`, `tools/new-app.sh` (nowy program z przykładu), `tools/agent-check.sh` (sprawdzenie przed commitem), lista programów na dysku `apps/disk-apps.txt`, wskazówki w `AGENTS.md`.
+**Stan:** ✅ Gotowe (0.7.30 + osobne repozytorium `hollow-star-os-docs` w 0.7.95+).
+- **Zrobione:** `docs/guides/` (`apps.md`, `porting-linux.md`, `drivers.md`, `README.md`), przykład `apps/hello-window`, `tools/new-app.sh`, `tools/agent-check.sh`, lista `apps/disk-apps.txt`, wskazówki w `AGENTS.md` oraz pełna dokumentacja dla początkujących (EN/PL ze zrzutami ekranu i próbkami kodu) i oddzielny folder `agentic/` dla agentów AI w repozytorium `hollow-star-os-docs`.
 
 Trzy poradniki w `docs/guides/`:
 - **Portowanie sterowników:** skąd wziąć opis sprzętu, jak przenieść sterownik z Linuksa do Ring 3, dostęp do portów, MMIO, DMA i przerwań, testy w QEMU i na prawdziwym komputerze.
@@ -292,7 +294,7 @@ Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, prz
 
 **Stan:** 🟡 Etap 2 (dodatki) gotowy w 0.7.29, etap 1 (sterowniki) czeka na ładowanie `.dkex`.
 - **Zrobione (0.7.29):** format `.hspkg` w `fs/src/package.rs` (nagłówek `HSPKG`, opis `klucz=wartość`, `file=<rozmiar> <sha256> <ścieżka>`, potem pliki), `tools/hspkg.py` i `./delta.sh pack` do pakowania, program Paczki (Narzędzia, Ustawienia > Ogólne > Paczki). Pliki trafiają tylko do `/user/apps`, `/user/sounds` i `/user/Fonts`, więc paczka nie zmienia systemu. Wszystkie sumy SHA-256 są sprawdzane przed zapisem, a nieudana instalacja usuwa zapisane pliki. Opis zainstalowanej paczki zostaje w `/user/packages/<nazwa>.list`. Usuwanie pyta drugi raz i odmawia, gdy inna paczka jej potrzebuje.
-- **Brakuje:** sterowników `.dkex` (nie ma jeszcze ich ładowania), podpisów (TBA-9), egzekwowania uprawnień (TBA-5; teraz tylko pokazane), stron paczek w Ustawieniach i Pomocy, ikon zainstalowanych programów w Start i paczek większych niż 8 MiB.
+- **Brakuje:** podpisów (TBA-9), egzekwowania uprawnień (TBA-5; teraz tylko pokazane), stron paczek w Ustawieniach i Pomocy oraz paczek większych niż 8 MiB. (Ikony aplikacji użytkownika w Start działają od 0.7.95, instalacja per-użytkownik bez administratora od 0.7.97, a paczki `arch=x86` na `x86_64` od 0.7.103.)
 
 Docelowo usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapisywać zainstalowane składniki systemu.
 - **Etap 1, sterowniki:** paczka zawiera sterownik `.dkex` dla `x86` i `x86_64` oraz listę obsługiwanych urządzeń PCI i USB. Instalator proponuje tylko sterowniki pasujące do komputera.

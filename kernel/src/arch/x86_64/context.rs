@@ -18,6 +18,13 @@ unsafe extern "C" {
     ///
     /// The current thread must own the active address space.
     pub fn enter_user(entry: usize, stack_top: usize) -> !;
+    /// Continues in Ring 3 with `rdi = arg` and all other registers cleared.
+    ///
+    /// # Safety
+    ///
+    /// The current thread must own the active address space and `stack_top` must point to a valid
+    /// user stack.
+    pub fn enter_user_arg(entry: usize, stack_top: usize, arg: usize) -> !;
     /// Continues in Ring 3 with the registers in `*state`.
     ///
     /// # Safety
@@ -61,6 +68,9 @@ thread_start:
 
 .global enter_user
 enter_user:
+    xor edx, edx
+.global enter_user_arg
+enter_user_arg:
     cli
     xor eax, eax
     mov ds, ax
@@ -72,11 +82,11 @@ enter_user:
     push 0x202                    /* interrupts enabled */
     push 0x23                     /* user code segment */
     push rdi
+    mov rdi, rdx
     xor ebx, ebx
     xor ecx, ecx
     xor edx, edx
     xor esi, esi
-    xor edi, edi
     xor ebp, ebp
     xor r8d, r8d
     xor r9d, r9d

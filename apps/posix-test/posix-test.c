@@ -45,10 +45,12 @@ static void *worker_thread(void *arg) {
     int val = *(int *)arg;
     pthread_once(&test_once, init_once_fn);
     pthread_setspecific(test_key, arg);
-    pthread_yield();
-    pthread_mutex_lock(&test_mutex);
-    test_shared_sum += val;
-    pthread_mutex_unlock(&test_mutex);
+    for (int i = 0; i < 16; i++) {
+        pthread_mutex_lock(&test_mutex);
+        test_shared_sum += val;
+        pthread_mutex_unlock(&test_mutex);
+        if ((i & 7) == 0) pthread_yield();
+    }
     return pthread_getspecific(test_key);
 }
 
@@ -368,7 +370,10 @@ int main(int argc, char **argv) {
         if (pthread_create(&t1, NULL, worker_thread, &a1) == 0 &&
             pthread_create(&t2, NULL, worker_thread, &a2) == 0 &&
             pthread_join(t1, &r1) == 0 && pthread_join(t2, &r2) == 0) {
-            pth_ok = test_shared_sum == 42 && test_once_count == 1 && r1 == &a1 && r2 == &a2;
+            pthread_t self = pthread_self();
+            pth_ok = t1 != t2 && t1 != self && t2 != self &&
+                     test_shared_sum == 42 * 16 && test_once_count == 1 &&
+                     r1 == &a1 && r2 == &a2;
         }
         pthread_key_delete(test_key);
     }

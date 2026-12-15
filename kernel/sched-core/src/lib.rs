@@ -12,7 +12,7 @@ mod priority;
 use hal_core::MAX_CPUS;
 pub use priority::Priority;
 
-pub const MAX_THREADS: usize = 64;
+pub const MAX_THREADS: usize = 128;
 
 /// Thread handle. The generation makes handles of finished threads harmless.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

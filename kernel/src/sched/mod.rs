@@ -193,10 +193,22 @@ pub fn switch_space(space: Space) {
 /// Moves the calling thread to the kernel's address space, so that its own can be freed.
 pub fn leave_space() {
     let flags = arch::save_flags_disable_irqs();
-    EXTRA[current().slot()].space.store(0, Ordering::Relaxed);
+    EXTRA[current().slot()].space.store(0, Ordering::Release);
     // SAFETY: the kernel's space always exists.
     unsafe { Space::kernel().activate() };
     arch::restore_flags(flags);
+}
+
+/// How many live threads currently use `space` (for safe multi-threaded address-space teardown).
+pub fn space_users(space: Space) -> usize {
+    let raw = space.as_raw();
+    if raw == 0 {
+        return 0;
+    }
+    EXTRA
+        .iter()
+        .filter(|e| e.space.load(Ordering::Acquire) == raw)
+        .count()
 }
 
 /// Sleeps until [`wake`]. May return early, so callers re-check their condition in a loop.

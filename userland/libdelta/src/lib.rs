@@ -72,6 +72,45 @@ pub fn getpid() -> usize {
     call(SyscallId::GetPid, [0; 4]).unwrap_or(0)
 }
 
+/// Unique ID of the calling OS thread (`pid` for the main thread, `>= 2^20` for spawned threads).
+pub fn gettid() -> usize {
+    call(SyscallId::GetTid, [0; 4]).unwrap_or(0)
+}
+
+/// Sleeps the calling thread for `ms` milliseconds (`0` yields).
+pub fn sleep_ms(ms: usize) {
+    let _ = call(SyscallId::ThreadSleep, [ms, 0, 0, 0]);
+}
+
+/// Spawns a new preemptive OS thread in the caller's address space.
+///
+/// # Safety
+///
+/// `stack_top` must point to the top of a valid, writable stack reserved for the new thread,
+/// and `entry` must be safe to call with `arg` and exit via [`thread_exit`].
+pub unsafe fn thread_create(
+    entry: extern "C" fn(usize) -> !,
+    stack_top: usize,
+    arg: usize,
+) -> Result<usize> {
+    // SAFETY: caller guarantees `entry` and `stack_top` are valid for the new thread.
+    unsafe { syscall(SyscallId::ThreadCreate, [entry as usize, stack_top, arg, 0]) }
+}
+
+/// Exits only the calling thread (returning `retval` to [`thread_join`]).
+pub fn thread_exit(retval: usize) -> ! {
+    let _ = call(SyscallId::ThreadExit, [retval, 0, 0, 0]);
+    unreachable!()
+}
+
+/// Blocks until thread `tid` of the same process exits and returns its exit value.
+pub fn thread_join(tid: usize) -> Result<usize> {
+    let mut retval = 0usize;
+    // SAFETY: `retval` is a valid writable `usize` on the caller's stack.
+    unsafe { syscall(SyscallId::ThreadJoin, [tid, &raw mut retval as usize, 0, 0]) }?;
+    Ok(retval)
+}
+
 /// Starts a program and returns its process ID.
 pub fn spawn_elf(name: &str, elf: &[u8]) -> Result<usize> {
     let args = [

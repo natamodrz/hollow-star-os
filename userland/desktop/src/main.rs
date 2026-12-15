@@ -946,12 +946,23 @@ impl Desktop {
         let Some((x, y, w, h)) = packet.damage() else {
             return false;
         };
+        if !home.is_some_and(|home| home.pid == sender && home.ready) {
+            return false;
+        }
+        // Pause moving wallpaper updates while the user is dragging/resizing, switching windows,
+        // animating a window open/close, or while the screen is locked.
+        if !matches!(self.grab, Grab::None)
+            || self.locked()
+            || self.slot.is_some()
+            || self.windows.iter().flatten().any(|w| w.motion.is_some())
+        {
+            return true;
+        }
         let [x, y, w, h] = [x, y, w, h].map(|v| v.min(1 << 16) as i32);
         let part = Rect::new(x, y, w, h);
         let covers =
             |w: &Window| w.visible() && w.motion.is_none() && w.solid().intersect(part) == part;
-        home.is_some_and(|home| home.pid == sender && home.ready)
-            && self.windows.iter().flatten().any(covers)
+        self.windows.iter().flatten().any(covers)
     }
 
     fn child(&self, pid: u64) -> Option<&Child> {
@@ -2180,6 +2191,12 @@ impl Desktop {
             KeyCode::Super => {
                 let open = matches!(self.menu, Menu::Start(_));
                 return self.set_menu(if open { Menu::None } else { Menu::Start(0) });
+            }
+            KeyCode::SuperLetter if ch == b'l' => {
+                if self.session.is_some() && !self.locked() {
+                    self.leave(Leaving::Lock);
+                }
+                return;
             }
             KeyCode::SuperLetter if ch == b'e' => {
                 return self.tray.broadcast(

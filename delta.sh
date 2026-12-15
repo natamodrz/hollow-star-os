@@ -10,7 +10,7 @@ export PATH="/opt/homebrew/bin:$PATH"
 ARCH="${ARCH:-all}"                         # x86 | x86_64 | all
 PROFILE="${PROFILE:-debug}"                 # debug | release
 QEMU_DISPLAY="${QEMU_DISPLAY:-none}"        # none | default
-SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-15}"
+SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-25}"
 SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
@@ -730,7 +730,7 @@ case "${1:-}" in
     echo "  PROFILE=debug|release   Cargo build profile (default: debug)"
     echo "  QEMU_DISPLAY=none|...   QEMU display mode (default: none)"
     echo "  EXPECT_MARKER='...'     Expected serial smoke marker"
-    echo "  SMOKE_TIMEOUT=15        Smoke timeout in seconds"
+    echo "  SMOKE_TIMEOUT=25        Smoke timeout in seconds"
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
     echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"

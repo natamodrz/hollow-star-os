@@ -1,4 +1,4 @@
-//! Processes: one thread with its own address space.
+//! Processes: one or more OS threads sharing an address space.
 
 pub mod user;
 
@@ -19,6 +19,8 @@ use crate::sync::IrqSpinLock;
 use crate::{arch, ipc, shm};
 
 const MAX_PROCESSES: usize = 32;
+const MAX_USER_THREADS: usize = 64;
+const FIRST_SECONDARY_TID: usize = 1 << 20;
 pub use delta_abi::KILLED_EXIT_CODE;
 
 #[cfg(target_arch = "x86")]
@@ -57,6 +59,8 @@ struct Process {
     child_user: u32,
     /// Pages of memory of its own.
     pages: usize,
+    /// `true` once whole-process teardown has started so sibling threads exit cleanly.
+    exiting: bool,
 }
 
 impl Process {
@@ -72,8 +76,47 @@ impl Process {
         user: 0,
         child_user: 0,
         pages: 0,
+        exiting: false,
     };
 }
+
+/// Secondary OS thread belonging to a process (shares its `pid` and `CR3` address space).
+#[derive(Clone, Copy)]
+struct UserThreadSlot {
+    tid: usize,
+    pid: u64,
+    thread: Option<ThreadId>,
+    entry: usize,
+    stack_top: usize,
+    arg: usize,
+    exited: bool,
+    retval: usize,
+    joiner: Option<ThreadId>,
+}
+
+impl UserThreadSlot {
+    const UNUSED: Self = Self {
+        tid: 0,
+        pid: 0,
+        thread: None,
+        entry: 0,
+        stack_top: 0,
+        arg: 0,
+        exited: false,
+        retval: 0,
+        joiner: None,
+    };
+}
+
+struct ThreadTable {
+    slots: [UserThreadSlot; MAX_USER_THREADS],
+    next_tid: usize,
+}
+
+static THREADS: IrqSpinLock<ThreadTable> = IrqSpinLock::new(ThreadTable {
+    slots: [const { UserThreadSlot::UNUSED }; MAX_USER_THREADS],
+    next_tid: FIRST_SECONDARY_TID,
+});
 
 struct Table {
     processes: [Process; MAX_PROCESSES],
@@ -233,6 +276,7 @@ fn start_process(
         user: owner,
         child_user: child_owner,
         pages,
+        exiting: false,
     };
     Ok(pid)
 }
@@ -561,14 +605,89 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
     unsafe { arch::enter_user(entry, STACK_TOP) }
 }
 
-/// Ends the current process.
+/// Ends the current process (and any sibling threads sharing its address space).
 pub fn exit(code: usize) -> ! {
     let me = current();
+    // If another thread of this process already started whole-process teardown (e.g. main thread
+    // called Exit or ProcessKill doomed us), secondary threads must only leave the space and exit.
+    let is_secondary = {
+        let threads = THREADS.lock();
+        threads
+            .slots
+            .iter()
+            .any(|s| s.tid != 0 && s.pid == me.pid && s.thread == Some(me.thread))
+    };
+    let already_exiting = {
+        let mut table = TABLE.lock();
+        if let Some(process) = table.get(me.pid) {
+            if process.exiting {
+                true
+            } else {
+                process.exiting = true;
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if already_exiting && is_secondary {
+        thread_exit(code);
+    }
+
+    // Stop all other threads sharing `me.space` before tearing down the page tables.
+    let mut others = [None; MAX_USER_THREADS + 1];
+    let mut n_others = 0usize;
+    {
+        let mut table = TABLE.lock();
+        if let Some(process) = table.get(me.pid)
+            && let Some(main_t) = process.thread
+            && main_t != me.thread
+        {
+            others[n_others] = Some(main_t);
+            n_others += 1;
+        }
+    }
+    {
+        let mut threads = THREADS.lock();
+        for slot in &mut threads.slots {
+            if slot.tid != 0 && slot.pid == me.pid {
+                if let Some(t) = slot.thread
+                    && t != me.thread
+                {
+                    others[n_others] = Some(t);
+                    n_others += 1;
+                }
+                if let Some(joiner) = slot.joiner.take()
+                    && joiner != me.thread
+                {
+                    sched::wake(joiner);
+                }
+            }
+        }
+    }
+    for t in others[..n_others].iter().flatten() {
+        sched::kill(*t);
+    }
+    for _ in 0..200 {
+        if sched::space_users(me.space) <= 1 {
+            break;
+        }
+        sched::yield_now();
+    }
+    {
+        let mut threads = THREADS.lock();
+        for slot in &mut threads.slots {
+            if slot.tid != 0 && slot.pid == me.pid {
+                *slot = UserThreadSlot::UNUSED;
+            }
+        }
+    }
+
     ipc::abandon(me.thread);
     ipc::release(me.pid);
     shm::release(me);
     sched::leave_space();
-    // SAFETY: this was the only thread using the space, and it just left.
+    // SAFETY: all sibling threads were stopped and left `me.space`, and this thread just left it.
     unsafe { me.space.destroy() };
 
     let parent = {
@@ -594,6 +713,184 @@ pub fn exit(code: usize) -> ! {
         sched::wake(parent);
     }
     sched::exit()
+}
+
+/// Returns the unique thread ID of the caller (`pid` for the main thread, `>= 2^20` for
+/// secondary threads).
+pub fn get_tid(me: Current) -> usize {
+    let threads = THREADS.lock();
+    for slot in &threads.slots {
+        if slot.tid != 0 && slot.pid == me.pid && slot.thread == Some(me.thread) {
+            return slot.tid;
+        }
+    }
+    me.pid as usize
+}
+
+/// Spawns a new preemptive OS thread sharing `me.pid` and `me.space` (SMP-scheduled across cores).
+pub fn thread_create(
+    me: Current,
+    entry: usize,
+    stack_top: usize,
+    arg: usize,
+) -> Result<usize, isize> {
+    if !PROGRAM_AREA.contains(&entry) || stack_top <= PAGE_SIZE || stack_top > USER_END {
+        return Err(errno::EINVAL);
+    }
+    let devices = {
+        let mut table = TABLE.lock();
+        let process = table
+            .get(me.pid)
+            .filter(|p| p.exit_code.is_none() && !p.exiting)
+            .ok_or(errno::ESRCH)?;
+        process.devices
+    };
+
+    // Prepare ABI-compliant initial stack frame in the shared user address space.
+    #[cfg(target_arch = "x86_64")]
+    let sp = {
+        let sp = (stack_top & !15).checked_sub(8).ok_or(errno::EINVAL)?;
+        user::write_value(me.space, sp, &0usize)?;
+        sp
+    };
+    #[cfg(target_arch = "x86")]
+    let sp = {
+        let sp = (stack_top & !15).checked_sub(20).ok_or(errno::EINVAL)?;
+        user::write_value(me.space, sp, &[0u32, arg as u32])?;
+        sp
+    };
+
+    let (slot_idx, tid) = {
+        let mut threads = THREADS.lock();
+        let Some(idx) = threads.slots.iter().position(|s| s.tid == 0) else {
+            return Err(errno::ENOMEM);
+        };
+        let tid = threads.next_tid;
+        threads.next_tid = threads.next_tid.wrapping_add(1).max(FIRST_SECONDARY_TID);
+        threads.slots[idx] = UserThreadSlot {
+            tid,
+            pid: me.pid,
+            thread: None,
+            entry,
+            stack_top: sp,
+            arg,
+            exited: false,
+            retval: 0,
+            joiner: None,
+        };
+        (idx, tid)
+    };
+
+    let user = sched::UserThread {
+        pid: me.pid,
+        space: me.space,
+        devices,
+        signals: sched::signal::inherited(me.thread),
+    };
+    let priority = sched::priority(me.thread);
+    let Some(thread) = sched::spawn_user(priority, user, start_secondary_thread, slot_idx) else {
+        THREADS.lock().slots[slot_idx] = UserThreadSlot::UNUSED;
+        return Err(errno::ENOMEM);
+    };
+    {
+        let mut threads = THREADS.lock();
+        let slot = &mut threads.slots[slot_idx];
+        if slot.tid == tid && !slot.exited {
+            slot.thread = Some(thread);
+        }
+    }
+    Ok(tid)
+}
+
+fn start_secondary_thread(slot_idx: usize) {
+    let me = sched::current();
+    let (entry, stack_top, arg) = {
+        let mut threads = THREADS.lock();
+        let s = &mut threads.slots[slot_idx];
+        s.thread = Some(me);
+        (s.entry, s.stack_top, s.arg)
+    };
+    // SAFETY: this thread shares its process's active address space, and `stack_top` was
+    // validated and initialized in `thread_create`.
+    unsafe { arch::enter_user_arg(entry, stack_top, arg) }
+}
+
+/// Exits only the calling thread (if secondary), or exits the whole process (if main thread).
+pub fn thread_exit(retval: usize) -> ! {
+    let me = current();
+    let found = {
+        let mut threads = THREADS.lock();
+        let mut joiner = None;
+        let mut matched = false;
+        for slot in &mut threads.slots {
+            if slot.tid != 0 && slot.pid == me.pid && slot.thread == Some(me.thread) {
+                slot.exited = true;
+                slot.retval = retval;
+                slot.thread = None;
+                joiner = slot.joiner.take();
+                matched = true;
+                break;
+            }
+        }
+        (matched, joiner)
+    };
+    if found.0 {
+        if let Some(joiner) = found.1 {
+            sched::wake(joiner);
+        }
+        ipc::abandon(me.thread);
+        sched::leave_space();
+        sched::exit()
+    }
+    exit(retval)
+}
+
+/// Waits for secondary thread `tid` of the same process to exit and optionally writes its return
+/// value to `out_ptr`.
+pub fn thread_join(me: Current, tid: usize, out_ptr: usize) -> Result<(), isize> {
+    if tid == 0 || tid == get_tid(me) {
+        return Err(errno::EDEADLK);
+    }
+    loop {
+        let done = {
+            let mut threads = THREADS.lock();
+            let Some(slot) = threads
+                .slots
+                .iter_mut()
+                .find(|s| s.tid == tid && s.pid == me.pid)
+            else {
+                return Err(errno::ESRCH);
+            };
+            if slot.exited {
+                let retval = slot.retval;
+                *slot = UserThreadSlot::UNUSED;
+                Some(retval)
+            } else if slot.joiner.is_some() && slot.joiner != Some(me.thread) {
+                return Err(errno::EINVAL);
+            } else {
+                slot.joiner = Some(me.thread);
+                None
+            }
+        };
+        if let Some(retval) = done {
+            if out_ptr != 0 {
+                user::write_value(me.space, out_ptr, &retval)?;
+            }
+            return Ok(());
+        }
+        if crate::signal::interrupted() {
+            let mut threads = THREADS.lock();
+            if let Some(slot) = threads
+                .slots
+                .iter_mut()
+                .find(|s| s.tid == tid && s.pid == me.pid && s.joiner == Some(me.thread))
+            {
+                slot.joiner = None;
+            }
+            return Err(errno::EINTR);
+        }
+        sched::block();
+    }
 }
 
 /// Tells the parent of `me` that it stopped (`SIGCHLD`, and a waiting `wait` returns).
@@ -674,10 +971,16 @@ pub fn list(out: &mut [ProcessInfo]) -> usize {
             .iter()
             .position(|b| *b == 0)
             .unwrap_or(PROCESS_NAME);
+        let mut ticks = process.thread.map_or(0, sched::ticks);
+        for slot in &THREADS.lock().slots {
+            if slot.tid != 0 && slot.pid == process.pid {
+                ticks += slot.thread.map_or(0, sched::ticks);
+            }
+        }
         *place = ProcessInfo {
             pid: process.pid as u32,
             parent: process.parent as u32,
-            ticks: process.thread.map_or(0, sched::ticks),
+            ticks,
             name: process.name,
             name_len: len as u8,
             system: u8::from(system.contains(&process.pid)),
@@ -721,6 +1024,14 @@ pub fn kill(me: Current, pid: u64) -> Result<(), isize> {
     let process = table.get(pid).filter(|_| pid != 0).ok_or(errno::ENOENT)?;
     let thread = process.thread.ok_or(errno::ENOENT)?;
     sched::kill(thread);
+    for slot in &THREADS.lock().slots {
+        if slot.tid != 0
+            && slot.pid == pid
+            && let Some(t) = slot.thread
+        {
+            sched::kill(t);
+        }
+    }
     Ok(())
 }
 

@@ -80,7 +80,8 @@ pub struct Keyboard {
     caps_lock: bool,
     /// Super is held, and no other key was pressed since.
     only_super: bool,
-    super_held: bool,
+    left_super: bool,
+    right_super: bool,
 }
 
 impl Default for Keyboard {
@@ -99,7 +100,8 @@ impl Default for Keyboard {
             right_alt: false,
             caps_lock: false,
             only_super: false,
-            super_held: false,
+            left_super: false,
+            right_super: false,
         }
     }
 }
@@ -127,11 +129,15 @@ impl Keyboard {
             (ALT, false) => self.alt = pressed,
             (ALT, true) => self.right_alt = pressed,
             (LEFT_SUPER | RIGHT_SUPER, true) => {
+                if code == LEFT_SUPER {
+                    self.left_super = pressed;
+                } else {
+                    self.right_super = pressed;
+                }
                 if !pressed && self.only_super {
                     self.send(KeyCode::Super, 0);
                 }
-                self.only_super = pressed;
-                self.super_held = pressed;
+                self.only_super = pressed && (self.left_super || self.right_super);
             }
             _ if pressed => {
                 self.only_super = false;
@@ -195,7 +201,7 @@ impl Keyboard {
         if plain == 0 {
             return;
         }
-        if self.super_held && plain.is_ascii_lowercase() {
+        if (self.left_super || self.right_super) && plain.is_ascii_lowercase() {
             return self.send(KeyCode::SuperLetter, plain);
         }
         if self.ctrl {

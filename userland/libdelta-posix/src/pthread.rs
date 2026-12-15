@@ -1,12 +1,14 @@
-//! POSIX threads (`pthread.h`) — cooperative M:1 user-space threads, mutexes, condition
-//! variables, rwlocks, `pthread_once`, and thread-specific keys (`LGPL-2.1-or-later`).
+//! POSIX threads (`pthread.h`) — 1:1 preemptive SMP kernel threads (`ThreadCreate` / `ThreadExit`
+//! / `ThreadJoin` / `GetTid`), atomic mutexes, condition variables, rwlocks, `pthread_once`, and
+//! thread-specific keys (`LGPL-2.1-or-later`).
 
 use core::ffi::{c_int, c_uint, c_ulong, c_void};
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use crate::Global;
 
-const MAX_THREADS: usize = 16;
+const MAX_THREADS: usize = 32;
 const MAX_KEYS: usize = 32;
 const STACK_PAGES: usize = 16; // 64 KiB per thread stack
 const STACK_BYTES: usize = STACK_PAGES * 4096;
@@ -25,7 +27,6 @@ const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Empty,
-    Ready,
     Running,
     Finished,
 }
@@ -34,7 +35,6 @@ enum State {
 struct Thread {
     state: State,
     id: c_ulong,
-    sp: usize,
     entry: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     arg: *mut c_void,
     retval: *mut c_void,
@@ -47,7 +47,6 @@ impl Thread {
         Self {
             state: State::Empty,
             id: 0,
-            sp: 0,
             entry: None,
             arg: null_mut(),
             retval: null_mut(),
@@ -59,8 +58,6 @@ impl Thread {
 
 struct Scheduler {
     threads: [Thread; MAX_THREADS],
-    current: usize,
-    next_id: c_ulong,
     key_used: [bool; MAX_KEYS],
     key_dtor: [Option<unsafe extern "C" fn(*mut c_void)>; MAX_KEYS],
 }
@@ -69,112 +66,74 @@ impl Scheduler {
     const fn new() -> Self {
         let mut threads = [Thread::empty(); MAX_THREADS];
         threads[0].state = State::Running;
-        threads[0].id = 1;
         Self {
             threads,
-            current: 0,
-            next_id: 2,
             key_used: [false; MAX_KEYS],
             key_dtor: [None; MAX_KEYS],
         }
     }
+
+    fn current_slot(&mut self) -> usize {
+        let tid = libdelta::gettid() as c_ulong;
+        if self.threads[0].id == 0 {
+            self.threads[0].id = libdelta::getpid() as c_ulong;
+        }
+        self.threads
+            .iter()
+            .position(|t| t.state != State::Empty && t.id == tid)
+            .unwrap_or(0)
+    }
 }
 
+static SCHED_LOCK: AtomicBool = AtomicBool::new(false);
 static SCHED: Global<Scheduler> = Global::new(Scheduler::new());
 
-fn sched() -> &'static mut Scheduler {
-    // SAFETY: cooperative M:1 threading; only one thread executes at a time.
-    unsafe { &mut *SCHED.get() }
+struct Guard(&'static mut Scheduler);
+
+impl core::ops::Deref for Guard {
+    type Target = Scheduler;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
 }
 
-#[cfg(all(target_os = "none", target_arch = "x86_64"))]
-#[unsafe(naked)]
-unsafe extern "C" fn switch_ctx(_old_sp: *mut usize, _new_sp: usize) {
-    core::arch::naked_asm!(
-        "push rbx",
-        "push rbp",
-        "push r12",
-        "push r13",
-        "push r14",
-        "push r15",
-        "mov [rdi], rsp",
-        "mov rsp, rsi",
-        "pop r15",
-        "pop r14",
-        "pop r13",
-        "pop r12",
-        "pop rbp",
-        "pop rbx",
-        "ret",
-    );
+impl core::ops::DerefMut for Guard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+    }
 }
 
-#[cfg(all(target_os = "none", target_arch = "x86"))]
-#[unsafe(naked)]
-unsafe extern "C" fn switch_ctx(_old_sp: *mut usize, _new_sp: usize) {
-    core::arch::naked_asm!(
-        "mov eax, [esp + 4]",
-        "mov edx, [esp + 8]",
-        "push ebx",
-        "push ebp",
-        "push esi",
-        "push edi",
-        "mov [eax], esp",
-        "mov esp, edx",
-        "pop edi",
-        "pop esi",
-        "pop ebp",
-        "pop ebx",
-        "ret",
-    );
+impl Drop for Guard {
+    fn drop(&mut self) {
+        SCHED_LOCK.store(false, Ordering::Release);
+    }
 }
 
-#[cfg(not(target_os = "none"))]
-unsafe extern "C" fn switch_ctx(_old_sp: *mut usize, _new_sp: usize) {}
+fn lock_sched() -> Guard {
+    while SCHED_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        libdelta::yield_now();
+    }
+    // SAFETY: `SCHED_LOCK` guarantees exclusive access across all SMP threads.
+    Guard(unsafe { &mut *SCHED.get() })
+}
 
-extern "C" fn thread_trampoline() -> ! {
+extern "C" fn thread_trampoline(slot: usize) -> ! {
+    let tid = libdelta::gettid() as c_ulong;
     let (entry, arg) = {
-        let s = sched();
-        let t = s.threads[s.current];
-        (t.entry, t.arg)
+        let mut s = lock_sched();
+        s.threads[slot].id = tid;
+        (s.threads[slot].entry, s.threads[slot].arg)
     };
-    let ret = if let Some(f) = entry {
-        // SAFETY: `entry` and `arg` were supplied by the caller of `pthread_create`.
-        unsafe { f(arg) }
-    } else {
-        null_mut()
+    let ret = match entry {
+        // SAFETY: `entry` and `arg` were provided by the caller of `pthread_create`.
+        Some(f) => unsafe { f(arg) },
+        None => null_mut(),
     };
     pthread_exit(ret);
-    loop {
-        libdelta::yield_now();
-    }
-}
-
-fn schedule_next() {
-    crate::signal::check_soft_timers();
-    let s = sched();
-    let cur = s.current;
-    let mut next = None;
-    for offset in 1..MAX_THREADS {
-        let idx = (cur + offset) % MAX_THREADS;
-        if s.threads[idx].state == State::Ready {
-            next = Some(idx);
-            break;
-        }
-    }
-    let Some(next_idx) = next else {
-        libdelta::yield_now();
-        return;
-    };
-    if s.threads[cur].state == State::Running {
-        s.threads[cur].state = State::Ready;
-    }
-    s.threads[next_idx].state = State::Running;
-    s.current = next_idx;
-    let old_sp = &raw mut s.threads[cur].sp;
-    let new_sp = s.threads[next_idx].sp;
-    // SAFETY: both `old_sp` and `new_sp` refer to valid cooperative thread stacks.
-    unsafe { switch_ctx(old_sp, new_sp) };
+    libdelta::thread_exit(ret as usize)
 }
 
 #[repr(C)]
@@ -232,84 +191,88 @@ pub unsafe extern "C" fn pthread_create(
         // SAFETY: `attr` is non-null and readable.
         unsafe { (*attr).detachstate == PTHREAD_CREATE_DETACHED }
     };
-    let s = sched();
-    let Some(slot) = (1..MAX_THREADS).find(|&i| s.threads[i].state == State::Empty) else {
-        return EAGAIN;
-    };
     let Ok(base) = libdelta::vm_allocate(STACK_PAGES) else {
         return ENOMEM;
     };
     let top = ((base as usize) + STACK_BYTES) & !15usize;
-    let initial_sp = {
-        #[cfg(target_arch = "x86_64")]
-        {
-            // SAFETY: `base..base + STACK_BYTES` is freshly allocated writable stack memory.
-            unsafe {
-                ((top - 8) as *mut usize).write(0);
-                ((top - 16) as *mut usize).write(thread_trampoline as *const () as usize);
-                for k in 3..=8 {
-                    ((top - k * 8) as *mut usize).write(0);
-                }
-            }
-            top - 64
+    let slot = {
+        let mut s = lock_sched();
+        if s.threads[0].id == 0 {
+            s.threads[0].id = libdelta::getpid() as c_ulong;
         }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            // SAFETY: `base..base + STACK_BYTES` is freshly allocated writable stack memory.
-            unsafe {
-                ((top - 16) as *mut usize).write(thread_trampoline as *const () as usize);
-                for k in 5..=8 {
-                    ((top - k * 4) as *mut usize).write(0);
-                }
-            }
-            top - 32
+        let Some(slot) = (1..MAX_THREADS).find(|&i| s.threads[i].state == State::Empty) else {
+            return EAGAIN;
+        };
+        s.threads[slot] = Thread {
+            state: State::Running,
+            id: 0,
+            entry: start_routine,
+            arg,
+            retval: null_mut(),
+            detached,
+            tls: [null_mut(); MAX_KEYS],
+        };
+        slot
+    };
+    // SAFETY: `top` is the aligned end of a freshly allocated `STACK_BYTES` stack, and
+    // `thread_trampoline` always terminates via `libdelta::thread_exit`.
+    let tid = match unsafe { libdelta::thread_create(thread_trampoline, top, slot) } {
+        Ok(tid) => tid as c_ulong,
+        Err(_) => {
+            lock_sched().threads[slot] = Thread::empty();
+            return EAGAIN;
         }
     };
-    let id = s.next_id;
-    s.next_id += 1;
-    s.threads[slot] = Thread {
-        state: State::Ready,
-        id,
-        sp: initial_sp,
-        entry: start_routine,
-        arg,
-        retval: null_mut(),
-        detached,
-        tls: [null_mut(); MAX_KEYS],
-    };
+    {
+        let mut s = lock_sched();
+        if s.threads[slot].state != State::Empty && s.threads[slot].id == 0 {
+            s.threads[slot].id = tid;
+        }
+    }
     // SAFETY: `thread` is writable.
-    unsafe { thread.write(id) };
+    unsafe { thread.write(tid) };
     0
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_exit(retval: *mut c_void) {
-    let s = sched();
-    let cur = s.current;
-    if cur == 0 {
+    let tid = libdelta::gettid() as c_ulong;
+    if tid == libdelta::getpid() as c_ulong {
         libdelta::exit(0);
     }
-    // Run TLS destructors for this thread.
+    // Run TLS destructors for this thread without holding `SCHED_LOCK`.
     for k in 0..MAX_KEYS {
-        if s.key_used[k] {
-            let val = s.threads[cur].tls[k];
-            s.threads[cur].tls[k] = null_mut();
-            if !val.is_null()
-                && let Some(dtor) = s.key_dtor[k]
-            {
-                // SAFETY: destructor was registered via `pthread_key_create`.
-                unsafe { dtor(val) };
+        let (val, dtor) = {
+            let mut s = lock_sched();
+            let cur = s.current_slot();
+            if cur == 0 || !s.key_used[k] {
+                (null_mut(), None)
+            } else {
+                let v = s.threads[cur].tls[k];
+                s.threads[cur].tls[k] = null_mut();
+                (v, s.key_dtor[k])
             }
+        };
+        if !val.is_null()
+            && let Some(dtor) = dtor
+        {
+            // SAFETY: destructor was registered via `pthread_key_create`.
+            unsafe { dtor(val) };
         }
     }
-    let s = sched();
-    s.threads[cur].retval = retval;
-    s.threads[cur].state = if s.threads[cur].detached {
-        State::Empty
-    } else {
-        State::Finished
-    };
-    schedule_next();
+    {
+        let mut s = lock_sched();
+        let cur = s.current_slot();
+        if cur != 0 {
+            s.threads[cur].retval = retval;
+            s.threads[cur].state = if s.threads[cur].detached {
+                State::Empty
+            } else {
+                State::Finished
+            };
+        }
+    }
+    libdelta::thread_exit(retval as usize);
 }
 
 /// # Safety
@@ -319,8 +282,8 @@ pub unsafe extern "C" fn pthread_join(thread: c_ulong, retval: *mut *mut c_void)
     if thread == pthread_self() {
         return EDEADLK;
     }
-    loop {
-        let s = sched();
+    {
+        let s = lock_sched();
         let Some(idx) = s
             .threads
             .iter()
@@ -331,22 +294,37 @@ pub unsafe extern "C" fn pthread_join(thread: c_ulong, retval: *mut *mut c_void)
         if s.threads[idx].detached {
             return EINVAL;
         }
-        if s.threads[idx].state == State::Finished {
-            let ret = s.threads[idx].retval;
-            s.threads[idx] = Thread::empty();
-            if !retval.is_null() {
-                // SAFETY: `retval` is writable.
-                unsafe { retval.write(ret) };
-            }
-            return 0;
-        }
-        schedule_next();
     }
+    let kernel_ret = match libdelta::thread_join(thread as usize) {
+        Ok(v) => v as *mut c_void,
+        Err(libdelta::delta_abi::errno::EDEADLK) => return EDEADLK,
+        Err(libdelta::delta_abi::errno::ESRCH) => return ESRCH,
+        Err(_) => return EINVAL,
+    };
+    let ret = {
+        let mut s = lock_sched();
+        if let Some(idx) = s
+            .threads
+            .iter()
+            .position(|t| t.state != State::Empty && t.id == thread)
+        {
+            let r = s.threads[idx].retval;
+            s.threads[idx] = Thread::empty();
+            r
+        } else {
+            kernel_ret
+        }
+    };
+    if !retval.is_null() {
+        // SAFETY: `retval` is writable.
+        unsafe { retval.write(ret) };
+    }
+    0
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_detach(thread: c_ulong) -> c_int {
-    let s = sched();
+    let mut s = lock_sched();
     let Some(idx) = s
         .threads
         .iter()
@@ -364,8 +342,7 @@ pub extern "C" fn pthread_detach(thread: c_ulong) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_self() -> c_ulong {
-    let s = sched();
-    s.threads[s.current].id
+    libdelta::gettid() as c_ulong
 }
 
 #[unsafe(no_mangle)]
@@ -375,7 +352,8 @@ pub extern "C" fn pthread_equal(a: c_ulong, b: c_ulong) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_yield() -> c_int {
-    schedule_next();
+    crate::signal::check_soft_timers();
+    libdelta::yield_now();
     0
 }
 
@@ -519,18 +497,31 @@ pub unsafe extern "C" fn pthread_mutex_trylock(mutex: *mut PthreadMutex) -> c_in
         return EINVAL;
     }
     let me = pthread_self();
-    // SAFETY: `mutex` is valid; cooperative M:1 execution.
-    let m = unsafe { &mut *mutex };
-    if m.locked == 0 {
-        m.locked = 1;
-        m.owner = me;
-        m.count = 1;
-        0
-    } else if m.owner == me && m.kind == PTHREAD_MUTEX_RECURSIVE {
-        m.count += 1;
+    // SAFETY: `mutex` is valid and `locked` is a properly aligned `i32` field.
+    let locked = unsafe { AtomicI32::from_ptr(&raw mut (*mutex).locked) };
+    if locked
+        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
+        // SAFETY: we hold the atomic lock exclusively.
+        unsafe {
+            (*mutex).owner = me;
+            (*mutex).count = 1;
+        }
         0
     } else {
-        EBUSY
+        // SAFETY: `mutex` is valid; only the current owner can clear `owner` when `owner == me`.
+        let recursive = unsafe {
+            (*mutex).kind == PTHREAD_MUTEX_RECURSIVE
+                && core::ptr::read_volatile(&(*mutex).owner) == me
+        };
+        if recursive {
+            // SAFETY: we already hold this recursive mutex exclusively.
+            unsafe { (*mutex).count += 1 };
+            0
+        } else {
+            EBUSY
+        }
     }
 }
 
@@ -545,7 +536,7 @@ pub unsafe extern "C" fn pthread_mutex_lock(mutex: *mut PthreadMutex) -> c_int {
         // SAFETY: `mutex` is valid.
         match unsafe { pthread_mutex_trylock(mutex) } {
             0 => return 0,
-            EBUSY => schedule_next(),
+            EBUSY => libdelta::yield_now(),
             err => return err,
         }
     }
@@ -558,17 +549,20 @@ pub unsafe extern "C" fn pthread_mutex_unlock(mutex: *mut PthreadMutex) -> c_int
     if mutex.is_null() {
         return EINVAL;
     }
-    // SAFETY: `mutex` is valid.
-    let m = unsafe { &mut *mutex };
-    if m.locked == 0 {
+    // SAFETY: `mutex` is valid and `locked` is a properly aligned `i32` field.
+    let locked = unsafe { AtomicI32::from_ptr(&raw mut (*mutex).locked) };
+    if locked.load(Ordering::Relaxed) == 0 {
         return EINVAL;
     }
-    if m.count > 1 {
-        m.count -= 1;
-    } else {
-        m.locked = 0;
-        m.owner = 0;
-        m.count = 0;
+    // SAFETY: caller holds the mutex.
+    unsafe {
+        if (*mutex).count > 1 {
+            (*mutex).count -= 1;
+        } else {
+            (*mutex).owner = 0;
+            (*mutex).count = 0;
+            locked.store(0, Ordering::Release);
+        }
     }
     0
 }
@@ -612,10 +606,11 @@ pub unsafe extern "C" fn pthread_cond_wait(
     }
     // SAFETY: `cond` and `mutex` are valid.
     unsafe {
-        let start = core::ptr::read_volatile(&(*cond).seq);
+        let seq = AtomicU32::from_ptr(&raw mut (*cond).seq);
+        let start = seq.load(Ordering::SeqCst);
         let _ = pthread_mutex_unlock(mutex);
-        while core::ptr::read_volatile(&(*cond).seq) == start {
-            schedule_next();
+        while seq.load(Ordering::SeqCst) == start {
+            libdelta::yield_now();
         }
         let _ = pthread_mutex_lock(mutex);
     }
@@ -641,14 +636,15 @@ pub unsafe extern "C" fn pthread_cond_timedwait(
     };
     // SAFETY: `cond` and `mutex` are valid.
     unsafe {
-        let start = core::ptr::read_volatile(&(*cond).seq);
+        let seq = AtomicU32::from_ptr(&raw mut (*cond).seq);
+        let start = seq.load(Ordering::SeqCst);
         let _ = pthread_mutex_unlock(mutex);
-        while core::ptr::read_volatile(&(*cond).seq) == start {
+        while seq.load(Ordering::SeqCst) == start {
             if libdelta::uptime_ms() >= deadline_ms {
                 let _ = pthread_mutex_lock(mutex);
                 return ETIMEDOUT;
             }
-            schedule_next();
+            libdelta::yield_now();
         }
         let _ = pthread_mutex_lock(mutex);
     }
@@ -663,7 +659,9 @@ pub unsafe extern "C" fn pthread_cond_signal(cond: *mut PthreadCond) -> c_int {
         return EINVAL;
     }
     // SAFETY: `cond` is valid.
-    unsafe { (*cond).seq = (*cond).seq.wrapping_add(1) };
+    unsafe {
+        AtomicU32::from_ptr(&raw mut (*cond).seq).fetch_add(1, Ordering::SeqCst);
+    }
     0
 }
 
@@ -718,7 +716,8 @@ pub unsafe extern "C" fn pthread_rwlock_tryrdlock(rwlock: *mut PthreadRwlock) ->
     if rwlock.is_null() {
         return EINVAL;
     }
-    // SAFETY: `rwlock` is valid.
+    let _g = lock_sched();
+    // SAFETY: `rwlock` is valid and guarded by `_g`.
     let rw = unsafe { &mut *rwlock };
     if rw.writer == 0 {
         rw.readers += 1;
@@ -736,7 +735,7 @@ pub unsafe extern "C" fn pthread_rwlock_rdlock(rwlock: *mut PthreadRwlock) -> c_
         // SAFETY: `rwlock` is valid.
         match unsafe { pthread_rwlock_tryrdlock(rwlock) } {
             0 => return 0,
-            EBUSY => schedule_next(),
+            EBUSY => libdelta::yield_now(),
             err => return err,
         }
     }
@@ -749,11 +748,13 @@ pub unsafe extern "C" fn pthread_rwlock_trywrlock(rwlock: *mut PthreadRwlock) ->
     if rwlock.is_null() {
         return EINVAL;
     }
-    // SAFETY: `rwlock` is valid.
+    let me = pthread_self();
+    let _g = lock_sched();
+    // SAFETY: `rwlock` is valid and guarded by `_g`.
     let rw = unsafe { &mut *rwlock };
     if rw.writer == 0 && rw.readers == 0 {
         rw.writer = 1;
-        rw.owner = pthread_self();
+        rw.owner = me;
         0
     } else {
         EBUSY
@@ -768,7 +769,7 @@ pub unsafe extern "C" fn pthread_rwlock_wrlock(rwlock: *mut PthreadRwlock) -> c_
         // SAFETY: `rwlock` is valid.
         match unsafe { pthread_rwlock_trywrlock(rwlock) } {
             0 => return 0,
-            EBUSY => schedule_next(),
+            EBUSY => libdelta::yield_now(),
             err => return err,
         }
     }
@@ -781,7 +782,8 @@ pub unsafe extern "C" fn pthread_rwlock_unlock(rwlock: *mut PthreadRwlock) -> c_
     if rwlock.is_null() {
         return EINVAL;
     }
-    // SAFETY: `rwlock` is valid.
+    let _g = lock_sched();
+    // SAFETY: `rwlock` is valid and guarded by `_g`.
     let rw = unsafe { &mut *rwlock };
     if rw.writer != 0 {
         rw.writer = 0;
@@ -802,13 +804,23 @@ pub unsafe extern "C" fn pthread_once(
     if once_control.is_null() {
         return EINVAL;
     }
-    // SAFETY: `once_control` is valid.
-    unsafe {
-        if *once_control == 0 {
-            *once_control = 1;
-            if let Some(f) = init_routine {
-                f();
-            }
+    // SAFETY: `once_control` is a valid, aligned `i32`.
+    let state = unsafe { AtomicI32::from_ptr(once_control) };
+    if state.load(Ordering::Acquire) == 2 {
+        return 0;
+    }
+    if state
+        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire)
+        .is_ok()
+    {
+        if let Some(f) = init_routine {
+            // SAFETY: caller supplied a valid initialization callback.
+            unsafe { f() };
+        }
+        state.store(2, Ordering::Release);
+    } else {
+        while state.load(Ordering::Acquire) != 2 {
+            libdelta::yield_now();
         }
     }
     0
@@ -824,7 +836,7 @@ pub unsafe extern "C" fn pthread_key_create(
     if key.is_null() {
         return EINVAL;
     }
-    let s = sched();
+    let mut s = lock_sched();
     let Some(idx) = (0..MAX_KEYS).find(|&i| !s.key_used[i]) else {
         return EAGAIN;
     };
@@ -838,7 +850,7 @@ pub unsafe extern "C" fn pthread_key_create(
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_key_delete(key: c_uint) -> c_int {
     let idx = key as usize;
-    let s = sched();
+    let mut s = lock_sched();
     if idx >= MAX_KEYS || !s.key_used[idx] {
         return EINVAL;
     }
@@ -853,20 +865,22 @@ pub extern "C" fn pthread_key_delete(key: c_uint) -> c_int {
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_getspecific(key: c_uint) -> *mut c_void {
     let idx = key as usize;
-    let s = sched();
+    let mut s = lock_sched();
     if idx >= MAX_KEYS || !s.key_used[idx] {
         return null_mut();
     }
-    s.threads[s.current].tls[idx]
+    let cur = s.current_slot();
+    s.threads[cur].tls[idx]
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_setspecific(key: c_uint, value: *const c_void) -> c_int {
     let idx = key as usize;
-    let s = sched();
+    let mut s = lock_sched();
     if idx >= MAX_KEYS || !s.key_used[idx] {
         return EINVAL;
     }
-    s.threads[s.current].tls[idx] = value.cast_mut();
+    let cur = s.current_slot();
+    s.threads[cur].tls[idx] = value.cast_mut();
     0
 }

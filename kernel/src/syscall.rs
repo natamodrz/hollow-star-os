@@ -150,6 +150,19 @@ fn run(me: Current, id: SyscallId, [a, b, c, d]: [usize; 4]) -> Result<usize, is
             let times: [u64; 8] = core::array::from_fn(sched::busy_ticks);
             user::write_value(me.space, a, &times).map(|()| smp::online())
         }
+        SyscallId::ThreadCreate => proc::thread_create(me, a, b, c),
+        SyscallId::ThreadExit => proc::thread_exit(a),
+        SyscallId::ThreadJoin => proc::thread_join(me, a, b).map(done),
+        SyscallId::GetTid => Ok(proc::get_tid(me)),
+        SyscallId::ThreadSleep => {
+            if a == 0 {
+                sched::yield_now();
+            } else {
+                let ticks = (a as u64 * u64::from(irq::TIMER_HZ)).div_ceil(1000).max(1);
+                sched::block_until(irq::timer_ticks() + ticks);
+            }
+            Ok(0)
+        }
         SyscallId::SpawnDriver => {
             let request = user::read_value(me.space, a)?;
             extensions::spawn_driver(me, request, b).map(|pid| pid as usize)

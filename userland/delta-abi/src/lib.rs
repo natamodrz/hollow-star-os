@@ -676,6 +676,19 @@ pub enum SyscallId {
     /// start (Standard edition): writes `[u64; 8]` to `arg0` and returns the number of
     /// processors.
     CpuTimes = 113,
+    /// Starts a new OS thread in the caller's address space (`args = [entry, stack_top, arg, 0]`,
+    /// Standard edition). Returns the new thread ID (`tid > 0`).
+    ThreadCreate = 114,
+    /// Exits only the calling thread (`args = [retval, 0, 0, 0]`, Standard edition). If it is the
+    /// last live thread of the process, exits the process with code `0`.
+    ThreadExit = 115,
+    /// Waits for thread `tid` of the same process to finish (`args = [tid, out_retval_ptr, 0, 0]`,
+    /// Standard edition).
+    ThreadJoin = 116,
+    /// Returns the calling thread's unique ID (`tid > 0`, Standard edition).
+    GetTid = 117,
+    /// Sleeps the calling thread for `ms` milliseconds (`args = [ms, 0, 0, 0]`, Standard edition).
+    ThreadSleep = 118,
 }
 
 impl SyscallId {
@@ -736,6 +749,11 @@ impl SyscallId {
             111 => Some(Self::ProcessUser),
             112 => Some(Self::SetChildUser),
             113 => Some(Self::CpuTimes),
+            114 => Some(Self::ThreadCreate),
+            115 => Some(Self::ThreadExit),
+            116 => Some(Self::ThreadJoin),
+            117 => Some(Self::GetTid),
+            118 => Some(Self::ThreadSleep),
             _ => None,
         }
     }
@@ -766,6 +784,8 @@ pub mod errno {
     /// No such device (e.g. GPU block not powered / not emulated).
     pub const ENODEV: isize = -19;
     pub const EINVAL: isize = -22;
+    /// Resource deadlock avoided (Standard edition).
+    pub const EDEADLK: isize = -35;
     pub const ENOSYS: isize = -38;
     /// The program was ended, or a signal came, while it waited.
     pub const EINTR: isize = -4;

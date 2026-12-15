@@ -1,7 +1,7 @@
 //! Picture of the whole screen, and which parts of it have changed.
 
 use libdelta::delta_abi::{
-    FB_FLIP, FB_FLIP_COPY, FB_MORE, FbPacket, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE,
+    FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE, FbPacket, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE,
     MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, errno,
 };
 use libdelta::delta_abi::{pack_msg, unpack_msg};
@@ -57,7 +57,7 @@ impl Screen {
         let info: FbPacket = unpack_msg(&reply).ok_or(errno::EIO)?;
         let frame = Shm::new((info.width * info.height * 4) as usize)?;
         frame.allow(port)?;
-        let cursor = if matches!(info.hw_active, FB_FLIP | FB_FLIP_COPY) {
+        let cursor = if matches!(info.hw_active, FB_FLIP | FB_FLIP_COPY | FB_FLIP_3D) {
             Shm::new(64 * 64 * 4)
                 .ok()
                 .filter(|buf| buf.allow(port).is_ok())

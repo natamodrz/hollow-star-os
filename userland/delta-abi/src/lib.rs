@@ -184,6 +184,9 @@ pub const MSG_FB_CURSOR_IMAGE: u64 = 0x411;
 /// Moves or hides the hardware cursor (`dirty = [x as u16, y as u16, visible as u16, 0]`,
 /// Standard edition only).
 pub const MSG_FB_CURSOR_MOVE: u64 = 0x412;
+/// Queries or runs a `PIPE_CONTROL` fence self-test on the Haswell 3D Render Command Streamer
+/// (`RCS0`, Standard edition only). Returns `status = 0` when 3D GPU is active, `-ENODEV` otherwise.
+pub const MSG_FB_GPU_3D_PING: u64 = 0x413;
 pub const MSG_FB_ACK: u64 = 0x4FF;
 /// `hw_active` values of `drv-fb` on the Standard edition: the CPU draws, or the blitter copies. The
 /// others tell why it does not.
@@ -199,6 +202,8 @@ pub const FB_STOPPED: u8 = 7;
 pub const FB_FLIP: u8 = 8;
 /// The same, and its blitter copies from one to the other.
 pub const FB_FLIP_COPY: u8 = 9;
+/// The same, plus the Haswell 3D Render Command Streamer (`RCS0`) is active and verified.
+pub const FB_FLIP_3D: u8 = 10;
 /// Bit 0 of `FbPacket::_pad[0]` in `MSG_FB_PRESENT` (Standard edition only): more areas of the same
 /// picture follow.
 pub const FB_MORE: u8 = 1;
@@ -1056,9 +1061,11 @@ pub struct BlitterInfo {
     /// 1 = the adapter can show `memory` instead of the screen.
     pub flips: u32,
     /// Registers of the blitter next to `flips` (Haswell), or 0: those of its ring, those that
-    /// wake it, and those that tell whether it is awake. A page each. The last 64 KiB of `memory`
-    /// are for commands then.
+    /// wake it, and those that tell whether it is awake. A page each. The last 128 KiB of `memory`
+    /// are for commands (`0..64 KiB` BCS + HW cursor, `64..128 KiB` RCS0 3D engine).
     pub engine: [usize; 3],
+    /// Registers of the 3D Render Command Streamer (`RCS0` at BAR0 + `0x02000`, Haswell), or 0.
+    pub rcs: usize,
 }
 
 /// Non-cacheable DMA buffer descriptor returned by [`SyscallId::AllocDmaPage`].

@@ -9,6 +9,7 @@
 
 pub mod cursor;
 pub mod flip;
+pub mod gen75;
 pub mod rcs;
 
 /// Bytes of memory for commands.

@@ -8,13 +8,15 @@
 mod engine;
 mod flip;
 mod gma;
+mod render;
 
 use flip::Flip;
 use gma::Gma;
 use libdelta::delta_abi::{
-    BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_COPY, FB_MORE, FB_STOPPED, FbPacket,
-    IpcMessage, MSG_FB_ACK, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE, MSG_FB_GET_INFO,
-    MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
+    BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE, FB_STOPPED,
+    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE, MSG_FB_GET_INFO,
+    MSG_FB_GPU_3D_PING, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, ScreenInfo, errno, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, println, screen_info, service_register,
@@ -111,7 +113,7 @@ impl Screen {
                         self.copy(memory, frame, other);
                     }
                 }
-                if self.state == FB_FLIP_COPY && !flip.copies() {
+                if matches!(self.state, FB_FLIP_COPY | FB_FLIP_3D) && !flip.copies() {
                     println!("[fb]     The blitter hangs, the CPU copies now");
                     self.state = FB_FLIP;
                 }
@@ -232,6 +234,7 @@ fn serve() -> Result<()> {
             Err(state) => (None, None, state),
         },
         _ => match Flip::open(&info) {
+            Ok(flip) if flip.copies() && flip.has_3d() => (None, Some(flip), FB_FLIP_3D),
             Ok(flip) if flip.copies() => (None, Some(flip), FB_FLIP_COPY),
             Ok(flip) => (None, Some(flip), FB_FLIP),
             Err(state) => (None, None, state),
@@ -240,6 +243,9 @@ fn serve() -> Result<()> {
     match state {
         FB_CPU => {}
         FB_BLITTER => println!("[fb]     The blitter copies pictures"),
+        FB_FLIP_3D => {
+            println!("[fb]     Two pictures, blitter, and Haswell 3D engine (RCS0) ready")
+        }
         FB_FLIP_COPY => println!("[fb]     Two pictures, in time with the screen, and the blitter"),
         FB_FLIP => println!("[fb]     Two pictures, in time with the screen"),
         _ => println!("[fb]     The adapter does not work ({state}), the CPU draws"),
@@ -288,6 +294,21 @@ fn serve() -> Result<()> {
                             ) {
                                 Ok(())
                             } else {
+                                Err(errno::ENODEV)
+                            }
+                        } else {
+                            Err(errno::ENODEV)
+                        }
+                    }
+                    MSG_FB_GPU_3D_PING => {
+                        if let Some(flip) = &mut screen.flip {
+                            if flip.ping_3d() {
+                                Ok(())
+                            } else {
+                                if screen.state == FB_FLIP_3D {
+                                    screen.state =
+                                        if flip.copies() { FB_FLIP_COPY } else { FB_FLIP };
+                                }
                                 Err(errno::ENODEV)
                             }
                         } else {

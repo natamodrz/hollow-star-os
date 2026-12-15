@@ -27,7 +27,8 @@ const GO_ON: u32 = 1 << 8 << 16;
 
 // MI (Memory Interface) commands.
 const MI_NOOP: u32 = 0x0000_0000;
-const MI_BATCH_BUFFER_END: u32 = 0x0A00_0000;
+/// `MI_BATCH_BUFFER_END` terminator word for secondary batch buffers.
+pub const MI_BATCH_BUFFER_END: u32 = 0x0A00_0000;
 const MI_BATCH_BUFFER_START_GGTT: u32 = (0x31 << 23) | (1 << 8);
 
 // 3D Pipeline commands (Intel Gen7.5 Haswell).

@@ -3,8 +3,8 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_COPY, FbPacket, MSG_FB_GET_INFO, SVC_FB, pack_msg,
-    unpack_msg,
+    FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FbPacket, MSG_FB_GET_INFO, SVC_FB,
+    pack_msg, unpack_msg,
 };
 use libdelta::{fs, hardware_text, port_call, service_lookup, sys_caps};
 use libdelta_ui::i18n::tr;
@@ -22,6 +22,10 @@ pub fn graphics() -> &'static str {
         unpack_msg::<FbPacket>(&reply).map(|info| info.hw_active)
     };
     match state() {
+        Some(FB_FLIP_3D) => tr(
+            "Intel HD VSync + blitter + 3D engine (RCS0)",
+            "Intel HD VSync + blitter + silnik 3D (RCS0)",
+        ),
         Some(FB_FLIP_COPY) => tr(
             "two pictures in turn, Intel HD copies them",
             "dwa obrazy na zmianę, kopiuje je Intel HD",

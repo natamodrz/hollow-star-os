@@ -52,8 +52,10 @@ impl BoardInfo {
     }
 }
 
-/// See [`BlitterInfo::engine`].
-pub const BLITTER_EXTRA: usize = 64 << 10;
+/// Extra GPU-accessible memory appended after the hidden framebuffer on Haswell:
+/// `0..64 KiB` for the BCS blitter ring/scratch + 64×64 ARGB HW cursor, and
+/// `64..128 KiB` for the `RCS0` 3D command ring, `PIPE_CONTROL` fence, and 3D state heap.
+pub const BLITTER_EXTRA: usize = 128 << 10;
 
 /// Memory of the graphics adapter that is not on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -9,7 +9,8 @@ use libgma::{Area, Blitter, RING};
 
 use crate::gma::{Registers, wait};
 
-const EXTRA: usize = 64 << 10;
+/// Total extra GPU memory at the tail of `info.memory` (`0..64 KiB` BCS + cursor, `64..128 KiB` RCS0).
+pub const EXTRA: usize = 128 << 10;
 // Places inside the memory for commands.
 const COUNTER: usize = RING as usize;
 const TEST: usize = RING as usize + 4096;

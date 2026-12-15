@@ -9,8 +9,9 @@ use libgma::Area;
 use libgma::cursor::{CURSOR_BYTES, CursorPlane};
 use libgma::flip::{Areas, Flipper, Registers};
 
-use crate::engine::Engine;
+use crate::engine::{EXTRA, Engine};
 use crate::gma::{memory_works, wait};
+use crate::render::Render3d;
 
 struct Planes(usize);
 
@@ -34,6 +35,8 @@ pub struct Flip {
     pitch: u32,
     /// Copies what the hidden picture misses, if the adapter can do that.
     engine: Option<Engine>,
+    /// Haswell 3D Render Command Streamer (`RCS0`), if active and fence-verified.
+    render: Option<Render3d>,
     /// Hardware 64×64 ARGB cursor plane + its CPU-accessible 16 KiB buffer in `info.memory`.
     cursor: Option<(CursorPlane<Planes>, usize)>,
 }
@@ -61,6 +64,7 @@ impl Flip {
             places,
             pitch: screen.pitch,
             engine: None,
+            render: None,
             cursor: None,
         };
         // Shows the black picture for a moment.
@@ -74,9 +78,9 @@ impl Flip {
             return Err(FB_BAD_WAIT);
         }
         flip.engine = Engine::open(screen);
-        // Place the 16 KiB 64×64 ARGB cursor buffer inside the upper 32 KiB of `EXTRA` (64 KiB
-        // at the tail of `info.memory`), which does not overlap the backbuffer or `Engine`'s ring.
-        const EXTRA: usize = 64 << 10;
+        flip.render = Render3d::open(screen);
+        // Place the 16 KiB 64×64 ARGB cursor buffer at `+32 KiB` inside `EXTRA` (128 KiB at the
+        // tail of `info.memory`), between the BCS ring (`0..32 KiB`) and RCS0 (`64..128 KiB`).
         const CURSOR_OFF: usize = 32 << 10;
         if let Some(extra_start) = info.bytes.checked_sub(EXTRA)
             && bytes <= extra_start
@@ -93,6 +97,24 @@ impl Flip {
 
     pub fn copies(&self) -> bool {
         self.engine.is_some()
+    }
+
+    pub fn has_3d(&self) -> bool {
+        self.render.is_some()
+    }
+
+    /// Runs a live `PIPE_CONTROL` fence ping on the Haswell 3D `RCS0` engine.
+    pub fn ping_3d(&mut self) -> bool {
+        let Some(render) = &mut self.render else {
+            return false;
+        };
+        if render.ping() {
+            true
+        } else {
+            render.stop();
+            self.render = None;
+            false
+        }
     }
 
     /// Lets the adapter copy `area` from the picture on the screen to the hidden one. Returns false
@@ -140,6 +162,9 @@ impl Flip {
     }
 
     pub fn stop(&mut self) {
+        if let Some(render) = &mut self.render {
+            render.stop();
+        }
         if let Some((cursor, _)) = &mut self.cursor {
             cursor.hide();
         }

@@ -316,14 +316,17 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
     let mut blitter = delta_abi::BlitterInfo::default();
     for device in devices.iter() {
         if let (DeviceKind::Blitter(info), Some((phys, bytes))) = (device.kind, device.memory) {
-            // Pages of the blitter's ring, and for waking it.
+            // Pages of the blitter's ring, Forcewake request/ack, and 3D RCS0 ring (Haswell).
             const PAGES: [u64; 3] = [0x2_2000, 0xA000, 0x13_0000];
+            const RCS_PAGE: u64 = 0x0_2000;
             let mut engine = [0; 3];
+            let mut rcs = 0;
             if info.engine != 0 {
                 for (place, page) in engine.iter_mut().zip(PAGES) {
                     let phys = info.engine + page;
                     *place = proc::map_device(me, phys, PAGE_SIZE, Access::Device)?;
                 }
+                rcs = proc::map_device(me, info.engine + RCS_PAGE, PAGE_SIZE, Access::Device)?;
             }
             blitter = delta_abi::BlitterInfo {
                 registers: proc::map_device(me, phys, bytes, Access::Device)?,
@@ -334,6 +337,7 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
                 pipe: info.pipe,
                 flips: info.flips.into(),
                 engine,
+                rcs,
             };
         }
     }

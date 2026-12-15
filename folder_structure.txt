@@ -27,7 +27,7 @@ hollow-star-os/
 ├── drivers/
 │   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI, CD/DVD and audio CDs (ATAPI) and RAM disks (svc.blk)
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
-│   ├── drv-fb/               # Ring-3 screen server (svc.fb), with the blitters of Intel graphics
+│   ├── drv-fb/               # Ring-3 screen server (svc.fb), Intel HD VSync, HW cursor, BCS blitter, and Haswell 3D RCS0 (render.rs)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
 │   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net
 │   ├── drv-sd/               # Ring-3 driver for memory card readers (SD standard, Realtek RTS5227)
@@ -57,7 +57,7 @@ hollow-star-os/
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── libmedia/             # AAC/MP3 music (mp3.rs), MP4 files, texts of WAV files, JPEG covers and photos without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
-│   ├── libgma/               # Commands for the graphics of Intel netbooks, two pictures for Intel HD
+│   ├── libgma/               # Intel GMA/HD blitter, VSync flip, 64×64 HW cursor, and Gen7.5 Haswell 3D RCS0/pipeline (rcs.rs, gen75.rs)
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
 │   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)

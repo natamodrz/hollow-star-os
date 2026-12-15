@@ -86,7 +86,7 @@ fn delta_main() -> usize {
                     let mut line = Text::<40>::default();
                     let _ = write!(line, "{} {vol}%", tr("Volume", "Głośność"));
                     let louder = tr("Louder\t+5%", "Głośniej\t+5%");
-                    let quieter = tr("Quieter\t−5%", "Ciszej\t−5%");
+                    let quieter = tr("Quieter\t-5%", "Ciszej\t-5%");
                     let mute = if vol == 0 {
                         tr("Sound on", "Włącz dźwięk")
                     } else {

@@ -8,7 +8,8 @@ use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::{CYAN, OK_GREEN};
 use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
+    ACCENT, ACCENT_AMBER, Align, BG, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text,
+    font,
 };
 
 use crate::{MARGIN, TABS, TICKS};
@@ -365,13 +366,13 @@ pub fn draw_page(canvas: &mut Canvas, history: &History, shown: Kind, size: (i32
         }
         let small = Rect::new(area.x + 8, area.y + 8, 42, area.h - 16);
         graph(canvas, small, history, kind, false);
-        canvas.text(&font::BOLD, area.x + 58, area.y + 10, kind.title(), TEXT);
-        canvas.text(
+        canvas.text(&font::BOLD, area.x + 58, area.y + 8, kind.title(), TEXT);
+        canvas.text_wrapped(
             &font::TEXT,
-            area.x + 58,
-            area.y + 32,
+            Rect::new(area.x + 58, area.y + 28, area.w - 64, area.h - 30),
             &history.describe(kind),
             MUTED,
+            Align::Left,
         );
     }
     let area = layout.graph;

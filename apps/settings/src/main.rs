@@ -28,7 +28,7 @@ use libdelta_ui::{
     Text, WARN_RED, aurora, font, glass, pages, settings,
 };
 
-const WIDTH: i32 = 660;
+const WIDTH: i32 = 740;
 const HEIGHT: i32 = 426;
 const LEFT: i32 = sidebar::WIDTH + 24;
 /// Wider rows would be hard to read.
@@ -245,11 +245,21 @@ impl<'a> Row<'a> {
             let width = (self.width / 2).min(190);
             return Rect::new(LEFT, self.y + 24, width, self.choice_height());
         }
-        let columns = match self.count {
+        let mut columns = match self.count {
             5.. if self.key == "sounds" || self.lists_sounds() || self.key == "tz" => 3,
             6.. => 5,
             _ => self.count.max(1),
         };
+        if !matches!(self.key, "accent" | "aurora_color" | "theme" | "picture") && self.count > 1 {
+            let pad = if self.lists_sounds() { DOT + 20 } else { 22 };
+            let widest = self.choices[..self.count]
+                .iter()
+                .map(|(_, name)| font::TEXT.width(name) + pad)
+                .max()
+                .unwrap_or(80);
+            let fit = ((self.width + GAP) / (widest.min(220) + GAP)).max(1) as usize;
+            columns = columns.min(fit);
+        }
         let step = (self.width + GAP) / columns as i32;
         let height = self.choice_height();
         let x = LEFT + (choice % columns) as i32 * step;

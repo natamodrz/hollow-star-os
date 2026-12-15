@@ -14,7 +14,7 @@ use libdelta::delta_abi::{
 use libdelta::{Result, Shm, port_call, println, service_lookup, uptime_ms};
 use libdelta_ui::client::{Event, Window, pixels};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::{BG, MUTED, Text, font};
+use libdelta_ui::{BG, MUTED, Rect, Text, font};
 use libgl::{DEPTH_TEST, Fixed, Gl, LIGHTING, Light, MatrixMode, Mode, ONE, Vertex, mul, sin_cos};
 
 const WIDTH: i32 = 440;
@@ -365,7 +365,7 @@ fn run() -> Result<()> {
     let size = (WIDTH * PICTURE) as usize;
     let mut color = Shm::new(size * 4)?;
     let mut depth = Shm::new(size * 4)?;
-    let mut gpu_port = has_gpu_3d();
+    let gpu_port = has_gpu_3d();
     let mut gpu_shm = gpu_port.and_then(|port| {
         let shm = Shm::new(256 + size * 4).ok()?;
         shm.allow(port).ok()?;
@@ -376,17 +376,13 @@ fn run() -> Result<()> {
     let start = uptime_ms();
     let mut scene = Scene::Torus;
     let (mut frames, mut since, mut rate) = (0u64, start, 0u64);
+    let mut bar_dirty = true;
     loop {
         let ms = uptime_ms() - start;
         let gpu_drew = if scene == Scene::GpuTriangle
             && let (Some(port), Some(shm)) = (gpu_port, gpu_shm.as_mut())
         {
-            if draw_gpu_triangle(port, shm, &mut pixels(&mut color)[..size], ms) {
-                true
-            } else {
-                gpu_port = None;
-                false
-            }
+            draw_gpu_triangle(port, shm, &mut pixels(&mut color)[..size], ms)
         } else {
             false
         };
@@ -406,33 +402,54 @@ fn run() -> Result<()> {
         let now = uptime_ms();
         if now - since >= 1000 {
             (rate, frames, since) = (frames * 1000 / (now - since), 0, now);
+            bar_dirty = true;
         }
         let mut canvas = window.canvas();
-        canvas.fill(canvas.clip(), BG);
         canvas.image(0, 0, &pixels(&mut color)[..size], WIDTH as usize);
-        let mut text = Text::<120>::default();
-        let backend = if gpu_port.is_some() {
-            "GPU RCS0"
+        if bar_dirty {
+            canvas.fill(Rect::new(0, PICTURE, WIDTH, FOOT), BG);
+            let mut text = Text::<120>::default();
+            let backend = if gpu_port.is_some() {
+                "GPU RCS0"
+            } else {
+                "CPU"
+            };
+            let _ = write!(
+                text,
+                "{} ({backend})  ·  {rate} {}  ·  [Tab] {}  [Esc] {}",
+                scene.name(),
+                tr("fps", "kl./s"),
+                tr("Next", "Dalej"),
+                tr("Close", "Zamknij")
+            );
+            canvas.text(&font::TEXT, 10, PICTURE + 7, &text, MUTED);
+            bar_dirty = false;
+            window.present();
         } else {
-            "CPU"
-        };
-        let _ = write!(
-            text,
-            "{} ({backend})  ·  {rate} {}  ·  [Tab] {}  [Esc] {}",
-            scene.name(),
-            tr("fps", "kl./s"),
-            tr("Next", "Dalej"),
-            tr("Close", "Zamknij")
-        );
-        canvas.text(&font::TEXT, 10, PICTURE + 7, &text, MUTED);
-        window.present();
-        match window.event(1) {
+            window.present_part(Rect::new(0, 0, WIDTH, PICTURE));
+        }
+        match window.event(0) {
             Some(Event::Key(KeyCode::Esc, _)) => return Ok(()),
-            Some(Event::Key(KeyCode::Tab, _) | Event::Click { .. }) => scene = scene.next(),
-            Some(Event::Key(KeyCode::Char, '1')) => scene = Scene::Torus,
-            Some(Event::Key(KeyCode::Char, '2')) => scene = Scene::Waves,
-            Some(Event::Key(KeyCode::Char, '3')) => scene = Scene::Planets,
-            Some(Event::Key(KeyCode::Char, '4')) => scene = Scene::GpuTriangle,
+            Some(Event::Key(KeyCode::Tab, _) | Event::Click { .. }) => {
+                scene = scene.next();
+                bar_dirty = true;
+            }
+            Some(Event::Key(KeyCode::Char, '1')) => {
+                scene = Scene::Torus;
+                bar_dirty = true;
+            }
+            Some(Event::Key(KeyCode::Char, '2')) => {
+                scene = Scene::Waves;
+                bar_dirty = true;
+            }
+            Some(Event::Key(KeyCode::Char, '3')) => {
+                scene = Scene::Planets;
+                bar_dirty = true;
+            }
+            Some(Event::Key(KeyCode::Char, '4')) => {
+                scene = Scene::GpuTriangle;
+                bar_dirty = true;
+            }
             _ => {}
         }
     }

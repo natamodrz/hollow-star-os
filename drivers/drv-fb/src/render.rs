@@ -115,6 +115,7 @@ impl Render3d {
 
     /// Submits a Gen7.5 3D triangle batch to `RCS0`, rendering into linear `B8G8R8X8_UNORM`
     /// render target `rt` and waiting for the `PIPE_CONTROL` completion fence.
+    #[allow(dead_code)]
     pub fn draw_batch(&mut self, rt: RenderTarget, header: &Gpu3dHeader, verts: &[u8]) -> bool {
         let count = (header.vertex_count as usize).min(HeapLayout::MAX_VERTICES);
         let vert_bytes = count * core::mem::size_of::<Vertex>();

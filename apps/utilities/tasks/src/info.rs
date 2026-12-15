@@ -8,7 +8,7 @@ use libdelta::delta_abi::{
 };
 use libdelta::{fs, hardware_text, port_call, service_lookup, sys_caps};
 use libdelta_ui::i18n::tr;
-use libdelta_ui::{ACCENT_AMBER, Canvas, MUTED, TEXT, Text, font};
+use libdelta_ui::{ACCENT_AMBER, Align, Canvas, MUTED, Rect, TEXT, Text, font};
 
 use crate::{MARGIN, TABS, Tasks, duration};
 
@@ -59,9 +59,16 @@ impl Lines<'_, '_> {
     fn line(&mut self, label: &str, value: &str) {
         self.canvas
             .text(&font::TEXT, MARGIN + 8, self.y, label, MUTED);
-        self.canvas
-            .text(&font::TEXT, MARGIN + 190, self.y, value, TEXT);
-        self.y += ROW;
+        let vx = MARGIN + 190;
+        let max_w = (self.canvas.width() - vx - MARGIN).max(120);
+        let h = self.canvas.text_wrapped(
+            &font::TEXT,
+            Rect::new(vx, self.y, max_w, ROW * 2),
+            value,
+            TEXT,
+            Align::Left,
+        );
+        self.y += h.max(ROW);
     }
 }
 

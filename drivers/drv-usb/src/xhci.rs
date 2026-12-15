@@ -304,11 +304,17 @@ impl Xhci {
         const SYSTEM: u32 = 1 << 24;
         let mut place = self.registers + offset as usize * 4;
         let mut next = offset;
-        while next != 0 {
+        for _ in 0..64 {
+            if next == 0 {
+                break;
+            }
             let register = place as *mut u32;
             // SAFETY: the kernel mapped all registers of the controller.
             let read = |register: *mut u32| unsafe { read_volatile(register) };
             let ability = read(register);
+            if ability == !0 {
+                break;
+            }
             if ability & 0xFF == LEGACY {
                 // SAFETY: as above. The BIOS lets go of the controller.
                 unsafe { write_volatile(register, ability | SYSTEM) };
@@ -360,7 +366,7 @@ impl Xhci {
     /// Takes the answers of the controller.
     fn poll(&mut self) {
         let ring = self.commands.page;
-        loop {
+        for _ in 0..EVENTS {
             let place = EVENT_RING + self.next_event * ENTRY;
             let kind = ring.get(place + 12);
             if kind & 1 != self.event_cycle {

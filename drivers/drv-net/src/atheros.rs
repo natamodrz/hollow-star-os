@@ -451,7 +451,7 @@ impl Card for Atheros {
 
     fn receive(&mut self, out: &mut [u8; FRAME]) -> Option<usize> {
         self.check_link();
-        loop {
+        for _ in 0..RING {
             let i = self.next_received;
             let state = self.done_ring.read32(16 * i + 12);
             if state & VALID == 0 {
@@ -474,5 +474,6 @@ impl Card for Atheros {
                 return Some(length);
             }
         }
+        None
     }
 }

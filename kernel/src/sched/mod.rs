@@ -228,18 +228,39 @@ pub fn block_until(tick: u64) {
 
 /// Called on every tick of the board timer.
 pub fn ring_alarms(now: u64) {
-    for alarm in ALARMS.lock().iter_mut() {
-        if let Some((_, thread)) = alarm.take_if(|(tick, _)| *tick <= now) {
-            wake(thread);
+    // Collect woken/signaled threads before calling `wake()` / `signal::raise()` so we never hold
+    // `ALARMS` or `SIGNAL_TIMERS` while acquiring `SCHED` or sending SMP IPIs.
+    let mut to_wake = [None; MAX_THREADS];
+    let mut n_wake = 0usize;
+    {
+        let mut alarms = ALARMS.lock();
+        for alarm in alarms.iter_mut() {
+            if let Some((_, thread)) = alarm.take_if(|(tick, _)| *tick <= now) {
+                to_wake[n_wake] = Some(thread);
+                n_wake += 1;
+            }
         }
     }
-    for timer in SIGNAL_TIMERS.lock().iter_mut() {
-        if let Some((tick, every, thread)) = *timer
-            && tick <= now
-        {
-            *timer = (every > 0).then_some((now + every, every, thread));
-            signal::raise(thread, delta_abi::signal::ALRM);
+    for thread in to_wake[..n_wake].iter().flatten() {
+        wake(*thread);
+    }
+
+    let mut to_signal = [None; MAX_THREADS];
+    let mut n_signal = 0usize;
+    {
+        let mut timers = SIGNAL_TIMERS.lock();
+        for timer in timers.iter_mut() {
+            if let Some((tick, every, thread)) = *timer
+                && tick <= now
+            {
+                *timer = (every > 0).then_some((now + every, every, thread));
+                to_signal[n_signal] = Some(thread);
+                n_signal += 1;
+            }
         }
+    }
+    for thread in to_signal[..n_signal].iter().flatten() {
+        signal::raise(*thread, delta_abi::signal::ALRM);
     }
 }
 

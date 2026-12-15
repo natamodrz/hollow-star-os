@@ -210,7 +210,7 @@ impl Packet for Disk {
         channel.wait(COMMAND_MS, DATA_READY)?;
         channel.send(command);
         let mut done = 0;
-        loop {
+        for _ in 0..512 {
             let status = channel.wait_for(COMMAND_MS, 0)?;
             if status & (ERROR | FAULT) != 0 {
                 return Err(errno::EIO);
@@ -220,9 +220,13 @@ impl Packet for Disk {
             }
             let bytes =
                 usize::from(channel.read(LBA_MID)) | usize::from(channel.read(LBA_HIGH)) << 8;
+            if bytes == 0 {
+                return Err(errno::EIO);
+            }
             channel.receive_part(bytes, data.get_mut(done..).unwrap_or(&mut []));
             done += bytes;
         }
+        Err(errno::EIO)
     }
 }
 

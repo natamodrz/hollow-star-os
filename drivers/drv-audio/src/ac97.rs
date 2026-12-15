@@ -74,14 +74,17 @@ impl Device {
 
     pub fn position(&mut self) -> usize {
         let controller = self.controller;
-        // The entry may change between reading both registers.
-        let (entry, left) = loop {
-            let entry = controller.read_8(CURRENT);
-            let left = controller.read_16(LEFT);
+        // The entry may change between reading both registers; bound retries so an RT-priority
+        // glitch on broken hardware can never wedge the CPU.
+        let mut entry = controller.read_8(CURRENT);
+        let mut left = controller.read_16(LEFT);
+        for _ in 0..16 {
             if entry == controller.read_8(CURRENT) {
-                break (entry, left);
+                break;
             }
-        };
+            entry = controller.read_8(CURRENT);
+            left = controller.read_16(LEFT);
+        }
         // The device stops at the last entry, so that one always stays behind it.
         controller.write_8(LAST, (entry + ENTRIES - 1) % ENTRIES);
         controller.write_16(STATUS, 0x1C);

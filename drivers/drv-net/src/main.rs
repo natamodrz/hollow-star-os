@@ -155,7 +155,10 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
     loop {
         let now = uptime_ms();
         let mut busy = false;
-        while let Some(len) = card.receive(&mut frame) {
+        for _ in 0..32 {
+            let Some(len) = card.receive(&mut frame) else {
+                break;
+            };
             received = received.wrapping_add(1);
             if settings.config.mode != NET_OFF {
                 stack.receive(&frame[..len], now);
@@ -185,7 +188,10 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
             *slot = None;
             busy = true;
         }
-        while let Some(len) = stack.transmit(&mut frame) {
+        for _ in 0..32 {
+            let Some(len) = stack.transmit(&mut frame) else {
+                break;
+            };
             if settings.config.mode != NET_OFF {
                 card.send(&frame[..len]);
                 sent = sent.wrapping_add(1);

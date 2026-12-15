@@ -96,7 +96,12 @@ fn serve() -> Result<()> {
         };
         let reply = match msg.tag {
             MSG_IRQ_NOTIFY => {
-                while let Some((byte, from_pointer)) = controller.input() {
+                // Cap bytes drained per IRQ so a floating or wedged i8042 controller cannot
+                // starve `irq_ack` and desktop IPC reads.
+                for _ in 0..64 {
+                    let Some((byte, from_pointer)) = controller.input() else {
+                        break;
+                    };
                     if from_pointer {
                         pointer.byte(byte, uptime_ms());
                     } else {

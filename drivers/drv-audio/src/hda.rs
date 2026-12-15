@@ -204,7 +204,7 @@ impl Device {
         // SAFETY: inside the control page. The controller reads it after the next line.
         unsafe { write_volatile(place as *mut u32, codec << 28 | node << 20 | command) };
         self.write_16(COMMANDS_WRITTEN, next);
-        loop {
+        for _ in 0..64 {
             let arrived = || self.read_16(ANSWERS_WRITTEN) % ENTRIES != self.answer;
             // Codecs answer within microseconds.
             if !(0..2000).any(|_| arrived()) {
@@ -220,6 +220,7 @@ impl Device {
                 return Ok(answer);
             }
         }
+        Err(errno::EIO)
     }
 
     /// First child of a node and their number.

@@ -37,7 +37,7 @@ pub fn receive(me: Current, port: usize, timeout_ms: usize) -> Result<IpcMessage
         if irq::timer_ticks() >= deadline {
             return Err(errno::EAGAIN);
         }
-        if crate::signal::interrupted_timed() {
+        if sched::doomed() || crate::signal::interrupted_timed() {
             return Err(errno::EINTR);
         }
         sched::block_until(deadline);
@@ -143,7 +143,7 @@ fn blocking<R>(
         if let Some(result) = operation(&mut IPC.lock())? {
             return Ok(result);
         }
-        if crate::signal::interrupted() {
+        if sched::doomed() || crate::signal::interrupted() {
             return Err(errno::EINTR);
         }
         sched::block();

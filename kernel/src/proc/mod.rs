@@ -878,7 +878,7 @@ pub fn thread_join(me: Current, tid: usize, out_ptr: usize) -> Result<(), isize>
             }
             return Ok(());
         }
-        if crate::signal::interrupted() {
+        if sched::doomed() || crate::signal::interrupted() {
             let mut threads = THREADS.lock();
             if let Some(slot) = threads
                 .slots
@@ -949,7 +949,7 @@ pub fn wait(me: Current, pid: u64, flags: usize) -> Result<(u64, usize), isize> 
         if no_hang {
             return Err(errno::EAGAIN);
         }
-        if crate::signal::interrupted() {
+        if sched::doomed() || crate::signal::interrupted() {
             return Err(errno::EINTR);
         }
         sched::block();

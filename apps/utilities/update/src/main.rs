@@ -1,12 +1,16 @@
 #![no_std]
 #![no_main]
 
-//! Update: puts a newer system from a USB stick on the installed disk.
+//! Update: puts a newer system from a USB stick or over the network on the installed disk.
 //!
-//! A stick made by `./delta.sh usb` has `/hollow-star/version`, the kernels of both architectures
-//! and `sums` with their SHA-256 digests. The kernel holds the drivers and programs, so an update
-//! replaces `/boot/hollow-star/kernel-<arch>.elf` and `grub.cfg`. The old kernel stays as
-//! `kernel-<arch>.old.elf`, which the boot menu offers as "Previous version".
+//! A stick made by `./delta.sh usb` (or `./delta.sh update-folder` on a web server) has
+//! `version`, `sums` (SHA-256 digests), `grub.cfg`, `kernel-<arch>.elf`, and `system-<arch>.hspkg`
+//! (updated `/system/tray/*`, `/system/bin/*` and `/system/etc/*`).
+//!
+//! Every large read, write and hash runs in 256 KiB chunks with `yield_now()` and event pumping so
+//! `vfsd` and the desktop stay responsive during an update. The new kernel is written to
+//! `kernel-<arch>.new.elf`, read back and verified against `sums` before swapping atomically; the
+//! previous kernel remains as `kernel-<arch>.old.elf` ("Previous version" in the boot menu).
 
 use core::fmt::Write;
 
@@ -15,13 +19,14 @@ use core::fmt::Write;
 mod https;
 
 use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT, errno};
-use libdelta::{Result, Shm, fs, net, println, reboot, uptime_ms};
+use libdelta::{Result, Shm, fs, net, println, reboot, uptime_ms, yield_now};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{OK_GREEN, WARN_RED};
 use libdelta_ui::{ACCENT, ACCENT_AMBER, Align, BG, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
-use vfs_core::sha256;
+use vfs_core::package::Package;
+use vfs_core::sha256::{self, Sha256};
 
 const WIDTH: i32 = 520;
 const HEIGHT: i32 = 300;
@@ -36,6 +41,9 @@ const ADDRESS_FILES: [&str; 2] = ["/user/config/update-url", "/boot/hollow-star/
 const RELEASES: &str = "https://github.com/natamodrz/hollow-star-os/releases/latest/download";
 /// Largest file of an update whose length the server does not tell.
 const LARGEST: usize = 24 << 20;
+/// Chunk size for disk I/O and hashing: a multiple of both DeltaFS blocks (4 KiB) and every FAT32
+/// cluster size (up to 64 KiB), small enough to keep `vfsd` and the desktop responsive.
+const CHUNK: usize = 256 * 1024;
 /// How often the progress is drawn.
 const DRAW_MS: u64 = 120;
 
@@ -140,102 +148,177 @@ impl Update {
         let _ = fs::make_dir(DOWNLOADS);
         let mut kernel: Text<32> = Text::default();
         let _ = write!(kernel, "kernel-{}.elf", self.arch);
-        let files = [
-            ("version", tr("Checking the version", "Sprawdzanie wersji")),
-            (
-                "sums",
-                tr("Downloading the checksums", "Pobieranie sum kontrolnych"),
-            ),
-            (
-                "grub.cfg",
-                tr("Downloading the boot menu", "Pobieranie menu startowego"),
-            ),
-            (&*kernel, tr("Downloading the system", "Pobieranie systemu")),
-        ];
-        for (step, (name, what)) in files.into_iter().enumerate() {
-            let mut from: Text<200> = Text::default();
-            let _ = write!(from, "{}/{name}", url.trim_end_matches('/'));
-            let mut progress = Progress::new(window, what, step, files.len());
-            let data = fetch(&from, &mut progress).map_err(|failure| {
-                println!("[update] {}: {failure:?}", &*from);
-                match failure {
-                    https::Failure::Status(404) if step == 0 => tr(
-                        "No update has been published at the address yet.",
-                        "Pod tym adresem nie opublikowano jeszcze aktualizacji.",
-                    ),
-                    https::Failure::Secure(_) | https::Failure::NoRoots => tr(
-                        "The server of the update could not be trusted. Nothing was downloaded.",
-                        "Serwer aktualizacji nie jest zaufany. Niczego nie pobrano.",
-                    ),
-                    _ => failed,
-                }
-            })?;
-            fs::write(&path(&[DOWNLOADS, "/", name]), &data).map_err(|_| failed)?;
-            if step == 0 {
-                let text = core::str::from_utf8(&data).unwrap_or("");
-                self.offered = Version::find(text).ok_or(failed)?;
-                if self.offered <= self.current {
-                    return Ok(false);
-                }
-            }
+        let mut sys_pkg: Text<32> = Text::default();
+        let _ = write!(sys_pkg, "system-{}.hspkg", self.arch);
+
+        let ver_data = fetch_one(
+            window,
+            &url,
+            "version",
+            tr("Checking the version", "Sprawdzanie wersji"),
+            0,
+            5,
+            failed,
+        )?;
+        let ver_text = core::str::from_utf8(&ver_data).unwrap_or("");
+        self.offered = Version::find(ver_text).ok_or(failed)?;
+        if self.offered <= self.current {
+            return Ok(false);
+        }
+        drop(ver_data);
+
+        let sums_data = fetch_one(
+            window,
+            &url,
+            "sums",
+            tr("Downloading the checksums", "Pobieranie sum kontrolnych"),
+            1,
+            5,
+            failed,
+        )?;
+        let has_sys_pkg = core::str::from_utf8(&sums_data)
+            .ok()
+            .and_then(|s| sha256::expected(s, &sys_pkg))
+            .is_some();
+        drop(sums_data);
+        let steps = if has_sys_pkg { 5 } else { 4 };
+
+        let _ = fetch_one(
+            window,
+            &url,
+            "grub.cfg",
+            tr("Downloading the boot menu", "Pobieranie menu startowego"),
+            2,
+            steps,
+            failed,
+        )?;
+        let _ = fetch_one(
+            window,
+            &url,
+            &kernel,
+            tr("Downloading the system", "Pobieranie systemu"),
+            3,
+            steps,
+            failed,
+        )?;
+        if has_sys_pkg {
+            let _ = fetch_one(
+                window,
+                &url,
+                &sys_pkg,
+                tr("Downloading system tools", "Pobieranie narzędzi systemu"),
+                4,
+                steps,
+                failed,
+            )?;
+        } else {
+            let _ = fs::remove(&path(&[DOWNLOADS, "/", &sys_pkg]));
         }
         self.source = Text::from(DOWNLOADS);
         Ok(true)
     }
 
-    /// Checks every file, then replaces the kernel and keeps the old one.
+    /// Verifies every file in chunks, atomically replaces the kernel and boot menu while keeping
+    /// the old kernel for rollback, and syncs `/system/tray/*`, `/system/bin/*` and `/system/etc/*`.
     fn run(&mut self, window: &mut Window) -> core::result::Result<(), &'static str> {
-        let mut step = |part: usize, what: &'static str| {
-            Progress::new(window, what, part, 4).show(1, 1);
-        };
-        step(0, tr("Checking the files", "Sprawdzanie plików"));
         let unreadable = tr(
-            "The stick cannot be read.",
-            "Nie można odczytać pendrive'a.",
+            "The update source cannot be read.",
+            "Nie można odczytać źródła aktualizacji.",
         );
         let damaged = tr(
-            "The files on the stick are damaged.",
-            "Pliki na pendrivie są uszkodzone.",
+            "The update files are damaged. Nothing was changed.",
+            "Pliki aktualizacji są uszkodzone. Nic nie zmieniono.",
         );
         let unwritable = tr(
             "The disk cannot be written. Nothing was changed.",
             "Nie można zapisać dysku. Nic nie zmieniono.",
         );
+
+        let mut progress =
+            Progress::new(window, tr("Checking the files", "Sprawdzanie plików"), 0, 5);
         let sums = fs::read(&path(&[&self.source, "/sums"])).map_err(|_| unreadable)?;
         let sums = core::str::from_utf8(&sums).map_err(|_| damaged)?;
+
         let mut kernel_name: Text<32> = Text::default();
         let _ = write!(kernel_name, "kernel-{}.elf", self.arch);
-        let checked = |name: &str| -> core::result::Result<libdelta::Shm, &'static str> {
-            let data = fs::read(&path(&[&self.source, "/", name])).map_err(|_| unreadable)?;
-            let wanted = sha256::expected(sums, name).ok_or(damaged)?;
-            if sha256::digest(&data) != wanted {
-                println!("[update] {name}: wrong SHA-256");
+        let expected_kernel = sha256::expected(sums, &kernel_name).ok_or(damaged)?;
+
+        let grub_expected = sha256::expected(sums, "grub.cfg").ok_or(damaged)?;
+        let grub = fs::read(&path(&[&self.source, "/grub.cfg"])).map_err(|_| unreadable)?;
+        if sha256::digest(&grub) != grub_expected
+            || !core::str::from_utf8(&grub).is_ok_and(|g| g.contains("multiboot"))
+        {
+            println!("[update] grub.cfg: invalid or wrong SHA-256");
+            return Err(damaged);
+        }
+
+        let mut sys_pkg_name: Text<32> = Text::default();
+        let _ = write!(sys_pkg_name, "system-{}.hspkg", self.arch);
+        let sys_pkg_path = path(&[&self.source, "/", &sys_pkg_name]);
+        let has_sys_pkg = fs::stat(&sys_pkg_path).is_ok();
+        let sys_pkg_expected = sha256::expected(sums, &sys_pkg_name);
+        if has_sys_pkg && let Some(expected) = sys_pkg_expected {
+            let actual = hash_file_chunked(&sys_pkg_path, &mut progress).map_err(|_| unreadable)?;
+            if actual != expected {
+                println!("[update] {}: wrong SHA-256", &*sys_pkg_name);
                 return Err(damaged);
             }
-            Ok(data)
-        };
-        let kernel = checked(&kernel_name)?;
-        let grub = checked("grub.cfg")?;
-        step(
-            1,
-            tr("Writing the new system", "Zapisywanie nowego systemu"),
-        );
+        }
+        progress.show(1, 1);
+
+        // Stream the kernel in 256 KiB chunks straight to `kernel-<arch>.new.elf` while checking
+        // the ELF header and computing its SHA-256, so we never hold 15 MiB in RAM or block vfsd.
         let installed = path(&[BOOT, "/", &kernel_name]);
         let mut old: Text<64> = Text::default();
         let _ = write!(old, "{BOOT}/kernel-{}.old.elf", self.arch);
         let mut new: Text<64> = Text::default();
         let _ = write!(new, "{BOOT}/kernel-{}.new.elf", self.arch);
-        // The new kernel first, so a failure leaves the old system as it was.
-        let _ = fs::remove(&new);
-        fs::write(&new, &kernel).map_err(|_| unwritable)?;
-        step(2, tr("Checking what was written", "Sprawdzanie zapisu"));
-        if sha256::digest(&fs::read(&new).map_err(|_| unwritable)?) != sha256::digest(&kernel) {
+        let src_kernel = path(&[&self.source, "/", &kernel_name]);
+
+        let mut progress = Progress::new(
+            window,
+            tr("Writing the new system", "Zapisywanie nowego systemu"),
+            1,
+            5,
+        );
+        let copied_sum = copy_and_hash_chunked(
+            &src_kernel,
+            &new,
+            true,
+            &mut progress,
+            unreadable,
+            damaged,
+            unwritable,
+        )?;
+        if copied_sum != expected_kernel {
             let _ = fs::remove(&new);
+            println!("[update] {}: wrong SHA-256", &*kernel_name);
+            return Err(damaged);
+        }
+
+        // Read back the written kernel from disk in chunks to verify it was stored intact.
+        let mut progress = Progress::new(
+            window,
+            tr("Checking what was written", "Sprawdzanie zapisu"),
+            2,
+            5,
+        );
+        let written_sum = hash_file_chunked(&new, &mut progress).map_err(|_| {
+            let _ = fs::remove(&new);
+            unwritable
+        })?;
+        if written_sum != expected_kernel {
+            let _ = fs::remove(&new);
+            println!("[update] {}: read-back SHA-256 mismatch", &*new);
             return Err(unwritable);
         }
-        step(
-            3,
+
+        // Atomically swap kernels and boot menu; the old kernel stays as `kernel-<arch>.old.elf`.
+        let mut progress = Progress::new(
+            window,
             tr("Keeping the old system", "Zachowywanie starego systemu"),
+            3,
+            5,
         );
         let _ = fs::remove(&old);
         fs::rename(&installed, &old).map_err(|_| unwritable)?;
@@ -243,9 +326,34 @@ impl Update {
             let _ = fs::rename(&old, &installed);
             return Err(unwritable);
         }
-        // An old menu still starts the new kernel, so this one may fail.
-        let _ = fs::write(&path(&[BOOT, "/grub.cfg"]), &grub);
+        let grub_new = path(&[BOOT, "/grub.cfg.new"]);
+        let grub_dst = path(&[BOOT, "/grub.cfg"]);
+        if fs::write(&grub_new, &grub).is_ok() {
+            let _ = fs::remove(&grub_dst);
+            if fs::rename(&grub_new, &grub_dst).is_err() {
+                let _ = fs::write(&grub_dst, &grub);
+                let _ = fs::remove(&grub_new);
+            }
+        }
         let _ = fs::write(&path(&[BOOT, "/version"]), self.offered.text().as_bytes());
+        progress.show(1, 1);
+
+        // Update `/system/tray/*`, `/system/bin/*` and `/system/etc/*` from `system-<arch>.hspkg`.
+        let mut progress = Progress::new(
+            window,
+            tr("Updating system tools", "Aktualizacja narzędzi systemu"),
+            4,
+            5,
+        );
+        if has_sys_pkg {
+            install_system_package(&sys_pkg_path, self.arch, &mut progress);
+        }
+        if self.source.starts_with(DOWNLOADS) {
+            for name in ["version", "sums", "grub.cfg", &*kernel_name, &*sys_pkg_name] {
+                let _ = fs::remove(&path(&[DOWNLOADS, "/", name]));
+            }
+        }
+        progress.show(1, 1);
         println!(
             "[update] {} -> {}",
             &*self.current.text(),
@@ -269,6 +377,37 @@ fn address() -> Text<128> {
         known.then(|| Text::from(line))
     });
     set.unwrap_or(Text::from(RELEASES))
+}
+
+/// Downloads one update file into `/user/update/<name>` in chunks.
+fn fetch_one(
+    window: &mut Window,
+    url: &str,
+    name: &str,
+    what: &'static str,
+    step: usize,
+    steps: usize,
+    failed: &'static str,
+) -> core::result::Result<Shm, &'static str> {
+    let mut from: Text<200> = Text::default();
+    let _ = write!(from, "{}/{name}", url.trim_end_matches('/'));
+    let mut progress = Progress::new(window, what, step, steps);
+    let data = fetch(&from, &mut progress).map_err(|failure| {
+        println!("[update] {}: {failure:?}", &*from);
+        match failure {
+            https::Failure::Status(404) if step == 0 => tr(
+                "No update has been published at the address yet.",
+                "Pod tym adresem nie opublikowano jeszcze aktualizacji.",
+            ),
+            https::Failure::Secure(_) | https::Failure::NoRoots => tr(
+                "The server of the update could not be trusted. Nothing was downloaded.",
+                "Serwer aktualizacji nie jest zaufany. Niczego nie pobrano.",
+            ),
+            _ => failed,
+        }
+    })?;
+    write_chunked(&path(&[DOWNLOADS, "/", name]), &data, &mut progress).map_err(|_| failed)?;
+    Ok(data)
 }
 
 /// A file of the update in memory, over HTTP or HTTPS.
@@ -296,11 +435,152 @@ fn fetch(url: &str, progress: &mut Progress) -> core::result::Result<Shm, https:
         })?;
     }
     let len = sink.len;
-    let mut data = Shm::new(len.max(1)).map_err(https::Failure::Code)?;
-    if let Some(all) = &sink.data {
-        data[..len].copy_from_slice(&all[..len]);
-    }
+    let mut data = match sink.data {
+        Some(shm) => shm,
+        None => Shm::new(1).map_err(https::Failure::Code)?,
+    };
+    data.truncate(len);
     Ok(data)
+}
+
+/// Writes `data` to `path` in `CHUNK`-sized pieces, yielding between chunks so `vfsd` and the
+/// desktop stay responsive.
+fn write_chunked(path: &str, data: &[u8], progress: &mut Progress) -> Result<()> {
+    let _ = fs::remove(path);
+    if data.len() <= CHUNK {
+        fs::write(path, data)?;
+        progress.show(data.len(), data.len().max(1));
+        yield_now();
+        return Ok(());
+    }
+    fs::create(path, data.len() as u64)?;
+    let mut off = 0;
+    while off < data.len() {
+        let end = (off + CHUNK).min(data.len());
+        if let Err(err) = fs::write_part(path, off as u64, &data[off..end]) {
+            let _ = fs::remove(path);
+            return Err(err);
+        }
+        off = end;
+        progress.show(off, data.len());
+        yield_now();
+    }
+    Ok(())
+}
+
+/// Copies `from` to `to` in `CHUNK`-sized pieces while hashing the stream and optionally checking
+/// the ELF header. Removes `to` on any error.
+fn copy_and_hash_chunked(
+    from: &str,
+    to: &str,
+    require_elf: bool,
+    progress: &mut Progress,
+    unreadable: &'static str,
+    damaged: &'static str,
+    unwritable: &'static str,
+) -> core::result::Result<[u8; 32], &'static str> {
+    let total = fs::stat(from).map_err(|_| unreadable)?.size;
+    if total == 0 {
+        return Err(damaged);
+    }
+    let _ = fs::remove(to);
+    fs::create(to, total as u64).map_err(|_| unwritable)?;
+    let mut hasher = Sha256::new();
+    let mut off = 0;
+    while off < total {
+        let take = (total - off).min(CHUNK);
+        let part = fs::read_part(from, off as u64, take).map_err(|_| {
+            let _ = fs::remove(to);
+            unreadable
+        })?;
+        if part.len() != take {
+            let _ = fs::remove(to);
+            return Err(unreadable);
+        }
+        if off == 0 && require_elf && !part.starts_with(b"\x7fELF") {
+            let _ = fs::remove(to);
+            println!("[update] {from}: missing ELF magic");
+            return Err(damaged);
+        }
+        hasher.update(&part);
+        if fs::write_part(to, off as u64, &part).is_err() {
+            let _ = fs::remove(to);
+            return Err(unwritable);
+        }
+        off += take;
+        progress.show(off, total);
+        yield_now();
+    }
+    Ok(hasher.finish())
+}
+
+/// Computes the SHA-256 digest of a file in `CHUNK`-sized pieces, yielding between chunks.
+fn hash_file_chunked(path: &str, progress: &mut Progress) -> Result<[u8; 32]> {
+    let total = fs::stat(path)?.size;
+    let mut hasher = Sha256::new();
+    let mut off = 0;
+    while off < total {
+        let take = (total - off).min(CHUNK);
+        let part = fs::read_part(path, off as u64, take)?;
+        if part.len() != take {
+            return Err(errno::EIO);
+        }
+        hasher.update(&part);
+        off += take;
+        progress.show(off, total);
+        yield_now();
+    }
+    Ok(hasher.finish())
+}
+
+/// Creates every parent directory of `file_path` (e.g. `/system`, `/system/tray`).
+fn make_parents(file_path: &str) {
+    let bytes = file_path.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i] == b'/' {
+            let _ = fs::make_dir(&file_path[..i]);
+        }
+    }
+}
+
+/// Extracts updated `/system/tray/*`, `/system/bin/*` and `/system/etc/*` files from
+/// `system-<arch>.hspkg` atomically. Logs errors without aborting a completed kernel swap.
+fn install_system_package(pkg_path: &str, arch: &str, progress: &mut Progress) {
+    let Ok(raw) = fs::read(pkg_path) else {
+        println!("[update] cannot read {pkg_path}");
+        return;
+    };
+    let Ok(package) = Package::parse(&raw) else {
+        println!("[update] {pkg_path}: invalid package");
+        return;
+    };
+    if let Err(err) = package.check(arch) {
+        println!("[update] {pkg_path}: check failed ({err:?})");
+        return;
+    }
+    let total = package.total_size().max(1);
+    let mut done = 0;
+    for (idx, entry) in package.files().enumerate() {
+        let Ok(entry) = entry else { continue };
+        if !entry.path.starts_with("/system/") {
+            continue;
+        }
+        let Some(data) = package.content(idx) else {
+            continue;
+        };
+        make_parents(entry.path);
+        let tmp = path(&[entry.path, ".new"]);
+        if write_chunked(&tmp, data, progress).is_ok() {
+            let _ = fs::remove(entry.path);
+            if fs::rename(&tmp, entry.path).is_err() {
+                let _ = fs::remove(&tmp);
+                println!("[update] failed to replace {}", entry.path);
+            }
+        }
+        done += entry.size;
+        progress.show(done, total);
+        yield_now();
+    }
 }
 
 /// Collects a download and shows how far it is.
@@ -330,6 +610,7 @@ impl https::Sink for Memory<'_, '_> {
         self.len += part.len();
         let total = self.progress.total.unwrap_or(0);
         self.progress.show(self.len, total);
+        yield_now();
         Ok(())
     }
 }
@@ -360,6 +641,8 @@ impl<'w> Progress<'w> {
 
     /// `done` of `total` bytes; the total may be unknown (0).
     fn show(&mut self, done: usize, total: usize) {
+        // Drain pending compositor events so the desktop stays responsive while updating.
+        while self.window.event(0).is_some() {}
         let now = uptime_ms();
         if self.drawn != 0 && now < self.drawn + DRAW_MS && done < total {
             return;

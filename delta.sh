@@ -293,9 +293,12 @@ port_files() {
 # Puts the kernels and the live disks of both architectures into `target/boot` and prints them as
 # `<file>=<path>`, with paths below `$1`.
 boot_files() {
-  local folder="$1" objcopy arch kernel
+  local folder="$1" objcopy arch kernel ver pkg_files=() pkg dst built
   objcopy="$(find_objcopy)"
   mkdir -p target/boot
+  ver="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+  printf '%s\n' "$ver" >target/boot/version
+  cp tools/grub.cfg target/boot/grub.cfg
   for arch in x86 x86_64; do
     kernel="target/kernel-$arch.elf"
     [ "$arch" = "x86_64" ] && kernel="target/kernel-x86_64.mb.elf"
@@ -305,11 +308,33 @@ boot_files() {
     gzip -9nf "target/boot/live-$arch.img"
     echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
     echo "target/boot/live-$arch.img.gz=$folder/live-$arch.img.gz"
+    # Pack updated /system/tray/* and /system/bin/* into system-$arch.hspkg so OTA/USB updates
+    # keep tray daemons and system tools in sync with the new kernel.
+    built="$(program_dir "$arch")"
+    pkg_files=()
+    while read -r pkg dst; do
+      case "$dst" in
+        /system/tray/*|/system/bin/*)
+          [ -f "$built/$pkg" ] && pkg_files+=("$built/$pkg=$dst")
+          ;;
+      esac
+    done < <(disk_apps)
+    [ -f ports/bash/bash.bashrc ] && pkg_files+=("ports/bash/bash.bashrc=/system/etc/bash.bashrc")
+    printf 'name=hollow-star-system\nversion=%s\nauthor=Hollow Star OS\narch=%s\ndescription=System tray daemons and tools\npermissions=system\n' \
+      "$ver" "$arch" >"target/boot/system-$arch.manifest"
+    if [ "${#pkg_files[@]}" -gt 0 ]; then
+      python3 tools/hspkg.py pack "target/boot/system-$arch.hspkg" "target/boot/system-$arch.manifest" "${pkg_files[@]}" >&2
+      echo "target/boot/system-$arch.hspkg=$folder/system-$arch.hspkg"
+    fi
   done
   # For updates of installed systems: the version and SHA-256 digests of the files.
-  grep -m1 '^version' Cargo.toml | cut -d'"' -f2 >target/boot/version
-  cp tools/grub.cfg target/boot/grub.cfg
-  (cd target/boot && shasum -a 256 kernel-x86.elf kernel-x86_64.elf grub.cfg >sums)
+  (
+    cd target/boot
+    local sum_files=(kernel-x86.elf kernel-x86_64.elf grub.cfg)
+    [ -f system-x86.hspkg ] && sum_files+=(system-x86.hspkg)
+    [ -f system-x86_64.hspkg ] && sum_files+=(system-x86_64.hspkg)
+    shasum -a 256 "${sum_files[@]}" >sums
+  )
   echo "target/boot/version=$folder/version"
   echo "target/boot/sums=$folder/sums"
   # Shows the entry for the automatic tests in the boot menu.
@@ -321,9 +346,9 @@ boot_files() {
 
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
 # Puts the files of an update for installed systems into `target/update`: `version`, `sums`,
-# `grub.cfg` and the kernels of both architectures. Any web server can offer the folder, for
-# example `python3 -m http.server -d target/update 8000`; the Update program reads its address
-# from `/user/config/update-url` (such as `http://<computer>:8000`).
+# `grub.cfg`, `system-<arch>.hspkg` and the kernels of both architectures. Any web server can offer
+# the folder, for example `python3 -m http.server -d target/update 8000`; the Update program reads
+# its address from `/user/config/update-url` (such as `http://<computer>:8000`).
 cmd_update_folder() {
   PROFILE=release ARCH=all cmd_build
   port_files x86 > /dev/null && port_files x86_64 > /dev/null
@@ -332,6 +357,9 @@ cmd_update_folder() {
   mkdir -p target/update
   cp target/boot/version target/boot/sums target/boot/grub.cfg target/boot/kernel-x86.elf \
     target/boot/kernel-x86_64.elf target/update/
+  for arch in x86 x86_64; do
+    [ -f "target/boot/system-$arch.hspkg" ] && cp "target/boot/system-$arch.hspkg" target/update/
+  done
   (cd target/update && shasum -a 256 -c sums >/dev/null) || { err "The sums do not match"; exit 1; }
   ok "Update $(cat target/update/version) in target/update"
 }

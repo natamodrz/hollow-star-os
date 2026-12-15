@@ -3,6 +3,9 @@
 #define _NETINET_IN_H
 #include <stdint.h>
 #include <sys/socket.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef uint16_t in_port_t;
 typedef uint32_t in_addr_t;
 struct in_addr {
@@ -39,4 +42,7 @@ struct sockaddr_in6 {
 #define ntohs(x) __builtin_bswap16(x)
 #define htonl(x) __builtin_bswap32(x)
 #define ntohl(x) __builtin_bswap32(x)
+#ifdef __cplusplus
+}
+#endif
 #endif

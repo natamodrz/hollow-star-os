@@ -1,6 +1,9 @@
 #ifndef _STRING_H
 #define _STRING_H
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 void *memcpy(void *to, const void *from, size_t count);
 void *memmove(void *to, const void *from, size_t count);
 void *memset(void *to, int value, size_t count);
@@ -23,6 +26,7 @@ size_t strspn(const char *s, const char *accept);
 size_t strcspn(const char *s, const char *reject);
 char *strtok(char *s, const char *separators);
 char *strerror(int code);
+int strerror_r(int code, char *buf, size_t buflen);
 char *stpcpy(char *to, const char *from);
 char *stpncpy(char *to, const char *from, size_t count);
 void *mempcpy(void *to, const void *from, size_t count);
@@ -40,5 +44,8 @@ int strcasecmp(const char *a, const char *b);
 int strncasecmp(const char *a, const char *b, size_t count);
 int strcoll(const char *a, const char *b);
 int strverscmp(const char *a, const char *b);
+#ifdef __cplusplus
+}
+#endif
 #include <strings.h>
 #endif

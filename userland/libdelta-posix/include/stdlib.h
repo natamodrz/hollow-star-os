@@ -1,12 +1,22 @@
 #ifndef _STDLIB_H
 #define _STDLIB_H
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct { int quot, rem; } div_t;
+typedef struct { long quot, rem; } ldiv_t;
+typedef struct { long long quot, rem; } lldiv_t;
+div_t div(int n, int d);
+ldiv_t ldiv(long n, long d);
+lldiv_t lldiv(long long n, long long d);
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #define RAND_MAX 0x7fffffff
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *data, size_t size);
+void *aligned_alloc(size_t alignment, size_t size);
 void free(void *data);
 _Noreturn void exit(int code);
 _Noreturn void abort(void);
@@ -38,6 +48,7 @@ unsigned long strtoul(const char *s, char **end, int base);
 unsigned long long strtoull(const char *s, char **end, int base);
 double strtod(const char *s, char **end);
 float strtof(const char *s, char **end);
+long double strtold(const char *s, char **end);
 double atof(const char *s);
 long long atoll(const char *s);
 long long llabs(long long x);
@@ -47,5 +58,13 @@ void srandom(unsigned int seed);
 int atexit(void (*handler)(void));
 /* Every character is one byte. */
 #define MB_CUR_MAX 1
+int mbtowc(wchar_t *pwc, const char *s, size_t n);
+int wctomb(char *s, wchar_t wc);
+int mblen(const char *s, size_t n);
+size_t mbstowcs(wchar_t *dst, const char *src, size_t len);
+size_t wcstombs(char *dst, const wchar_t *src, size_t len);
 char *mktemp(char *pattern);
+#ifdef __cplusplus
+}
+#endif
 #endif

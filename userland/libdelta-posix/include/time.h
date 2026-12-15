@@ -1,6 +1,9 @@
 #ifndef _TIME_H
 #define _TIME_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct timespec {
     time_t tv_sec;
     long tv_nsec;
@@ -27,4 +30,7 @@ char *asctime(const struct tm *time);
 char *asctime_r(const struct tm *time, char *out);
 char *ctime(const time_t *when);
 char *ctime_r(const time_t *when, char *out);
+#ifdef __cplusplus
+}
+#endif
 #endif

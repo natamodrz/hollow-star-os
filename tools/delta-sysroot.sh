@@ -34,6 +34,13 @@ for source in userland/libdelta-posix/src/c/*.c; do
 done
 rm -f "$root/lib/libc.a"
 "$tools/llvm-ar" qcsL "$root/lib/libc.a" "target/$target/release/libc_delta.a" "${objects[@]}"
+# Build OpenGL ES 1.1 software library (libGLESv1_CM.a / libGL.a).
+"${DELTA_HOST_CC:-clang}" "${clang_target[@]}" -std=c11 -O2 -ffreestanding -nostdlibinc -fPIE \
+  -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections -Wall -Wextra \
+  -I "$root/include" -c userland/libdelta-posix/src/gles1.c -o "$root/obj/gles1.o"
+rm -f "$root/lib/libGLESv1_CM.a" "$root/lib/libGL.a"
+"$tools/llvm-ar" rcs "$root/lib/libGLESv1_CM.a" "$root/obj/gles1.o"
+cp "$root/lib/libGLESv1_CM.a" "$root/lib/libGL.a"
 for empty in m pthread rt crypt util dl; do
   rm -f "$root/lib/lib$empty.a"
   "$tools/llvm-ar" rcs "$root/lib/lib$empty.a"

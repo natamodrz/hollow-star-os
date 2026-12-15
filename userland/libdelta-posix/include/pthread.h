@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef unsigned long pthread_t;
 typedef unsigned int pthread_key_t;
@@ -111,4 +114,7 @@ int pthread_key_delete(pthread_key_t key);
 void *pthread_getspecific(pthread_key_t key);
 int pthread_setspecific(pthread_key_t key, const void *value);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

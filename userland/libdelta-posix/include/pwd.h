@@ -2,6 +2,9 @@
 #ifndef _PWD_H
 #define _PWD_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct passwd {
     char *pw_name;
     char *pw_passwd;
@@ -16,4 +19,7 @@ struct passwd *getpwuid(uid_t uid);
 void setpwent(void);
 void endpwent(void);
 struct passwd *getpwent(void);
+#ifdef __cplusplus
+}
+#endif
 #endif

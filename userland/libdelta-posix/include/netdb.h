@@ -3,6 +3,9 @@
 #ifndef _NETDB_H
 #define _NETDB_H
 #include <netinet/in.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct hostent {
     char *h_name;
     char **h_aliases;
@@ -61,4 +64,7 @@ void freeaddrinfo(struct addrinfo *info);
 const char *gai_strerror(int error);
 int getnameinfo(const struct sockaddr *address, socklen_t length, char *host, socklen_t host_size, char *service, socklen_t service_size, int flags);
 const char *hstrerror(int error);
+#ifdef __cplusplus
+}
+#endif
 #endif

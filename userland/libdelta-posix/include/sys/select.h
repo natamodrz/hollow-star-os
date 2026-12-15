@@ -2,6 +2,9 @@
 #ifndef _SYS_SELECT_H
 #define _SYS_SELECT_H
 #include <sys/time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define FD_SETSIZE 64
 typedef struct {
     unsigned long bits[FD_SETSIZE / (8 * sizeof(unsigned long))];
@@ -13,4 +16,7 @@ typedef struct {
 #define FD_CLR(fd, set) ((set)->bits[__FD_WORD(fd)] &= ~__FD_BIT(fd))
 #define FD_ISSET(fd, set) (((set)->bits[__FD_WORD(fd)] & __FD_BIT(fd)) != 0)
 int select(int count, fd_set *read, fd_set *write, fd_set *error, struct timeval *timeout);
+#ifdef __cplusplus
+}
+#endif
 #endif

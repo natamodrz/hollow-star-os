@@ -1,6 +1,9 @@
 /* Name of the system (libdelta-posix). */
 #ifndef _SYS_UTSNAME_H
 #define _SYS_UTSNAME_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct utsname {
     char sysname[65];
     char nodename[65];
@@ -10,4 +13,7 @@ struct utsname {
     char domainname[65];
 };
 int uname(struct utsname *out);
+#ifdef __cplusplus
+}
+#endif
 #endif

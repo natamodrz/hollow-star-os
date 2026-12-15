@@ -2,6 +2,9 @@
 #ifndef _INTTYPES_H
 #define _INTTYPES_H
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define PRId8 "d"
 #define PRId16 "d"
 #define PRId32 "d"
@@ -37,4 +40,7 @@
 #define SCNx64 __UINT64_FMTx__
 intmax_t strtoimax(const char *text, char **end, int base);
 uintmax_t strtoumax(const char *text, char **end, int base);
+#ifdef __cplusplus
+}
+#endif
 #endif

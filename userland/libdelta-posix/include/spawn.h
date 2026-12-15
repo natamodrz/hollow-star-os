@@ -2,6 +2,9 @@
 #define _SPAWN_H
 #include <sys/types.h>
 #define __SPAWN_STEPS 16
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct __spawn_action {
     int kind; /* 1 close, 2 dup2, 3 open */
     int fd;
@@ -28,4 +31,7 @@ int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *actions, int fd
                                      const char *path, int flags, mode_t mode);
 int posix_spawnattr_init(posix_spawnattr_t *attr);
 int posix_spawnattr_destroy(posix_spawnattr_t *attr);
+#ifdef __cplusplus
+}
+#endif
 #endif

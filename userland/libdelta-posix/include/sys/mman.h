@@ -2,6 +2,9 @@
 #ifndef _SYS_MMAN_H
 #define _SYS_MMAN_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define PROT_NONE 0
 #define PROT_READ 1
 #define PROT_WRITE 2
@@ -22,4 +25,7 @@ int mlock(const void *address, size_t length);
 int munlock(const void *address, size_t length);
 int shm_open(const char *name, int oflag, mode_t mode);
 int shm_unlink(const char *name);
+#ifdef __cplusplus
+}
+#endif
 #endif

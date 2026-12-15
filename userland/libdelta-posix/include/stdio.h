@@ -3,6 +3,9 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define EOF (-1)
 #define BUFSIZ 1024
 #define _IOFBF 0
@@ -75,4 +78,7 @@ int setvbuf(FILE *file, char *buffer, int mode, size_t size);
 void setbuf(FILE *file, char *buffer);
 void setlinebuf(FILE *file);
 FILE *tmpfile(void);
+#ifdef __cplusplus
+}
+#endif
 #endif

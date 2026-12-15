@@ -1,6 +1,9 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef void (*sighandler_t)(int);
 typedef int sig_atomic_t;
 #define SIG_DFL ((sighandler_t)0)
@@ -63,4 +66,7 @@ int sigdelset(sigset_t *set, int number);
 int sigismember(const sigset_t *set, int number);
 int sigprocmask(int how, const sigset_t *set, sigset_t *old);
 int sigsuspend(const sigset_t *mask);
+#ifdef __cplusplus
+}
+#endif
 #endif

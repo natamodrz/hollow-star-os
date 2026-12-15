@@ -2,6 +2,9 @@
 #ifndef _GLOB_H
 #define _GLOB_H
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef struct {
     size_t gl_pathc;
     char **gl_pathv;
@@ -19,4 +22,7 @@ typedef struct {
 #define GLOB_NOMATCH 3
 int glob(const char *pattern, int flags, int (*error)(const char *path, int code), glob_t *out);
 void globfree(glob_t *found);
+#ifdef __cplusplus
+}
+#endif
 #endif

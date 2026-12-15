@@ -1,6 +1,9 @@
 #ifndef _SYS_WAIT_H
 #define _SYS_WAIT_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define WNOHANG 1
 #define WEXITSTATUS(s) (((s) >> 8) & 0xff)
 #define WIFEXITED(s) (((s) & 0x7f) == 0)
@@ -20,4 +23,7 @@ pid_t wait(int *status);
 #define WIFSTOPPED(s) (((s) & 0xff) == 0x7f)
 #define WSTOPSIG(s) (((s) >> 8) & 0xff)
 #define WIFCONTINUED(s) 0
+#ifdef __cplusplus
+}
+#endif
 #endif

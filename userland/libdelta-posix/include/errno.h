@@ -1,5 +1,8 @@
 #ifndef _ERRNO_H
 #define _ERRNO_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern int errno;
 #define EPERM 1
 #define ENOENT 2
@@ -59,4 +62,7 @@ extern int errno;
 #define ENOTSOCK 88
 #define EPROTONOSUPPORT 93
 #define ECANCELED 125
+#ifdef __cplusplus
+}
+#endif
 #endif

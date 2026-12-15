@@ -21,6 +21,13 @@ SECTIONS
         *(.data.rel.ro .data.rel.ro.*)
     } :rodata
 
+    .init_array : ALIGN(8) {
+        PROVIDE_HIDDEN(__init_array_start = .);
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
+        KEEP(*(.init_array .ctors))
+        PROVIDE_HIDDEN(__init_array_end = .);
+    } :rodata
+
     .data : ALIGN(4096) {
         *(.data .data.*)
         *(.got .got.* .got.plt)

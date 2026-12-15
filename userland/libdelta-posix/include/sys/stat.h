@@ -2,6 +2,9 @@
 #define _SYS_STAT_H
 #include <sys/types.h>
 #include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct stat {
     int64_t st_dev;
     int64_t st_ino;
@@ -62,4 +65,7 @@ int mkfifo(const char *path, mode_t mode);
 int futimens(int fd, const struct timespec times[2]);
 int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
 int fstatat(int dirfd, const char *path, struct stat *out, int flags);
+#ifdef __cplusplus
+}
+#endif
 #endif

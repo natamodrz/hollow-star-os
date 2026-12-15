@@ -131,19 +131,28 @@ fn delta_main() -> usize {
     if let Some(folder) = variable("PWD=").and_then(|p| path::Path::ROOT.join(p)) {
         path::set_current(folder);
     }
+    // SAFETY: runs static constructors from `.init_array` before `main`.
+    unsafe { __delta_run_init_array() };
     // SAFETY: C programs define `main`; the arrays end with null and live until it returns.
     let code = unsafe { main(argc as c_int, argv, envp) };
     finish(code)
 }
 
 unsafe extern "C" {
+    /// `src/c/cxxabi.c`: runs static constructors in `.init_array`.
+    fn __delta_run_init_array();
+    /// `src/c/cxxabi.c`: runs C++ static destructors registered via `__cxa_atexit`.
+    fn __cxa_finalize(dso: *mut core::ffi::c_void);
     /// `src/c/unix.c`: runs what `atexit` registered.
     fn __delta_run_atexit();
 }
 
 fn finish(code: c_int) -> usize {
-    // SAFETY: a C function without arguments that only calls the registered handlers.
-    unsafe { __delta_run_atexit() };
+    // SAFETY: runs registered C++ static destructors and `atexit` handlers before exit.
+    unsafe {
+        __cxa_finalize(null_mut());
+        __delta_run_atexit();
+    }
     files::flush_all();
     files::close_pipes();
     code as u8 as usize

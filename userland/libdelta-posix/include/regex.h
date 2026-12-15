@@ -3,6 +3,9 @@
 #ifndef _REGEX_H
 #define _REGEX_H
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef long regoff_t;
 typedef struct {
     size_t re_nsub;
@@ -39,4 +42,7 @@ int regcomp(regex_t *compiled, const char *pattern, int flags);
 int regexec(const regex_t *compiled, const char *text, size_t count, regmatch_t matches[], int flags);
 size_t regerror(int code, const regex_t *compiled, char *out, size_t size);
 void regfree(regex_t *compiled);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -3,6 +3,9 @@
 #define _SYS_RESOURCE_H
 #include <sys/time.h>
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef unsigned long rlim_t;
 #define RLIM_INFINITY (~0UL)
 #define RLIMIT_CPU 0
@@ -37,4 +40,7 @@ int setrlimit(int resource, const struct rlimit *limit);
 int getrusage(int who, struct rusage *usage);
 int getpriority(int which, int who);
 int setpriority(int which, int who, int priority);
+#ifdef __cplusplus
+}
+#endif
 #endif

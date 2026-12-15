@@ -5,6 +5,9 @@
 #ifndef _SYS_SOCKET_H
 #define _SYS_SOCKET_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef unsigned int socklen_t;
 typedef unsigned short sa_family_t;
 #define AF_UNSPEC 0
@@ -72,4 +75,7 @@ int getsockopt(int fd, int level, int name, void *value, socklen_t *length);
 int getsockname(int fd, struct sockaddr *address, socklen_t *length);
 int getpeername(int fd, struct sockaddr *address, socklen_t *length);
 int socketpair(int domain, int type, int protocol, int fds[2]);
+#ifdef __cplusplus
+}
+#endif
 #endif

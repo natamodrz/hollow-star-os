@@ -2,6 +2,9 @@
 #ifndef _MNTENT_H
 #define _MNTENT_H
 #include <stdio.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define MNTTYPE_IGNORE "ignore"
 #define MNTOPT_DEFAULTS "defaults"
 #define MNTOPT_RO "ro"
@@ -21,4 +24,7 @@ struct mntent *getmntent_r(FILE *file, struct mntent *entry, char *buffer, int s
 int addmntent(FILE *file, const struct mntent *entry);
 int endmntent(FILE *file);
 char *hasmntopt(const struct mntent *entry, const char *option);
+#ifdef __cplusplus
+}
+#endif
 #endif

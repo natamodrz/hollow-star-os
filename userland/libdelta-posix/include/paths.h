@@ -17,4 +17,10 @@
 #define _PATH_UTMP "/user/run/utmp"
 #define _PATH_WTMP "/user/run/wtmp"
 #define _PATH_MAILDIR "/user/mail"
+#ifdef __cplusplus
+extern "C" {
+#endif
+#ifdef __cplusplus
+}
+#endif
 #endif

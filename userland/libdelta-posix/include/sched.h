@@ -2,6 +2,9 @@
 #ifndef _SCHED_H
 #define _SCHED_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 struct sched_param {
     int sched_priority;
 };
@@ -22,4 +25,7 @@ typedef struct {
 int __hollow_cpu_count(const cpu_set_t *set);
 int sched_getaffinity(pid_t pid, size_t size, cpu_set_t *set);
 int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t *set);
+#ifdef __cplusplus
+}
+#endif
 #endif

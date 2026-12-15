@@ -2,6 +2,9 @@
 #ifndef _SYS_STATFS_H
 #define _SYS_STATFS_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef struct {
     int val[2];
 } fsid_t;
@@ -21,4 +24,7 @@ struct statfs {
 };
 int statfs(const char *path, struct statfs *info);
 int fstatfs(int fd, struct statfs *info);
+#ifdef __cplusplus
+}
+#endif
 #endif

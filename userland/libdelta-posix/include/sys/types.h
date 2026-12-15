@@ -3,6 +3,9 @@
 #define _SYS_TYPES_H
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef long ssize_t;
 typedef int64_t off_t;
 typedef int pid_t;
@@ -29,4 +32,7 @@ typedef unsigned int u_int;
 typedef unsigned long u_long;
 /* Here as well as in <signal.h>, as on Linux, where <sys/select.h> brings it. */
 typedef unsigned long sigset_t;
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -1,6 +1,9 @@
 #ifndef _DIRENT_H
 #define _DIRENT_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define DT_UNKNOWN 0
 #define DT_DIR 4
 #define DT_REG 8
@@ -14,4 +17,7 @@ DIR *opendir(const char *path);
 struct dirent *readdir(DIR *dir);
 int closedir(DIR *dir);
 void rewinddir(DIR *dir);
+#ifdef __cplusplus
+}
+#endif
 #endif

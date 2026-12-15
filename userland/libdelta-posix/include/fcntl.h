@@ -1,6 +1,9 @@
 #ifndef _FCNTL_H
 #define _FCNTL_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR 2
@@ -36,4 +39,7 @@ int open(const char *path, int flags, ...);
 int openat(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int command, ...);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -1,6 +1,11 @@
 #ifndef _UNISTD_H
 #define _UNISTD_H
 #include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define _POSIX_TIMERS 200809L
+#define _POSIX_MONOTONIC_CLOCK 200809L
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -22,7 +27,7 @@ ssize_t write(int fd, const void *data, size_t count);
 off_t lseek(int fd, off_t offset, int whence);
 int close(int fd);
 int dup(int fd);
-int dup2(int fd, int new);
+int dup2(int fd, int newfd);
 int pipe(int fds[2]);
 int pipe2(int fds[2], int flags);
 int unlink(const char *path);
@@ -94,4 +99,7 @@ int sethostname(const char *name, size_t length);
 long pathconf(const char *path, int name);
 #define _POSIX_VERSION 200809L
 int getgroups(int size, gid_t list[]);
+#ifdef __cplusplus
+}
+#endif
 #endif

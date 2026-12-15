@@ -316,7 +316,7 @@ impl Window {
             let points = start..start + w as usize;
             to[points.clone()].copy_from_slice(&from[points]);
         }
-        press::shown(area.is_empty());
+        press::shown(area.is_empty() || area == all);
         if let Some(button) = self.pressed {
             if press::still_shown(button) {
                 self.shade(button);

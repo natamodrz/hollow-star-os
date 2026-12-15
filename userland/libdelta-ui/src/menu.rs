@@ -1,7 +1,8 @@
 //! Lists of commands that open next to the pointer or below the top bar.
 
 use crate::{
-    ACCENT, Align, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, font, glass, shadow, theme,
+    ACCENT, Align, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, font, glass, press, shadow,
+    theme,
 };
 
 const ROW: i32 = 28;
@@ -37,16 +38,18 @@ pub fn hit(area: Rect, count: usize, x: i32, y: i32) -> Option<usize> {
 }
 
 pub fn draw(canvas: &mut Canvas, area: Rect, items: &[&str], selected: usize) {
-    shadow::MENU.draw(canvas, area, 8);
-    if theme::aurora() {
-        canvas.rounded(area, 8, PANEL, 240);
-        glass::shine(canvas, area, 8, 90);
-        glass::rim(canvas, area, 8);
-    } else {
-        canvas.rounded(area, 8, PANEL, 245);
-        canvas.outline(area, 8, BORDER);
-    }
-    rows(canvas, area, items, selected);
+    press::without_buttons(|| {
+        shadow::MENU.draw(canvas, area, 8);
+        if theme::aurora() {
+            canvas.rounded(area, 8, PANEL, 240);
+            glass::shine(canvas, area, 8, 90);
+            glass::rim(canvas, area, 8);
+        } else {
+            canvas.rounded(area, 8, PANEL, 245);
+            canvas.outline(area, 8, BORDER);
+        }
+        rows(canvas, area, items, selected);
+    });
 }
 
 /// The items without the panel behind them.

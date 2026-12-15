@@ -1000,17 +1000,20 @@ impl Desktop {
         if !home.is_some_and(|home| home.pid == sender && home.ready) {
             return false;
         }
-        // Pause moving wallpaper updates while the user is dragging/resizing, switching windows,
-        // animating a window open/close, or while the screen is locked.
-        if !matches!(self.grab, Grab::None)
-            || self.locked()
-            || self.slot.is_some()
-            || self.windows.iter().flatten().any(|w| w.motion.is_some())
-        {
-            return true;
-        }
         let [x, y, w, h] = [x, y, w, h].map(|v| v.min(1 << 16) as i32);
         let part = Rect::new(x, y, w, h);
+        // Pause moving-wallpaper partial updates while dragging/resizing a window or Start tile,
+        // animating a window open/close, or while the screen is locked. Never drop updates while
+        // the user is interacting with the desktop itself (rubber-band selection, context menu,
+        // icon drag, or full-screen desktop redraws).
+        let window_busy = matches!(
+            self.grab,
+            Grab::Move(..) | Grab::Resize(..) | Grab::StartTile(..)
+        ) || self.locked()
+            || self.windows.iter().flatten().any(|w| w.motion.is_some());
+        if window_busy && part != self.screen.area {
+            return true;
+        }
         let covers =
             |w: &Window| w.visible() && w.motion.is_none() && w.solid().intersect(part) == part;
         self.windows.iter().flatten().any(covers)

@@ -4,7 +4,7 @@
 //! [`crate::Canvas::rounded`] notes the rounded shapes that look like buttons while a program
 //! draws; [`crate::client::Window`] takes them when it shows the picture.
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::Rect;
 use crate::theme::{BG, BORDER, PANEL};
@@ -16,6 +16,15 @@ static DRAWN: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
 static DRAWN_LEN: AtomicUsize = AtomicUsize::new(0);
 static SHOWN: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
 static SHOWN_LEN: AtomicUsize = AtomicUsize::new(0);
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Runs `f` without recording drawn rounded shapes as press-darkened buttons (e.g. popup menus).
+pub fn without_buttons<T>(f: impl FnOnce() -> T) -> T {
+    let was = PAUSED.swap(true, Ordering::Relaxed);
+    let out = f();
+    PAUSED.store(was, Ordering::Relaxed);
+    out
+}
 
 /// x, y, width and height of 12 bits each, and the radius.
 fn pack(area: Rect, radius: i32) -> u64 {
@@ -30,6 +39,9 @@ fn unpack(value: u64) -> (Rect, i32) {
 
 /// Notes a shape of `color` (before the theme changes it) that may be a button.
 pub fn note(area: Rect, radius: i32, color: u32, alpha: u8) {
+    if PAUSED.load(Ordering::Relaxed) {
+        return;
+    }
     let sized = (14..=60).contains(&area.h) && (14..=360).contains(&area.w);
     let plain = [0, BG, PANEL, BORDER].contains(&color);
     if !sized || plain || alpha < 90 || area.x < 0 || area.y < 0 {

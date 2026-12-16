@@ -242,6 +242,14 @@ struct Desktop {
     last_button: u64,
     /// Game mode (`game=1`): see [`settings::game_mode`].
     game: bool,
+    /// Last applied effective Game Mode (either `game=1` or an active `DESKTOP_GAME_MODE` window).
+    game_active: bool,
+    /// User's preferred blur strength (`0..=100`), restored when Game Mode ends.
+    blur_pref: usize,
+    /// User's preferred live Start glass refresh (`start_glass != 0`), restored when Game Mode ends.
+    start_glass_pref: bool,
+    /// Recently launched program that has not opened a window yet: `(pid, name, started_ms)`.
+    launching: Option<(usize, Text<32>, u64)>,
     /// The program that changed the settings, which are read before the next picture.
     reload_for: Option<u64>,
     /// The warning about memory was shown.
@@ -374,6 +382,10 @@ fn serve() -> Result<()> {
         running: false,
         boot: Some((0, 0)),
         game: false,
+        game_active: false,
+        blur_pref: 30,
+        start_glass_pref: true,
+        launching: None,
         last_button: 0,
         reload_for: None,
         memory_warned: false,
@@ -774,7 +786,10 @@ impl Desktop {
         };
         let blur = settings::get(&settings, "blur").and_then(|blur| blur.parse().ok());
         self.game = settings::game_mode(&settings);
-        self.start_glass_live = !self.game && settings::get(&settings, "start_glass") != Some("0");
+        self.blur_pref = blur.unwrap_or(30).min(100);
+        self.start_glass_pref = settings::get(&settings, "start_glass") != Some("0");
+        self.game_active = self.in_game_mode();
+        self.start_glass_live = !self.game_active && self.start_glass_pref;
         let cols = settings::get(&settings, "start_cols")
             .and_then(|v| v.parse().ok())
             .unwrap_or(5);
@@ -783,11 +798,7 @@ impl Desktop {
             .unwrap_or(4);
         shell::set_start_grid(cols, rows);
         self.start_order = StartOrder::load();
-        let blur = if self.game {
-            0
-        } else {
-            blur.unwrap_or(30).min(100)
-        };
+        let blur = if self.game_active { 0 } else { self.blur_pref };
         self.topbar_glass.set_blur(blur);
         self.dock_glass.set_blur(blur);
         self.start_glass.set_blur(blur);
@@ -993,6 +1004,11 @@ impl Desktop {
         window.used = self.last_used;
         window.away = away;
         self.windows[free] = Some(window);
+        if self.launching.is_some_and(|(lp, _, _)| lp as u64 == pid) {
+            self.launching = None;
+            self.screen.change(self.launch_hint_area());
+        }
+        self.sync_game_mode();
         self.arrange(free);
         Ok(reply)
     }
@@ -1016,6 +1032,7 @@ impl Desktop {
             self.grab,
             Grab::Move(..) | Grab::Resize(..) | Grab::StartTile(..)
         ) || self.locked()
+            || self.in_game_mode()
             || self.windows.iter().flatten().any(|w| w.motion.is_some());
         if window_busy && part != self.screen.area {
             return true;
@@ -1074,13 +1091,18 @@ impl Desktop {
         }
         let user = self.user();
         let free = self.children.iter_mut().find(|c| c.is_none());
-        *free.ok_or(errno::ENOMEM)? = Some(Child {
-            pid: spawn_elf(name, program)?,
+        let slot = free.ok_or(errno::ENOMEM)?;
+        let pid = spawn_elf(name, program)?;
+        *slot = Some(Child {
+            pid,
             app: APPS.iter().position(|app| app.name == name),
             argument: Text::from(argument),
             kind,
             user,
         });
+        if kind == 0 && !matches!(name, "Setup" | "Login" | "Sounds") {
+            self.launching = Some((pid, Text::from(name), uptime_ms()));
+        }
         Ok(())
     }
 
@@ -1283,6 +1305,29 @@ impl Desktop {
                 .any(|w| w.visible() && w.game_mode)
     }
 
+    /// Applies blur and live-glass changes whenever effective Game Mode transitions on or off.
+    fn sync_game_mode(&mut self) {
+        let active = self.in_game_mode();
+        if active == self.game_active {
+            return;
+        }
+        self.game_active = active;
+        self.start_glass_live = !active && self.start_glass_pref;
+        let blur = if active { 0 } else { self.blur_pref };
+        self.topbar_glass.set_blur(blur);
+        self.dock_glass.set_blur(blur);
+        self.start_glass.set_blur(blur);
+        self.topbar_glass.forget();
+        self.dock_glass.forget();
+        self.start_glass.forget();
+        self.bar_blur = shell::blur_pixels(blur).min(window::MAX_BLUR);
+        self.screen.change(self.screen.area);
+    }
+
+    fn launch_hint_area(&self) -> Rect {
+        launch_hint_rect(self.screen.area)
+    }
+
     /// Whether the focused window currently holds pointer lock (cursor hidden & centered).
     fn pointer_locked(&self) -> bool {
         !self.locked()
@@ -1295,6 +1340,17 @@ impl Desktop {
 
     /// Draws the next pictures of everything that appears or vanishes.
     fn animate(&mut self, now: u64) {
+        self.sync_game_mode();
+        if let Some((pid, _, started)) = self.launching {
+            let elapsed = now.saturating_sub(started);
+            let alive = self.children.iter().flatten().any(|c| c.pid == pid);
+            if !alive || elapsed >= 12_000 {
+                self.launching = None;
+                self.screen.change(self.launch_hint_area());
+            } else if elapsed >= 350 {
+                self.screen.change(self.launch_hint_area());
+            }
+        }
         // In game mode animations get about 20 pictures a second, so that games get the rest.
         if self.in_game_mode() && now < self.now + GAME_FRAME_MS {
             return;
@@ -1900,6 +1956,7 @@ impl Desktop {
                 kind: 0,
                 user,
             });
+            self.launching = Some((pid, Text::from(&*app.name), uptime_ms()));
             Ok(())
         });
         if let Err(code) = started {
@@ -3342,7 +3399,35 @@ impl Desktop {
             self.notifs
                 .draw(&mut canvas, screen, area, blur, flight, scratch);
         }
+        if !locked
+            && let Some((_, name, started)) = self.launching
+            && self.now.saturating_sub(started) >= 350
+        {
+            let pill = launch_hint_rect(screen);
+            if !pill.intersect(area).is_empty() {
+                canvas.rounded(pill, 10, libdelta_ui::PANEL, 240);
+                canvas.outline(pill, 10, libdelta_ui::ACCENT);
+                let dots = match (self.now.saturating_sub(started) / 300) % 3 {
+                    0 => ".",
+                    1 => "..",
+                    _ => "...",
+                };
+                let mut text = Text::<64>::default();
+                let _ = write!(
+                    text,
+                    "★ {} {}{dots}",
+                    tr("Starting", "Uruchamianie"),
+                    &*name
+                );
+                canvas.text_centered(&libdelta_ui::font::BOLD, pill, &text, libdelta_ui::TEXT);
+            }
+        }
     }
+}
+
+fn launch_hint_rect(screen: Rect) -> Rect {
+    let w = 260.min(screen.w - 24);
+    Rect::new((screen.w - w) / 2, TOPBAR_HEIGHT + 10, w, 30)
 }
 
 /// How many accounts `/user/accounts` has.

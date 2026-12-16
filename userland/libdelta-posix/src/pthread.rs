@@ -640,7 +640,19 @@ pub unsafe extern "C" fn pthread_cond_timedwait(
         let start = seq.load(Ordering::SeqCst);
         let _ = pthread_mutex_unlock(mutex);
         while seq.load(Ordering::SeqCst) == start {
-            if libdelta::uptime_ms() >= deadline_ms {
+            let now_ms = if deadline_ms >= 1_000_000_000_000 {
+                let mut ts = crate::info::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                };
+                crate::process::clock_gettime(0, &raw mut ts);
+                (ts.tv_sec.max(0) as u64)
+                    .saturating_mul(1000)
+                    .saturating_add((ts.tv_nsec.max(0) as u64) / 1_000_000)
+            } else {
+                libdelta::uptime_ms()
+            };
+            if now_ms >= deadline_ms {
                 let _ = pthread_mutex_lock(mutex);
                 return ETIMEDOUT;
             }

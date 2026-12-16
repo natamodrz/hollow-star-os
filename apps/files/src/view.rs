@@ -3,9 +3,9 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT,
-    LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND,
-    LAUNCH_TEXT, LAUNCH_WALLPAPER, errno, pointer_btn,
+    ARROW_SHIFT, CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FACE, LAUNCH_FOLDER,
+    LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM,
+    LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
@@ -881,6 +881,21 @@ impl View {
                 self.open_menu(place.x + place.w / 2, place.y + ICON);
             }
             KeyCode::CtrlA => self.mark(self.screen),
+            KeyCode::Delete if self.selected.is_some() || self.several() => {
+                let allowed = self.actions(self.selected);
+                let shift = ch == ARROW_SHIFT as char;
+                if shift
+                    && (allowed.contains(&Action::Delete) || allowed.contains(&Action::ToTrash))
+                {
+                    self.perform(Action::Delete);
+                } else if !shift && allowed.contains(&Action::ToTrash) {
+                    self.perform(Action::ToTrash);
+                } else if !shift && allowed.contains(&Action::Delete) {
+                    self.perform(Action::Delete);
+                } else {
+                    sound::play(Sound::Exclamation);
+                }
+            }
             KeyCode::Esc => self.unselect(),
             _ => {}
         }

@@ -188,11 +188,18 @@ impl Keyboard {
             (_, false) => return self.character(code),
             _ => return,
         };
-        let arrow = matches!(
+        let shiftable = matches!(
             key,
-            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right | KeyCode::Delete
         );
-        self.send(key, if arrow && self.shift { ARROW_SHIFT } else { 0 });
+        self.send(
+            key,
+            if shiftable && self.shift {
+                ARROW_SHIFT
+            } else {
+                0
+            },
+        );
     }
 
     fn character(&mut self, code: u8) {

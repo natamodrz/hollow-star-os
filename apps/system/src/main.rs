@@ -46,16 +46,17 @@ fn delta_main() -> usize {
     });
     let mut report = diagnostics::report();
     let mut bar = ScrollBar::default();
-    let (mut tab, mut first) = (0, 0);
+    let (mut tab, mut first, mut gen_first, mut gen_total) = (0, 0, 0, 0);
     loop {
         let (width, height) = (window.canvas().width(), window.canvas().height());
+        let bar_area = Rect::new(
+            width - scroll::WIDTH - 2,
+            TOP,
+            scroll::WIDTH,
+            height - TOP - 8,
+        );
         let view = View {
-            area: Rect::new(
-                width - scroll::WIDTH - 2,
-                TOP,
-                scroll::WIDTH,
-                height - TOP - 8,
-            ),
+            area: bar_area,
             total: report.lines().count() as i32,
             visible: (height - TOP - 8) / LINE,
             first,
@@ -63,24 +64,50 @@ fn delta_main() -> usize {
         let canvas = &mut window.canvas();
         canvas.fill(canvas.clip(), BG);
         draw_tabs(canvas, tab);
-        if tab == 1 {
+        let gen_view = if tab == 1 {
             draw_report(canvas, &report, &view);
             view.draw(canvas, bar.held());
-        } else if draw(canvas).is_err() {
-            return 1;
-        }
+            View {
+                area: bar_area,
+                total: gen_total,
+                visible: (height - TOP - 8).max(1),
+                first: gen_first,
+            }
+        } else {
+            let clip = canvas.clip();
+            canvas.set_clip(clip.intersect(Rect::new(0, TOP, bar_area.x, height - TOP)));
+            let Ok(total) = draw(canvas, gen_first) else {
+                return 1;
+            };
+            canvas.set_clip(clip);
+            gen_total = total;
+            let gv = View {
+                area: bar_area,
+                total: gen_total,
+                visible: (height - TOP - 8).max(1),
+                first: gen_first,
+            };
+            gen_first = gen_first.clamp(0, gv.last());
+            gv.draw(canvas, bar.held());
+            gv
+        };
         window.present();
 
         let event = window.event_over(1000, |x, y| {
             Pointer::hand((0..2).any(|tab| tab_area(tab).contains(x, y)))
         });
-        if tab == 1
-            && let Some(event) = &event
-            && let Some(new) = bar.react(event, &view)
+        let active_view = if tab == 1 { &view } else { &gen_view };
+        if let Some(event) = &event
+            && let Some(new) = bar.react(event, active_view)
         {
-            first = new;
+            if tab == 1 {
+                first = new;
+            } else {
+                gen_first = new;
+            }
             continue;
         }
+        let step = if tab == 1 { 1 } else { 24 };
         let lines = match event {
             Some(Event::Key(KeyCode::Esc, _)) => return 0,
             Some(Event::Key(KeyCode::Tab | KeyCode::Left | KeyCode::Right, _)) => {
@@ -95,9 +122,11 @@ fn delta_main() -> usize {
                 tab = (0..2).find(|i| tab_area(*i).contains(x, y)).unwrap_or(tab);
                 0
             }
-            Some(Event::Key(KeyCode::Up, _)) => -1,
-            Some(Event::Key(KeyCode::Down, _)) => 1,
-            Some(Event::Scroll(steps)) => -3 * i32::from(steps),
+            Some(Event::Key(KeyCode::Up, _)) => -step,
+            Some(Event::Key(KeyCode::Down, _)) => step,
+            Some(Event::Key(KeyCode::PageUp, _)) => -active_view.visible.max(step),
+            Some(Event::Key(KeyCode::PageDown, _)) => active_view.visible.max(step),
+            Some(Event::Scroll(steps)) => -3 * step * i32::from(steps),
             None | Some(Event::Settings) => {
                 // Devices come and go.
                 if tab == 1 && !bar.held() {
@@ -107,7 +136,11 @@ fn delta_main() -> usize {
             }
             _ => 0,
         };
-        first = (first + lines).clamp(0, view.last());
+        if tab == 1 {
+            first = (first + lines).clamp(0, view.last());
+        } else {
+            gen_first = (gen_first + lines).clamp(0, gen_view.last());
+        }
     }
 }
 
@@ -155,13 +188,15 @@ fn draw_report(canvas: &mut Canvas, report: &Report, view: &View) {
     }
 }
 
-fn draw(canvas: &mut Canvas) -> Result<()> {
+fn draw(canvas: &mut Canvas, scroll_y: i32) -> Result<i32> {
     let caps = sys_caps()?;
     let mib = |bytes: u64| bytes / (1024 * 1024);
-    canvas.text(&font::TITLE, MARGIN, TOP + 8, "★", ACCENT);
-    canvas.text(&font::TITLE, MARGIN + 30, TOP + 8, "Hollow Star OS", TEXT);
+    let top_y = TOP + 8 - scroll_y;
+    canvas.text(&font::TITLE, MARGIN, top_y, "★", ACCENT);
+    canvas.text(&font::TITLE, MARGIN + 30, top_y, "Hollow Star OS", TEXT);
 
-    let mut y = TOP + 48;
+    let bar_right = canvas.width() - scroll::WIDTH - MARGIN;
+    let mut y = top_y + 40;
     let mut line = |canvas: &mut Canvas, name: &str, value: fmt::Arguments, used: Option<u64>| {
         let mut text = Text::<80>::default();
         let _ = text.write_fmt(value);
@@ -169,7 +204,7 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
         canvas.text(&font::TEXT, VALUES, y, &text, TEXT);
         y += 24;
         if let Some(percent) = used {
-            let bar = Rect::new(VALUES, y - 5, canvas.width() - VALUES - MARGIN, 6);
+            let bar = Rect::new(VALUES, y - 5, (bar_right - VALUES).max(40), 6);
             canvas.rounded(bar, 3, PANEL_ALT, 255);
             let part = Rect::new(bar.x, bar.y, (bar.w as u64 * percent / 100) as i32, bar.h);
             canvas.rounded(part, 3, ACCENT, 255);
@@ -217,5 +252,5 @@ fn draw(canvas: &mut Canvas) -> Result<()> {
         line(canvas, tr("Disk", "Dysk"), name, None);
         line(canvas, "", text, usage(free, total));
     });
-    Ok(())
+    Ok((y - top_y + 16).max(1))
 }

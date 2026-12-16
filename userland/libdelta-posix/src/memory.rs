@@ -2,6 +2,7 @@
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr::{self, null_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use libdelta::delta_abi::{errno as code, vm_prot};
 use libdelta::fs;
@@ -21,11 +22,35 @@ const PAGE: usize = 4096;
 /// Asked from the system at once, at least.
 const CHUNK: usize = 64 * 1024;
 
+static HEAP_LOCK: AtomicBool = AtomicBool::new(false);
 static mut FREE: *mut Header = null_mut();
 
+struct HeapGuard;
+
+impl HeapGuard {
+    fn lock() -> Self {
+        while HEAP_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            libdelta::yield_now();
+        }
+        Self
+    }
+}
+
+impl Drop for HeapGuard {
+    fn drop(&mut self) {
+        HEAP_LOCK.store(false, Ordering::Release);
+    }
+}
+
 /// A free block of at least `size` bytes, taken from the list.
+///
+/// # Safety
+/// The caller must hold [`HEAP_LOCK`].
 unsafe fn take(size: usize) -> *mut Header {
-    // SAFETY: programs have one thread, and the list holds only blocks of this file.
+    // SAFETY: caller holds `HEAP_LOCK`, and the list holds only blocks of this file.
     unsafe {
         let mut link = &raw mut FREE;
         while !(*link).is_null() {
@@ -65,7 +90,8 @@ unsafe fn take(size: usize) -> *mut Header {
 #[unsafe(no_mangle)]
 pub extern "C" fn malloc(size: usize) -> *mut c_void {
     let size = size.max(1).next_multiple_of(16);
-    // SAFETY: see `take`.
+    let _guard = HeapGuard::lock();
+    // SAFETY: `HEAP_LOCK` is held for the duration of `take`.
     let block = unsafe { take(size) };
     if block.is_null() {
         return null_mut();
@@ -79,7 +105,8 @@ pub extern "C" fn free(data: *mut c_void) {
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` came from `malloc`, so its header lies in front of it.
+    let _guard = HeapGuard::lock();
+    // SAFETY: `HEAP_LOCK` is held and `data` came from `malloc`, so its header lies in front of it.
     unsafe {
         let block = data.cast::<Header>().sub(1);
         (*block).next = FREE;

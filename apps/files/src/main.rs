@@ -5,6 +5,7 @@
 
 mod copy;
 mod dialog;
+mod ftp;
 mod items;
 mod places;
 mod spots;
@@ -42,6 +43,11 @@ fn delta_main() -> usize {
         && launch & 0xFFFF_FFFF >= LAUNCH_INFO
     {
         return usize::from(dialog::run(*launch, text).is_err());
+    }
+    if let Ok((_, path)) = &purpose
+        && path.starts_with("ftp://")
+    {
+        return usize::from(ftp::run(path).is_err());
     }
     let opened = purpose.and_then(|(_, path)| match &*path {
         "desktop" => Ok((Window::background()?, None)),

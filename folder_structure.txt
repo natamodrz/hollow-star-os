@@ -77,7 +77,7 @@ hollow-star-os/
 │   └── cc-hello/             # The smallest one, run by the smoke test
 ├── apps/
 │   ├── calculator/           # Calculator with exact decimals
-│   ├── files/                # Icons on the desktop, file windows, messages, wallpapers from files and the Trash
+│   ├── files/                # Icons on the desktop, file windows, built-in FTP client, messages, wallpapers from files and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── hello-c/              # The first program in C (hello.c), built with libdelta-posix
 │   ├── hello-window/         # The smallest program with a window; template of tools/new-app.sh

@@ -57,6 +57,7 @@ enum Action {
     Info,
     Wallpaper,
     Face,
+    Ftp,
     Keep,
     DeleteAll,
     Arrange,
@@ -88,6 +89,7 @@ impl Action {
             Self::Arrange => tr("Arrange icons", "Uporządkuj ikony"),
             Self::Grid => tr("Align icons to the grid", "Wyrównuj ikony do siatki"),
             Self::Free => tr("Place icons freely", "Układaj ikony swobodnie"),
+            Self::Ftp => tr("Connect to FTP...", "Połącz z FTP..."),
         }
     }
 }
@@ -106,7 +108,7 @@ struct Grip {
 const MOST_ACTIONS: usize = 7;
 
 /// In the order of their numbers.
-const ACTIONS: [Action; 16] = [
+const ACTIONS: [Action; 17] = [
     Action::Open,
     Action::Copy,
     Action::Paste,
@@ -123,6 +125,7 @@ const ACTIONS: [Action; 16] = [
     Action::Info,
     Action::Wallpaper,
     Action::Face,
+    Action::Ftp,
 ];
 
 /// Menus in the top bar.
@@ -135,7 +138,9 @@ pub fn menus(bar: &mut MenuBar) {
         }
     };
     use Action::*;
-    let file = [Open, Info, NewFolder, NewText, Rename, ToTrash, EmptyTrash];
+    let file = [
+        Open, Info, NewFolder, NewText, Rename, ToTrash, EmptyTrash, Ftp,
+    ];
     add(tr("File", "Plik"), &file);
     add(tr("Edit", "Edycja"), &[Copy, Paste]);
 }
@@ -724,7 +729,12 @@ impl View {
     pub fn pointer(&self, x: i32, y: i32) -> Pointer {
         Pointer::hand(match &self.menu {
             Some(menu) => menu::hit(menu.area, menu.actions.len(), x, y).is_some(),
-            None => !self.home && (up_button().contains(x, y) || self.place(x, y).is_some()),
+            None => {
+                !self.home
+                    && (up_button().contains(x, y)
+                        || ftp_button(self.screen.w).contains(x, y)
+                        || self.place(x, y).is_some())
+            }
         })
     }
 
@@ -804,7 +814,7 @@ impl View {
             // The Trash can always be emptied.
             let possible =
                 self.actions(self.selected).contains(action) || self.actions(None).contains(action);
-            if possible || *action == Action::EmptyTrash {
+            if possible || matches!(*action, Action::EmptyTrash | Action::Ftp) {
                 self.perform(*action);
             } else {
                 sound::play(Sound::Exclamation);
@@ -904,6 +914,10 @@ impl View {
         }
         if !self.home && up_button().contains(x, y) {
             return self.go_up();
+        }
+        if !self.home && ftp_button(self.screen.w).contains(x, y) {
+            self.report(open_path(LAUNCH_FOLDER, "ftp://"));
+            return;
         }
         let hit = self.hit(x, y);
         self.pinned = None;
@@ -1223,6 +1237,7 @@ impl View {
                 let path = self.pinned.take().map_or(path, Ok);
                 return self.eject(path);
             }
+            Action::Ftp => open_path(LAUNCH_FOLDER, "ftp://"),
         };
         self.report(result);
         if action != Action::Open {
@@ -1508,7 +1523,11 @@ impl View {
         canvas.fill(Rect::new(0, HEADER - 1, w, 1), BORDER);
         canvas.rounded(up_button(), 6, PANEL_ALT, 255);
         canvas.text_centered(&font::BOLD, up_button(), "↑", ACCENT);
-        let address = Rect::new(46, 7, w - 54, 26);
+        let ftp = ftp_button(w);
+        canvas.rounded(ftp, 6, PANEL_ALT, 255);
+        canvas.outline(ftp, 6, BORDER);
+        canvas.text_centered(&font::BOLD, ftp, "FTP", ACCENT);
+        let address = Rect::new(46, 7, (ftp.x - 54).max(60), 26);
         canvas.rounded(address, 6, BG, 255);
         canvas.outline(address, 6, BORDER);
         let place = match &*self.dir {
@@ -1540,6 +1559,10 @@ fn area_of([a, b]: [(i32, i32); 2]) -> Rect {
 
 fn up_button() -> Rect {
     Rect::new(8, 7, 30, 26)
+}
+
+fn ftp_button(width: i32) -> Rect {
+    Rect::new(width - 56, 7, 48, 26)
 }
 
 fn labels_of<'a>(

@@ -85,6 +85,21 @@ fn record_path(name: &str) -> Path {
     path
 }
 
+/// Version of `name` already recorded in [`RECORDS`], if installed.
+fn installed_version(name: &str) -> Option<Text<32>> {
+    let data = fs::read(&record_path(name)).ok()?;
+    let manifest = core::str::from_utf8(&data).ok()?;
+    let version = manifest
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once('=')?;
+            (k.trim() == "version").then(|| v.trim())
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or("?");
+    Some(Text::from(version))
+}
+
 fn describe(error: Error) -> &'static str {
     let (english, polish) = error.describe();
     tr(english, polish)
@@ -125,8 +140,9 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
         },
     };
     let package = parsed.ok().and_then(|p| p.ok());
+    let installed = package.as_ref().and_then(|p| installed_version(p.name()));
     loop {
-        draw_install(window, package.as_ref(), state);
+        draw_install(window, package.as_ref(), installed.as_deref(), state);
         let pressed = match window.event(60_000) {
             Some(Event::Key(KeyCode::Esc, _)) => return Ok(()),
             Some(Event::Key(KeyCode::Enter, _)) => Some(true),
@@ -287,7 +303,12 @@ fn wrapped(canvas: &mut libdelta_ui::Canvas, mut y: i32, text: &str, color: u32)
     y
 }
 
-fn draw_install(window: &mut Window, package: Option<&Package>, state: State) {
+fn draw_install(
+    window: &mut Window,
+    package: Option<&Package>,
+    installed: Option<&str>,
+    state: State,
+) {
     let canvas = &mut window.canvas();
     canvas.fill(canvas.clip(), BG);
     let mut y = 18;
@@ -355,15 +376,45 @@ fn draw_install(window: &mut Window, package: Option<&Package>, state: State) {
         canvas.text(&font::TITLE, MARGIN, y, title, ACCENT_AMBER);
         y += 40;
     }
+    let mut note: Text<192> = Text::default();
     let (message, color, action) = match state {
-        State::Ready => (
-            tr(
-                "Programs go to /user/apps, commands to /system/bin, sounds to /user/sounds and fonts to /user/Fonts.",
-                "Programy trafią do /user/apps, polecenia do /system/bin, dźwięki do /user/sounds, a czcionki do /user/Fonts.",
-            ),
-            MUTED,
-            tr("Install", "Zainstaluj"),
-        ),
+        State::Ready => {
+            if let Some(old_ver) = installed {
+                let new_ver = package.and_then(|p| p.get("version")).unwrap_or("");
+                if old_ver == new_ver {
+                    let _ = write!(
+                        note,
+                        "{} ({old_ver}). {}",
+                        tr("Already installed", "Ta paczka jest już zainstalowana"),
+                        tr(
+                            "Installing again will replace its files.",
+                            "Ponowna instalacja nadpisze jej pliki.",
+                        )
+                    );
+                    (&*note, ACCENT_AMBER, tr("Reinstall", "Przeinstaluj"))
+                } else {
+                    let _ = write!(
+                        note,
+                        "{} {old_ver}. {} {new_ver}.",
+                        tr("Already installed: version", "Zainstalowano już wersję"),
+                        tr(
+                            "Installing will update it to",
+                            "Instalacja zaktualizuje ją do"
+                        ),
+                    );
+                    (&*note, ACCENT_AMBER, tr("Update", "Aktualizuj"))
+                }
+            } else {
+                (
+                    tr(
+                        "Programs go to /user/apps, commands to /system/bin, sounds to /user/sounds and fonts to /user/Fonts.",
+                        "Programy trafią do /user/apps, polecenia do /system/bin, dźwięki do /user/sounds, a czcionki do /user/Fonts.",
+                    ),
+                    MUTED,
+                    tr("Install", "Zainstaluj"),
+                )
+            }
+        }
         State::Warned => (
             tr(
                 "This package has a driver. A driver gets direct access to the hardware and starts with the next restart. Install it only if you trust its author.",

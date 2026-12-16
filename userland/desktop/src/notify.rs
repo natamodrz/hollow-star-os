@@ -127,7 +127,15 @@ impl NotifyStore {
         Rect::new(left - 2, top - 2, WIDTH + 4, h + 4)
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, screen: Rect, area: Rect, blur: u8) {
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        screen: Rect,
+        area: Rect,
+        blur: usize,
+        buf: &mut [u32],
+        scratch: &mut [u32],
+    ) {
         let mut y = TOPBAR_HEIGHT + MARGIN;
         let x = screen.w - WIDTH - MARGIN;
         for toast in self.items.iter().flatten() {
@@ -141,7 +149,12 @@ impl NotifyStore {
                 NOTIFY_WARN => WARN_RED,
                 _ => ACCENT,
             };
-            canvas.rounded(card, 10, PANEL, if blur > 0 { 220 } else { 244 });
+            let tint = if theme::aurora() { 136 } else { 190 };
+            if blur > 0 && canvas.frost(card, PANEL, (tint, blur), buf, scratch) {
+                canvas.glass(card, 10, buf);
+            } else {
+                canvas.rounded(card, 10, PANEL, if blur > 0 { 220 } else { 244 });
+            }
             if theme::aurora() {
                 glass::shine(canvas, card, 10, 44);
                 glass::rim(canvas, card, 10);

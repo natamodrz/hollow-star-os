@@ -12,7 +12,8 @@ mod ntp;
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    AudioPacket, ClockPacket, KeyCode, MSG_AUDIO_SET_VOL, SVC_AUDIO, errno, pack_msg,
+    AudioPacket, ClockPacket, DesktopPacket, IpcMessage, KeyCode, MSG_AUDIO_SET_VOL,
+    MSG_DESKTOP_GAME_STATE, SVC_AUDIO, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, fs, last_clock_sync, port_call, println, service_lookup};
 use libdelta_ui::client::{self, Event, Pointer, Window};
@@ -208,6 +209,7 @@ impl<'a> Row<'a> {
             // The number behind it only says when it was chosen.
             "picture" if value.starts_with("file") => value = Text::from("file"),
             "lang" => return usize::from(i18n::polish()),
+            "game" => return usize::from(settings::game_mode(all) || game_mode_active()),
             _ => {}
         }
         let choices = self.choices[..self.count].iter();
@@ -645,6 +647,16 @@ impl Special {
             }
         }
     }
+}
+
+fn game_mode_active() -> bool {
+    let Ok(port) = service_lookup(SVC_DESKTOP) else {
+        return false;
+    };
+    let Ok(reply) = port_call(port, &IpcMessage::new(MSG_DESKTOP_GAME_STATE)) else {
+        return false;
+    };
+    unpack_msg::<DesktopPacket>(&reply).is_some_and(|pkt| pkt.arg & 1 != 0)
 }
 
 #[unsafe(no_mangle)]

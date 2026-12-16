@@ -375,6 +375,17 @@ impl Window {
         }
     }
 
+    /// On-screen area of the glass sidebar (Settings, Help), if any.
+    pub fn glass_side(&self, screen: Rect) -> Option<Rect> {
+        let side = self.side();
+        if side <= 0 {
+            return None;
+        }
+        let strip =
+            Rect::new(self.content.x, self.content.y, side, self.content.h).intersect(screen);
+        (!strip.is_empty()).then_some(strip)
+    }
+
     pub fn part(&self, x: i32, y: i32) -> Option<Part> {
         let outer = self.outer();
         if !outer.contains(x, y) {
@@ -573,14 +584,17 @@ impl Window {
         focused: bool,
         hovered: Option<Part>,
         frost: Frost,
+        side_buf: &mut [u32],
+        side_scratch: &mut [u32],
     ) {
         let outer = self.outer();
         if self.borderless {
-            return self.draw_content(canvas);
+            return self.draw_content(canvas, 0, side_buf, side_scratch);
         }
         if glassy() {
+            let blur = frost.radius;
             self.draw_glass(canvas, focused, hovered, frost);
-            return self.draw_content(canvas);
+            return self.draw_content(canvas, blur, side_buf, side_scratch);
         }
         canvas.fill(outer, EDGE);
         let bar = Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, TITLE_HEIGHT - 2);
@@ -609,7 +623,7 @@ impl Window {
         canvas.set_clip(clip.intersect(room));
         canvas.text(&font::TEXT, room.x, outer.y + 8, self.title(), color);
         canvas.set_clip(clip);
-        self.draw_content(canvas);
+        self.draw_content(canvas, 0, side_buf, side_scratch);
     }
 
     /// The frame of clear glass with the title. The content covers its middle.
@@ -703,7 +717,13 @@ impl Window {
     }
 
     /// Draws only the picture from the program.
-    pub fn draw_content(&mut self, canvas: &mut Canvas) {
+    pub fn draw_content(
+        &mut self,
+        canvas: &mut Canvas,
+        blur: usize,
+        buf: &mut [u32],
+        scratch: &mut [u32],
+    ) {
         let clip = canvas.clip();
         let side = self.side();
         let Rect { x, y, w, h } = self.content;
@@ -712,8 +732,18 @@ impl Window {
         if side > 0 {
             // Glass where the program has left the color of panels, and its picture elsewhere.
             let strip = Rect::new(x, y, side, h);
+            let screen = Rect::new(0, 0, canvas.width(), canvas.height());
+            let vis = strip.intersect(screen);
             canvas.set_clip(clip.intersect(strip));
-            canvas.tint(strip, PANEL, SIDE_TINT);
+            if blur > 0
+                && !vis.is_empty()
+                && vis.intersect(clip) == vis
+                && canvas.frost(vis, PANEL, (SIDE_TINT, blur), buf, scratch)
+            {
+                canvas.glass(vis, 0, buf);
+            } else {
+                canvas.tint(strip, PANEL, SIDE_TINT);
+            }
             glass::shine(canvas, strip, 0, 150);
             let key = theme::chosen(PANEL);
             let visible = strip.intersect(clip);

@@ -388,6 +388,7 @@ pub fn tab_area(title: &str, tabs: &Tabs, index: usize) -> Rect {
 }
 
 /// `open` is the number of the menu that is open.
+#[allow(clippy::too_many_arguments)]
 pub fn topbar(
     canvas: &mut Canvas,
     screen: Rect,
@@ -396,9 +397,27 @@ pub fn topbar(
     user: u32,
     tabs: &Tabs,
     open: Open,
+    glass: &mut Glass,
+    scratch: &mut [u32],
 ) {
     let bar = topbar_area(screen);
-    if theme::aurora() {
+    let aurora = theme::aurora();
+    let tint = if aurora { 128 } else { 205 };
+    let picture = pixels(&mut glass.pixels);
+    if glass.blur == 0 {
+        glass.area = bar;
+    }
+    if glass.area != bar && canvas.frost(bar, PANEL, (tint, glass.blur), picture, scratch) {
+        glass.area = bar;
+        if aurora {
+            let size = (bar.w * bar.h) as usize;
+            let mut pic = Canvas::new(&mut picture[..size], bar.w as usize);
+            clear::shine(&mut pic, Rect::new(0, 0, bar.w, bar.h), 0, 150);
+        }
+    }
+    if glass.blur > 0 && glass.area == bar {
+        canvas.glass(bar, 0, picture);
+    } else if aurora {
         canvas.tint(bar, PANEL, 150);
         clear::shine(canvas, bar, 0, 150);
     } else {

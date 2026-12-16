@@ -231,6 +231,7 @@ fn show(
     }
     let mut last = uptime_ms();
     let mut was_settled = false;
+    let mut last_blink = false;
     let place = Cell::new((-1, -1));
     loop {
         let now = uptime_ms();
@@ -238,7 +239,13 @@ fn show(
         login.step(now, now - last);
         last = now;
         login.draw(&mut window.canvas(), pixels(&mut base), screen, now);
-        // While only the rays move, nothing changes below the horizon and the glass.
+        // While only the rays move, nothing changes below the horizon and the glass — except when
+        // the password caret blinks or the user typed/clicked inside the glass panel.
+        let blink = login.open && login.needs_password() && (now / 530).is_multiple_of(2);
+        if blink != last_blink {
+            last_blink = blink;
+            was_settled = false;
+        }
         let settled = login.settled(now);
         if settled && was_settled && login.is_aurora() {
             window.present_part(look::Layout::new(&login, screen, now).lively(screen));
@@ -273,6 +280,7 @@ fn show(
                 return Ok(login.scene > 0);
             }
             login.handle(event, screen);
+            was_settled = false;
         }
     }
 }

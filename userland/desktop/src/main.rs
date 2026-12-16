@@ -291,6 +291,7 @@ struct Desktop {
     /// For the blurred background of title bars, and how much they are blurred.
     bars: Shm,
     bar_blur: usize,
+    topbar_glass: Glass,
     dock_glass: Glass,
     /// Size of its icons.
     dock_icon: i32,
@@ -400,6 +401,7 @@ fn serve() -> Result<()> {
         flight: Shm::new((area.w * area.h * 4) as usize)?,
         bars: Shm::new((area.w * TITLE_HEIGHT * 2 * 4) as usize)?,
         bar_blur: 0,
+        topbar_glass: Glass::new(shell::topbar_area(area))?,
         dock_glass: Glass::new(Rect::new(0, 0, area.w, 2 * settings::DOCK_ICON + 20))?,
         dock_icon: settings::DOCK_ICON,
         dock_hides: true,
@@ -786,8 +788,12 @@ impl Desktop {
         } else {
             blur.unwrap_or(30).min(100)
         };
+        self.topbar_glass.set_blur(blur);
         self.dock_glass.set_blur(blur);
         self.start_glass.set_blur(blur);
+        self.topbar_glass.forget();
+        self.dock_glass.forget();
+        self.start_glass.forget();
         self.bar_blur = shell::blur_pixels(blur).min(window::MAX_BLUR);
         let finished = self.child(sender).is_some_and(|c| &*c.argument == SETUP);
         self.session = fs::session();
@@ -2309,15 +2315,6 @@ impl Desktop {
                 KeyCode::Up | KeyCode::Left => selected.checked_sub(1).unwrap_or(count - 1),
                 KeyCode::Down | KeyCode::Right | KeyCode::Tab => (selected + 1) % count,
                 KeyCode::Enter => return self.choose(self.menu),
-                // The key of the menu and L, as on other systems.
-                KeyCode::Char
-                    if matches!(self.menu, Menu::Start(_)) && matches!(ch, b'l' | b'L') =>
-                {
-                    if self.session.is_some() {
-                        self.leave(Leaving::Lock);
-                    }
-                    return;
-                }
                 // Out of the folder first.
                 KeyCode::Esc | KeyCode::Backspace
                     if matches!(self.menu, Menu::Start(_)) && shell::in_folder() =>
@@ -2940,12 +2937,18 @@ impl Desktop {
             self.dock = dock;
         }
         let below = self.screen.take_below();
+        if !below
+            .intersect(shell::topbar_area(self.screen.area))
+            .is_empty()
+        {
+            self.topbar_glass.forget();
+        }
         if !below.intersect(dock.area()).is_empty() {
             self.dock_glass.forget();
         }
         let live = match self.menu {
             Menu::None => false,
-            Menu::Start(_) => self.start_glass_live && !self.in_game_mode(),
+            Menu::Start(_) => self.start_glass_live,
             _ => true,
         };
         if live && !below.intersect(self.menu_area(self.menu)).is_empty() {
@@ -3067,15 +3070,34 @@ impl Desktop {
         if self.direct_game_window(area).is_some() {
             return area.intersect(self.screen.area);
         }
+        let topbar = shell::topbar_area(self.screen.area);
         let dock = self.dock.area();
         let start = self.menu_area(self.menu);
-        let panels = [(dock, &self.dock_glass), (start, &self.start_glass)];
+        let panels = [
+            (topbar, &self.topbar_glass),
+            (dock, &self.dock_glass),
+            (start, &self.start_glass),
+        ];
         for (panel, glass) in panels.iter().chain(&panels) {
             if !glass.fits(*panel) && !panel.intersect(area).is_empty() {
                 area = area.union(*panel);
             }
         }
-        // Title bars too, but not those below a window that covers everything here.
+        if self.notifs.any() && self.start_glass.blur > 0 {
+            let notifs = self.notifs.bounds(self.screen.area);
+            if !notifs.intersect(area).is_empty() {
+                area = area.union(notifs);
+            }
+        }
+        if let Some(zone) = self.snap
+            && self.bar_blur > 0
+        {
+            let preview = self.snap_rect(zone, false).grow(-6);
+            if !preview.intersect(area).is_empty() {
+                area = area.union(preview);
+            }
+        }
+        // Title bars and glass sidebars too, but not those below a window that covers everything here.
         for _ in 0..MAX_WINDOWS {
             let before = area;
             let windows = self.windows.iter().flatten().filter(|w| w.drawn());
@@ -3087,6 +3109,11 @@ impl Desktop {
                     && !bar.intersect(area).is_empty()
                 {
                     area = area.union(bar);
+                }
+                if let Some(side) = window.glass_side(self.screen.area)
+                    && !side.intersect(area).is_empty()
+                {
+                    area = area.union(side);
                 }
             }
             if area == before {
@@ -3101,7 +3128,7 @@ impl Desktop {
             let mut canvas = self.screen.canvas();
             canvas.set_clip(area);
             if let Some(window) = &mut self.windows[top] {
-                window.draw_content(&mut canvas);
+                window.draw_content(&mut canvas, 0, &mut [], &mut []);
             }
             return;
         }
@@ -3160,7 +3187,7 @@ impl Desktop {
             match self.home.as_mut().filter(|home| home.ready) {
                 Some(home) => {
                     self.painted = wallpaper::Painted::default();
-                    home.draw_content(&mut canvas);
+                    home.draw_content(&mut canvas, 0, &mut [], &mut []);
                 }
                 None => {
                     self.painted.renew(screen, false);
@@ -3191,7 +3218,14 @@ impl Desktop {
             {
                 let preview = r.grow(-6);
                 if preview.w > 24 && preview.h > 24 {
-                    canvas.rounded(preview, 10, 0xDCE6F5, 34);
+                    if radius > 0
+                        && preview.intersect(area) == preview
+                        && canvas.frost(preview, 0xDCE6F5, (42, radius.min(8)), flight, scratch)
+                    {
+                        canvas.glass(preview, 10, flight);
+                    } else {
+                        canvas.rounded(preview, 10, 0xDCE6F5, 34);
+                    }
                     canvas.outline(preview, 10, 0xE8EFFA);
                     canvas.outline(preview.grow(-1), 9, 0xB8C8E0);
                 }
@@ -3199,7 +3233,7 @@ impl Desktop {
             let outer = window.outer();
             let Some(pose) = window.pose(self.now) else {
                 window.draw_shadow(&mut canvas, focused, outer, 255);
-                window.draw(&mut canvas, focused, hovered, frost);
+                window.draw(&mut canvas, focused, hovered, frost, flight, scratch);
                 continue;
             };
             // Draws it where it belongs, and takes the picture from there.
@@ -3209,7 +3243,7 @@ impl Desktop {
             }
             canvas.set_clip(screen);
             canvas.save(known, scratch);
-            window.draw(&mut canvas, focused, hovered, frost);
+            window.draw(&mut canvas, focused, hovered, frost, &mut [], &mut []);
             canvas.save(known, flight);
             canvas.restore(known, scratch);
             canvas.set_clip(area);
@@ -3234,7 +3268,17 @@ impl Desktop {
                 Menu::App(_) => shell::Open::App,
                 _ => shell::Open::Nothing,
             };
-            shell::topbar(&mut canvas, screen, title, &self.tray, user, &tabs, open);
+            shell::topbar(
+                &mut canvas,
+                screen,
+                title,
+                &self.tray,
+                user,
+                &tabs,
+                open,
+                &mut self.topbar_glass,
+                scratch,
+            );
         }
         if !locked && !dock.area().intersect(area).is_empty() {
             let start = matches!(self.menu, Menu::Start(_));
@@ -3294,8 +3338,9 @@ impl Desktop {
             shell::dragged(&mut canvas, icon, count, x, y);
         }
         if !locked && self.notifs.any() {
-            let blur = self.start_glass.blur.min(255) as u8;
-            self.notifs.draw(&mut canvas, screen, area, blur);
+            let blur = self.start_glass.blur;
+            self.notifs
+                .draw(&mut canvas, screen, area, blur, flight, scratch);
         }
     }
 }

@@ -647,11 +647,16 @@ pub fn exit(code: usize) -> ! {
                 false
             }
         } else {
-            false
+            true
         }
     };
-    if already_exiting && is_secondary {
-        thread_exit(code);
+    if already_exiting {
+        if is_secondary {
+            thread_exit(code);
+        }
+        ipc::abandon(me.thread);
+        sched::leave_space();
+        sched::exit()
     }
 
     // Stop all other threads sharing `me.space` before tearing down the page tables.
@@ -707,8 +712,16 @@ pub fn exit(code: usize) -> ! {
     ipc::release(me.pid);
     shm::release(me);
     sched::leave_space();
-    // SAFETY: all sibling threads were stopped and left `me.space`, and this thread just left it.
-    unsafe { me.space.destroy() };
+    for _ in 0..500 {
+        if sched::space_users(me.space) == 0 {
+            break;
+        }
+        sched::yield_now();
+    }
+    if sched::space_users(me.space) == 0 {
+        // SAFETY: all sibling threads and this thread have left `me.space`.
+        unsafe { me.space.destroy() };
+    }
 
     let parent = {
         let mut table = TABLE.lock();

@@ -10,7 +10,7 @@
 #define DELTA_WIN_GAME_MODE  16u
 
 typedef struct {
-    uint8_t kind;   /* KeyCode (0=None, 1=Char, 2=Enter, 4=Esc, 19=Click, 20=Scroll, 21=Drag, 22=Release, 23=Resize, 30=SessionEnd) */
+    uint8_t kind;   /* KeyCode (0=None, 1=Char, 2=Enter, 3=Backspace, 4=Tab, 5=Esc, 19=Click, 20=Scroll, 24=Drag, 25=Release, 26=SessionEnd, 66=Resize, 75=Function) */
     uint8_t ch;     /* char byte, mouse button bitmask, or signed wheel delta */
     int32_t x;      /* window-relative x, or relative dx when pointer is locked */
     int32_t y;      /* window-relative y, or relative dy when pointer is locked */

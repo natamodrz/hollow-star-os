@@ -1450,8 +1450,8 @@ impl View {
         }
         if let Some(band) = self.band {
             let area = area_of(band).intersect(self.items_area());
-            canvas.rounded(area, 2, ACCENT, 40);
-            canvas.outline(area, 2, MUTED);
+            canvas.rounded(area, 3, ACCENT, 64);
+            canvas.outline(area, 3, ACCENT);
         }
         if let Some(menu) = &self.menu {
             let mut labels = [""; MOST_ACTIONS];

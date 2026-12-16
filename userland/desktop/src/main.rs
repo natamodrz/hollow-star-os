@@ -1032,7 +1032,7 @@ impl Desktop {
             self.grab,
             Grab::Move(..) | Grab::Resize(..) | Grab::StartTile(..)
         ) || self.locked()
-            || self.in_game_mode()
+            || (self.in_game_mode() && !matches!(self.grab, Grab::Content))
             || self.windows.iter().flatten().any(|w| w.motion.is_some());
         if window_busy && part != self.screen.area {
             return true;
@@ -1100,7 +1100,10 @@ impl Desktop {
             kind,
             user,
         });
-        if kind == 0 && !matches!(name, "Setup" | "Login" | "Sounds") {
+        if kind == 0
+            && !matches!(name, "Setup" | "Login" | "Sounds")
+            && !(name == "Files" && argument == "desktop")
+        {
             self.launching = Some((pid, Text::from(name), uptime_ms()));
         }
         Ok(())

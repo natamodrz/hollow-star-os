@@ -49,14 +49,25 @@ impl Uart {
         };
     }
 
+    fn present(&self) -> bool {
+        self.read(LINE_STATUS) != NO_DEVICE
+    }
+
     fn input(&self) -> Option<u8> {
         let status = self.read(LINE_STATUS);
         (status != NO_DEVICE && status & INPUT_READY != 0).then(|| self.read(DATA))
     }
 
     fn output(&self, byte: u8) {
+        if self.read(LINE_STATUS) == NO_DEVICE {
+            return;
+        }
         for _ in 0..OUTPUT_SPINS {
-            if self.read(LINE_STATUS) & OUTPUT_EMPTY != 0 {
+            let status = self.read(LINE_STATUS);
+            if status == NO_DEVICE {
+                return;
+            }
+            if status & OUTPUT_EMPTY != 0 {
                 break;
             }
         }
@@ -130,8 +141,11 @@ fn serve() -> libdelta::Result<()> {
         base: info.virt_base as u16,
     };
     let port = port_create(16)?;
-    irq_bind(port, info.irq_num)?;
-    uart.write(INTERRUPT_ENABLE, INTERRUPT_ON_INPUT);
+    let has_uart = uart.present();
+    if has_uart {
+        irq_bind(port, info.irq_num)?;
+        uart.write(INTERRUPT_ENABLE, INTERRUPT_ON_INPUT);
+    }
     service_register(SVC_UART, port)?;
 
     let mut input = Input {
@@ -147,7 +161,12 @@ fn serve() -> libdelta::Result<()> {
         let msg = port_recv(port)?;
         match msg.tag {
             MSG_IRQ_NOTIFY => {
-                while let Some(byte) = uart.input() {
+                // Bound reads per IRQ (16550 FIFO is 16 bytes) so a floating or stuck UART line
+                // can never spin 100% of a CPU core.
+                for _ in 0..64 {
+                    let Some(byte) = uart.input() else {
+                        break;
+                    };
                     input.push(byte);
                 }
                 irq_ack(info.irq_num)?;

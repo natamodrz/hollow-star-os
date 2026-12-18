@@ -3,6 +3,7 @@
 
 use core::ffi::{CStr, c_char, c_int, c_long, c_void};
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use libdelta::delta_abi::{
     START_INFO_MAX, SyscallId, WAIT_NO_HANG, WAIT_UNTRACED, errno as code, signal,
@@ -391,6 +392,30 @@ pub unsafe extern "C" fn execve(
 }
 
 /// Seconds since 1970 from the clock of the PC, or since the start without one.
+/// Milliseconds since 1970. The clock chip only has whole seconds, so its time is tied to the
+/// uptime clock: the time moves on smoothly inside a second and never goes back, which waits
+/// with a deadline (`pthread_cond_timedwait`, `sem_timedwait`) need. The clock chip is read
+/// again every second, and a change of the clock (settings, NTP) is followed when the two differ
+/// by more than a second.
+pub fn realtime_ms() -> i64 {
+    const UNSET: i64 = i64::MIN;
+    static OFFSET: AtomicI64 = AtomicI64::new(UNSET);
+    static CHECKED: AtomicU64 = AtomicU64::new(0);
+    let up = uptime_ms();
+    let mut offset = OFFSET.load(Ordering::Relaxed);
+    if offset == UNSET || up.saturating_sub(CHECKED.load(Ordering::Relaxed)) >= 1000 {
+        CHECKED.store(up, Ordering::Relaxed);
+        let chip = now().saturating_mul(1000);
+        let guess = offset.wrapping_add(up as i64);
+        // The chip shows the second that began; the time may be up to a second further.
+        if offset == UNSET || guess < chip - 1000 || guess > chip + 2000 {
+            offset = chip - up as i64;
+            OFFSET.store(offset, Ordering::Relaxed);
+        }
+    }
+    offset + up as i64
+}
+
 pub fn now() -> i64 {
     let Some(clock) = libdelta::clock() else {
         return (uptime_ms() / 1000) as i64;
@@ -434,16 +459,15 @@ pub unsafe extern "C" fn clock_gettime(clock: c_int, out: *mut Timespec) -> c_in
     if out.is_null() {
         return fail(code::EINVAL);
     }
-    let ms = uptime_ms();
-    let seconds = if clock == 0 {
-        now()
+    let ms = if clock == 0 {
+        realtime_ms().max(0) as u64
     } else {
-        (ms / 1000) as i64
+        uptime_ms()
     };
     // SAFETY: the caller passes room for one `struct timespec`.
     unsafe {
         out.write(Timespec {
-            tv_sec: seconds,
+            tv_sec: (ms / 1000) as i64,
             tv_nsec: ((ms % 1000) * 1_000_000) as c_long,
         });
     }
@@ -457,9 +481,10 @@ pub unsafe extern "C" fn gettimeofday(out: *mut Timespec, _zone: *mut c_void) ->
     if !out.is_null() {
         // SAFETY: `struct timeval` has the same layout, with microseconds.
         unsafe {
+            let ms = realtime_ms().max(0);
             out.write(Timespec {
-                tv_sec: now(),
-                tv_nsec: ((uptime_ms() % 1000) * 1000) as c_long,
+                tv_sec: ms / 1000,
+                tv_nsec: ((ms % 1000) * 1000) as c_long,
             });
         }
     }

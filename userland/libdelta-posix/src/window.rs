@@ -5,9 +5,9 @@ use core::ffi::{CStr, c_char, c_int};
 use core::ptr::null_mut;
 
 use libdelta::delta_abi::{
-    DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_WAIT, DesktopPacket, KeyCode,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
-    SVC_DESKTOP, errno as code, pack_msg, unpack_msg,
+    DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW, DESKTOP_POLL_WAIT, DesktopPacket,
+    KeyCode, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_PRESENT, SVC_DESKTOP, decode_key_char, errno as code, pack_msg, unpack_msg,
 };
 use libdelta::{Shm, port_call, service_lookup};
 
@@ -29,6 +29,7 @@ struct CWindow {
     width: u32,
     height: u32,
     pointer_locked: bool,
+    raw_keys: bool,
 }
 
 static WINDOWS: Global<[Option<CWindow>; MAX_WINDOWS]> = Global::new([const { None }; MAX_WINDOWS]);
@@ -106,6 +107,7 @@ pub unsafe extern "C" fn delta_window_open(
         width: w,
         height: h,
         pointer_locked: false,
+        raw_keys: false,
     });
     idx as c_int
 }
@@ -174,6 +176,21 @@ pub extern "C" fn delta_window_set_pointer_lock(handle: c_int, locked: c_int) ->
     0
 }
 
+/// Asks for `KeyDown` / `KeyUp` events with USB HID usages (games).
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_window_set_raw_keys(handle: c_int, on: c_int) -> c_int {
+    if handle < 0 || (handle as usize) >= MAX_WINDOWS {
+        return fail(code::EINVAL);
+    }
+    // SAFETY: single-process POSIX window table.
+    let table = unsafe { &mut *WINDOWS.get() };
+    let Some(win) = table[handle as usize].as_mut() else {
+        return fail(code::EINVAL);
+    };
+    win.raw_keys = on != 0;
+    0
+}
+
 /// # Safety
 /// `out` must point to a writable [`DeltaEvent`].
 #[unsafe(no_mangle)]
@@ -198,6 +215,9 @@ pub unsafe extern "C" fn delta_window_poll(
     }
     if win.pointer_locked {
         flags |= DESKTOP_POLL_LOCK;
+    }
+    if win.raw_keys {
+        flags |= DESKTOP_POLL_RAW;
     }
     let Ok(reply) = desktop_call(win.port, MSG_DESKTOP_POLL_KEY, flags, &req) else {
         return -1;
@@ -239,4 +259,24 @@ pub extern "C" fn delta_window_close(handle: c_int) {
             &DesktopPacket::empty(),
         );
     }
+}
+
+/// Writes the character of `ch` of a `DELTA_KEY_CHAR` event as UTF-8 with a closing NUL into
+/// `out` (at least 5 bytes) and returns its length in bytes, or 0 for no character.
+///
+/// # Safety
+/// `out` must point to at least 5 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn delta_key_char_utf8(ch: u8, out: *mut c_char) -> c_int {
+    if out.is_null() {
+        return 0;
+    }
+    let mut bytes = [0u8; 5];
+    let len = match decode_key_char(ch) {
+        '\0' => 0,
+        c => c.encode_utf8(&mut bytes).len(),
+    };
+    // SAFETY: the caller gives at least 5 writable bytes; `len` is at most 4.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr().cast(), out, len + 1) };
+    len as c_int
 }

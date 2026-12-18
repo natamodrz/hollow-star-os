@@ -191,6 +191,8 @@ pub struct Window {
     pub hovers: bool,
     /// Pointer is locked to the center of this window (hidden cursor, relative deltas).
     pub pointer_locked: bool,
+    /// Also gets [`KeyCode::KeyDown`] and [`KeyCode::KeyUp`] (games, SDL).
+    pub raw_keys: bool,
     /// Automatically activates Game Mode while this window is visible.
     pub game_mode: bool,
     /// What the program wants the pointer to look like.
@@ -239,6 +241,7 @@ impl Window {
             presenter: None,
             hovers: false,
             pointer_locked: false,
+            raw_keys: false,
             game_mode: false,
             pointer: Pointer::Arrow,
             resizable: false,

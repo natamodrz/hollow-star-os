@@ -12,6 +12,7 @@ pub mod gpu;
 pub mod hid;
 mod layout;
 pub mod power;
+pub mod scancode;
 pub mod sd;
 
 /// Service name registered by the userspace serial/UART server (`drv-serial`).
@@ -476,6 +477,9 @@ pub const DESKTOP_POLL_HAND: u32 = 8;
 /// window, hide the cursor, and deliver raw relative `(dx, dy)` deltas via `KeyCode::PointerDrag`
 /// until released or `Esc` is pressed (Standard edition, e.g. for 3D games / crosshair).
 pub const DESKTOP_POLL_LOCK: u32 = 16;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: also deliver [`KeyCode::KeyDown`] and
+/// [`KeyCode::KeyUp`] for every key, as games need (Standard edition).
+pub const DESKTOP_POLL_RAW: u32 = 32;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the picture behind all windows (Standard edition).
 pub const DESKTOP_BACKGROUND: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the program understands [`KeyCode::Resize`]
@@ -1255,6 +1259,13 @@ pub enum KeyCode {
     /// A letter pressed while SUPER is held (`ch` = the small letter). The desktop uses some of
     /// them, like Super+E to take out a disc. Standard edition.
     SuperLetter = 77,
+    /// A key went down (`ch` = its USB HID usage, see [`scancode`]; the same numbers as SDL
+    /// scancodes). Only for windows that poll with [`DESKTOP_POLL_RAW`]; they still get the usual
+    /// codes, such as [`KeyCode::Char`], for typing. A held key repeats. Standard edition.
+    KeyDown = 78,
+    /// A key went up (`ch` = its USB HID usage). `ch` 0: the window lost the keyboard, so every key
+    /// counts as up. Only with [`DESKTOP_POLL_RAW`]. Standard edition.
+    KeyUp = 79,
 }
 
 /// `ch` of [`KeyCode::Volume`]. Standard edition.
@@ -1315,6 +1326,8 @@ impl KeyCode {
             75 => Self::Function,
             76 => Self::Volume,
             77 => Self::SuperLetter,
+            78 => Self::KeyDown,
+            79 => Self::KeyUp,
             _ => Self::None,
         }
     }
@@ -1949,6 +1962,10 @@ mod tests {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
         assert_eq!(KeyCode::from_u8(28), KeyCode::None);
+        for raw in 64..=79 {
+            assert_eq!(KeyCode::from_u8(raw) as u8, raw);
+        }
+        assert_eq!(KeyCode::from_u8(80), KeyCode::None);
     }
 
     #[test]

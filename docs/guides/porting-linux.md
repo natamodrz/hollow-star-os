@@ -79,8 +79,6 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Missing | Do this |
 |---------|---------|
 | Shared memory after `fork` | The copy gets private memory only; `mmap(MAP_SHARED)` does not exist yet. |
-| Floating point (`float`, `double`, `math.h`) | Use integers or fixed point. |
-| Threads | Not available yet. |
 | IPv6, `SOCK_RAW`, `socketpair`, Unix sockets, socket options | `AF_INET6` and `AF_UNIX` fail with `EAFNOSUPPORT`, `SOCK_RAW` with `EPERM` (ping programs then use `SOCK_DGRAM` + `IPPROTO_ICMP`); `setsockopt` is accepted and ignored. Use pipes between programs. |
 | Reverse DNS (`gethostbyaddr`, names in `getnameinfo`) | Returns no name; show the numbers. |
 | `siginfo_t`, `SA_SIGINFO`, `ITIMER_VIRTUAL`/`ITIMER_PROF` | Not available yet (`alarm` and `setitimer(ITIMER_REAL)` work). |
@@ -95,6 +93,15 @@ the applets in `ports/busybox/applets.txt` and builds `target/ports/BusyBox-x86_
 installs `/system/bin/busybox`. Every disk of the system has it, and Bash runs its applets as
 commands (`ls`, `grep`, ...); `busybox sh` is ash. Applets that need floating point (`seq`,
 `awk`, `dc`) are off.
+
+### 4b2. Example: SDL 2 (a library for games)
+
+`ports/sdl2/build.sh x86_64` downloads SDL 2.32.10 and builds `libSDL2.a` with drivers for this
+system (desktop windows, keys with key-up events, mouse and pointer lock, sound, threads) and the
+test program `/system/apps/SdlTest.hsapp`. A game links it with
+`$(target/ports/sdl2-x86_64/prefix/bin/sdl2-config --cflags --libs)`. Drawing is in software
+(`SDL_Renderer` or a window surface); OpenGL contexts are not there yet. See
+`ports/sdl2/README.md`.
 
 ### 4c. Example: Bash (a program with `configure`)
 
@@ -145,7 +152,7 @@ when their recipe or the C library changed. More ports go on the disks with
 6. `cargo fmt --all`, update `folder_structure.txt` and `docs/architecture.md` (if
    `libdelta-posix` grew), raise `PATCH`, then `tools/agent-check.sh --full`.
 
-**Forbidden:** floating point in C, `#include` of host headers (`/usr/include`), linking host
+**Forbidden:** `#include` of host headers (`/usr/include`), linking host
 libraries, committing downloaded sources.
 
 **Done when:** `./delta.sh ci` passes and the program gives the same output as on Linux for the

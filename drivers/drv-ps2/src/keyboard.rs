@@ -1,7 +1,7 @@
 //! Translates scan codes (set 1) to key events, for the US layout with Polish letters.
 
 use libdelta::delta_abi::{
-    ARROW_SHIFT, KbdPacket, KeyCode, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, encode_key_char,
+    ARROW_SHIFT, KbdPacket, KeyCode, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, encode_key_char, scancode,
 };
 
 use crate::Queue;
@@ -121,6 +121,17 @@ impl Keyboard {
     }
 
     pub fn key(&mut self, code: u8, pressed: bool, extended: bool) {
+        // Every key going down and up, for games; the desktop passes them only to windows that ask.
+        let fake_shift = extended && matches!(code, LEFT_SHIFT | RIGHT_SHIFT);
+        let usage = scancode::usage(code, extended);
+        if usage != 0 && !fake_shift {
+            let kind = if pressed {
+                KeyCode::KeyDown
+            } else {
+                KeyCode::KeyUp
+            };
+            self.send(kind, usage);
+        }
         match (code, extended) {
             (LEFT_SHIFT | RIGHT_SHIFT, false) => self.shift = pressed,
             // An extended Shift is a side effect of other keys.

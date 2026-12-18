@@ -52,6 +52,17 @@ pub extern "C" fn geteuid() -> u32 {
     getuid()
 }
 
+/// `argv[0]` of the program, for [`delta_program_path`].
+static PROGRAM: Global<*const c_char> = Global::new(NAME.as_ptr().cast());
+
+/// The path the program was started with (`argv[0]`), such as
+/// `/system/apps/Name.hsapp/exec` or `/system/apps/Name.hsapp`. Never null.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_program_path() -> *const c_char {
+    // SAFETY: written once in `delta_main` before `main` runs.
+    unsafe { *PROGRAM.get() }
+}
+
 /// Name of programs started without arguments.
 static NAME: [u8; 8] = *b"program\0";
 
@@ -119,6 +130,8 @@ fn delta_main() -> usize {
     if argc == 0 {
         (argv, argc) = (name.as_mut_ptr(), 1);
     }
+    // SAFETY: set once, before the program runs; `argv[0]` lives until the program ends.
+    unsafe { *PROGRAM.get() = *argv };
     let (envp, _, _) = array(rest).unwrap_or((null_mut(), 0, &[]));
     // SAFETY: set once, before the program runs.
     unsafe { environ = envp };

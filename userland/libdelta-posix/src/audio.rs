@@ -11,14 +11,31 @@ use libdelta::{Shm, port_call, service_lookup};
 
 use crate::{Global, fail};
 
-static PCM_SHM: Global<Option<Shm>> = Global::new(None);
+/// The audio server reads the samples straight from shared memory while it plays them, so each
+/// call gets the next buffer of a ring: a queued sound is never overwritten before it is heard.
+/// The server keeps at most 8 sounds of one program.
+const BUFFERS: usize = 8;
+
+struct Ring {
+    buffers: [Option<Shm>; BUFFERS],
+    next: usize,
+}
+
+static PCM_SHM: Global<Ring> = Global::new(Ring {
+    buffers: [const { None }; BUFFERS],
+    next: 0,
+});
 
 fn ensure_shm(port: usize, bytes: usize) -> Result<&'static mut Shm, isize> {
-    // SAFETY: single-process POSIX audio buffer.
-    let slot = unsafe { &mut *PCM_SHM.get() };
+    // SAFETY: single-process POSIX audio buffers.
+    let ring = unsafe { &mut *PCM_SHM.get() };
+    let index = ring.next;
+    ring.next = (index + 1) % BUFFERS;
+    let slot = &mut ring.buffers[index];
     let need_new = slot.as_ref().is_none_or(|s| s.len() < bytes);
     if need_new {
         let alloc = bytes.max(32 * 1024).next_multiple_of(4096);
+        *slot = None;
         let shm = Shm::new(alloc)?;
         shm.allow(port)?;
         *slot = Some(shm);

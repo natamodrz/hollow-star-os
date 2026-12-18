@@ -609,12 +609,26 @@ pub unsafe extern "C" fn pthread_cond_wait(
         let seq = AtomicU32::from_ptr(&raw mut (*cond).seq);
         let start = seq.load(Ordering::SeqCst);
         let _ = pthread_mutex_unlock(mutex);
+        let mut rounds = 0;
         while seq.load(Ordering::SeqCst) == start {
-            libdelta::yield_now();
+            wait_a_little(&mut rounds);
         }
         let _ = pthread_mutex_lock(mutex);
     }
     0
+}
+
+/// One round of waiting for a condition variable: first it only gives the processor away, so a
+/// quick signal is seen at once; after that it sleeps, so a long wait (a timer thread, a pool
+/// of workers) does not keep a processor busy.
+fn wait_a_little(rounds: &mut u32) {
+    const YIELDS: u32 = 64;
+    if *rounds < YIELDS {
+        *rounds += 1;
+        libdelta::yield_now();
+    } else {
+        libdelta::sleep_ms(1);
+    }
 }
 
 /// # Safety
@@ -639,16 +653,10 @@ pub unsafe extern "C" fn pthread_cond_timedwait(
         let seq = AtomicU32::from_ptr(&raw mut (*cond).seq);
         let start = seq.load(Ordering::SeqCst);
         let _ = pthread_mutex_unlock(mutex);
+        let mut rounds = 0;
         while seq.load(Ordering::SeqCst) == start {
             let now_ms = if deadline_ms >= 1_000_000_000_000 {
-                let mut ts = crate::info::Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 0,
-                };
-                crate::process::clock_gettime(0, &raw mut ts);
-                (ts.tv_sec.max(0) as u64)
-                    .saturating_mul(1000)
-                    .saturating_add((ts.tv_nsec.max(0) as u64) / 1_000_000)
+                crate::process::realtime_ms().max(0) as u64
             } else {
                 libdelta::uptime_ms()
             };
@@ -656,7 +664,7 @@ pub unsafe extern "C" fn pthread_cond_timedwait(
                 let _ = pthread_mutex_lock(mutex);
                 return ETIMEDOUT;
             }
-            libdelta::yield_now();
+            wait_a_little(&mut rounds);
         }
         let _ = pthread_mutex_lock(mutex);
     }

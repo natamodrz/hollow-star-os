@@ -17,18 +17,18 @@ use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
     AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
     DESKTOP_GAME_MODE, DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
-    DESKTOP_POLL_LOCK, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DesktopPacket,
-    IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE,
-    LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE,
-    LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS,
-    MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_START_STEP,
-    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER,
-    MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
-    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno,
-    pack_msg, pointer_btn, unpack_msg,
+    DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
+    DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR,
+    LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE,
+    LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING,
+    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET,
+    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD,
+    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD,
+    SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -250,6 +250,8 @@ struct Desktop {
     start_glass_pref: bool,
     /// Recently launched program that has not opened a window yet: `(pid, name, started_ms)`.
     launching: Option<(usize, Text<32>, u64)>,
+    /// Program of the window that got the last [`KeyCode::KeyDown`] or [`KeyCode::KeyUp`].
+    raw_keys_owner: Option<u64>,
     /// The program that changed the settings, which are read before the next picture.
     reload_for: Option<u64>,
     /// The warning about memory was shown.
@@ -386,6 +388,7 @@ fn serve() -> Result<()> {
         blur_pref: 30,
         start_glass_pref: true,
         launching: None,
+        raw_keys_owner: None,
         last_button: 0,
         reload_for: None,
         memory_warned: false,
@@ -654,6 +657,7 @@ impl Desktop {
                         };
                         window.hovers = msg.flags & DESKTOP_POLL_HOVER != 0;
                         window.pointer_locked = msg.flags & DESKTOP_POLL_LOCK != 0;
+                        window.raw_keys = msg.flags & DESKTOP_POLL_RAW != 0;
                         window.pointer = match msg.flags {
                             flags if flags & DESKTOP_POLL_TEXT != 0 => Pointer::Text,
                             flags => Pointer::hand(flags & DESKTOP_POLL_HAND != 0),
@@ -2295,7 +2299,32 @@ impl Desktop {
         }
     }
 
+    /// Keys going down and up go only to the focused window, if it asked for them, and never while
+    /// a menu is open. A window that loses them hears that every key is up.
+    fn raw_key(&mut self, key: KeyCode, ch: u8) {
+        let target = match self.menu {
+            Menu::None if !self.locked() => self.focused().filter(|w| w.raw_keys).map(|w| w.pid),
+            _ => None,
+        };
+        if let Some(owner) = self.raw_keys_owner
+            && Some(owner) != target
+        {
+            let mut windows = self.windows.iter_mut().flatten();
+            if let Some(window) = windows.find(|w| w.pid == owner) {
+                window.send(Event::key(KeyCode::KeyUp, 0));
+            }
+            self.raw_keys_owner = None;
+        }
+        if let Some(window) = target.and_then(|_| self.focused()) {
+            window.send(Event::key(key, ch));
+            self.raw_keys_owner = target;
+        }
+    }
+
     fn key(&mut self, key: KeyCode, ch: u8) {
+        if matches!(key, KeyCode::KeyDown | KeyCode::KeyUp) {
+            return self.raw_key(key, ch);
+        }
         if key == KeyCode::Volume {
             return self
                 .tray

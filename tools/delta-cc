@@ -28,7 +28,7 @@ if ARCH not in ("x86", "x86_64"):
 TARGET = (["--target=x86_64-unknown-none-elf", "-mno-red-zone"] if ARCH == "x86_64"
           else ["--target=i686-unknown-none-elf", "-march=i686"])
 SYSROOT = os.path.join(ROOT, "target", "delta-sysroot", ARCH)
-FLAGS = ["-ffreestanding", "-nostdlibinc", "-fPIE",
+FLAGS = ["-ffreestanding", "-nostdlibinc", "-fPIE", "-femulated-tls",
          "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-ffunction-sections",
          "-fdata-sections", "-D__hollow_star__", "-D__delta__"]
 SOURCE = (".c", ".s", ".S", ".i")

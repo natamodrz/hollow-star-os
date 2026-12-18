@@ -19,8 +19,10 @@ spec=(--target "$target")
 root="target/delta-sysroot/$arch"
 tools="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin"
 mkdir -p "$root/lib" "$root/obj"
-rm -rf "$root/include"
-cp -R userland/libdelta-posix/include "$root/include"
+# The C headers are copied again; the C++ headers of tools/delta-cxx-sysroot.sh stay.
+mkdir -p "$root/include"
+find "$root/include" -mindepth 1 -maxdepth 1 ! -name c++ -exec rm -rf {} +
+cp -R userland/libdelta-posix/include/. "$root/include/"
 
 RUSTC_BOOTSTRAP=1 cargo build --quiet --release "${spec[@]}" -Z build-std=core \
   -Z build-std-features=compiler-builtins-mem -p libc-delta
@@ -28,7 +30,7 @@ objects=()
 for source in userland/libdelta-posix/src/c/*.c; do
   object="$root/obj/$(basename "${source%.c}").o"
   "${DELTA_HOST_CC:-clang}" "${clang_target[@]}" -std=c11 -O2 -ffreestanding -nostdlibinc -fPIE \
-    -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections \
+    -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections -femulated-tls \
     -I "$root/include" -c "$source" -o "$object"
   objects+=("$object")
 done
@@ -46,4 +48,5 @@ for empty in m pthread rt crypt util dl; do
   "$tools/llvm-ar" rcs "$root/lib/lib$empty.a"
 done
 cp userland/user.ld "$root/lib/user.ld"
+cp userland/user-eh.ld "$root/lib/user-eh.ld"
 echo "$root"

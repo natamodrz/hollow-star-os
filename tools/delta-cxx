@@ -4,9 +4,12 @@
   tools/delta-cxx [clang++ options] files...       x86_64 (default)
   DELTA_ARCH=x86 tools/delta-cxx ...               32-bit x86
 
-Behaves like `c++`: compiles C++11/17 with hardware x87/SSE floating point,
-`-fno-exceptions -fno-rtti`, libc++ headers in `target/delta-sysroot/<arch>/include/c++/v1`,
-and links statically against `libc++.a` (if present) and `libc.a`.
+Behaves like `c++`: compiles C++11/17/20 with hardware x87/SSE floating point, by default
+`-fno-exceptions -fno-rtti` (pass `-fexceptions -frtti` for programs that use them), libc++
+headers in `target/delta-sysroot/<arch>/include/c++/v1`, and links statically against
+`libc++.a` (libc++, libc++abi, libunwind; from tools/delta-cxx-sysroot.sh) and `libc.a`.
+`thread_local` works through -femulated-tls (the kernel has no thread pointer). Programs are
+linked with `user-eh.ld`, which keeps the unwinding tables exceptions need.
 
 Environment: DELTA_ARCH (x86_64 or x86), DELTA_HOST_CXX (clang++ to use), DELTA_CC_VERBOSE=1.
 """
@@ -27,7 +30,7 @@ TARGET = (["--target=x86_64-unknown-none-elf", "-mno-red-zone"] if ARCH == "x86_
           else ["--target=i686-unknown-none-elf", "-march=i686"])
 SYSROOT = os.path.join(ROOT, "target", "delta-sysroot", ARCH)
 FLAGS = ["-nostdlibinc", "-nostdinc++", "-fPIE",
-         "-fno-exceptions", "-fno-rtti",
+         "-fno-exceptions", "-fno-rtti", "-femulated-tls",
          "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
          "-ffunction-sections", "-fdata-sections",
          "-D__hollow_star__", "-D__delta__", "-D_LIBCPP_DISABLE_AVAILABILITY"]
@@ -114,8 +117,11 @@ def main(args):
         if partial:
             return run([tool("rust-lld"), "-flavor", "gnu", "-r", "-o", output, *link_flags,
                         *objects])
-        link = [tool("rust-lld"), "-flavor", "gnu", "-static", "--gc-sections",
-                "-z", "max-page-size=0x1000", "-T", os.path.join(SYSROOT, "lib", "user.ld"),
+        script = os.path.join(SYSROOT, "lib", "user-eh.ld")
+        if not os.path.exists(script):
+            script = os.path.join(SYSROOT, "lib", "user.ld")
+        link = [tool("rust-lld"), "-flavor", "gnu", "-static", "--gc-sections", "--eh-frame-hdr",
+                "-z", "max-page-size=0x1000", "-T", script,
                 "-o", output, *link_flags, *objects, *paths,
                 "-L", os.path.join(SYSROOT, "lib"), *libraries]
         if not no_libc:

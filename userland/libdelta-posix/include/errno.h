@@ -62,6 +62,8 @@ extern int errno;
 #define ENOTSOCK 88
 #define EPROTONOSUPPORT 93
 #define ECANCELED 125
+/* The highest error number. */
+#define ELAST 125
 #ifdef __cplusplus
 }
 #endif

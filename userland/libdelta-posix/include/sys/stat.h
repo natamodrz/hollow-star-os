@@ -65,6 +65,7 @@ int mkfifo(const char *path, mode_t mode);
 int futimens(int fd, const struct timespec times[2]);
 int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
 int fstatat(int dirfd, const char *path, struct stat *out, int flags);
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags);
 #ifdef __cplusplus
 }
 #endif

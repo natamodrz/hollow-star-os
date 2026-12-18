@@ -21,6 +21,8 @@ extern "C" {
 #define _SC_OPEN_MAX 4
 #define _SC_PAGESIZE 30
 #define _SC_PAGE_SIZE _SC_PAGESIZE
+#define _SC_NPROCESSORS_CONF 83
+#define _SC_NPROCESSORS_ONLN 84
 extern char **environ;
 ssize_t read(int fd, void *data, size_t count);
 ssize_t write(int fd, const void *data, size_t count);
@@ -32,6 +34,8 @@ int pipe(int fds[2]);
 int pipe2(int fds[2], int flags);
 int unlink(const char *path);
 int rmdir(const char *path);
+/* AT_FDCWD or absolute paths only; AT_REMOVEDIR removes a folder. */
+int unlinkat(int dirfd, const char *path, int flags);
 int access(const char *path, int mode);
 int chdir(const char *path);
 char *getcwd(char *out, size_t size);
@@ -96,7 +100,12 @@ pid_t getsid(pid_t pid);
 int getpagesize(void);
 char *getlogin(void);
 int sethostname(const char *name, size_t length);
+#define _PC_LINK_MAX 0
+#define _PC_NAME_MAX 3
+#define _PC_PATH_MAX 4
+#define _PC_PIPE_BUF 5
 long pathconf(const char *path, int name);
+long fpathconf(int fd, int name);
 #define _POSIX_VERSION 200809L
 int getgroups(int size, gid_t list[]);
 #ifdef __cplusplus

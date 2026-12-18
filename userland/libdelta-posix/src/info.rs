@@ -268,3 +268,44 @@ pub extern "C" fn rewinddir(handle: *mut core::ffi::c_void) {
 pub fn current() -> Path {
     path::current()
 }
+
+/// Size and free space in bytes of the file system that holds `name` (for `statfs`, `statvfs`).
+/// Returns 0, or -1 with `errno`.
+///
+/// # Safety
+/// `name` is a NUL-terminated C string; `total` and `free` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __delta_space(
+    name: *const c_char,
+    total: *mut u64,
+    free: *mut u64,
+) -> c_int {
+    let Some(path) = path::from_c(name) else {
+        return fail(code::ENOENT);
+    };
+    let wanted = path.as_str();
+    let mut best: Option<(usize, u64, u64)> = None;
+    let within = |mount: &str| {
+        wanted == mount
+            || mount == "/"
+            || (wanted.starts_with(mount) && wanted.as_bytes().get(mount.len()) == Some(&b'/'))
+    };
+    let _ = fs::partitions(|part| {
+        if within(part.path) && best.is_none_or(|(len, _, _)| part.path.len() > len) {
+            best = Some((part.path.len(), part.total_bytes, part.free_bytes));
+        }
+    });
+    let (_, all, left) = best.unwrap_or((0, 0, 0));
+    // SAFETY: the caller passes writable `u64` values.
+    unsafe {
+        total.write(all);
+        free.write(left);
+    }
+    0
+}
+
+/// Number of processors (`sysconf(_SC_NPROCESSORS_ONLN)`, `std::thread::hardware_concurrency`).
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_cpu_count() -> c_long {
+    libdelta::cpu_times().map_or(1, |(_, count)| count.max(1) as c_long)
+}

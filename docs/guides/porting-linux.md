@@ -94,6 +94,19 @@ installs `/system/bin/busybox`. Every disk of the system has it, and Bash runs i
 commands (`ls`, `grep`, ...); `busybox sh` is ash. Applets that need floating point (`seq`,
 `awk`, `dc`) are off.
 
+### 4b1. C++ programs: `tools/delta-cxx`
+
+`tools/delta-cxx` is the `c++` of the system. `tools/delta-cxx-sysroot.sh <arch>` builds its
+library once: libc++ (containers, streams, threads, `std::filesystem`), libc++abi and libunwind of
+LLVM 18.1.3, from a sparse clone with `libcxx`, `libcxxabi` and `libunwind` in
+`~/hollow-star-lab/llvm-libcxx` (`DELTA_LLVM_CXX`). Programs are built with `-fno-exceptions
+-fno-rtti` unless they pass `-fexceptions -frtti`; with them, `throw`, `try`/`catch`,
+`dynamic_cast` and `typeid` work (the program keeps its unwinding tables through
+`userland/user-eh.ld`). `thread_local` works in C and C++ through `-femulated-tls`, because the
+kernel has no thread pointer for programs. `std::filesystem` works for the current folder and
+absolute paths; folders have no descriptors, so `openat` and friends take `AT_FDCWD` or an
+absolute path only. `ports/cxx-test` checks all of this in the smoke test (`C++ OK`).
+
 ### 4b2. Example: SDL 2 (a library for games)
 
 `ports/sdl2/build.sh x86_64` downloads SDL 2.32.10 and builds `libSDL2.a` with drivers for this

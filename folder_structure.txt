@@ -55,6 +55,7 @@ hollow-star-os/
 │   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), toast notifications (notify.rs) and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
+│   ├── user-eh.ld            # The same for C++ programs of tools/delta-cxx: keeps .eh_frame for exceptions
 │   ├── libmedia/             # AAC/MP3 music (mp3.rs), MP4 files, texts of WAV files, JPEG covers and photos without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Intel GMA/HD blitter, VSync flip, 64×64 HW cursor, and Gen7.5 Haswell 3D RCS0/pipeline (rcs.rs, gen75.rs)
@@ -75,6 +76,7 @@ hollow-star-os/
 │   ├── bash/                 # GNU Bash 5.2: build.sh (download, check, configure, --pack), delta.patch, bash.bashrc
 │   ├── busybox/              # BusyBox 1.37: build.sh (download, check, build, --pack) and applets.txt
 │   ├── cc-hello/             # The smallest one, run by the smoke test
+│   ├── cxx-test/             # CxxTest.hsapp: exceptions, RTTI, thread_local, threads, std::filesystem (smoke test)
 │   └── sdl2/                 # SDL 2.32 (zlib): build.sh, sdl2.patch, SDL_config.h, drivers in src/*/hollowstar
 │       └── test/sdltest.c    # SdlTest.hsapp: window, keys, mouse, sound; --selftest for the smoke test
 ├── apps/
@@ -126,7 +128,9 @@ hollow-star-os/
     ├── remote.sh             # Builds and tests on another computer (git config delta.remote)
     ├── agent-check.sh        # Checks before a commit: fmt, SAFETY comments, version, forbidden files, tests
     ├── delta-cc              # cc for Makefiles: compiles and links C programs statically with libc.a
+    ├── delta-cxx             # c++ for Makefiles: C++17/20 with libc++ (-fexceptions -frtti when wanted)
     ├── delta-sysroot.sh      # Builds target/delta-sysroot/<arch> (libc.a, headers, user.ld) for delta-cc
+    ├── delta-cxx-sysroot.sh  # Adds libc++.a (libc++, libc++abi, libunwind of LLVM 18) and C++ headers for delta-cxx
     ├── flash_usb.py          # Writes the system to a USB stick (macOS and Linux)
     ├── roots.py              # Root certificates of the building computer as DER for /system/config/roots.der
     ├── make_grub.sh          # Builds the boot loader files for the USB stick

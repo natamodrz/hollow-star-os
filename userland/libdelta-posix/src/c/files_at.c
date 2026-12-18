@@ -222,3 +222,56 @@ int fstatvfs(int fd, struct statvfs *info)
     (void)fd;
     return statvfs("/user", info);
 }
+
+/* dlopen and friends (<dlfcn.h>): there are no shared objects to load. */
+static int dl_failed;
+void *dlopen(const char *file, int mode)
+{
+    (void)file;
+    (void)mode;
+    dl_failed = 1;
+    return NULL;
+}
+void *dlsym(void *handle, const char *name)
+{
+    (void)handle;
+    (void)name;
+    dl_failed = 1;
+    return NULL;
+}
+int dlclose(void *handle)
+{
+    (void)handle;
+    return 0;
+}
+char *dlerror(void)
+{
+    static char message[] = "shared objects are not supported";
+    if (!dl_failed) {
+        return NULL;
+    }
+    dl_failed = 0;
+    return message;
+}
+
+/* Message catalogs (<nl_types.h>): there are none. */
+#include <nl_types.h>
+nl_catd catopen(const char *name, int flag)
+{
+    (void)name;
+    (void)flag;
+    errno = ENOENT;
+    return (nl_catd)-1;
+}
+char *catgets(nl_catd catalog, int set, int number, const char *text)
+{
+    (void)catalog;
+    (void)set;
+    (void)number;
+    return (char *)text;
+}
+int catclose(nl_catd catalog)
+{
+    (void)catalog;
+    return 0;
+}

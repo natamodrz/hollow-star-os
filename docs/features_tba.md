@@ -294,7 +294,7 @@ Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, prz
 
 **Stan:** 🟡 Etap 2 (dodatki) gotowy w 0.7.29, etap 1 (sterowniki) czeka na ładowanie `.dkex`.
 - **Zrobione (0.7.29):** format `.hspkg` w `fs/src/package.rs` (nagłówek `HSPKG`, opis `klucz=wartość`, `file=<rozmiar> <sha256> <ścieżka>`, potem pliki), `tools/hspkg.py` i `./delta.sh pack` do pakowania, program Paczki (Narzędzia, Ustawienia > Ogólne > Paczki). Pliki trafiają tylko do `/user/apps`, `/user/sounds` i `/user/Fonts`, więc paczka nie zmienia systemu. Wszystkie sumy SHA-256 są sprawdzane przed zapisem, a nieudana instalacja usuwa zapisane pliki. Opis zainstalowanej paczki zostaje w `/user/packages/<nazwa>.list`. Usuwanie pyta drugi raz i odmawia, gdy inna paczka jej potrzebuje.
-- **Brakuje:** podpisów (TBA-9), egzekwowania uprawnień (TBA-5; teraz tylko pokazane), stron paczek w Ustawieniach i Pomocy oraz paczek większych niż 8 MiB. (Ikony aplikacji użytkownika w Start działają od 0.7.95, instalacja per-użytkownik bez administratora od 0.7.97, a paczki `arch=x86` na `x86_64` od 0.7.103.)
+- **Brakuje:** podpisów (TBA-9), egzekwowania uprawnień (TBA-5; teraz tylko pokazane) oraz stron paczek w Ustawieniach i Pomocy. Paczki mogą mieć dowolny rozmiar od 0.7.123. (Ikony aplikacji użytkownika w Start działają od 0.7.95, instalacja per-użytkownik bez administratora od 0.7.97, a paczki `arch=x86` na `x86_64` od 0.7.103.)
 
 Docelowo usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapisywać zainstalowane składniki systemu.
 - **Etap 1, sterowniki:** paczka zawiera sterownik `.dkex` dla `x86` i `x86_64` oraz listę obsługiwanych urządzeń PCI i USB. Instalator proponuje tylko sterowniki pasujące do komputera.

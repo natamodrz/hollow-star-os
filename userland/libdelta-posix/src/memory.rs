@@ -1,4 +1,4 @@
-//! `malloc` and the others: blocks with their size in front, and a list of free ones.
+//! `malloc` and the others: blocks with their size in front, and lists of free ones by size.
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr::{self, null_mut};
@@ -23,7 +23,39 @@ const PAGE: usize = 4096;
 const CHUNK: usize = 64 * 1024;
 
 static HEAP_LOCK: AtomicBool = AtomicBool::new(false);
-static mut FREE: *mut Header = null_mut();
+/// Free blocks by size, so that `malloc` does not search through all of them.
+static mut FREE: [*mut Header; CLASSES] = [null_mut(); CLASSES];
+/// The rest of the memory asked from the system last, from which small blocks are cut.
+static mut REST: *mut Header = null_mut();
+
+/// Blocks up to this size have a class for every 16 bytes, larger ones four for every doubling.
+const FINE: usize = 1024;
+const FINE_CLASSES: usize = FINE / 16;
+const CLASSES: usize = FINE_CLASSES + (usize::BITS as usize - FINE.ilog2() as usize) * 4;
+/// Larger blocks keep their exact size instead of that of their class, to waste no memory.
+const ROUNDED: usize = 64 * 1024;
+
+/// The class of a free block: the last one whose size is not above `size` (16 or more).
+const fn class_of(size: usize) -> usize {
+    if size <= FINE {
+        return size / 16 - 1;
+    }
+    let doubling = size.ilog2() as usize;
+    let quarter = (size >> (doubling - 2)) & 3;
+    FINE_CLASSES - 1 + (doubling - FINE.ilog2() as usize) * 4 + quarter
+}
+
+/// The size a block for `size` bytes gets: every free block of its class is large enough.
+const fn rounded(size: usize) -> usize {
+    if size > ROUNDED {
+        return size.next_multiple_of(16);
+    }
+    let size = if size == 0 { 1 } else { size }.next_multiple_of(16);
+    if size <= FINE {
+        return size;
+    }
+    size.next_multiple_of(1 << (size.ilog2() - 2))
+}
 
 struct HeapGuard;
 
@@ -45,51 +77,128 @@ impl Drop for HeapGuard {
     }
 }
 
-/// A free block of at least `size` bytes, taken from the list.
+// The block of every class that `malloc` uses must be large enough for the sizes rounded to it.
+const _: () = {
+    let mut size = 1;
+    while size <= ROUNDED {
+        let block = rounded(size);
+        assert!(block >= size && block <= size + size / 4 + 16);
+        // Anything in a class is at least as large as its smallest block.
+        assert!(block == 16 || class_of(block - 16) < class_of(block));
+        size += 16;
+    }
+    assert!(class_of(usize::MAX) < CLASSES);
+};
+
+/// Puts a block into the list of its class.
+///
+/// # Safety
+/// The caller must hold [`HEAP_LOCK`], and nothing may use the block any more.
+unsafe fn give(block: *mut Header) {
+    // SAFETY: caller holds `HEAP_LOCK`; the block has a header with its size.
+    unsafe {
+        let class = class_of((*block).size);
+        (*block).next = FREE[class];
+        FREE[class] = block;
+    }
+}
+
+/// Shortens a block to `size` bytes if a useful block is left; that one is returned.
+///
+/// # Safety
+/// The block belongs to the caller and has at least `size` bytes (a multiple of 16).
+unsafe fn split(block: *mut Header, size: usize, worth: usize) -> Option<*mut Header> {
+    // SAFETY: the rest lies inside the block, behind its first `size` bytes.
+    unsafe {
+        if (*block).size < size + HEADER + worth {
+            return None;
+        }
+        let rest = block.cast::<u8>().add(HEADER + size).cast::<Header>();
+        rest.write(Header {
+            size: (*block).size - size - HEADER,
+            next: null_mut(),
+        });
+        (*block).size = size;
+        Some(rest)
+    }
+}
+
+/// A large block of at least `size` bytes: a free one, or new memory.
 ///
 /// # Safety
 /// The caller must hold [`HEAP_LOCK`].
-unsafe fn take(size: usize) -> *mut Header {
-    // SAFETY: caller holds `HEAP_LOCK`, and the list holds only blocks of this file.
+unsafe fn take_large(size: usize) -> *mut Header {
+    // SAFETY: caller holds `HEAP_LOCK`, and the lists hold only blocks of this file.
     unsafe {
-        let mut link = &raw mut FREE;
-        while !(*link).is_null() {
-            let block = *link;
-            if (*block).size >= size {
-                *link = (*block).next;
-                // The rest stays free, if it is worth it.
-                if (*block).size >= size + HEADER + 64 {
-                    let rest = block.cast::<u8>().add(HEADER + size).cast::<Header>();
-                    rest.write(Header {
-                        size: (*block).size - size - HEADER,
-                        next: FREE,
-                    });
-                    FREE = rest;
-                    (*block).size = size;
+        let own = class_of(size);
+        for class in own..CLASSES {
+            let mut link = (&raw mut FREE).cast::<*mut Header>().add(class);
+            // Blocks of the same class can be a little too small, those of higher ones never.
+            while !(*link).is_null() {
+                let block = *link;
+                if (*block).size >= size {
+                    *link = (*block).next;
+                    if let Some(rest) = split(block, size, PAGE) {
+                        give(rest);
+                    }
+                    return block;
                 }
-                return block;
+                link = &raw mut (*block).next;
             }
-            link = &raw mut (*block).next;
         }
-        let bytes = (size + HEADER).max(CHUNK).next_multiple_of(PAGE);
-        let Ok(start) = libdelta::vm_allocate(bytes / PAGE) else {
+        let Some(bytes) = size.checked_add(HEADER + PAGE - 1) else {
+            return null_mut();
+        };
+        let pages = bytes / PAGE;
+        let Ok(start) = libdelta::vm_allocate(pages) else {
             return null_mut();
         };
         let block = start.cast::<Header>();
         block.write(Header {
-            size: bytes - HEADER,
+            size: pages * PAGE - HEADER,
             next: null_mut(),
         });
-        // Put it in the list, so that the code above splits it.
-        (*block).next = FREE;
-        FREE = block;
-        take(size)
+        block
+    }
+}
+
+/// A block of at least `size` bytes ([`rounded`]), or null.
+///
+/// # Safety
+/// The caller must hold [`HEAP_LOCK`].
+unsafe fn take(size: usize) -> *mut Header {
+    // SAFETY: caller holds `HEAP_LOCK`, and the lists hold only blocks of this file.
+    unsafe {
+        if size > ROUNDED {
+            return take_large(size);
+        }
+        let class = class_of(size);
+        let block = FREE[class];
+        if !block.is_null() {
+            FREE[class] = (*block).next;
+            return block;
+        }
+        if REST.is_null() || (*REST).size < size {
+            if !REST.is_null() {
+                give(REST);
+            }
+            REST = take_large((size + HEADER).max(CHUNK) - HEADER);
+            if REST.is_null() {
+                return null_mut();
+            }
+        }
+        let block = REST;
+        REST = split(block, size, 16).unwrap_or_default();
+        block
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn malloc(size: usize) -> *mut c_void {
-    let size = size.max(1).next_multiple_of(16);
+    if size > isize::MAX as usize {
+        return null_mut();
+    }
+    let size = rounded(size);
     let _guard = HeapGuard::lock();
     // SAFETY: `HEAP_LOCK` is held for the duration of `take`.
     let block = unsafe { take(size) };
@@ -107,11 +216,7 @@ pub extern "C" fn free(data: *mut c_void) {
     }
     let _guard = HeapGuard::lock();
     // SAFETY: `HEAP_LOCK` is held and `data` came from `malloc`, so its header lies in front of it.
-    unsafe {
-        let block = data.cast::<Header>().sub(1);
-        (*block).next = FREE;
-        FREE = block;
-    }
+    unsafe { give(data.cast::<Header>().sub(1)) };
 }
 
 #[unsafe(no_mangle)]

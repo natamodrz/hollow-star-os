@@ -4,13 +4,16 @@
 
 use core::ffi::{c_int, c_uint, c_ulong, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+
+use libdelta::delta_abi::vm_prot;
 
 use crate::Global;
 
 const MAX_THREADS: usize = 32;
 const MAX_KEYS: usize = 32;
-const STACK_PAGES: usize = 16; // 64 KiB per thread stack
+/// 256 KiB for each thread: programs from Linux keep large buffers on their stacks.
+const STACK_PAGES: usize = 64;
 const STACK_BYTES: usize = STACK_PAGES * 4096;
 
 const EINVAL: c_int = 22;
@@ -74,7 +77,7 @@ impl Scheduler {
     }
 
     fn current_slot(&mut self) -> usize {
-        let tid = libdelta::gettid() as c_ulong;
+        let tid = my_tid() as c_ulong;
         if self.threads[0].id == 0 {
             self.threads[0].id = libdelta::getpid() as c_ulong;
         }
@@ -120,8 +123,68 @@ fn lock_sched() -> Guard {
     Guard(unsafe { &mut *SCHED.get() })
 }
 
+/// Lowest address of the stack of every thread made here (0 at first), and the thread on it.
+static STACKS: [AtomicUsize; MAX_THREADS] = [const { AtomicUsize::new(0) }; MAX_THREADS];
+static STACK_TIDS: [AtomicUsize; MAX_THREADS] = [const { AtomicUsize::new(0) }; MAX_THREADS];
+/// Whether the thread on the stack has ended (`pthread_join`), so that the next one may use it.
+static STACK_FREE: [AtomicBool; MAX_THREADS] = [const { AtomicBool::new(false) }; MAX_THREADS];
+/// Two addresses seen on the stack of the main thread: everything between them is on it too.
+static MAIN_LOW: AtomicUsize = AtomicUsize::new(usize::MAX);
+static MAIN_HIGH: AtomicUsize = AtomicUsize::new(0);
+
+/// The number of the calling thread. Every lock of a mutex and every use of a `thread_local`
+/// variable asks for it, so it is found from the stack in use, without a system call.
+fn my_tid() -> usize {
+    let here = 0u8;
+    let at = (&raw const here).addr();
+    if at >= MAIN_LOW.load(Ordering::Relaxed) && at <= MAIN_HIGH.load(Ordering::Relaxed) {
+        return process_id();
+    }
+    for (stack, tid) in STACKS.iter().zip(&STACK_TIDS).skip(1) {
+        let base = stack.load(Ordering::Relaxed);
+        if base != 0 && at >= base && at - base < STACK_BYTES {
+            match tid.load(Ordering::Relaxed) {
+                0 => break,
+                tid => return tid,
+            }
+        }
+    }
+    let tid = libdelta::gettid();
+    if tid == process_id() {
+        // Only the main thread comes here.
+        MAIN_LOW.fetch_min(at, Ordering::Relaxed);
+        MAIN_HIGH.fetch_max(at, Ordering::Relaxed);
+    }
+    tid
+}
+
+static PID: AtomicUsize = AtomicUsize::new(0);
+
+/// In the copy that `fork` makes: the thread there has another number than in the original.
+pub fn forked() {
+    PID.store(0, Ordering::Relaxed);
+    MAIN_LOW.store(usize::MAX, Ordering::Relaxed);
+    MAIN_HIGH.store(0, Ordering::Relaxed);
+    for tid in &STACK_TIDS {
+        tid.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The number of this process, asked from the system once.
+fn process_id() -> usize {
+    match PID.load(Ordering::Relaxed) {
+        0 => {
+            let pid = libdelta::getpid();
+            PID.store(pid, Ordering::Relaxed);
+            pid
+        }
+        pid => pid,
+    }
+}
+
 extern "C" fn thread_trampoline(slot: usize) -> ! {
     let tid = libdelta::gettid() as c_ulong;
+    STACK_TIDS[slot].store(tid as usize, Ordering::Relaxed);
     let (entry, arg) = {
         let mut s = lock_sched();
         s.threads[slot].id = tid;
@@ -173,6 +236,18 @@ pub struct Timespec {
     tv_nsec: isize,
 }
 
+/// A stack for the thread in `slot`: that of the last thread there if it has ended. The lowest
+/// page is read-only, so a thread that needs more is stopped and does not write over other memory.
+fn stack_for(slot: usize) -> Option<usize> {
+    if STACK_FREE[slot].swap(false, Ordering::Acquire) {
+        return Some(STACKS[slot].load(Ordering::Relaxed));
+    }
+    let base = libdelta::vm_allocate(STACK_PAGES).ok()?;
+    // SAFETY: nothing uses the new pages yet, and the thread must not reach the lowest one.
+    let _ = unsafe { libdelta::vm_protect(base, 1, vm_prot::RO) };
+    Some(base as usize)
+}
+
 /// # Safety
 /// `thread` must be writable; `start_routine` must be a valid function pointer.
 #[unsafe(no_mangle)]
@@ -191,10 +266,6 @@ pub unsafe extern "C" fn pthread_create(
         // SAFETY: `attr` is non-null and readable.
         unsafe { (*attr).detachstate == PTHREAD_CREATE_DETACHED }
     };
-    let Ok(base) = libdelta::vm_allocate(STACK_PAGES) else {
-        return ENOMEM;
-    };
-    let top = ((base as usize) + STACK_BYTES) & !15usize;
     let slot = {
         let mut s = lock_sched();
         if s.threads[0].id == 0 {
@@ -214,11 +285,19 @@ pub unsafe extern "C" fn pthread_create(
         };
         slot
     };
+    let Some(base) = stack_for(slot) else {
+        lock_sched().threads[slot] = Thread::empty();
+        return ENOMEM;
+    };
+    let top = (base + STACK_BYTES) & !15usize;
+    STACK_TIDS[slot].store(0, Ordering::Relaxed);
+    STACKS[slot].store(base, Ordering::Relaxed);
     // SAFETY: `top` is the aligned end of a freshly allocated `STACK_BYTES` stack, and
     // `thread_trampoline` always terminates via `libdelta::thread_exit`.
     let tid = match unsafe { libdelta::thread_create(thread_trampoline, top, slot) } {
         Ok(tid) => tid as c_ulong,
         Err(_) => {
+            STACK_FREE[slot].store(true, Ordering::Release);
             lock_sched().threads[slot] = Thread::empty();
             return EAGAIN;
         }
@@ -309,6 +388,8 @@ pub unsafe extern "C" fn pthread_join(thread: c_ulong, retval: *mut *mut c_void)
             .position(|t| t.state != State::Empty && t.id == thread)
         {
             let r = s.threads[idx].retval;
+            // The thread has left its stack: the kernel has waited for its end.
+            STACK_FREE[idx].store(idx != 0, Ordering::Release);
             s.threads[idx] = Thread::empty();
             r
         } else {
@@ -342,7 +423,7 @@ pub extern "C" fn pthread_detach(thread: c_ulong) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_self() -> c_ulong {
-    libdelta::gettid() as c_ulong
+    my_tid() as c_ulong
 }
 
 #[unsafe(no_mangle)]

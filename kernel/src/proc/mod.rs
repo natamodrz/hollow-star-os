@@ -498,7 +498,7 @@ fn with_copy<T>(
     (info, info_len): (usize, usize),
     run: impl FnOnce(&[u8], &[u8]) -> Result<T, isize>,
 ) -> Result<T, isize> {
-    const MAX_ELF_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_ELF_BYTES: usize = 16 * 1024 * 1024;
     if len == 0 || len > MAX_ELF_BYTES || info_len > START_INFO_MAX {
         return Err(errno::EINVAL);
     }

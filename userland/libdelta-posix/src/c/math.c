@@ -151,6 +151,14 @@ double ldexp(double x, int exp) {
 }
 
 float ldexpf(float x, int exp) { return (float)ldexp((double)x, exp); }
+/* The radix is 2, so scalbn is ldexp. */
+double scalbn(double x, int exp) { return ldexp(x, exp); }
+float scalbnf(float x, int exp) { return ldexpf(x, exp); }
+long double scalbnl(long double x, int exp) { return (long double)ldexp((double)x, exp); }
+double scalbln(double x, long exp) {
+    return ldexp(x, exp > 100000 ? 100000 : exp < -100000 ? -100000 : (int)exp);
+}
+float scalblnf(float x, long exp) { return (float)scalbln((double)x, exp); }
 
 double frexp(double x, int *exp) {
     if (x == 0.0 || !isfinite(x)) {

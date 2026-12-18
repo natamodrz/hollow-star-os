@@ -33,7 +33,7 @@ use libdelta::delta_abi::{
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
     power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf,
-    try_wait_pid, uptime_ms,
+    spawn_elf_with, try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::i18n::tr;
@@ -1955,7 +1955,13 @@ impl Desktop {
             let user = self.user();
             let free = self.children.iter_mut().find(|c| c.is_none());
             let slot = free.ok_or(errno::ENOMEM)?;
-            let pid = spawn_elf(&app.name, &elf)?;
+            // Its path as the first argument, so that a C program knows where its files are
+            // (`argv[0]`, `readlink("/proc/self/exe")`, `SDL_GetBasePath`).
+            let mut info = [0u8; 100];
+            let path = (*app.path).as_bytes();
+            let len = path.len().min(info.len() - 3);
+            info[..len].copy_from_slice(&path[..len]);
+            let pid = spawn_elf_with(&app.name, &elf, &info[..len + 3])?;
             *slot = Some(Child {
                 pid,
                 app: None,

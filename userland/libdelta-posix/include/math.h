@@ -118,6 +118,11 @@ float  powf(float x, float y);
 
 double ldexp(double x, int exp);
 float  ldexpf(float x, int exp);
+double scalbn(double x, int exp);
+float  scalbnf(float x, int exp);
+long double scalbnl(long double x, int exp);
+double scalbln(double x, long exp);
+float  scalblnf(float x, long exp);
 double frexp(double x, int *exp);
 float  frexpf(float x, int *exp);
 double modf(double x, double *iptr);

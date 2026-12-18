@@ -92,21 +92,48 @@ pub struct Entry<'a> {
 
 pub struct Package<'a> {
     pub manifest: &'a str,
+    /// As much of the contents as was given: all of them after [`Package::parse`].
     contents: &'a [u8],
+    /// Where the contents start in the package, and how many bytes they have.
+    start: usize,
+    len: usize,
 }
+
+/// Bytes in front of the manifest.
+pub const HEAD: usize = 12;
+/// Larger manifests are refused.
+pub const MOST_MANIFEST: usize = 64 * 1024;
 
 impl<'a> Package<'a> {
     /// Reads the header and the manifest. [`Package::check`] tells whether it can be installed.
     pub fn parse(data: &'a [u8]) -> Result<Self, Error> {
-        if data.len() < 12 || &data[..8] != MAGIC {
+        Self::open(data, data.len())
+    }
+
+    /// How many bytes [`Package::open`] needs, from the first [`HEAD`] bytes of a package.
+    pub fn head_len(head: &[u8]) -> Result<usize, Error> {
+        if head.len() < HEAD || &head[..8] != MAGIC {
             return Err(Error::NotPackage);
         }
-        let len = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
-        let manifest = data.get(12..12 + len).ok_or(Error::Damaged)?;
+        let len = u32::from_le_bytes([head[8], head[9], head[10], head[11]]) as usize;
+        if len > MOST_MANIFEST {
+            return Err(Error::Damaged);
+        }
+        Ok(HEAD + len)
+    }
+
+    /// Like [`Package::parse`] for a package of `size` bytes of which only the beginning, up to
+    /// [`Package::head_len`], is in memory. [`Package::check_layout`] checks all but the digests,
+    /// [`Package::place`] tells where the files are.
+    pub fn open(data: &'a [u8], size: usize) -> Result<Self, Error> {
+        let start = Self::head_len(data)?;
+        let manifest = data.get(HEAD..start).ok_or(Error::Damaged)?;
         let manifest = core::str::from_utf8(manifest).map_err(|_| Error::Damaged)?;
         Ok(Self {
             manifest,
-            contents: &data[12 + len..],
+            contents: &data[start..],
+            start,
+            len: size.checked_sub(start).ok_or(Error::Damaged)?,
         })
     }
 
@@ -137,6 +164,18 @@ impl<'a> Package<'a> {
     /// Checks everything before anything is written: the manifest, the processor (`x86` or
     /// `x86_64`), the places of the files and their digests.
     pub fn check(&self, arch: &str) -> Result<(), Error> {
+        self.check_layout(arch)?;
+        for (number, entry) in self.files().enumerate() {
+            let data = self.content(number).ok_or(Error::Damaged)?;
+            if sha256::digest(data) != entry?.sum {
+                return Err(Error::Sum(number));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Package::check`] without the digests of the files.
+    pub fn check_layout(&self, arch: &str) -> Result<(), Error> {
         if !valid_name(self.name()) {
             return Err(Error::Manifest("name"));
         }
@@ -169,34 +208,33 @@ impl<'a> Package<'a> {
             {
                 return Err(Error::Manifest("file"));
             }
-            let end = offset + entry.size;
-            let data = self.contents.get(offset..end).ok_or(Error::Damaged)?;
-            if sha256::digest(data) != entry.sum {
-                return Err(Error::Sum(number));
-            }
-            offset = end;
+            offset = entry
+                .size
+                .checked_add(offset)
+                .filter(|end| *end <= self.len)
+                .ok_or(Error::Damaged)?;
             count += 1;
         }
         if count == 0 || count > MOST_FILES {
             return Err(Error::Manifest("file"));
         }
-        if offset != self.contents.len() {
+        if offset != self.len {
             return Err(Error::Damaged);
         }
         Ok(())
     }
 
+    /// Where file number `number` starts in the package, after [`Package::check_layout`].
+    pub fn place(&self, number: usize) -> usize {
+        let before = self.files().flatten().take(number);
+        self.start + before.map(|entry| entry.size).sum::<usize>()
+    }
+
     /// The contents of file number `number`, after [`Package::check`].
     pub fn content(&self, number: usize) -> Option<&'a [u8]> {
-        let mut offset = 0;
-        for (i, entry) in self.files().enumerate() {
-            let entry = entry.ok()?;
-            if i == number {
-                return self.contents.get(offset..offset + entry.size);
-            }
-            offset += entry.size;
-        }
-        None
+        let entry = self.files().nth(number)?.ok()?;
+        let offset = self.place(number) - self.start;
+        self.contents.get(offset..offset.checked_add(entry.size)?)
     }
 }
 
@@ -298,6 +336,28 @@ mod tests {
         assert_eq!(package.content(1), Some(&b""[..]));
         assert_eq!(package.content(2), Some(&b"sounds"[..]));
         assert_eq!(package.content(3), None);
+    }
+
+    #[test]
+    fn opens_a_package_from_its_beginning() {
+        let data = pack(
+            HEAD,
+            &[("/user/apps/A", b"abc"), ("/user/apps/B", b"defgh")],
+        );
+        let head = Package::head_len(&data[..super::HEAD]).unwrap();
+        let package = Package::open(&data[..head], data.len()).unwrap();
+        assert_eq!(package.check_layout("x86"), Ok(()));
+        assert_eq!(&data[package.place(1)..][..5], b"defgh");
+        // The contents are not in memory.
+        assert_eq!(package.check("x86"), Err(Error::Damaged));
+
+        let short = Package::open(&data[..head], data.len() - 1).unwrap();
+        assert_eq!(short.check_layout("x86"), Err(Error::Damaged));
+        let long = Package::open(&data[..head], data.len() + 1).unwrap();
+        assert_eq!(long.check_layout("x86"), Err(Error::Damaged));
+        let mut huge = data[..super::HEAD].to_vec();
+        huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(Package::head_len(&huge), Err(Error::Damaged));
     }
 
     #[test]

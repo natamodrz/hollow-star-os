@@ -303,18 +303,20 @@ size_t fread(void *out, size_t size, size_t count, FILE *file) {
     char *p = out;
     size_t total = size * count, done = 0;
     while (done < total) {
-        int c = fgetc(file);
-        if (c == EOF) break;
-        p[done++] = (char)c;
-        if (file->fd != 0) {
-            ssize_t got = read(file->fd, p + done, total - done);
-            if (got <= 0) {
-                if (got == 0) file->eof = 1;
-                else file->error = 1;
-                break;
-            }
-            done += (size_t)got;
+        /* A byte from ungetc comes first, and the terminal gives single bytes. */
+        if (file->fd == 0 || file->unget != EOF || file->eof) {
+            int c = fgetc(file);
+            if (c == EOF) break;
+            p[done++] = (char)c;
+            continue;
         }
+        ssize_t got = read(file->fd, p + done, total - done);
+        if (got <= 0) {
+            if (got == 0) file->eof = 1;
+            else file->error = 1;
+            break;
+        }
+        done += (size_t)got;
     }
     return done / size;
 }

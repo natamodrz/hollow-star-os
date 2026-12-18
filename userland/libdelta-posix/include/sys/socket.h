@@ -33,6 +33,15 @@ typedef unsigned short sa_family_t;
 #define SO_RCVBUF 8
 #define SO_SNDBUF 7
 #define SO_ERROR 4
+#define SO_LINGER 13
+#define SO_RCVTIMEO 20
+#define SO_SNDTIMEO 21
+#define SO_REUSEPORT 15
+
+struct linger {
+    int l_onoff;
+    int l_linger;
+};
 #define SHUT_RD 0
 #define SHUT_WR 1
 #define SHUT_RDWR 2

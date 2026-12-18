@@ -172,11 +172,49 @@ static void filesystem()
           "std::filesystem");
 }
 
+// More threads than may run at once, one after another, each with a large buffer on its stack.
+static void many_threads()
+{
+    int good = 0;
+    for (int i = 0; i < 100; i++) {
+        std::thread([&good, i] {
+            volatile char buffer[128 * 1024];
+            for (std::size_t at = 0; at < sizeof buffer; at += 1024)
+                buffer[at] = static_cast<char>(i);
+            good += buffer[sizeof buffer - 1024] == static_cast<char>(i);
+        }).join();
+    }
+    check(good == 100, "100 threads with large stacks");
+}
+
+// fread, fgetc, ungetc and fseek on one file.
+static void stdio()
+{
+    const char* path = "/user/cxxtest.txt";
+    std::FILE* file = std::fopen(path, "wb");
+    bool good = file && std::fwrite("abcdefgh", 1, 8, file) == 8;
+    if (file)
+        std::fclose(file);
+    file = std::fopen(path, "rb");
+    char text[9] = {};
+    good = good && file && std::fread(text, 1, 1, file) == 1 && text[0] == 'a' &&
+           std::fgetc(file) == 'b' && std::ungetc('B', file) == 'B' &&
+           std::fread(text, 1, 3, file) == 3 && std::string(text) == "Bcd" && !std::feof(file) &&
+           std::fread(text, 1, 8, file) == 4 && std::feof(file) &&
+           std::fseek(file, 7, SEEK_SET) == 0 && std::fgetc(file) == 'h';
+    if (file)
+        std::fclose(file);
+    std::remove(path);
+    check(good, "fread, fgetc and ungetc");
+}
+
 int main()
 {
     exceptions();
     rtti();
     threads();
+    many_threads();
+    stdio();
     filesystem();
     std::ostringstream summary;
     summary << (failures == 0 ? "C++ OK" : "C++ FAILED");

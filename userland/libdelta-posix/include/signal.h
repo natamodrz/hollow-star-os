@@ -58,7 +58,7 @@ sighandler_t signal(int number, sighandler_t handler);
 int raise(int number);
 int kill(pid_t pid, int number);
 int killpg(pid_t group, int number);
-int sigaction(int number, const struct sigaction *new, struct sigaction *old);
+int sigaction(int number, const struct sigaction *action, struct sigaction *old);
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int number);

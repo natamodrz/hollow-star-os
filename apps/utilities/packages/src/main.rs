@@ -21,6 +21,7 @@ use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
 };
 use vfs_core::package::{self, Error, Package, RECORDS};
+use vfs_core::sha256::Sha256;
 
 const WIDTH: i32 = 540;
 const HEIGHT: i32 = 400;
@@ -117,27 +118,97 @@ fn is_admin() -> bool {
     fs::session().is_none_or(|session| session.admin)
 }
 
+/// The beginning of a package, with its manifest, and the size of the whole file. The contents
+/// are read in parts, so that a package may be larger than the memory.
+fn read_head(path: &str) -> Result<core::result::Result<(Shm, usize), Error>> {
+    let size = fs::stat(path)?.size;
+    if size < package::HEAD {
+        return Ok(Err(Error::NotPackage));
+    }
+    let head = fs::read_part(path, 0, package::HEAD)?;
+    match Package::head_len(&head) {
+        Ok(len) if len <= size => Ok(Ok((fs::read_part(path, 0, len)?, size))),
+        Ok(_) => Ok(Err(Error::Damaged)),
+        Err(error) => Ok(Err(error)),
+    }
+}
+
+/// Reads file number `number` of the package at `path` in parts, gives each with its offset to
+/// `part` and tells whether the digest is right.
+fn each_part(
+    path: &str,
+    package: &Package,
+    number: usize,
+    mut part: impl FnMut(usize, &[u8]) -> Result<()>,
+) -> Result<bool> {
+    let entry = package.files().flatten().nth(number).ok_or(errno::EINVAL)?;
+    let place = package.place(number);
+    let mut sum = Sha256::new();
+    let mut done = 0;
+    while done < entry.size {
+        let len = fs::PART.min(entry.size - done);
+        let data = fs::read_part(path, (place + done) as u64, len)?;
+        if data.len() != len {
+            return Err(errno::EIO);
+        }
+        sum.update(&data);
+        part(done, &data)?;
+        done += len;
+    }
+    Ok(sum.finish() == entry.sum)
+}
+
+/// The digests of all files.
+fn check_sums(path: &str, package: &Package) -> Result<core::result::Result<(), Error>> {
+    for number in 0..package.files().count() {
+        if !each_part(path, package, number, |_, _| Ok(()))? {
+            return Ok(Err(Error::Sum(number)));
+        }
+    }
+    Ok(Ok(()))
+}
+
 fn install_window(window: &mut Window, path: &str) -> Result<()> {
-    let data = fs::read(path);
-    let parsed = data.as_deref().map(Package::parse);
-    let mut state = match &parsed {
-        Err(_) => State::Refused(tr(
-            "The package cannot be read. It may be larger than 8 MiB.",
-            "Nie można odczytać paczki. Może jest większa niż 8 MiB.",
-        )),
-        Ok(Err(error)) => State::Refused(describe(*error)),
-        Ok(Ok(package)) => match package.check(ARCH) {
-            Err(error) => State::Refused(describe(error)),
-            Ok(()) if !is_admin() && needs_admin(package) => State::Refused(tr(
-                "Only an administrator can install system-wide packages. You can install apps only for your own account.",
-                "Tylko administrator może instalować paczki systemowe. Możesz instalować aplikacje tylko dla własnego konta.",
-            )),
-            Ok(()) if missing_need(package).is_some() => State::Refused(tr(
-                "First install the packages that this one needs.",
-                "Najpierw zainstaluj paczki, których ta potrzebuje.",
-            )),
-            Ok(()) => State::Ready,
+    let unreadable = || {
+        State::Refused(tr(
+            "The package cannot be read.",
+            "Nie można odczytać paczki.",
+        ))
+    };
+    let head = read_head(path);
+    let parsed = head.as_ref().map(|head| match head {
+        Ok((head, size)) => Package::open(head, *size),
+        Err(error) => Err(*error),
+    });
+    if let Ok(Ok(package)) = &parsed
+        && package.total_size() > fs::PART
+    {
+        draw_install(window, Some(package), None, State::Ready);
+        draw_busy(window, tr("Checking...", "Sprawdzanie..."));
+    }
+    let checked = match &parsed {
+        Err(_) => Err(unreadable()),
+        Ok(Err(error)) => Err(State::Refused(describe(*error))),
+        Ok(Ok(package)) => match package.check_layout(ARCH) {
+            Err(error) => Err(State::Refused(describe(error))),
+            Ok(()) => match check_sums(path, package) {
+                Err(_) => Err(unreadable()),
+                Ok(Err(error)) => Err(State::Refused(describe(error))),
+                Ok(Ok(())) => Ok(package),
+            },
         },
+    };
+    let mut state = match checked {
+        Err(refused) => refused,
+        Ok(package) if !is_admin() && needs_admin(package) => State::Refused(tr(
+            "Only an administrator can install system-wide packages. You can install apps only for your own account.",
+            "Tylko administrator może instalować paczki systemowe. Możesz instalować aplikacje tylko dla własnego konta.",
+        )),
+        Ok(package) if missing_need(package).is_some() => State::Refused(tr(
+            "First install the packages that this one needs.",
+            "Najpierw zainstaluj paczki, których ta potrzebuje.",
+        )),
+        Ok(_) => State::Ready,
     };
     let package = parsed.ok().and_then(|p| p.ok());
     let installed = package.as_ref().and_then(|p| installed_version(p.name()));
@@ -157,7 +228,7 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
             }
             (Some(true), State::Ready | State::Warned, Some(package)) => {
                 draw_busy(window, tr("Installing...", "Instalowanie..."));
-                state = match install(package) {
+                state = match install(path, package) {
                     Ok(()) => State::Done,
                     Err(EXISTS) => State::Failed(tr(
                         "A file of the package is already there and belongs to something else.",
@@ -181,7 +252,7 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
 }
 
 /// Writes the files of a checked package and its record.
-fn install(package: &Package) -> Result<()> {
+fn install(source: &str, package: &Package) -> Result<()> {
     if !is_admin() && needs_admin(package) {
         return Err(errno::EPERM);
     }
@@ -199,12 +270,12 @@ fn install(package: &Package) -> Result<()> {
     let mut written = 0;
     let mut result = Ok(());
     for (number, entry) in package.files().flatten().enumerate() {
-        let data = package.content(number).ok_or(errno::EINVAL)?;
-        result = make_parents(entry.path).and_then(|()| fs::write(entry.path, data));
+        result = make_parents(entry.path).and_then(|()| write_file(source, package, number));
+        // Also a file that is only partly there is removed.
+        written += 1;
         if result.is_err() {
             break;
         }
-        written += 1;
     }
     if let Err(code) = result {
         for entry in package.files().flatten().take(written) {
@@ -224,6 +295,26 @@ fn install(package: &Package) -> Result<()> {
     }
     let _ = fs::make_dir(RECORDS);
     fs::write(&record_path(package.name()), package.manifest.as_bytes())
+}
+
+/// Writes file number `number` of the package at `source`, in parts if it is large.
+fn write_file(source: &str, package: &Package, number: usize) -> Result<()> {
+    let entry = package.files().flatten().nth(number).ok_or(errno::EINVAL)?;
+    let large = entry.size > fs::PART;
+    if large {
+        fs::create(entry.path, entry.size as u64)?;
+    } else if entry.size == 0 {
+        fs::write(entry.path, &[])?;
+    }
+    let good = each_part(source, package, number, |offset, data| {
+        if large {
+            fs::write_part(entry.path, offset as u64, data)
+        } else {
+            fs::write(entry.path, data)
+        }
+    })?;
+    // Checked before, so the package changed in the meantime.
+    if good { Ok(()) } else { Err(errno::EIO) }
 }
 
 /// Creates the folders above `path` that are missing.

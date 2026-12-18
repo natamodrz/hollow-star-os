@@ -1,5 +1,7 @@
 //! File descriptors. Each is the terminal (keyboard and screen), an open file, one end of a
-//! pipe or a network socket (`socket.rs`). Files are read whole when they are opened and written when the last descriptor closes.
+//! pipe or a network socket (`socket.rs`). Files are read whole when they are opened and written when the last descriptor closes;
+//! large files opened only for reading are read in windows when they are read, so a game's data
+//! pack of many megabytes does not have to fit in memory.
 //! Programs started with `posix_spawn` get their descriptors in `DELTA_FDS`.
 
 use core::ffi::{c_char, c_int, c_void};
@@ -41,6 +43,9 @@ pub const EBADF: isize = -9;
 
 enum Content {
     Read(Shm),
+    /// A large file opened for reading: its size, and the windows of it read last (start, bytes),
+    /// the newest first.
+    Lazy(usize, [Option<(usize, Shm)>; WINDOWS]),
     /// Bytes from `malloc`, and how many are used.
     Write(*mut u8, usize),
 }
@@ -180,6 +185,51 @@ pub fn set_private(fd: usize, private: bool) {
     table().private[fd] = private;
 }
 
+/// Files larger than this are read in windows of [`WINDOW`] bytes when they are read.
+const LAZY_FROM: usize = 1 << 20;
+const WINDOW: usize = 64 * 1024;
+/// So many windows are kept, for programs that read several parts of one file in turn.
+const WINDOWS: usize = 4;
+
+/// Reads from a large file at `place` into `out`; returns how many bytes.
+fn read_lazy(file: &mut File, out: &mut [u8]) -> Result<usize, isize> {
+    let Content::Lazy(size, windows) = &mut file.content else {
+        return Ok(0);
+    };
+    let place = file.place;
+    if place >= *size || out.is_empty() {
+        return Ok(0);
+    }
+    let wanted = out.len().min(*size - place);
+    // Large reads go straight to the caller.
+    if wanted >= WINDOW {
+        let data = fs::read_part(file.path.as_str(), place as u64, wanted)?;
+        let len = data.len().min(wanted);
+        out[..len].copy_from_slice(&data[..len]);
+        return Ok(len);
+    }
+    let inside = |w: &Option<(usize, Shm)>| {
+        w.as_ref()
+            .is_some_and(|(start, data)| place >= *start && place < start + data.len())
+    };
+    match windows.iter().position(inside) {
+        Some(found) => windows[..=found].rotate_right(1),
+        None => {
+            let start = place - place % WINDOW;
+            let data = fs::read_part(file.path.as_str(), start as u64, WINDOW.min(*size - start))?;
+            windows.rotate_right(1);
+            windows[0] = Some((start, data));
+        }
+    }
+    let Some((start, data)) = windows[0].as_ref() else {
+        return Ok(0);
+    };
+    let rest = data.get(place - start..).unwrap_or(&[]);
+    let len = rest.len().min(wanted);
+    out[..len].copy_from_slice(&rest[..len]);
+    Ok(len)
+}
+
 /// Opens a file for a descriptor. Errors as negative numbers.
 fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
     let name = path.as_str();
@@ -197,7 +247,12 @@ fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
         return Err(-17);
     }
     let content = if flags & O_ACCMODE == O_RDONLY {
-        Content::Read(fs::read(name)?)
+        match stat {
+            Ok(stat) if stat.size > LAZY_FROM => {
+                Content::Lazy(stat.size, [const { None }; WINDOWS])
+            }
+            _ => Content::Read(fs::read(name)?),
+        }
     } else {
         if stat.is_err() && flags & O_CREAT == 0 {
             return Err(code::ENOENT);
@@ -357,8 +412,19 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
             let Some(file) = file(fd) else {
                 return fail(EBADF) as isize;
             };
+            if matches!(file.content, Content::Lazy(..)) {
+                let len = count.min(out.len());
+                return match read_lazy(file, &mut out[..len]) {
+                    Ok(len) => {
+                        file.place += len;
+                        len as isize
+                    }
+                    Err(error) => fail(error) as isize,
+                };
+            }
             let data: &[u8] = match &file.content {
                 Content::Read(data) => data,
+                Content::Lazy(..) => &[],
                 // SAFETY: the first `len` bytes are written.
                 Content::Write(bytes, len) if !bytes.is_null() => unsafe {
                     slice::from_raw_parts(*bytes, *len)
@@ -382,6 +448,7 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
     };
     let size = match &file.content {
         Content::Read(data) => data.len(),
+        Content::Lazy(size, _) => *size,
         Content::Write(_, len) => *len,
     };
     let base = match whence {
@@ -403,6 +470,7 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
 pub fn size(fd: c_int) -> usize {
     file(fd).map_or(0, |file| match &file.content {
         Content::Read(data) => data.len(),
+        Content::Lazy(size, _) => *size,
         Content::Write(_, len) => *len,
     })
 }

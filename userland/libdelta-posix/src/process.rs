@@ -330,6 +330,7 @@ pub extern "C" fn fork() -> c_int {
         Ok(0) => {
             // The children of the original are not the copy's.
             children().fill(0);
+            crate::pthread::forked();
             0
         }
         Ok(pid) => {

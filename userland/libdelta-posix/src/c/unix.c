@@ -392,9 +392,30 @@ int mknod(const char *path, mode_t mode, dev_t device) {
     return unsupported();
 }
 int mkfifo(const char *path, mode_t mode) { return mknod(path, mode, 0); }
+const char *delta_program_path(void);
+
+/* There are no symbolic links, except /proc/self/exe as on Linux: the program's own file, which
+ * ports use to find their data beside it. */
 ssize_t readlink(const char *path, char *out, size_t size) {
-    (void)out;
-    (void)size;
+    if (strcmp(path, "/proc/self/exe") == 0) {
+        const char *program = delta_program_path();
+        size_t len = strlen(program);
+        const char *bundle_end = ".hsapp";
+        int bundle = len >= 6 && strcmp(program + len - 6, bundle_end) == 0;
+        char whole[256];
+        if (program[0] != '/' || len + 6 >= sizeof whole) {
+            errno = ENOENT;
+            return -1;
+        }
+        memcpy(whole, program, len + 1);
+        if (bundle) {
+            memcpy(whole + len, "/exec", 6);
+            len += 5;
+        }
+        if (len > size) len = size;
+        memcpy(out, whole, len);
+        return (ssize_t)len;
+    }
     if (exists(path)) return -1;
     errno = EINVAL;
     return -1;

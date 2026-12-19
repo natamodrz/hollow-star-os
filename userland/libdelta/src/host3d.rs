@@ -1,0 +1,195 @@
+//! Drawing in 3D with the graphics processor of the computer that runs this virtual machine. The
+//! commands are in [`host_3d`].
+
+use core::hint::spin_loop;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use delta_abi::host_3d::{
+    COMMANDS, DONE, ENDED, HALF, LENGTH, MAGIC, PICTURE, PLACE, Painter, READ, READY, STATUS,
+    SUBMITTED,
+};
+use delta_abi::{HostMemory, MSG_HOST_3D, SVC_HOST, host_gpu, pack_msg};
+
+use crate::{Shm, port_send, service_lookup, sleep_ms, uptime_ms, yield_now};
+
+/// For the first answer. It takes about 30 ms.
+const START_MS: u64 = 400;
+/// After this time without an answer, the program draws by itself.
+const PATIENCE_MS: u64 = 3000;
+
+/// Where one program draws.
+pub struct Host3d {
+    memory: Shm,
+    half: usize,
+    /// Words in this half.
+    used: usize,
+    works: bool,
+}
+
+impl Host3d {
+    /// Returns `None` where no other computer can draw. The picture has at most `pixels` pixels.
+    pub fn open(pixels: usize) -> Option<Self> {
+        let port = service_lookup(SVC_HOST).ok()?;
+        let memory = Shm::new(PICTURE + pixels.checked_mul(4)?).ok()?;
+        memory.allow(port).ok()?;
+        let host = Self {
+            memory,
+            half: 0,
+            used: 0,
+            works: true,
+        };
+        for (i, word) in MAGIC.into_iter().enumerate() {
+            host.word(i).store(word, Ordering::Relaxed);
+        }
+        let mut news = HostMemory {
+            ids: [0; host_gpu::MEMORIES],
+        };
+        news.ids[0] = host.memory.id() as u32;
+        port_send(port, &pack_msg(MSG_HOST_3D, &news)).ok()?;
+        let start = uptime_ms();
+        while host.word(READY).load(Ordering::Acquire) != 1 {
+            if uptime_ms() - start > START_MS {
+                return None;
+            }
+            sleep_ms(5);
+        }
+        Some(host)
+    }
+
+    /// Pixels that a picture can have.
+    pub fn room(&self) -> usize {
+        (self.memory.len() - PICTURE) / 4
+    }
+
+    fn word(&self, i: usize) -> &AtomicU32 {
+        assert!(i < COMMANDS / 4);
+        // SAFETY: the first page is mapped as long as `self` lives, and both sides use its words only
+        // as atomic ones.
+        unsafe { AtomicU32::from_ptr(self.memory.as_ptr().cast::<u32>().cast_mut().add(i)) }
+    }
+
+    /// Adds a command with `words` words, which the caller fills at once.
+    pub fn command(&mut self, kind: u32, words: usize) -> Option<&mut [u32]> {
+        const ROOM: usize = HALF / 4;
+        if !self.works || words >= ROOM {
+            return None;
+        }
+        if self.used + words + 1 > ROOM && !self.submit() {
+            return None;
+        }
+        let start = self.used;
+        self.used += words + 1;
+        let first = COMMANDS + self.half * HALF;
+        // SAFETY: every bit pattern is a valid `u32`.
+        let all = unsafe { self.memory[first..first + HALF].align_to_mut::<u32>().1 };
+        all[start] = (words as u32) << 8 | kind;
+        Some(&mut all[start + 1..start + 1 + words])
+    }
+
+    /// Gives the commands to the other side, and waits until it has read those before.
+    pub fn submit(&mut self) -> bool {
+        if self.used == 0 || !self.works {
+            return self.works;
+        }
+        if !self.wait() {
+            return false;
+        }
+        self.word(PLACE).store(self.half as u32, Ordering::Relaxed);
+        self.word(LENGTH).store(self.used as u32, Ordering::Relaxed);
+        let number = self.word(SUBMITTED).load(Ordering::Relaxed);
+        self.word(SUBMITTED)
+            .store(number.wrapping_add(1), Ordering::SeqCst);
+        self.half = 1 - self.half;
+        self.used = 0;
+        true
+    }
+
+    fn wait(&mut self) -> bool {
+        let number = self.word(SUBMITTED).load(Ordering::Relaxed);
+        let (start, mut turns) = (uptime_ms(), 0u32);
+        while self.word(DONE).load(Ordering::Acquire) != number {
+            turns += 1;
+            if turns.is_multiple_of(64) {
+                if uptime_ms() - start > PATIENCE_MS {
+                    crate::println!("[3d]     The graphics of this computer do not answer");
+                    self.works = false;
+                    return false;
+                }
+                yield_now();
+            }
+            spin_loop();
+        }
+        if self.word(STATUS).load(Ordering::Relaxed) != 0 {
+            crate::println!("[3d]     The graphics of this computer refuse a command");
+            self.works = false;
+        }
+        self.works
+    }
+
+    /// Finishes everything and gives the picture, which has `pixels` pixels.
+    pub fn picture(&mut self, pixels: usize) -> Option<&[u32]> {
+        if pixels > self.room() {
+            return None;
+        }
+        self.command(READ, 1)?[0] = PICTURE as u32;
+        if !self.submit() || !self.wait() {
+            return None;
+        }
+        // SAFETY: every bit pattern is a valid `u32`, and the other side writes there only for a
+        // `READ` command, which needs `&mut self`.
+        let all = unsafe { self.memory[PICTURE..].align_to::<u32>().1 };
+        all.get(..pixels)
+    }
+}
+
+impl Drop for Host3d {
+    fn drop(&mut self) {
+        self.word(ENDED).store(1, Ordering::SeqCst);
+    }
+}
+
+/// [`Host3d`] that begins with the first picture and becomes larger when it must.
+#[derive(Default)]
+pub enum Host3dPainter {
+    #[default]
+    New,
+    Works(Host3d),
+    /// The processor draws.
+    Fails,
+}
+
+impl Painter for Host3dPainter {
+    fn room(&mut self, pixels: usize) -> Option<bool> {
+        if let Self::Works(host) = self
+            && host.works
+            && host.room() >= pixels
+        {
+            return Some(false);
+        }
+        let again = match self {
+            Self::New => true,
+            Self::Works(host) => host.works,
+            Self::Fails => false,
+        };
+        *self = Self::Fails;
+        if again && let Some(host) = Host3d::open(pixels) {
+            *self = Self::Works(host);
+            return Some(true);
+        }
+        None
+    }
+
+    fn command(&mut self, kind: u32, words: usize) -> Option<&mut [u32]> {
+        match self {
+            Self::Works(host) => host.command(kind, words),
+            _ => None,
+        }
+    }
+
+    fn picture(&mut self, pixels: usize) -> Option<&[u32]> {
+        match self {
+            Self::Works(host) => host.picture(pixels),
+            _ => None,
+        }
+    }
+}

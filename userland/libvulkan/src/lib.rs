@@ -15,9 +15,9 @@
 //! - The image of a render pass is given to [`Queue::submit`] ([`Framebuffer`]); a program with a
 //!   window shows it like any other picture.
 
-use libgl::{Gl, MatrixMode, Mode};
+use libgl::{Gl, MatrixMode, Mode, Painter};
 
-pub use libgl::{Fixed, Light, Matrix, ONE, Texture, Vertex, halve, mul, sin_cos};
+pub use libgl::{Fixed, Light, Matrix, ONE, Remote, Texture, Vertex, halve, mul, sin_cos};
 
 /// `VK_API_VERSION_1_0`.
 pub const API_VERSION_1_0: u32 = 1 << 22;
@@ -207,6 +207,8 @@ pub struct Framebuffer<'a> {
     pub color: &'a mut [u32],
     pub depth: &'a mut [u32],
     pub width: usize,
+    /// Another computer that may draw.
+    pub remote: Option<&'a mut Remote<dyn Painter>>,
 }
 
 #[derive(Clone, Copy)]
@@ -346,11 +348,18 @@ impl Queue {
                             &mut *framebuffer.depth,
                             framebuffer.width,
                         );
+                        if let Some(remote) = &mut framebuffer.remote {
+                            new.help(&mut **remote);
+                        }
                         new.clear_color(clear);
                         new.clear();
                         gl = Some(new);
                     }
-                    Command::EndRenderPass => gl = None,
+                    Command::EndRenderPass => {
+                        if let Some(mut gl) = gl.take() {
+                            gl.finish();
+                        }
+                    }
                     Command::BindPipeline(pipeline) => bound.pipeline = Some(pipeline),
                     Command::BindVertexBuffer(vertices) => bound.vertices = vertices,
                     Command::BindIndexBuffer(indices) => bound.indices = indices,

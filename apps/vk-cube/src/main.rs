@@ -8,13 +8,14 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::KeyCode;
+use libdelta::host3d::Host3dPainter;
 use libdelta::{Result, Shm, println, uptime_ms};
 use libdelta_ui::client::{Event, Window, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{BG, MUTED, Text, font};
 use libvulkan::{
     API_VERSION_1_0, ApplicationInfo, CullMode, Framebuffer, GraphicsPipelineCreateInfo, Instance,
-    Light, Matrix, ONE, PrimitiveTopology, PushConstants, Vertex,
+    Light, Matrix, ONE, PrimitiveTopology, PushConstants, Remote, Vertex,
 };
 
 const WIDTH: i32 = 420;
@@ -73,6 +74,7 @@ fn run() -> Result<()> {
     let mut depth = Shm::new(large * 4)?;
     let mut small = Shm::new((WIDTH * PICTURE * 4) as usize)?;
 
+    let mut remote = Remote::new(Host3dPainter::New);
     let mut window = Window::open("VkCube", WIDTH as usize, HEIGHT as usize)?;
     let start = uptime_ms();
     let (mut frames, mut since, mut rate) = (0u64, start, 0u64);
@@ -102,6 +104,7 @@ fn run() -> Result<()> {
             color: &mut pixels(&mut color)[..large],
             depth: &mut pixels(&mut depth)[..large],
             width: (WIDTH * SCALE) as usize,
+            remote: Some(&mut remote),
         };
         queue
             .submit(&[&commands], &mut framebuffer)
@@ -126,7 +129,10 @@ fn run() -> Result<()> {
         let _ = write!(
             text,
             "Vulkan 1.0 · {} · {rate} {}",
-            tr("software", "programowo"),
+            match remote.works() {
+                true => "GPU",
+                false => tr("software", "programowo"),
+            },
             tr("frames/s", "klatek/s")
         );
         canvas.text(&font::TEXT, 12, PICTURE + 6, &text, MUTED);

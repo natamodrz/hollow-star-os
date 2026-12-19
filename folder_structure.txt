@@ -32,7 +32,7 @@ hollow-star-os/
 │   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net
 │   ├── drv-sd/               # Ring-3 driver for memory card readers (SD standard, Realtek RTS5227)
 │   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice, disks and hubs
-│   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files, memory for its graphics processor
+│   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files, memory for its graphics processor (desktop and 3D)
 │   ├── drv-power/            # Ring-3 battery server (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
@@ -60,7 +60,7 @@ hollow-star-os/
 │   ├── libmedia/             # AAC/MP3 music (mp3.rs), MP4 files, texts of WAV files, JPEG covers and photos without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Intel GMA/HD blitter, VSync flip, 64×64 HW cursor, and Gen7.5 Haswell 3D RCS0/pipeline (rcs.rs, gen75.rs)
-│   ├── libgl/                # OpenGL ES 1.0 drawn by the processor
+│   ├── libgl/                # OpenGL ES 1.0 drawn by the processor, or by the Mac of a virtual machine (remote.rs)
 │   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads

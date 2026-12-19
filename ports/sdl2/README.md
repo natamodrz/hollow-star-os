@@ -60,8 +60,8 @@ For `x86`, use `DELTA_ARCH=x86` and `target/ports/sdl2-x86/`. The program goes i
 
 ## OpenGL: what it would need
 
-`libdelta-posix` has a software OpenGL ES 1.1 (`libGLESv1_CM.a`) and a first Intel HD (Haswell)
-3D path. For `SDL_GL_CreateContext` the video driver needs `GL_LoadLibrary`, `GL_CreateContext`,
+`libdelta-posix` has an OpenGL ES 1.1 (`libGLESv1_CM.a`, drawn by the processor, or by the Mac in
+Hollow Star VM) and a first Intel HD (Haswell) 3D path. For `SDL_GL_CreateContext` the video driver needs `GL_LoadLibrary`, `GL_CreateContext`,
 `GL_MakeCurrent` and `GL_SwapWindow`, with the GLES library drawing into the window's picture
 and `GL_SwapWindow` presenting it; then `SDL_VIDEO_OPENGL_ES` and the `opengles` renderer can be
 turned on. Programs written for desktop OpenGL 1.x (fixed function) would also need a thin

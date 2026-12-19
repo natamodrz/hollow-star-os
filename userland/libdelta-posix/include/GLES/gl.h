@@ -213,6 +213,9 @@ typedef ptrdiff_t      GLsizeiptr;
 
 /* Hollow Star OS framebuffer binding (pixels are 0x00RRGGBB from <delta/window.h>). */
 void delta_gl_set_framebuffer(uint32_t *pixels, int width, int height);
+/* Puts everything that was drawn into that memory. glFinish, glReadPixels and delta_window_present do
+ * it too, so only programs that change or copy the pixels themselves need it. */
+void delta_gl_finish(void);
 
 /* State & Clear */
 void glEnable(GLenum cap);

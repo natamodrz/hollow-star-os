@@ -17,12 +17,12 @@ fi
 host="${remote%%:*}" folder="${remote#*:}"
 
 # shellcheck disable=SC2029
-ssh "$host" "mkdir -p '$folder'"
+ssh -o ServerAliveInterval=15 "$host" "mkdir -p '$folder'"
 rsync -a --delete --exclude target --exclude .DS_Store --exclude .claude ./ "$host:$folder/"
 [ $# -gt 0 ] || exit 0
 result=0
 # shellcheck disable=SC2029
-ssh "$host" "cd '$folder' && export PATH=\"\$HOME/.cargo/bin:\$PATH\" && $(printf '%q ' "$@")" || result=$?
+ssh -o ServerAliveInterval=15 "$host" "cd '$folder' && export PATH=\"\$HOME/.cargo/bin:\$PATH\" && $(printf '%q ' "$@")" || result=$?
 # Cargo writes new versions into them.
 for lock in Cargo.lock tools/deltafs/Cargo.lock; do
   rsync -a "$host:$folder/$lock" "$lock"

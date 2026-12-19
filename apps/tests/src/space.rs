@@ -2,11 +2,12 @@
 
 use core::fmt::Write;
 
+use libdelta::host3d::Host3dPainter;
 use libdelta::{Result, Shm, uptime_ms};
 use libdelta_ui::client::{Event, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{ACCENT_AMBER, BORDER, Canvas, MUTED, Rect, TEXT, Text, font};
-use libgl::{Gl, Light, MatrixMode, Mode, ONE, Texture, Vertex, mul, sin_cos};
+use libgl::{Gl, Light, MatrixMode, Mode, ONE, Remote, Texture, Vertex, mul, sin_cos};
 
 use crate::{EDGE, Labels, Page};
 
@@ -36,6 +37,7 @@ pub struct Space {
     small: Shm,
     texture: Shm,
     scene: Scene,
+    remote: Remote<Host3dPainter>,
     smooth: bool,
     /// Degrees that the user has turned it by, and where the pointer was.
     turned: (i32, i32),
@@ -64,6 +66,7 @@ impl Space {
             depth: Shm::new(4 * bytes)?,
             small: Shm::new(bytes)?,
             texture,
+            remote: Remote::new(Host3dPainter::New),
             scene: Scene::Cube,
             smooth: true,
             turned: (0, 0),
@@ -81,6 +84,7 @@ impl Space {
         let color = &mut pixels(&mut self.color)[..count];
         let depth = &mut pixels(&mut self.depth)[..count];
         let mut gl = Gl::new(color, depth, (width * scale) as usize);
+        gl.help(&mut self.remote);
         gl.clear_color(SPACE);
         gl.clear();
         gl.enable(libgl::DEPTH_TEST | libgl::CULL_FACE | libgl::LIGHTING);
@@ -127,6 +131,7 @@ impl Space {
                 }
             }
         }
+        gl.finish();
         if self.smooth {
             let small = pixels(&mut self.small);
             libgl::halve(&pixels(&mut self.color)[..count], 2 * width as usize, small);

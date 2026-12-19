@@ -10,19 +10,34 @@
 #define MAX_TEXTURES   1024
 #define MAX_BUFFERS    4096
 
+/* Commands of `host_3d` in userland/delta-abi/src/lib.rs, and places of the words of a drawing. */
+enum {
+    HOST_TARGET = 1, HOST_CLEAR, HOST_TEXTURE, HOST_TEXELS, HOST_DELETE_TEXTURE, HOST_BUFFER,
+    HOST_BUFFER_DATA, HOST_DELETE_BUFFER, HOST_READ, HOST_DRAW,
+    HOST_HALF = 2 << 20,
+    DRAW_WORDS = 80
+};
+#define HOST_NONE   0xFFFFFFFFu
+#define HOST_INLINE 0xFFFFFFFEu
+
 typedef struct { float m[16]; } Mat4;
 
 typedef struct {
     int used;
     int width, height;
     int wrap_s, wrap_t;
+    int smooth;
     uint32_t *pixels; /* 0xAARRGGBB */
+    /* What the other computer of host3d has: whether it exists there, and rows that changed. */
+    int known, dirty_from, dirty_to;
 } GlTex;
 
 typedef struct {
     int used;
     uint8_t *data;
     size_t size;
+    int known;
+    size_t dirty_from, dirty_to;
 } GlBuf;
 
 typedef struct {
@@ -91,7 +106,25 @@ static struct {
     GlTex textures[MAX_TEXTURES];
     GlBuf buffers[MAX_BUFFERS];
     int initialized;
+
+    /* Drawing by the computer of this virtual machine (libdelta::host3d): 0 not tried yet, 1 it
+     * draws, -1 the processor draws. */
+    int host;
+    int host_w, host_h;   /* size of the picture there */
+    int host_pixels;      /* what fits */
+    int host_drawn;       /* something is there that `fb` does not have yet */
 } gl;
+
+extern int delta_host3d_open(uint32_t pixels);
+extern void delta_host3d_close(void);
+extern uint32_t *delta_host3d_command(uint32_t kind, uint32_t words);
+extern int delta_host3d_submit(void);
+extern const uint32_t *delta_host3d_picture(uint32_t pixels);
+extern void delta_host3d_before_present(void (*finish)(void));
+static void host_begin(void);
+static void host_lost(void);
+static void host_clear(GLbitfield mask, uint32_t color, int x0, int y0, int x1, int y1);
+static int host_draw(GLenum mode, GLsizei count, int base, const uint8_t *indices, GLenum type);
 
 static void mat_ident(Mat4 *m) {
     memset(m->m, 0, sizeof(m->m));
@@ -125,6 +158,8 @@ static void gl_ensure_init(void) {
 
 void delta_gl_set_framebuffer(uint32_t *pixels, int width, int height) {
     gl_ensure_init();
+    /* What was drawn belongs to the old memory. */
+    if (gl.fb != pixels || gl.fb_w != width || gl.fb_h != height) delta_gl_finish();
     gl.fb = pixels;
     gl.fb_w = width;
     gl.fb_h = height;
@@ -137,6 +172,7 @@ void delta_gl_set_framebuffer(uint32_t *pixels, int width, int height) {
         gl.zb = (float *)malloc((size_t)need * sizeof(float));
         gl.zb_cap = gl.zb ? need : 0;
     }
+    host_begin();
 }
 
 static Mat4 *cur_mat(void) {
@@ -239,8 +275,12 @@ void glClear(GLbitfield mask) {
         if (x1 > gl.fb_w) x1 = gl.fb_w;
         if (y1 > gl.fb_h) y1 = gl.fb_h;
     }
+    uint32_t col = pack_rgb(gl.clear_r, gl.clear_g, gl.clear_b);
+    if (gl.host == 1) {
+        host_clear(mask, col, x0, y0, x1, y1);
+        return;
+    }
     if (mask & GL_COLOR_BUFFER_BIT) {
-        uint32_t col = pack_rgb(gl.clear_r, gl.clear_g, gl.clear_b);
         for (int y = y0; y < y1; y++) {
             uint32_t *row = gl.fb + y * gl.fb_w;
             for (int x = x0; x < x1; x++) row[x] = col;
@@ -287,8 +327,10 @@ void glStencilMask(GLuint m) { (void)m; }
 void glStencilOp(GLenum a, GLenum b, GLenum c) { (void)a; (void)b; (void)c; }
 void glPixelStorei(GLenum p, GLint v) { (void)p; (void)v; }
 GLenum glGetError(void) { return GL_NO_ERROR; }
-void glFlush(void) {}
-void glFinish(void) {}
+void glFlush(void) {
+    if (gl.host == 1 && !delta_host3d_submit()) host_lost();
+}
+void glFinish(void) { delta_gl_finish(); }
 
 extern int delta_gpu_available(void);
 extern int delta_gpu_draw_triangles(
@@ -300,6 +342,7 @@ const GLubyte *glGetString(GLenum name) {
     switch (name) {
         case GL_VENDOR:     return (const GLubyte *)"Hollow Star OS";
         case GL_RENDERER:
+            if (gl.host == 1) return (const GLubyte *)"Hollow Star VM 3D / Delta GLES 1.1";
             return (const GLubyte *)(delta_gpu_available()
                 ? "Intel HD Haswell 3D (RCS0) / Delta GLES 1.1"
                 : "Delta SoftGL ES 1.1 (x87/SSE)");
@@ -333,6 +376,7 @@ void glGetIntegerv(GLenum pname, GLint *params) {
 void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, GLvoid *pixels) {
     (void)type;
     if (!gl.fb || !pixels || fmt != GL_RGBA) return;
+    delta_gl_finish();
     uint8_t *dst = (uint8_t *)pixels;
     for (int row = 0; row < h; row++) {
         int sy = gl.fb_h - 1 - (y + row);
@@ -510,6 +554,10 @@ void glDeleteTextures(GLsizei n, const GLuint *textures) {
     for (GLsizei i = 0; i < n; i++) {
         GLuint id = textures[i];
         if (id > 0 && id < MAX_TEXTURES && gl.textures[id].used) {
+            if (gl.host == 1 && gl.textures[id].known) {
+                uint32_t *words = delta_host3d_command(HOST_DELETE_TEXTURE, 1);
+                if (words) words[0] = id;
+            }
             free(gl.textures[id].pixels);
             memset(&gl.textures[id], 0, sizeof(GlTex));
             if (gl.bound_tex == id) gl.bound_tex = 0;
@@ -536,6 +584,8 @@ void glTexParameteri(GLenum target, GLenum pname, GLint param) {
     GlTex *t = &gl.textures[gl.bound_tex];
     if (pname == GL_TEXTURE_WRAP_S) t->wrap_s = param;
     else if (pname == GL_TEXTURE_WRAP_T) t->wrap_t = param;
+    /* Only the other computer has smooth pixels. */
+    else if (pname == GL_TEXTURE_MAG_FILTER) t->smooth = param == GL_LINEAR;
 }
 void glTexParameterf(GLenum t, GLenum p, GLfloat v) { glTexParameteri(t, p, (GLint)v); }
 void glTexEnvf(GLenum t, GLenum p, GLfloat v) { (void)t; (void)p; (void)v; }
@@ -594,6 +644,7 @@ void glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei widt
     free(t->pixels);
     t->width = width;
     t->height = height;
+    t->known = 0;
     size_t count = (size_t)width * (size_t)height;
     t->pixels = (uint32_t *)malloc(count * sizeof(uint32_t));
     if (!t->pixels) { t->width = t->height = 0; return; }
@@ -615,6 +666,16 @@ void glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, G
     GlTex *t = &gl.textures[gl.bound_tex];
     if (!t->pixels) return;
     const uint8_t *src = (const uint8_t *)pixels;
+    if (height > 0) {
+        int from = yoffset < 0 ? 0 : yoffset, to = yoffset + height;
+        if (to > t->height) to = t->height;
+        if (t->dirty_from == t->dirty_to) {
+            t->dirty_from = from; t->dirty_to = to;
+        } else {
+            if (from < t->dirty_from) t->dirty_from = from;
+            if (to > t->dirty_to) t->dirty_to = to;
+        }
+    }
     for (int y = 0; y < height; y++) {
         int dy = yoffset + y;
         if (dy < 0 || dy >= t->height) continue;
@@ -643,6 +704,10 @@ void glDeleteBuffers(GLsizei n, const GLuint *buffers) {
     for (GLsizei i = 0; i < n; i++) {
         GLuint id = buffers[i];
         if (id > 0 && id < MAX_BUFFERS && gl.buffers[id].used) {
+            if (gl.host == 1 && gl.buffers[id].known) {
+                uint32_t *words = delta_host3d_command(HOST_DELETE_BUFFER, 1);
+                if (words) words[0] = id;
+            }
             free(gl.buffers[id].data);
             memset(&gl.buffers[id], 0, sizeof(GlBuf));
             if (gl.bound_vbo == id) gl.bound_vbo = 0;
@@ -665,6 +730,7 @@ void glBufferData(GLenum target, GLsizeiptr size, const GLvoid *data, GLenum usa
     if (id == 0 || id >= MAX_BUFFERS || size < 0) return;
     GlBuf *b = &gl.buffers[id];
     b->used = 1;
+    b->known = 0;
     free(b->data);
     b->data = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
     b->size = b->data ? (size_t)size : 0;
@@ -677,6 +743,13 @@ void glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const GLvo
     GlBuf *b = &gl.buffers[id];
     if (!b->data || (size_t)(offset + size) > b->size) return;
     memcpy(b->data + offset, data, (size_t)size);
+    size_t from = (size_t)offset, to = from + (size_t)size;
+    if (b->dirty_from == b->dirty_to) {
+        b->dirty_from = from; b->dirty_to = to;
+    } else {
+        if (from < b->dirty_from) b->dirty_from = from;
+        if (to > b->dirty_to) b->dirty_to = to;
+    }
 }
 
 /* Vertex Arrays */
@@ -955,7 +1028,8 @@ static void raster_tri_clipped(const ClipVert *a, const ClipVert *b, const ClipV
 
             if (gl.alpha_test && !alpha_pass(al)) continue;
 
-            if (gl.depth_mask && zb_row) zb_row[x] = z;
+            /* Without the test, nothing is written there either. */
+            if (gl.depth_test && gl.depth_mask && zb_row) zb_row[x] = z;
             if (!write_color) continue;
 
             if (gl.fog_on) {
@@ -965,7 +1039,8 @@ static void raster_tri_clipped(const ClipVert *a, const ClipVert *b, const ClipV
                     float denom = gl.fog_end - gl.fog_start;
                     f = denom > 1e-5f ? (gl.fog_end - ez) / denom : 1.0f;
                 } else {
-                    f = expf(-gl.fog_density * ez);
+                    float far = gl.fog_density * ez;
+                    f = expf(gl.fog_mode == GL_EXP2 ? -far * far : -far);
                 }
                 f = clamp01(f);
                 r  = r  * f + gl.fog_color[0] * (1.0f - f);
@@ -1028,12 +1103,15 @@ static void submit_tri(const ClipVert *v0, const ClipVert *v1, const ClipVert *v
     if (n == 4) raster_tri_clipped(&out[0], &out[2], &out[3]);
 }
 
+static inline int read_index(const uint8_t *from, int k, GLenum type) {
+    if (type == GL_UNSIGNED_BYTE) return from[k];
+    if (type == GL_UNSIGNED_INT) return (int)((const uint32_t *)from)[k];
+    return ((const uint16_t *)from)[k];
+}
+
 static void draw_indexed(GLenum mode, GLsizei count, int base,
                          const void *indices, GLenum idx_type) {
     if (!gl.fb || !gl.va_pos.enabled || count <= 0) return;
-    const Mat4 *mv = &gl.mv[gl.mv_top];
-    Mat4 mvp = mat_mul(&gl.proj[gl.proj_top], mv);
-
     const uint8_t *ebuf = NULL;
     if (indices || gl.bound_ebo > 0) {
         if (gl.bound_ebo > 0 && gl.bound_ebo < MAX_BUFFERS && gl.buffers[gl.bound_ebo].data) {
@@ -1042,9 +1120,13 @@ static void draw_indexed(GLenum mode, GLsizei count, int base,
             ebuf = (const uint8_t *)indices;
         }
     }
+    if (gl.host == 1 && host_draw(mode, count, base, ebuf, idx_type)) return;
+
+    const Mat4 *mv = &gl.mv[gl.mv_top];
+    Mat4 mvp = mat_mul(&gl.proj[gl.proj_top], mv);
 
     #define GET_IDX(k) (ebuf \
-        ? (idx_type == GL_UNSIGNED_BYTE ? (int)ebuf[k] : (int)((const uint16_t *)ebuf)[k]) \
+        ? read_index(ebuf, (k), idx_type) \
         : (base + (k)))
 
     if (mode == GL_TRIANGLES) {
@@ -1093,4 +1175,325 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
 void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indices) {
     gl_ensure_init();
     draw_indexed(mode, count, 0, indices, type);
+}
+
+/* ---- Drawing by the computer of this virtual machine ---- */
+
+static void host_lost(void) {
+    gl.host = -1;
+    delta_host3d_close();
+}
+
+/* Copies the finished picture to the memory of delta_gl_set_framebuffer. */
+void delta_gl_finish(void) {
+    if (gl.host != 1 || !gl.host_drawn || !gl.fb) return;
+    gl.host_drawn = 0;
+    uint32_t count = (uint32_t)gl.fb_w * (uint32_t)gl.fb_h;
+    const uint32_t *picture = delta_host3d_picture(count);
+    if (picture) memcpy(gl.fb, picture, (size_t)count * 4);
+    else host_lost();
+}
+
+/* Makes everything ready for a picture of this size. */
+static void host_begin(void) {
+    if (gl.host < 0 || !gl.fb || gl.fb_w <= 0 || gl.fb_h <= 0) return;
+    int count = gl.fb_w * gl.fb_h;
+    if (gl.host == 0 || count > gl.host_pixels) {
+        if (gl.host == 1) delta_host3d_close();
+        /* Some more, because windows grow step by step. */
+        int room = count + count / 4;
+        if (!delta_host3d_open((uint32_t)room)) { host_lost(); return; }
+        gl.host = 1;
+        gl.host_pixels = room;
+        gl.host_w = gl.host_h = 0;
+        for (int i = 0; i < MAX_TEXTURES; i++) gl.textures[i].known = 0;
+        for (int i = 0; i < MAX_BUFFERS; i++) gl.buffers[i].known = 0;
+        delta_host3d_before_present(delta_gl_finish);
+    }
+    if (gl.host_w != gl.fb_w || gl.host_h != gl.fb_h) {
+        uint32_t *words = delta_host3d_command(HOST_TARGET, 2);
+        if (!words) { host_lost(); return; }
+        words[0] = (uint32_t)(gl.host_w = gl.fb_w);
+        words[1] = (uint32_t)(gl.host_h = gl.fb_h);
+    }
+}
+
+static inline uint32_t bits(float value) {
+    uint32_t out;
+    memcpy(&out, &value, 4);
+    return out;
+}
+
+static void host_clear(GLbitfield mask, uint32_t color, int x0, int y0, int x1, int y1) {
+    if (x1 <= x0 || y1 <= y0) return;
+    uint32_t what = (mask & GL_COLOR_BUFFER_BIT ? 1u : 0u) | (mask & GL_DEPTH_BUFFER_BIT ? 2u : 0u);
+    uint32_t *words = delta_host3d_command(HOST_CLEAR, 7);
+    if (!words) { host_lost(); return; }
+    words[0] = what;
+    words[1] = 0xFF000000u | color;
+    words[2] = bits(gl.clear_depth);
+    words[3] = (uint32_t)x0;
+    words[4] = (uint32_t)y0;
+    words[5] = (uint32_t)(x1 - x0);
+    words[6] = (uint32_t)(y1 - y0);
+    gl.host_drawn = 1;
+}
+
+static int host_bytes(uint32_t name, const uint8_t *data, size_t from, size_t to) {
+    while (from < to) {
+        size_t part = to - from < HOST_HALF / 4 ? to - from : HOST_HALF / 4;
+        uint32_t *words = delta_host3d_command(HOST_BUFFER_DATA, 3 + (uint32_t)((part + 3) / 4));
+        if (!words) return 0;
+        words[0] = name;
+        words[1] = (uint32_t)from;
+        words[2] = (uint32_t)part;
+        memcpy(words + 3, data + from, part);
+        from += part;
+    }
+    return 1;
+}
+
+static int host_new_buffer(uint32_t name, const uint8_t *data, size_t size) {
+    uint32_t *words = delta_host3d_command(HOST_BUFFER, 2);
+    if (!words) return 0;
+    words[0] = name;
+    words[1] = (uint32_t)size;
+    return host_bytes(name, data, 0, size);
+}
+
+/* Sends what has changed in a buffer. */
+static int host_buffer(GLuint id) {
+    GlBuf *b = &gl.buffers[id];
+    int fine = 1;
+    if (!b->known) fine = host_new_buffer(id, b->data, b->size);
+    else if (b->dirty_from < b->dirty_to) fine = host_bytes(id, b->data, b->dirty_from, b->dirty_to);
+    b->known = 1;
+    b->dirty_from = b->dirty_to = 0;
+    return fine;
+}
+
+static int host_texture(GLuint id) {
+    GlTex *t = &gl.textures[id];
+    if (!t->known) {
+        uint32_t *words = delta_host3d_command(HOST_TEXTURE, 3);
+        if (!words) return 0;
+        words[0] = id;
+        words[1] = (uint32_t)t->width;
+        words[2] = (uint32_t)t->height;
+        t->known = 1;
+        t->dirty_from = 0;
+        t->dirty_to = t->height;
+    }
+    int most = HOST_HALF / 8 / t->width;
+    if (most < 1) most = 1;
+    for (int y = t->dirty_from; y < t->dirty_to;) {
+        int rows = t->dirty_to - y < most ? t->dirty_to - y : most;
+        size_t count = (size_t)rows * (size_t)t->width;
+        uint32_t *words = delta_host3d_command(HOST_TEXELS, 3 + (uint32_t)count);
+        if (!words) return 0;
+        words[0] = id;
+        words[1] = (uint32_t)y;
+        words[2] = (uint32_t)rows;
+        memcpy(words + 3, t->pixels + (size_t)y * (size_t)t->width, count * 4);
+        y += rows;
+    }
+    t->dirty_from = t->dirty_to = 0;
+    return 1;
+}
+
+/* Memory of the program that goes with a drawing. */
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    uint32_t from, at;
+} HostPart;
+
+/* Returns 0 if the processor must draw this. */
+static int host_draw(GLenum mode, GLsizei count, int base, const uint8_t *indices, GLenum type) {
+    static uint16_t *wide;
+    static int wide_room;
+    if (gl.vp_w <= 0 || gl.vp_h <= 0) return 1;
+    if (mode > GL_QUADS) return 1;
+    if (mode >= GL_TRIANGLES && gl.cull_face && gl.cull_mode == GL_FRONT_AND_BACK) return 1;
+    uint32_t index_size = !indices ? 0 : type == GL_UNSIGNED_INT ? 4 : 2;
+    HostPart parts[4];
+    int part_count = 0;
+
+    uint32_t index_from = HOST_NONE, index_at = 0;
+    int index_part = -1;
+    if (indices) {
+        const GlBuf *ebo = gl.bound_ebo > 0 ? &gl.buffers[gl.bound_ebo] : NULL;
+        size_t size = (size_t)count * (type == GL_UNSIGNED_BYTE ? 1 : index_size);
+        if (ebo && ebo->data) {
+            size_t at = (size_t)(indices - ebo->data);
+            if (at > ebo->size || size > ebo->size - at) return 1;
+            if (type != GL_UNSIGNED_BYTE && at % index_size == 0) {
+                if (!host_buffer(gl.bound_ebo)) { host_lost(); return 0; }
+                index_from = gl.bound_ebo;
+                index_at = (uint32_t)at;
+            }
+        }
+        if (index_from == HOST_NONE) {
+            const uint8_t *data = indices;
+            if (type == GL_UNSIGNED_BYTE) {
+                if (count > wide_room) {
+                    free(wide);
+                    wide = malloc((size_t)count * 2);
+                    wide_room = wide ? count : 0;
+                    if (!wide) return 0;
+                }
+                for (int i = 0; i < count; i++) wide[i] = indices[i];
+                data = (const uint8_t *)wide;
+            }
+            index_part = part_count;
+            parts[part_count++] = (HostPart){ data, (size_t)count * index_size, HOST_INLINE, 0 };
+        }
+    }
+
+    const ArrayPtr *arrays[3] = { &gl.va_pos, &gl.va_tex, &gl.va_col };
+    uint32_t places[3][5];
+    int lowest = -1, highest = -1;
+    for (int i = 0; i < 3; i++) {
+        const ArrayPtr *a = arrays[i];
+        uint32_t *place = places[i];
+        place[0] = HOST_NONE;
+        place[1] = place[2] = place[3] = place[4] = 0;
+        if (!a->enabled) continue;
+        size_t size = (size_t)a->size * (size_t)type_bytes(a->type);
+        size_t stride = a->stride ? (size_t)a->stride : size;
+        place[2] = (uint32_t)stride;
+        place[3] = a->type;
+        place[4] = (uint32_t)a->size;
+        if (a->vbo > 0 && gl.buffers[a->vbo].data) {
+            if (!host_buffer(a->vbo)) { host_lost(); return 0; }
+            place[0] = a->vbo;
+            place[1] = (uint32_t)(uintptr_t)a->ptr;
+            continue;
+        }
+        if (!a->ptr) continue;
+        if (lowest < 0) {
+            lowest = base;
+            highest = base + count - 1;
+            if (indices) {
+                lowest = INT32_MAX;
+                highest = 0;
+                for (int k = 0; k < count; k++) {
+                    int index = read_index(indices, k, type);
+                    if (index < lowest) lowest = index;
+                    if (index > highest) highest = index;
+                }
+            }
+            if (lowest < 0) return 1;
+        }
+        const uint8_t *first = (const uint8_t *)a->ptr + (size_t)lowest * stride;
+        size = (size_t)(highest - lowest) * stride + size;
+        /* Arrays that lie in each other go only once. */
+        int found = -1;
+        for (int k = index_part + 1; k < part_count; k++) {
+            if (first >= parts[k].data && first < parts[k].data + stride
+                && first + size <= parts[k].data + parts[k].size + stride) {
+                size_t needed = (size_t)(first - parts[k].data) + size;
+                if (needed > parts[k].size) parts[k].size = needed;
+                found = k;
+            }
+        }
+        if (found < 0) {
+            found = part_count;
+            parts[part_count++] = (HostPart){ first, size, HOST_INLINE, 0 };
+        }
+        /* The part of the array for now, and where vertex 0 is compared with it. */
+        place[0] = (uint32_t)found;
+        place[1] = (uint32_t)(size_t)(first - parts[found].data) - (uint32_t)((size_t)lowest * stride);
+        place[3] |= 0x80000000u;
+    }
+
+    const GlTex *t = NULL;
+    if (gl.tex2d_on && gl.bound_tex > 0 && gl.textures[gl.bound_tex].pixels) {
+        t = &gl.textures[gl.bound_tex];
+        if (!host_texture(gl.bound_tex)) { host_lost(); return 0; }
+    }
+
+    uint32_t words_needed = DRAW_WORDS;
+    for (int i = 0; i < part_count; i++) {
+        if (parts[i].size > HOST_HALF / 8) {
+            parts[i].from = MAX_BUFFERS + (uint32_t)i;
+            if (!host_new_buffer(parts[i].from, parts[i].data, parts[i].size)) {
+                host_lost();
+                return 0;
+            }
+        } else {
+            parts[i].at = words_needed * 4;
+            words_needed += (uint32_t)((parts[i].size + 3) / 4);
+        }
+    }
+    if (index_part >= 0) {
+        index_from = parts[index_part].from;
+        index_at = parts[index_part].at;
+    }
+    uint32_t *w = delta_host3d_command(HOST_DRAW, words_needed);
+    if (!w) { host_lost(); return 0; }
+    for (int i = 0; i < part_count; i++) {
+        if (parts[i].from == HOST_INLINE) {
+            memcpy((uint8_t *)w + parts[i].at, parts[i].data, parts[i].size);
+        }
+    }
+
+    const Mat4 *mv = &gl.mv[gl.mv_top], *tm = &gl.tex[gl.tex_top];
+    Mat4 mvp = mat_mul(&gl.proj[gl.proj_top], mv);
+    w[0] = mode;
+    w[1] = (uint32_t)count;
+    w[2] = index_size;
+    w[3] = index_from;
+    w[4] = index_at;
+    w[5] = indices ? 0 : (uint32_t)base;
+    for (int i = 0; i < 3; i++) {
+        if (places[i][0] != HOST_NONE && places[i][3] & 0x80000000u) {
+            const HostPart *part = &parts[places[i][0]];
+            places[i][0] = part->from;
+            places[i][1] += part->at;
+            places[i][3] &= 0x7FFFFFFFu;
+        }
+        memcpy(w + 6 + i * 5, places[i], sizeof places[i]);
+    }
+    w[21] = (gl.depth_test ? 1u : 0) | (gl.depth_test && gl.depth_mask ? 2u : 0)
+          | (gl.cull_face ? 4u : 0) | (gl.blend_on ? 8u : 0) | (gl.alpha_test ? 16u : 0)
+          | (t ? 32u : 0) | (gl.fog_on ? 64u : 0) | (gl.scissor_on ? 128u : 0)
+          | (gl.color_mask[0] ? 256u : 0) | (gl.color_mask[1] ? 512u : 0)
+          | (gl.color_mask[2] ? 1024u : 0);
+    w[22] = gl.depth_func;
+    w[23] = gl.cull_mode;
+    w[24] = gl.front_face;
+    w[25] = gl.blend_src;
+    w[26] = gl.blend_dst;
+    w[27] = gl.alpha_func;
+    w[28] = bits(gl.alpha_ref);
+    w[29] = t ? gl.bound_tex : 0;
+    w[30] = t ? (uint32_t)t->wrap_s : 0;
+    w[31] = t ? (uint32_t)t->wrap_t : 0;
+    w[32] = t ? (uint32_t)t->smooth : 0;
+    w[33] = (uint32_t)gl.vp_x;
+    w[34] = (uint32_t)(gl.fb_h - (gl.vp_y + gl.vp_h));
+    w[35] = (uint32_t)gl.vp_w;
+    w[36] = (uint32_t)gl.vp_h;
+    w[37] = bits(gl.depth_near);
+    w[38] = bits(gl.depth_far);
+    w[39] = (uint32_t)gl.sc_x;
+    w[40] = (uint32_t)(gl.fb_h - (gl.sc_y + gl.sc_h));
+    w[41] = (uint32_t)gl.sc_w;
+    w[42] = (uint32_t)gl.sc_h;
+    w[43] = gl.fog_mode;
+    w[44] = bits(gl.fog_density);
+    w[45] = bits(gl.fog_start);
+    w[46] = bits(gl.fog_end);
+    memcpy(w + 47, gl.fog_color, 12);
+    w[50] = bits(gl.cur_r);
+    w[51] = bits(gl.cur_g);
+    w[52] = bits(gl.cur_b);
+    w[53] = bits(gl.cur_a);
+    memcpy(w + 54, mvp.m, 64);
+    for (int i = 0; i < 4; i++) w[70 + i] = bits(mv->m[2 + i * 4]);
+    w[74] = bits(tm->m[0]); w[75] = bits(tm->m[4]); w[76] = bits(tm->m[12]);
+    w[77] = bits(tm->m[1]); w[78] = bits(tm->m[5]); w[79] = bits(tm->m[13]);
+    gl.host_drawn = 1;
+    return 1;
 }

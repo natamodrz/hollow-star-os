@@ -133,3 +133,88 @@ fn light_comes_from_one_side() {
     };
     assert!(picture([0, 0, 5 * ONE]) > 2 * picture([ONE, 0, 0]));
 }
+
+/// Keeps the commands, and fails when it has no room for one.
+struct Notes {
+    words: Vec<u32>,
+    room: usize,
+}
+
+impl Painter for Notes {
+    fn room(&mut self, _: usize) -> Option<bool> {
+        (self.room > 0).then_some(self.words.is_empty())
+    }
+    fn command(&mut self, kind: u32, words: usize) -> Option<&mut [u32]> {
+        self.room = self.room.checked_sub(words)?;
+        self.words.push((words as u32) << 8 | kind);
+        let start = self.words.len();
+        self.words.resize(start + words, 7);
+        Some(&mut self.words[start..])
+    }
+    fn picture(&mut self, pixels: usize) -> Option<&[u32]> {
+        self.words = vec![0xFF12_3456; pixels];
+        Some(&self.words)
+    }
+}
+
+#[test]
+fn another_computer_draws() {
+    use delta_abi::host_3d as away;
+    let (mut color, mut depth) = ([0; SIZE * SIZE], [0; SIZE * SIZE]);
+    let mut remote = Remote::new(Notes {
+        words: Vec::new(),
+        room: 10_000,
+    });
+    let pixels = [RED; 16];
+    let mut gl = Gl::new(&mut color, &mut depth, SIZE);
+    gl.help(&mut remote);
+    gl.clear();
+    gl.enable(DEPTH_TEST | TEXTURE_2D);
+    gl.bind_texture(Texture::new(&pixels, 4).unwrap());
+    gl.draw_elements(Mode::TriangleStrip, &square(0, RED), &[0, 1, 2]);
+    gl.draw_elements(Mode::TriangleStrip, &square(0, RED), &[0, 1, 2]);
+
+    let words = &remote.painter().words;
+    let (mut at, mut kinds) = (0, Vec::new());
+    while at < words.len() {
+        kinds.push(words[at] & 255);
+        at += 1 + (words[at] >> 8) as usize;
+    }
+    let (texture, draw) = ([away::TEXTURE, away::TEXELS], away::DRAW);
+    let all = [
+        away::TARGET,
+        away::CLEAR,
+        texture[0],
+        texture[1],
+        draw,
+        draw,
+    ];
+    assert_eq!((at, kinds), (words.len(), all.to_vec()));
+    let last = &words[words.len() - away::draw::WORDS - 4 * 6 - 2..];
+    assert_eq!(last[away::draw::COUNT], 3);
+    assert_eq!(last[away::draw::WORDS + 3], 0xFF00_00FF);
+    assert_eq!(last[last.len() - 2..], [1 << 16, 2]);
+
+    let mut gl = Gl::new(&mut color, &mut depth, SIZE);
+    gl.help(&mut remote);
+    gl.clear();
+    gl.finish();
+    assert!(remote.works());
+    assert!(color.iter().all(|pixel| *pixel == 0x12_3456));
+}
+
+#[test]
+fn draws_itself_when_the_other_computer_fails() {
+    let (mut color, mut depth) = ([0; SIZE * SIZE], [0; SIZE * SIZE]);
+    let mut remote = Remote::new(Notes {
+        words: Vec::new(),
+        room: 0,
+    });
+    let mut gl = Gl::new(&mut color, &mut depth, SIZE);
+    gl.help(&mut remote);
+    gl.clear();
+    gl.draw_arrays(Mode::TriangleStrip, &square(0, RED));
+    gl.finish();
+    assert!(!remote.works());
+    assert!(color.iter().all(|pixel| near(*pixel, RED)));
+}

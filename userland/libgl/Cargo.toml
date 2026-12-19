@@ -4,3 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Draws 3D pictures like OpenGL ES without a heap or floating point"
+
+[dependencies]
+delta-abi = { path = "../delta-abi" }

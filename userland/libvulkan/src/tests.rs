@@ -47,6 +47,7 @@ fn draws_a_triangle_into_the_framebuffer() {
         color: &mut color,
         depth: &mut depth,
         width: SIZE,
+        remote: None,
     };
     queue.submit(&[&commands], &mut framebuffer).unwrap();
     assert_eq!(color[0], 0x000010);
@@ -68,6 +69,7 @@ fn refuses_commands_in_the_wrong_place() {
         color: &mut color,
         depth: &mut depth,
         width: 4,
+        remote: None,
     };
     // Not ended yet.
     assert_eq!(

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "arm64-runner"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "compat-arm64",
  "delta-abi",
@@ -13,14 +13,14 @@ dependencies = [
 
 [[package]]
 name = "board-pc"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "hal-core",
 ]
 
 [[package]]
 name = "bounce"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "calculator"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "compat-arm64"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "delta-abi",
  "elf-core",
@@ -45,11 +45,11 @@ dependencies = [
 
 [[package]]
 name = "delta-abi"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "demo3d"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "disks"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "drv-ata"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "vfs-core",
@@ -84,14 +84,14 @@ dependencies = [
 
 [[package]]
 name = "drv-audio"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-fb"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libgma",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "drv-host"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "drv-net"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "netstack",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "drv-power"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libaml",
  "libdelta",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "drv-ps2"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libtouch",
@@ -131,14 +131,14 @@ dependencies = [
 
 [[package]]
 name = "drv-rtc"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-sd"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -146,14 +146,14 @@ dependencies = [
 
 [[package]]
 name = "drv-serial"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "drv-usb"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -161,11 +161,11 @@ dependencies = [
 
 [[package]]
 name = "elf-core"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "files"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "fonts"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -181,25 +181,25 @@ dependencies = [
 
 [[package]]
 name = "hal-core"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "hello-app"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "hello-c"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta-posix",
 ]
 
 [[package]]
 name = "hello-window"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "help"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -215,14 +215,14 @@ dependencies = [
 
 [[package]]
 name = "init"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "install"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "ipc-core"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "delta-abi",
  "sched-core",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "board-pc",
  "delta-abi",
@@ -251,36 +251,36 @@ dependencies = [
 
 [[package]]
 name = "libaml"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "libc-delta"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta-posix",
 ]
 
 [[package]]
 name = "libcrypto"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "libdelta"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "libdelta-posix"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "libdelta-ui"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "delta-abi",
  "libdelta",
@@ -290,19 +290,22 @@ dependencies = [
 
 [[package]]
 name = "libgl"
-version = "0.7.127"
+version = "0.7.128"
+dependencies = [
+ "delta-abi",
+]
 
 [[package]]
 name = "libgma"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "libmedia"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "libneutron"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -310,22 +313,22 @@ dependencies = [
 
 [[package]]
 name = "libtouch"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "libvector"
-version = "0.7.127"
+version = "0.7.128"
 
 [[package]]
 name = "libvulkan"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libgl",
 ]
 
 [[package]]
 name = "login"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -334,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "mines"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -342,21 +345,21 @@ dependencies = [
 
 [[package]]
 name = "net-test"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta-posix",
 ]
 
 [[package]]
 name = "netstack"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "nettools"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libcrypto",
  "libdelta",
@@ -366,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "network"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -374,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "notes"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -382,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "packages"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -391,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "paint"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -401,14 +404,14 @@ dependencies = [
 
 [[package]]
 name = "pipes"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "player"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -417,28 +420,28 @@ dependencies = [
 
 [[package]]
 name = "posix-test"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta-posix",
 ]
 
 [[package]]
 name = "sched-core"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "hal-core",
 ]
 
 [[package]]
 name = "selftest"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
 ]
 
 [[package]]
 name = "settings"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -447,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -456,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "netstack",
@@ -464,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "snake"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -472,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "sounds"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -480,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -488,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "tasks"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -496,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -504,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -514,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "tray-battery"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -522,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "tray-clock"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -530,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "tray-eject"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -538,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "tray-gamemode"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -546,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "tray-network"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -554,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "tray-volume"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",
@@ -562,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "update"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libcrypto",
  "libdelta",
@@ -572,14 +575,14 @@ dependencies = [
 
 [[package]]
 name = "vfs-core"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "delta-abi",
 ]
 
 [[package]]
 name = "vfsd"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "vfs-core",
@@ -587,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "vk-cube"
-version = "0.7.127"
+version = "0.7.128"
 dependencies = [
  "libdelta",
  "libdelta-ui",

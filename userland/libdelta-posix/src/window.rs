@@ -143,6 +143,7 @@ pub unsafe extern "C" fn delta_window_pixels(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn delta_window_present(handle: c_int, x: u32, y: u32, w: u32, h: u32) -> c_int {
+    crate::gpu::before_present();
     if handle < 0 || (handle as usize) >= MAX_WINDOWS {
         return fail(code::EINVAL);
     }

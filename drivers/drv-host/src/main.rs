@@ -20,9 +20,9 @@ use libdelta::delta_abi::power::{
 };
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, DesktopPacket, HOST_POINTER_IMAGE, HOST_POINTER_WORDS, HostMemory, IpcMessage,
-    KbdDiagPacket, MSG_DESKTOP_SET_MODE, MSG_HOST_MEMORY, MSG_KBD_DIAG, MSG_VFS_CHANGES,
-    PciDeviceInfo, SVC_DESKTOP, SVC_HOST, SVC_POWER, SVC_VFS, VfsPacket, errno, host_gpu, pack_msg,
-    unpack_msg,
+    KbdDiagPacket, MSG_DESKTOP_SET_MODE, MSG_HOST_3D, MSG_HOST_MEMORY, MSG_KBD_DIAG,
+    MSG_VFS_CHANGES, PciDeviceInfo, SVC_DESKTOP, SVC_HOST, SVC_POWER, SVC_VFS, VfsPacket, errno,
+    host_gpu, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, getpid, pci_devices, port_call, port_create, port_recv_timeout, port_reply,
@@ -49,6 +49,7 @@ const CHANGED: u8 = 13;
 const SIZE: u8 = 14;
 const POINTER: u8 = 15;
 const MEMORY: u8 = 16;
+const DRAWING: u8 = 17;
 
 const HEAD: usize = 8;
 /// Bytes of a file in one message. Files are written in multiples of this.
@@ -104,6 +105,17 @@ struct Link {
     /// The last of them, and the one that the app does not know yet.
     group: u32,
     news: Option<HostMemory>,
+    /// Programs that draw in 3D, and the number of the last one.
+    programs: [Option<Program>; 8],
+    last: u32,
+}
+
+struct Program {
+    number: u32,
+    pid: u64,
+    memory: Shm,
+    /// Whether the app knows it.
+    told: bool,
 }
 
 /// Memory of the desktop that the app may use.
@@ -170,6 +182,8 @@ fn run() -> Result<()> {
         memory: [None, None, None],
         group: 0,
         news: None,
+        programs: [const { None }; 8],
+        last: 0,
     };
     service_register(SVC_HOST, link.port)?;
     let input = memory(INPUT)?;
@@ -206,6 +220,7 @@ fn run() -> Result<()> {
         }
         link.show_pointer()?;
         link.share()?;
+        link.share_programs()?;
         if link.connected && uptime_ms() - checked >= CHECK_MS {
             checked = uptime_ms();
             link.check()?;
@@ -257,6 +272,7 @@ impl Link {
                 self.home = Path::default();
                 // A new app knows nothing.
                 self.memory = [None, None, None];
+                self.programs = [const { None }; 8];
                 self.check()?;
             }
             CLIPBOARD => {
@@ -282,6 +298,14 @@ impl Link {
                 if let Some((group, _)) = number(body) {
                     for old in &mut self.memory {
                         old.take_if(|old| old.group < group);
+                    }
+                }
+            }
+            // The app does not draw for this program any more.
+            DRAWING => {
+                if let Some((ended, _)) = number(body) {
+                    for program in &mut self.programs {
+                        program.take_if(|program| program.number == ended);
                     }
                 }
             }
@@ -572,34 +596,76 @@ impl Link {
             let Ok(part) = Shm::open(id as usize) else {
                 return Ok(());
             };
-            let count = part.len().div_ceil(PAGE);
-            let mut head = HEAD;
-            for number in [self.group, place as u32, part.len() as u32] {
-                self.out[head..head + 4].copy_from_slice(&number.to_le_bytes());
-                head += 4;
-            }
-            let mut sent = 0;
-            while sent < count {
-                let mut pages = [0; 256];
-                let room = pages.len().min(count - sent);
-                let found = shm_pages(id as usize, sent, &mut pages[..room])?;
-                if found == 0 {
-                    return Err(errno::EIO);
-                }
-                for page in &pages[..found] {
-                    let place = self.out.get_mut(head..head + 4).ok_or(errno::EMSGSIZE)?;
-                    place.copy_from_slice(&page.to_le_bytes());
-                    head += 4;
-                }
-                sent += found;
-            }
-            self.send_filled(MEMORY, head - HEAD)?;
+            self.send_pages(MEMORY, &[self.group, place as u32], &part)?;
             parts[place] = Some(part);
         }
         self.memory[free] = Some(Pictures {
             group: self.group,
             _parts: parts,
         });
+        Ok(())
+    }
+
+    /// Sends numbers, the size of shared memory, and the numbers of its pages.
+    fn send_pages(&mut self, kind: u8, numbers: &[u32], memory: &Shm) -> Result<()> {
+        let mut end = HEAD;
+        let mut add = |number: u32| -> Result<()> {
+            let place = self.out.get_mut(end..end + 4).ok_or(errno::EMSGSIZE)?;
+            place.copy_from_slice(&number.to_le_bytes());
+            end += 4;
+            Ok(())
+        };
+        for number in numbers {
+            add(*number)?;
+        }
+        add(memory.len() as u32)?;
+        let count = memory.len().div_ceil(PAGE);
+        let mut sent = 0;
+        while sent < count {
+            let mut pages = [0; 256];
+            let room = pages.len().min(count - sent);
+            let found = shm_pages(memory.id(), sent, &mut pages[..room])?;
+            if found == 0 {
+                return Err(errno::EIO);
+            }
+            for page in &pages[..found] {
+                add(*page)?;
+            }
+            sent += found;
+        }
+        self.send_filled(kind, end - HEAD)
+    }
+
+    /// Notes a program that wants to draw in 3D.
+    fn add_program(&mut self, pid: u64, id: usize) {
+        let Some(free) = self.programs.iter_mut().find(|place| place.is_none()) else {
+            return;
+        };
+        // Works only if the program has allowed it. Larger memory does not fit in a message.
+        let memory = Shm::open(id).ok();
+        if let Some(memory) = memory.filter(|memory| memory.len() <= 48 << 20) {
+            self.last += 1;
+            *free = Some(Program {
+                number: self.last,
+                pid,
+                memory,
+                told: false,
+            });
+        }
+    }
+
+    /// Tells the app about new programs that draw.
+    fn share_programs(&mut self) -> Result<()> {
+        for i in 0..self.programs.len() {
+            if !self.connected || self.programs[i].as_ref().is_none_or(|p| p.told) {
+                continue;
+            }
+            if let Some(mut program) = self.programs[i].take() {
+                self.send_pages(DRAWING, &[program.number], &program.memory)?;
+                program.told = true;
+                self.programs[i] = Some(program);
+            }
+        }
         Ok(())
     }
 
@@ -618,6 +684,12 @@ impl Link {
                 // Only the desktop has such memory, and it does not wait.
                 if libdelta::process_user(msg.sender_pid as usize) == Ok(0) {
                     self.news = unpack_msg(&msg);
+                }
+                return;
+            }
+            if msg.tag == MSG_HOST_3D {
+                if let Some(memory) = unpack_msg::<HostMemory>(&msg) {
+                    self.add_program(msg.sender_pid, memory.ids[0] as usize);
                 }
                 return;
             }
@@ -645,6 +717,16 @@ impl Link {
         }
 
         self.set_size();
+
+        // The app answers, and then the memory can go.
+        for i in 0..self.programs.len() {
+            if let Some(program) = &self.programs[i]
+                && libdelta::process_user(program.pid as usize).is_err()
+            {
+                let number = program.number.to_le_bytes();
+                self.send(DRAWING, &[&number])?;
+            }
+        }
 
         let mut buffer = [0; CLIPBOARD_SIZE];
         if let Ok(text) = client::paste(&mut buffer) {

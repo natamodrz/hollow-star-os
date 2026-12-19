@@ -438,6 +438,10 @@ pub const HOST_POINTER_LOCKED: u32 = 2;
 /// Standard edition: the desktop tells `svc.host` which memory ([`HostMemory`]) the computer of this
 /// virtual machine may use to show and draw pictures. Sent without waiting for an answer.
 pub const MSG_HOST_MEMORY: u64 = 0x7C0;
+/// Standard edition: a program offers one piece of memory (the first of [`HostMemory`]) for drawing
+/// in 3D with the graphics processor of the computer of this virtual machine ([`host_3d`]). Sent
+/// without waiting for an answer.
+pub const MSG_HOST_3D: u64 = 0x7C1;
 pub const MSG_DESKTOP_POWER: u64 = 0x708;
 pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
 pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
@@ -1989,6 +1993,128 @@ pub mod host_gpu {
     /// the whole window, of the part that the picture has, and of where it is drawn; radius of the
     /// corners, tilt (bits of an `f32`), alpha (of 255).
     pub const POSE: u32 = 3;
+}
+
+/// Drawing in 3D for one program by the graphics processor of the computer that runs this virtual
+/// machine (Standard edition).
+///
+/// The memory has a page with the words below, two halves of [`HALF`](host_3d::HALF) bytes for
+/// commands, and room for the finished picture. A program fills one half while the other side may
+/// still read the other one, then writes where the commands are and the new number to
+/// [`SUBMITTED`](host_3d::SUBMITTED). When [`DONE`](host_3d::DONE) has the same number, the half is
+/// free again and the pictures of its `READ` commands are there.
+///
+/// A command begins with a word `words << 8 | kind`, where `words` counts those behind it. Numbers of
+/// textures and buffers are chosen by the program, below [`NAMES`](host_3d::NAMES). Functions,
+/// factors and modes have the numbers of OpenGL. Pictures are `0xAARRGGBB`, the upper row first.
+pub mod host_3d {
+    pub const MAGIC: [u32; 2] = [0x4433_5348, 0x51C7_0E92];
+    /// The other side has written 1 here: it takes commands.
+    pub const READY: usize = 2;
+    pub const SUBMITTED: usize = 3;
+    pub const DONE: usize = 4;
+    /// 0, or a command could not be done.
+    pub const STATUS: usize = 5;
+    /// The program has written 1 here: it does not use the memory any more.
+    pub const ENDED: usize = 6;
+    /// Which half the commands are in, and how many words they have.
+    pub const PLACE: usize = 7;
+    pub const LENGTH: usize = 8;
+
+    pub const COMMANDS: usize = 4096;
+    pub const HALF: usize = 2 << 20;
+    /// Where the room for pictures begins.
+    pub const PICTURE: usize = COMMANDS + 2 * HALF;
+    pub const NAMES: u32 = 8192;
+
+    /// Size of the picture, which is empty after that: width, height.
+    pub const TARGET: u32 = 1;
+    /// What to clear (1 color, 2 depth), color, depth (`f32`), and `x, y, w, h` from the upper left.
+    pub const CLEAR: u32 = 2;
+    /// Makes a texture, or makes it new: number, width, height.
+    pub const TEXTURE: u32 = 3;
+    /// Whole rows of a texture: number, first row, count, pixels.
+    pub const TEXELS: u32 = 4;
+    pub const DELETE_TEXTURE: u32 = 5;
+    /// Makes a buffer, or makes it new: number, bytes.
+    pub const BUFFER: u32 = 6;
+    /// Number, first byte, bytes, data.
+    pub const BUFFER_DATA: u32 = 7;
+    pub const DELETE_BUFFER: u32 = 8;
+    /// Copies the picture to this byte of the memory.
+    pub const READ: u32 = 9;
+    /// The [`draw`] words, then data that they use.
+    pub const DRAW: u32 = 10;
+
+    /// What takes the commands.
+    pub trait Painter {
+        /// Makes ready for pictures with so many pixels. `None` if it cannot draw, and true if
+        /// textures and buffers must be made again.
+        fn room(&mut self, pixels: usize) -> Option<bool>;
+        /// Room for the words of a command, which must be filled at once.
+        fn command(&mut self, kind: u32, words: usize) -> Option<&mut [u32]>;
+        /// Finishes everything and gives the picture.
+        fn picture(&mut self, pixels: usize) -> Option<&[u32]>;
+    }
+
+    /// Places of the words of [`DRAW`].
+    pub mod draw {
+        pub const MODE: usize = 0;
+        pub const COUNT: usize = 1;
+        /// 0 without indices, otherwise bytes of each (2 or 4).
+        pub const INDEX_SIZE: usize = 2;
+        /// [`INLINE`] or the number of a buffer, and the first byte there.
+        pub const INDEX_FROM: usize = 3;
+        pub const INDEX_AT: usize = 4;
+        /// First vertex, or what is added to each index.
+        pub const FIRST: usize = 5;
+        /// Place, coordinates in the texture and color, each with 5 words: where from ([`NONE`],
+        /// [`INLINE`] or the number of a buffer), the byte of vertex 0 (modulo 2^32), bytes between
+        /// two, type, and how many numbers.
+        pub const PLACES: usize = 6;
+        pub const FLAGS: usize = 21;
+        pub const DEPTH_FUNCTION: usize = 22;
+        pub const CULL: usize = 23;
+        pub const FRONT: usize = 24;
+        pub const BLEND: usize = 25;
+        pub const ALPHA_FUNCTION: usize = 27;
+        pub const ALPHA_LIMIT: usize = 28;
+        pub const TEXTURE: usize = 29;
+        /// How both directions go on at the edges, and 1 for smooth pixels.
+        pub const WRAP: usize = 30;
+        pub const SMOOTH: usize = 32;
+        /// `x, y, w, h` from the upper left, and the depths of both ends.
+        pub const VIEW: usize = 33;
+        pub const DEPTHS: usize = 37;
+        pub const SCISSOR: usize = 39;
+        /// Mode, density, start, end, and color.
+        pub const FOG: usize = 43;
+        pub const COLOR: usize = 50;
+        /// Columns of the matrix from places to the picture.
+        pub const MATRIX: usize = 54;
+        /// Row of the matrix that gives the distance from the eye.
+        pub const DISTANCE: usize = 70;
+        /// Two rows of the matrix of the texture, without the third column.
+        pub const TEXTURE_MATRIX: usize = 74;
+        pub const WORDS: usize = 80;
+
+        pub const NONE: u32 = u32::MAX;
+        /// Behind the words of the command. Bytes count from its first one.
+        pub const INLINE: u32 = u32::MAX - 1;
+
+        pub const DEPTH_TEST: u32 = 1;
+        pub const DEPTH_WRITE: u32 = 1 << 1;
+        pub const CULLS: u32 = 1 << 2;
+        pub const BLENDS: u32 = 1 << 3;
+        pub const ALPHA_TEST: u32 = 1 << 4;
+        pub const TEXTURED: u32 = 1 << 5;
+        pub const FOGGY: u32 = 1 << 6;
+        pub const CUTS: u32 = 1 << 7;
+        /// Which colors are written.
+        pub const RED: u32 = 1 << 8;
+        pub const GREEN: u32 = 1 << 9;
+        pub const BLUE: u32 = 1 << 10;
+    }
 }
 
 /// Encodes a `Copy` packet struct into an [`IpcMessage`].

@@ -9,7 +9,10 @@ use libdelta::delta_abi::{
     FB_FLIP_3D, FbPacket, GPU3D_MAGIC, GPU3D_VERTEX_OFFSET, Gpu3dHeader, MSG_FB_GET_INFO,
     MSG_FB_GPU_3D_DRAW, SVC_FB, pack_msg, unpack_msg,
 };
+use libdelta::host3d::Host3d;
 use libdelta::{Shm, port_call, service_lookup};
+
+use crate::Global;
 
 /// Cached availability: `-1` = unchecked, `0` = CPU only, `1` = Haswell 3D `RCS0` active.
 static GPU_STATE: AtomicI32 = AtomicI32::new(-1);
@@ -141,4 +144,64 @@ pub unsafe extern "C" fn delta_gpu_draw_triangles(
         );
     }
     0
+}
+
+/// Drawing by the computer of this virtual machine, for the one thread that uses OpenGL.
+static HOST: Global<Option<Host3d>> = Global::new(None);
+static FINISH: Global<Option<extern "C" fn()>> = Global::new(None);
+
+fn host() -> &'static mut Option<Host3d> {
+    // SAFETY: OpenGL belongs to one thread, and nobody keeps the result.
+    unsafe { &mut *HOST.get() }
+}
+
+/// Returns 1 if that computer draws pictures of at most `pixels` pixels from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_open(pixels: u32) -> i32 {
+    *host() = None;
+    *host() = Host3d::open(pixels as usize);
+    host().is_some().into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_close() {
+    *host() = None;
+}
+
+/// Room for the `words` words of a command, which must be filled before the next call, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_command(kind: u32, words: u32) -> *mut u32 {
+    let room = host()
+        .as_mut()
+        .and_then(|host| host.command(kind, words as usize));
+    room.map_or(core::ptr::null_mut(), |room| room.as_mut_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_submit() -> i32 {
+    host().as_mut().is_some_and(Host3d::submit).into()
+}
+
+/// Waits for the picture. It is valid until the next command, or null after an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_picture(pixels: u32) -> *const u32 {
+    let picture = host()
+        .as_mut()
+        .and_then(|host| host.picture(pixels as usize));
+    picture.map_or(core::ptr::null(), <[u32]>::as_ptr)
+}
+
+/// `finish` runs before each `delta_window_present`.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_before_present(finish: Option<extern "C" fn()>) {
+    // SAFETY: as for `host`.
+    unsafe { *FINISH.get() = finish };
+}
+
+/// Puts what OpenGL has drawn into the memory of the program.
+pub fn before_present() {
+    // SAFETY: as for `host`.
+    if let Some(finish) = unsafe { *FINISH.get() } {
+        finish();
+    }
 }

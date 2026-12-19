@@ -2,14 +2,18 @@
 #![forbid(unsafe_code)]
 
 //! Draws 3D pictures with the functions of OpenGL ES 1.0 for whole numbers (`glRotatex` and so on).
-//! The processor does all the work, without a heap and without floating point.
+//! The processor does all the work, without a heap and without floating point, unless [`Remote`]
+//! finds another computer that draws.
 //!
 //! [`Gl`] keeps what OpenGL calls its state. Its functions have the names of OpenGL without `gl`.
 
 mod fill;
 mod matrix;
+mod remote;
 
+pub use delta_abi::host_3d::Painter;
 pub use matrix::{Fixed, Matrix, ONE, div, mul, sin_cos};
+pub use remote::Remote;
 
 use fill::{Corner, Target};
 
@@ -85,6 +89,9 @@ pub struct Gl<'a> {
     view: usize,
     light: Light,
     texture: Option<Texture<'a>>,
+    remote: Option<&'a mut Remote<dyn Painter>>,
+    /// Whether `remote` draws since the last [`Self::clear`].
+    away: bool,
 }
 
 impl<'a> Gl<'a> {
@@ -112,6 +119,23 @@ impl<'a> Gl<'a> {
                 shininess: 4,
             },
             texture: None,
+            remote: None,
+            away: false,
+        }
+    }
+
+    /// Lets another computer draw, if there is one, from the next [`Self::clear`] on. Call
+    /// [`Self::finish`] at the end of the picture.
+    pub fn help(&mut self, remote: &'a mut Remote<dyn Painter>) {
+        self.remote = Some(remote);
+    }
+
+    /// Puts what another computer has drawn into the picture.
+    pub fn finish(&mut self) {
+        if let Some(remote) = &mut self.remote
+            && core::mem::take(&mut self.away)
+        {
+            remote.finish(self.target.color);
         }
     }
 
@@ -129,6 +153,13 @@ impl<'a> Gl<'a> {
 
     /// Clears the picture and the depth.
     pub fn clear(&mut self) {
+        if let Some(remote) = &mut self.remote {
+            let size = [self.target.width, self.target.height].map(|side| side as usize);
+            self.away = remote.begin(size[0], size[1], self.clear);
+            if self.away {
+                return;
+            }
+        }
         self.target.color.fill(self.clear);
         self.target.depth.fill(u32::MAX);
     }
@@ -190,13 +221,44 @@ impl<'a> Gl<'a> {
     }
 
     pub fn draw_arrays(&mut self, mode: Mode, vertices: &[Vertex]) {
-        self.draw(mode, vertices.len(), |i| vertices.get(i));
+        if !self.draw_away(mode, vertices, None) {
+            self.draw(mode, vertices.len(), |i| vertices.get(i));
+        }
     }
 
     pub fn draw_elements(&mut self, mode: Mode, vertices: &[Vertex], indices: &[u16]) {
-        self.draw(mode, indices.len(), |i| {
-            vertices.get(usize::from(*indices.get(i)?))
+        if !self.draw_away(mode, vertices, Some(indices)) {
+            self.draw(mode, indices.len(), |i| {
+                vertices.get(usize::from(*indices.get(i)?))
+            });
+        }
+    }
+
+    /// Returns false if the processor must draw this.
+    fn draw_away(&mut self, mode: Mode, vertices: &[Vertex], indices: Option<&[u16]>) -> bool {
+        if !self.away {
+            return false;
+        }
+        let Some(remote) = self.remote.take() else {
+            return false;
+        };
+        let view = self.views[self.view];
+        let both = self.projection.times(&view);
+        let texture = self.texture.filter(|_| self.modes & TEXTURE_2D != 0);
+        let words = vertices.iter().map(|vertex| {
+            let [r, g, b] = match self.modes & LIGHTING {
+                0 => [16, 8, 0].map(|shift| vertex.color >> shift & 255),
+                _ => self.lit(&view, vertex).map(|part| (part >> 16) as u32),
+            };
+            let ([x, y, z], [u, v]) = (vertex.position, vertex.texture);
+            let color = 0xFF00_0000 | b << 16 | g << 8 | r;
+            [x as u32, y as u32, z as u32, color, u as u32, v as u32]
         });
+        self.away = remote
+            .draw(mode, self.modes, texture, &both, indices, words)
+            .is_some();
+        self.remote = Some(remote);
+        self.away
     }
 
     fn draw<'v>(&mut self, mode: Mode, count: usize, vertex: impl Fn(usize) -> Option<&'v Vertex>) {

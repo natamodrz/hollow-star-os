@@ -1,7 +1,8 @@
 #![no_std]
 #![no_main]
 
-//! Three small 3D scenes drawn with libgl by the processor: a torus in the light, a moving
+//! Three small 3D scenes drawn with libgl by the processor (or the graphics
+//! processor of the computer of a virtual machine): a torus in the light, a moving
 //! surface of waves and planets around a sun. [1] [2] [3] or [Tab] choose the scene.
 
 use core::fmt::Write;
@@ -11,11 +12,14 @@ use libdelta::delta_abi::{
     GPU3D_VERTEX_OFFSET, Gpu3dHeader, KeyCode, MSG_FB_GET_INFO, MSG_FB_GPU_3D_DRAW, SVC_FB,
     pack_msg, unpack_msg,
 };
+use libdelta::host3d::Host3dPainter;
 use libdelta::{Result, Shm, port_call, println, service_lookup, uptime_ms};
 use libdelta_ui::client::{Event, Window, pixels};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{BG, MUTED, Rect, Text, font};
-use libgl::{DEPTH_TEST, Fixed, Gl, LIGHTING, Light, MatrixMode, Mode, ONE, Vertex, mul, sin_cos};
+use libgl::{
+    DEPTH_TEST, Fixed, Gl, LIGHTING, Light, MatrixMode, Mode, ONE, Remote, Vertex, mul, sin_cos,
+};
 
 const WIDTH: i32 = 440;
 const HEIGHT: i32 = 330;
@@ -365,6 +369,7 @@ fn run() -> Result<()> {
     let size = (WIDTH * PICTURE) as usize;
     let mut color = Shm::new(size * 4)?;
     let mut depth = Shm::new(size * 4)?;
+    let mut remote = Remote::new(Host3dPainter::New);
     let gpu_port = has_gpu_3d();
     let mut gpu_shm = gpu_port.and_then(|port| {
         let shm = Shm::new(256 + size * 4).ok()?;
@@ -392,11 +397,13 @@ fn run() -> Result<()> {
                 &mut pixels(&mut depth)[..size],
                 WIDTH as usize,
             );
+            gl.help(&mut remote);
             gl.enable(DEPTH_TEST);
             gl.matrix_mode(MatrixMode::Projection);
             gl.load_identity();
             gl.perspectivex(45 * ONE, WIDTH * ONE / PICTURE, ONE / 2, 50 * ONE);
             draw(&mut gl, &mut meshes, scene, ms);
+            gl.finish();
         }
         frames += 1;
         let now = uptime_ms();
@@ -409,7 +416,9 @@ fn run() -> Result<()> {
         if bar_dirty {
             canvas.fill(Rect::new(0, PICTURE, WIDTH, FOOT), BG);
             let mut text = Text::<120>::default();
-            let backend = if gpu_port.is_some() {
+            let backend = if remote.works() {
+                "GPU"
+            } else if gpu_port.is_some() {
                 "GPU RCS0"
             } else {
                 "CPU"

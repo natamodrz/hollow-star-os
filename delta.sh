@@ -241,6 +241,7 @@ make_disk() {
   done < <(disk_apps)
   sounds+=("$(program_dir "$arch")/cc-hello=/system/apps/CcHello.hsapp/exec")
   # Names of the network commands, which Bash runs like those of BusyBox.
+  sounds+=("drivers/drv-host/Info=/system/Library/Extensions/Host.dkex/Info")
   sounds+=("apps/utilities/nettools/nettools.applets=/system/bin/nettools.applets")
   # Default values of settings, which Settings shows and goes back to.
   sounds+=("userland/libdelta-ui/defaults.cfg=/system/config/defaults.cfg")

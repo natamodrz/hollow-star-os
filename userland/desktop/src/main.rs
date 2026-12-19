@@ -26,9 +26,10 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY,
     MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
     MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET,
-    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD,
-    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD,
-    SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_ABS_MAX, POINTER_FLAG_ABSOLUTE,
+    POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -325,6 +326,8 @@ struct Desktop {
     menu_key: bool,
     /// Of the mouse and of the touchpad.
     motion: [Motion; 2],
+    /// Last position that a tablet has sent.
+    last_place: Option<(i32, i32)>,
     /// Animations.
     effects: bool,
     look: shell::Pointer,
@@ -430,6 +433,7 @@ fn serve() -> Result<()> {
         user_app_count: 0,
         menu_key: true,
         motion: [false, true].map(|pad| Motion::new("", pad)),
+        last_place: None,
         effects: true,
         look: shell::Pointer::NORMAL,
         shown: None,
@@ -2479,7 +2483,20 @@ impl Desktop {
     fn move_pointer(&mut self, report: &PointerPacket) {
         let screen = self.screen.area;
         let touchpad = report.flags & POINTER_FLAG_TOUCHPAD != 0;
-        let (dx, dy) = self.motion[usize::from(touchpad)].step(report.x.into(), report.y.into());
+        // A tablet, or the mouse of the computer that runs this virtual machine.
+        let place = (report.flags & POINTER_FLAG_ABSOLUTE != 0).then(|| {
+            let at = |way: i16, size: i32| {
+                (i32::from(way) * (size - 1) + POINTER_ABS_MAX / 2) / POINTER_ABS_MAX
+            };
+            (at(report.x, screen.w), at(report.y, screen.h))
+        });
+        let (dx, dy) = match place {
+            Some((x, y)) => {
+                let (old_x, old_y) = self.last_place.replace((x, y)).unwrap_or((x, y));
+                (x - old_x, y - old_y)
+            }
+            None => self.motion[usize::from(touchpad)].step(report.x.into(), report.y.into()),
+        };
         let pressed = report.buttons & !self.buttons;
         let released = self.buttons & !report.buttons;
         self.buttons = report.buttons;
@@ -2527,8 +2544,8 @@ impl Desktop {
         }
 
         let (old_x, old_y) = self.pointer.unwrap_or((screen.w / 2, screen.h / 2));
-        let x = (old_x + dx).clamp(0, screen.w - 1);
-        let y = (old_y + dy).clamp(0, screen.h - 1);
+        let (x, y) = place.unwrap_or((old_x + dx, old_y + dy));
+        let (x, y) = (x.clamp(0, screen.w - 1), y.clamp(0, screen.h - 1));
         if self.pointer != Some((x, y)) {
             self.pointer = Some((x, y));
         }

@@ -10,9 +10,10 @@ use crate::sha256::{Sha256, parse_hex};
 /// The file with the accounts, outside the folders of the accounts.
 pub const FILE: &str = "/user/accounts";
 /// Names in `/user` that are the same for all accounts: programs, packages, fonts and sounds that
-/// were added, commands, downloads of updates and temporary files.
-pub const SHARED: [&str; 9] = [
-    "accounts", "apps", "bin", "Fonts", "packages", "run", "sounds", "tmp", "update",
+/// were added, commands, the folder of the computer that runs a virtual machine (`drv-host`),
+/// downloads of updates and temporary files.
+pub const SHARED: [&str; 10] = [
+    "accounts", "apps", "bin", "Fonts", "Mac", "packages", "run", "sounds", "tmp", "update",
 ];
 /// Longest name of an account.
 pub const NAME_MAX: usize = 16;

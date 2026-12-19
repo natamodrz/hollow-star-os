@@ -32,6 +32,7 @@ hollow-star-os/
 │   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net
 │   ├── drv-sd/               # Ring-3 driver for memory card readers (SD standard, Realtek RTS5227)
 │   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice, disks and hubs
+│   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files
 │   ├── drv-power/            # Ring-3 battery server (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)

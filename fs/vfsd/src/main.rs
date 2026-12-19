@@ -4,18 +4,20 @@
 
 //! File server (`svc.vfs`). Runs in Ring 3 and reaches disks only through `svc.blk`.
 
+mod changes;
 mod disk;
 mod usb;
 
 use core::cell::RefCell;
 
+use changes::Changes;
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
     FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
-    MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
-    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS,
-    VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_CHANGES, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN,
+    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
+    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB,
+    SVC_VFS, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_lookup, service_register, uptime_ms,
@@ -58,6 +60,7 @@ fn serve() -> Result<()> {
     let mut files = Vfs::mount(disks);
     files.read_accounts();
     let mut usb = Usb::new(&buffer)?;
+    let mut changes = Changes::new();
     let mut next_disc_check = uptime_ms() + DISC_CHECK_MS;
 
     loop {
@@ -82,8 +85,21 @@ fn serve() -> Result<()> {
                             None => usb.eject(&mut files, path),
                         })
                     }
+                    Ok(()) if msg.tag == MSG_VFS_CHANGES => {
+                        changes.answer(&mut packet, msg.sender_pid);
+                        Ok(())
+                    }
                     Ok(()) => handle(&mut files, msg.tag, &mut packet, &caller),
                 };
+                if result.is_ok() && is_change(msg.tag) {
+                    changes.add(packet.path_bytes(), msg.sender_pid);
+                    if msg.tag == MSG_VFS_RENAME
+                        && let Ok(target) = Shm::open(packet.shm_id as usize)
+                    {
+                        let len = target.len().min(packet.size as usize);
+                        changes.add(&target[..len], msg.sender_pid);
+                    }
+                }
                 // Folders of new accounts are found from now on.
                 let accounts = path(&packet).is_ok_and(|p| p.ends_with("accounts"));
                 let changes = matches!(msg.tag, MSG_VFS_WRITE_FILE | MSG_VFS_RENAME);
@@ -97,6 +113,19 @@ fn serve() -> Result<()> {
         };
         let _ = port_reply(&msg, &reply);
     }
+}
+
+/// Whether a request changes files or folders.
+fn is_change(tag: u64) -> bool {
+    matches!(
+        tag,
+        MSG_VFS_WRITE_FILE
+            | MSG_VFS_CREATE
+            | MSG_VFS_WRITE_AT
+            | MSG_VFS_MKDIR
+            | MSG_VFS_REMOVE
+            | MSG_VFS_RENAME
+    )
 }
 
 /// Text of `size` bytes, without the zeros behind it.
@@ -173,9 +202,9 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Re
         // Anyone can also pull it out.
         MSG_VFS_EJECT => Access::Read,
         MSG_VFS_FORMAT | MSG_VFS_LABEL => Access::Disk,
-        MSG_VFS_LOGIN if *caller == Caller::System => return Ok(()),
+        MSG_VFS_LOGIN | MSG_VFS_CHANGES if *caller == Caller::System => return Ok(()),
         MSG_VFS_ACCOUNT if *caller != Caller::Nobody => return Ok(()),
-        MSG_VFS_LOGIN | MSG_VFS_ACCOUNT => return Err(errno::EPERM),
+        MSG_VFS_LOGIN | MSG_VFS_CHANGES | MSG_VFS_ACCOUNT => return Err(errno::EPERM),
         _ => Access::Write,
     };
     match accounts::allowed(caller, files.names(), path(packet)?, access) {

@@ -156,6 +156,11 @@ pub const MSG_VFS_ACCOUNT: u64 = 0x386;
 /// Gives the partition in `path` the name in the shared memory (`size` bytes of UTF-8, may be empty).
 /// Administrators only. Standard edition.
 pub const MSG_VFS_LABEL: u64 = 0x387;
+/// Asks for the next change of a file inside the folder `path` by another process, from change
+/// number `offset` on (`u64::MAX`: only later ones). Reply: its path, empty if there is none yet, or
+/// the folder itself if there were too many to remember, and in `offset` the number to ask for next.
+/// Only for drivers and other programs of the system. Standard edition.
+pub const MSG_VFS_CHANGES: u64 = 0x388;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).

@@ -403,6 +403,8 @@ impl<H: Host> Bus<H> {
                     interface = match (class, subclass, protocol) {
                         (3, 1, 1) => (*number, Some(Kind::Keyboard(Keyboard::default()))),
                         (3, 1, 2) => (*number, Some(Kind::Mouse(hid::BOOT))),
+                        // Maybe a tablet, which only its report descriptor can tell.
+                        (3, 0, 0) => (*number, Some(Kind::Mouse(Layout::default()))),
                         (9, ..) => (*number, Some(Kind::Hub)),
                         _ => (*number, None),
                     };
@@ -471,6 +473,7 @@ impl<H: Host> Bus<H> {
             // protocol). Otherwise the simple reports that all keyboards and mice have.
             let mut protocol = BOOT_PROTOCOL;
             if let Kind::Mouse(layout) = &mut kind {
+                let simple = *layout == hid::BOOT;
                 let mut descriptor = [0; 512];
                 let request = [
                     GET | TO_INTERFACE,
@@ -488,6 +491,10 @@ impl<H: Host> Bus<H> {
                     *layout = found;
                     protocol = REPORT_PROTOCOL;
                 }
+                // Without the simple reports, only tablets are used.
+                if *layout == Layout::default() || (!simple && layout.most == 0) {
+                    return Ok(());
+                }
             }
             for (command, value) in [(SET_PROTOCOL, protocol), (SET_IDLE, 0)] {
                 let request = [CLASS | TO_INTERFACE, command, value, 0, number, 0, 0, 0];
@@ -498,7 +505,7 @@ impl<H: Host> Bus<H> {
         self.host.open(&from, ports)?;
         if let Kind::Mouse(_) = kind {
             // Tells the desktop that there is a pointer.
-            input::mouse((0, 0, 0, 0));
+            input::mouse(hid::Moved::default());
         }
         self.sources[free] = Some(Source {
             kind,

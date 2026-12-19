@@ -1,11 +1,13 @@
 //! Translates reports of keyboards and mice for the input server (`svc.kbd`).
 
 use libdelta::delta_abi::{
-    IpcMessage, MSG_KBD_USB_KEY, MSG_KBD_USB_POINTER, POINTER_FLAG_PRESENT, POINTER_FLAG_REPORT,
-    PointerPacket, SVC_KBD, pack_msg,
+    IpcMessage, MSG_KBD_USB_KEY, MSG_KBD_USB_POINTER, POINTER_FLAG_ABSOLUTE, POINTER_FLAG_PRESENT,
+    POINTER_FLAG_REPORT, PointerPacket, SVC_KBD, pack_msg,
     scancode::{CODES, MODIFIERS},
 };
 use libdelta::{port_call, service_lookup, uptime_ms};
+
+use crate::hid::Moved;
 
 const REPEAT_AFTER_MS: u64 = 450;
 const REPEAT_MS: u64 = 35;
@@ -67,14 +69,18 @@ fn key(code: u8, pressed: bool) {
     ));
 }
 
-/// Buttons, movement to the right and down, and the wheel.
-pub fn mouse((buttons, x, y, wheel): (u8, i16, i16, i8)) {
+pub fn mouse(moved: Moved) {
+    let absolute = if moved.absolute {
+        POINTER_FLAG_ABSOLUTE
+    } else {
+        0
+    };
     let packet = PointerPacket {
-        x,
-        y,
-        wheel,
-        buttons: buttons & 0b111,
-        flags: POINTER_FLAG_PRESENT | POINTER_FLAG_REPORT,
+        x: moved.x,
+        y: moved.y,
+        wheel: moved.wheel,
+        buttons: moved.buttons & 0b111,
+        flags: POINTER_FLAG_PRESENT | POINTER_FLAG_REPORT | absolute,
         _pad: 0,
     };
     send(&pack_msg(MSG_KBD_USB_POINTER, &packet));

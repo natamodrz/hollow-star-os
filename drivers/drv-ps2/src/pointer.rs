@@ -1,7 +1,8 @@
 //! Movement and buttons of a mouse or touchpad.
 
 use libdelta::delta_abi::{
-    POINTER_FLAG_PRESENT, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, PointerPacket,
+    POINTER_FLAG_ABSOLUTE, POINTER_FLAG_PRESENT, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD,
+    PointerPacket,
 };
 
 use libtouch::{Report, Touchpad};
@@ -127,8 +128,12 @@ impl Pointer {
         self.present = true;
         match self.events.last() {
             Some(last) if last.buttons == event.buttons && last.flags == event.flags => {
-                last.x = last.x.saturating_add(event.x);
-                last.y = last.y.saturating_add(event.y);
+                if event.flags & POINTER_FLAG_ABSOLUTE != 0 {
+                    (last.x, last.y) = (event.x, event.y);
+                } else {
+                    last.x = last.x.saturating_add(event.x);
+                    last.y = last.y.saturating_add(event.y);
+                }
                 last.wheel = last.wheel.saturating_add(event.wheel);
             }
             _ => self.events.push(event),

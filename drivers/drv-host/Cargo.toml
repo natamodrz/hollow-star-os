@@ -1,0 +1,15 @@
+[package]
+name = "drv-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 driver for the host link of virtual machines (virtio console): clipboard, battery, files"
+
+[[bin]]
+name = "drv-host"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }

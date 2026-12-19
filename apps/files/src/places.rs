@@ -20,6 +20,8 @@ const DOCUMENTS: &str = "/user/documents";
 const MUSIC: &str = "/user/music";
 /// Folders that are pinned at first.
 const PINS: &str = "/user/desktop|/user/documents|/user/music";
+/// Folder that a virtual machine shares with the computer that runs it (`drv-host`).
+const SHARED: &str = "/user/Mac";
 pub const FOLDERS: [&str; 2] = [DOCUMENTS, MUSIC];
 
 #[derive(Default)]
@@ -28,6 +30,8 @@ pub struct Places {
     disks: [Option<Path>; MAX_DISKS],
     disk_names: [Text<40>; MAX_DISKS],
     kinds: [Option<Kind>; MAX_DISKS],
+    /// [`SHARED`], if it exists.
+    network: [Option<Path>; 1],
 }
 
 /// Where a click next to the name of a disk ejects it.
@@ -41,7 +45,7 @@ impl Places {
         places
     }
 
-    /// Returns whether disks were plugged in or out.
+    /// Returns whether disks were plugged in or out, or the shared folder has appeared.
     pub fn read_disks(&mut self) -> bool {
         let mut disks = [None; MAX_DISKS];
         let mut names = [Text::default(); MAX_DISKS];
@@ -62,7 +66,9 @@ impl Places {
             self.kinds = disks.map(kind);
         }
         (self.disks, self.disk_names) = (disks, names);
-        changed
+        let shared = fs::stat(SHARED).is_ok_and(|found| found.is_dir);
+        let network = [shared.then(|| Path::from(SHARED))];
+        changed | (core::mem::replace(&mut self.network, network) != network)
     }
 
     /// Folders, names and kinds of the disks that can be ejected.
@@ -125,7 +131,7 @@ impl Places {
         let groups = [
             (tr("Pinned", "Przypięte"), &self.pins[..]),
             (tr("Disks", "Dyski"), &self.disks[..]),
-            (tr("Network", "Sieć"), &[]),
+            (tr("Network", "Sieć"), &self.network[..]),
         ];
         for (title, paths) in groups {
             visit(Rect::new(6, y, WIDTH - 12, TITLE), title, None);
@@ -136,7 +142,9 @@ impl Places {
             }
             y += 4;
         }
-        // Network places appear here as soon as there is a driver.
+        if self.network != [None] {
+            return;
+        }
         let none = tr("No network places", "Brak miejsc sieciowych");
         visit(Rect::new(6, y - 4, WIDTH - 12, TITLE), none, None);
     }
@@ -217,6 +225,7 @@ fn describe(path: &str) -> (&'static str, &str) {
         DESKTOP => ("computer", tr("Desktop", "Pulpit")),
         DOCUMENTS => ("text", tr("Documents", "Dokumenty")),
         MUSIC => ("player", tr("Music", "Muzyka")),
+        SHARED => ("folder", tr("Mac folder", "Folder Maca")),
         _ => ("folder", name),
     }
 }

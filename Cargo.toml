@@ -15,6 +15,7 @@ members = [
     "drivers/drv-net",
     "drivers/drv-sd",
     "drivers/drv-rtc",
+    "drivers/drv-host",
     "drivers/drv-power",
     "drivers/drv-serial",
     "fs",
@@ -81,7 +82,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.123"
+version = "0.7.124"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

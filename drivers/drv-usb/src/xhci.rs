@@ -71,7 +71,8 @@ const EVENTS: usize = 128;
 // The third one has settings for commands, and buffers.
 const BUFFERS: usize = 2304;
 const CONTROL_DATA: usize = BUFFERS + SLOTS * MAX_PACKET;
-const MAX_DATA: usize = 256;
+/// As much as the bus asks for (report descriptors). It ends inside the page.
+const MAX_DATA: usize = 512;
 // The page of each device starts with the part that the controller writes.
 const CONTROL_RING: usize = 2048;
 const CONTROL_ENTRIES: usize = 32;

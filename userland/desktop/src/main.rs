@@ -2601,7 +2601,7 @@ impl Desktop {
             if dx != 0 || dy != 0 {
                 window.send(Event {
                     kind: KeyCode::PointerDrag,
-                    ch: report.buttons,
+                    ch: buttons,
                     x: dx,
                     y: dy,
                 });
@@ -2647,7 +2647,7 @@ impl Desktop {
             }
             Grab::Resize(edge, from, start) => self.resize(edge, x - from.0, y - from.1, start),
             Grab::Content if (x, y) != (old_x, old_y) => {
-                self.send_pointer(KeyCode::PointerDrag, report.buttons, x, y);
+                self.send_pointer(KeyCode::PointerDrag, buttons, x, y);
             }
             Grab::File(..) => {
                 self.screen.change(shell::dragged_area(old_x, old_y));

@@ -15,9 +15,9 @@ ports/sdl2/build.sh x86_64          # or x86; --pack also makes target/ports/Sdl
 | File | What it is |
 |------|------------|
 | `build.sh` | Downloads SDL (checked with SHA-256), patches it, builds `libSDL2.a` and `SdlTest` |
-| `sdl2.patch` | Registers the drivers below in SDL and turns off the dynamic API (programs are static) |
+| `sdl2.patch` | Registers the drivers below in SDL and turns off the dynamic API (programs are static), and tries the software renderer first |
 | `SDL_config.h` | What the C library has, and which drivers SDL uses |
-| `src/video/hollowstar` | Windows of the desktop, drawing, keys, mouse, pointer lock |
+| `src/video/hollowstar` | Windows of the desktop, drawing, OpenGL ES, keys, mouse, pointer lock |
 | `src/audio/hollowstar` | Sound through the audio server |
 | `src/thread/hollowstar` | Threads (pthreads of `libdelta-posix`) |
 | `src/filesystem/hollowstar` | `SDL_GetBasePath` and `SDL_GetPrefPath` |
@@ -30,7 +30,7 @@ SDL's own sources are never committed: they are downloaded to `target/ports/`.
 - **Video:** every SDL window is a window of the desktop (`<delta/window.h>`), opened in Game
   Mode (the hint `SDL_HOLLOWSTAR_GAME_MODE=0` turns that off). SDL draws into the window's shared
   picture (`SDL_PIXELFORMAT_RGB888`) and presents the changed rectangle. `SDL_Renderer` works
-  through the software renderer. Windows cannot be resized yet; the desktop may make a window
+  through the software renderer, or through OpenGL ES. Windows cannot be resized yet; the desktop may make a window
   smaller than asked, and SDL then gets `SDL_WINDOWEVENT_RESIZED`.
 - **Keys:** the desktop sends windows that ask for it (`delta_window_set_raw_keys`) a key-down and
   a key-up event for every key, with the USB HID usage, which is the number of `SDL_Scancode`.
@@ -43,8 +43,7 @@ SDL's own sources are never committed: they are downloaded to `target/ports/`.
   to 65535 Hz (the server resamples). SDL's audio thread keeps about two blocks ahead.
 - **Threads, timers, paths:** pthreads of the Delta Kernel; `SDL_GetBasePath` is the program's
   bundle (`/system/apps/Name.hsapp/`), `SDL_GetPrefPath` is `/user/config/<org>/<app>/`.
-- **Not yet:** game pads (the dummy driver lets `SDL_Init(SDL_INIT_EVERYTHING)` succeed), OpenGL
-  contexts (`SDL_GL_*`), Vulkan, resizing, message boxes, the clipboard, custom cursors.
+- **Not yet:** game pads (the dummy driver lets `SDL_Init(SDL_INIT_EVERYTHING)` succeed), Vulkan, resizing, message boxes, the clipboard, custom cursors.
 
 ## Building a program with SDL
 
@@ -58,14 +57,24 @@ $cc -O2 $cflags -o target/mygame mygame.c $libs
 For `x86`, use `DELTA_ARCH=x86` and `target/ports/sdl2-x86/`. The program goes into a bundle as
 `Name.hsapp/exec`.
 
-## OpenGL: what it would need
+## OpenGL
 
-`libdelta-posix` has an OpenGL ES 1.1 (`libGLESv1_CM.a`, drawn by the processor, or by the Mac in
-Hollow Star VM) and a first Intel HD (Haswell) 3D path. For `SDL_GL_CreateContext` the video driver needs `GL_LoadLibrary`, `GL_CreateContext`,
-`GL_MakeCurrent` and `GL_SwapWindow`, with the GLES library drawing into the window's picture
-and `GL_SwapWindow` presenting it; then `SDL_VIDEO_OPENGL_ES` and the `opengles` renderer can be
-turned on. Programs written for desktop OpenGL 1.x (fixed function) would also need a thin
-layer from GL 1.x calls (`glBegin`/`glEnd`, `GL_QUADS`, display lists) to GLES 1.1.
+`SDL_GL_CreateContext` gives the OpenGL ES 1.1 of `libdelta-posix` (`libGLESv1_CM.a`), which draws
+with the processor, or with the graphics processor of the Mac in Hollow Star VM. `sdl2-config
+--libs` links it; the header is `<SDL_opengles.h>`.
+
+- Ask for nothing, or for `SDL_GL_CONTEXT_PROFILE_ES` 1.1. Programs that want version 2 or newer (or
+  the core profile) get an error, because there are no shaders.
+- One context at a time. Deleting it gives back its textures and buffers, and a new one can follow.
+- `SDL_GL_SetSwapInterval` knows `0` and `1` (at most 60 pictures per second).
+- `SDL_Renderer` uses OpenGL when the program asks for `SDL_RENDERER_ACCELERATED`. It has no
+  textures as targets; the software renderer, which is the default, has them.
+- `LIBGL_ALWAYS_SOFTWARE=1` makes the processor draw, also in the virtual machine.
+- `SdlTest --opengl 5` compares pictures that were drawn in each way and prints `SDL GL OK`.
+
+Not there: lighting, a second texture unit, stencil, smaller versions of textures (mipmaps). Programs
+for desktop OpenGL 1.x would also need a thin layer to GLES 1.1 for `glBegin`/`glEnd`, display lists
+and the like.
 
 ## License
 

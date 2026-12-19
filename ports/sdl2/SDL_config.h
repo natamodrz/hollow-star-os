@@ -130,7 +130,9 @@
 #define SDL_TIMER_UNIX 1
 #define SDL_FILESYSTEM_HOLLOWSTAR 1
 
-/* Drawing: the software renderer. OpenGL (ES 1.x over libGLESv1_CM) is not wired in yet. */
+/* Drawing: OpenGL ES 1.1 (libGLESv1_CM), and the software renderer, which is tried first. */
+#define SDL_VIDEO_OPENGL_ES 1
+#define SDL_VIDEO_RENDER_OGL_ES 1
 #define SDL_VIDEO_RENDER_SW 1
 
 #endif /* SDL_config_h_ */

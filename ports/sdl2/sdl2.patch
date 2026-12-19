@@ -58,3 +58,26 @@ diff -ruN a/src/video/SDL_video.c b/src/video/SDL_video.c
  #ifdef SDL_VIDEO_DRIVER_DUMMY
      &DUMMY_bootstrap,
  #ifdef SDL_INPUT_LINUXEV
+diff -ruN a/src/render/SDL_render.c b/src/render/SDL_render.c
+--- a/src/render/SDL_render.c	2025-05-19 23:24:41
++++ b/src/render/SDL_render.c	2026-12-19 15:00:00
+@@ -100,6 +100,10 @@
+ 
+ #ifndef SDL_RENDER_DISABLED
+ static const SDL_RenderDriver *render_drivers[] = {
++#if defined(__hollow_star__) && SDL_VIDEO_RENDER_SW
++    /* Can do everything, and is faster where the processor draws. OpenGL ES: SDL_RENDERER_ACCELERATED. */
++    &SW_RenderDriver,
++#endif
+ #if SDL_VIDEO_RENDER_D3D
+     &D3D_RenderDriver,
+ #endif
+@@ -133,7 +137,7 @@
+ #if SDL_VIDEO_RENDER_VITA_GXM
+     &VITA_GXM_RenderDriver,
+ #endif
+-#if SDL_VIDEO_RENDER_SW
++#if SDL_VIDEO_RENDER_SW && !defined(__hollow_star__)
+     &SW_RenderDriver
+ #endif
+ };

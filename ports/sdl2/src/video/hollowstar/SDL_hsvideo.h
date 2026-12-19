@@ -32,6 +32,7 @@ typedef struct SDL_WindowData
     SDL_bool raw_keys_seen;
     SDL_bool lock_lost;   /* the desktop let go of the pointer lock (Esc) */
     SDL_bool closed;
+    Uint32 swapped;      /* SDL_GetTicks of the last SDL_GL_SwapWindow */
 } SDL_WindowData;
 
 #endif /* SDL_hsvideo_h_ */

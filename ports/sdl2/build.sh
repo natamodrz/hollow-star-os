@@ -51,12 +51,12 @@ cp ports/sdl2/SDL_config.h "$src/include/SDL_config.h"
 tools/delta-sysroot.sh "$ARCH" > /dev/null
 llvm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin"
 
-# What SDL is made of here: the core, the software renderer, and the drivers of this system.
+# What SDL is made of here: the core, the renderers, and the drivers of this system.
 sources=()
 for pattern in 'src/*.c' 'src/atomic/*.c' 'src/audio/*.c' 'src/cpuinfo/*.c' 'src/dynapi/*.c' \
   'src/events/*.c' 'src/file/*.c' 'src/haptic/*.c' 'src/hidapi/SDL_hidapi.c' 'src/joystick/*.c' \
   'src/libm/*.c' 'src/locale/*.c' 'src/misc/*.c' 'src/power/*.c' 'src/render/*.c' \
-  'src/render/software/*.c' 'src/sensor/*.c' 'src/stdlib/*.c' 'src/thread/*.c' 'src/timer/*.c' \
+  'src/render/software/*.c' 'src/render/opengles/*.c' 'src/sensor/*.c' 'src/stdlib/*.c' 'src/thread/*.c' 'src/timer/*.c' \
   'src/video/*.c' 'src/video/yuv2rgb/*.c' \
   'src/audio/dummy/*.c' 'src/video/dummy/*.c' 'src/joystick/dummy/*.c' 'src/haptic/dummy/*.c' \
   'src/sensor/dummy/*.c' 'src/loadso/dummy/*.c' 'src/locale/dummy/*.c' 'src/misc/dummy/*.c' \
@@ -93,7 +93,7 @@ for option in "\$@"; do
     --prefix) echo "\$prefix" ;;
     --version) echo "$VERSION" ;;
     --cflags) echo "-I\$prefix/include/SDL2 -D_REENTRANT" ;;
-    --libs|--static-libs) echo "-L\$prefix/lib -lSDL2" ;;
+    --libs|--static-libs) echo "-L\$prefix/lib -lSDL2 -lGLESv1_CM" ;;
   esac
 done
 EOF
@@ -102,7 +102,7 @@ echo "Built $prefix/lib/libSDL2.a ($(wc -c < "$prefix/lib/libSDL2.a" | tr -d ' '
 
 # The test program: a window with drawing, keys, the mouse, a timer, a thread and a sound.
 DELTA_ARCH="$ARCH" tools/delta-cc -O2 -std=gnu11 -I "$prefix/include/SDL2" -o "$work/sdltest" \
-  ports/sdl2/test/sdltest.c -L "$prefix/lib" -lSDL2
+  ports/sdl2/test/sdltest.c -L "$prefix/lib" -lSDL2 -lGLESv1_CM
 echo "Built $work/sdltest ($(wc -c < "$work/sdltest" | tr -d ' ') bytes)"
 printf '%s\n' "$work/sdltest=$INSTALL" > "$work/install.txt"
 

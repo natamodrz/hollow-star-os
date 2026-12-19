@@ -134,6 +134,21 @@ typedef ptrdiff_t      GLsizeiptr;
 #define GL_VIEWPORT                       0x0BA2
 #define GL_CURRENT_COLOR                  0x0B00
 #define GL_MAX_TEXTURE_SIZE               0x0D33
+#define GL_MATRIX_MODE                    0x0BA0
+#define GL_SCISSOR_BOX                    0x0C10
+#define GL_MAX_MODELVIEW_STACK_DEPTH      0x0D36
+#define GL_MAX_PROJECTION_STACK_DEPTH     0x0D38
+#define GL_MAX_TEXTURE_STACK_DEPTH        0x0D39
+#define GL_RED_BITS                       0x0D52
+#define GL_GREEN_BITS                     0x0D53
+#define GL_BLUE_BITS                      0x0D54
+#define GL_ALPHA_BITS                     0x0D55
+#define GL_DEPTH_BITS                     0x0D56
+#define GL_STENCIL_BITS                   0x0D57
+#define GL_SAMPLE_BUFFERS                 0x80A8
+#define GL_SAMPLES                        0x80A9
+#define GL_TEXTURE_BINDING_2D             0x8069
+#define GL_MAX_TEXTURE_UNITS              0x84E2
 
 /* Fog */
 #define GL_EXP                            0x0800
@@ -171,6 +186,7 @@ typedef ptrdiff_t      GLsizeiptr;
 #define GL_UNSIGNED_SHORT_4_4_4_4         0x8033
 #define GL_UNSIGNED_SHORT_5_5_5_1         0x8034
 #define GL_UNSIGNED_SHORT_5_6_5           0x8363
+#define GL_UNPACK_ROW_LENGTH              0x0CF2
 #define GL_UNPACK_ALIGNMENT               0x0CF5
 #define GL_PACK_ALIGNMENT                 0x0D05
 
@@ -185,6 +201,7 @@ typedef ptrdiff_t      GLsizeiptr;
 #define GL_TEXTURE_WRAP_S                 0x2802
 #define GL_TEXTURE_WRAP_T                 0x2803
 #define GL_REPEAT                         0x2901
+#define GL_CLAMP                          0x2900
 #define GL_CLAMP_TO_EDGE                  0x812F
 #define GL_TEXTURE_ENV                    0x2300
 #define GL_TEXTURE_ENV_MODE               0x2200
@@ -216,10 +233,15 @@ void delta_gl_set_framebuffer(uint32_t *pixels, int width, int height);
 /* Puts everything that was drawn into that memory. glFinish, glReadPixels and delta_window_present do
  * it too, so only programs that change or copy the pixels themselves need it. */
 void delta_gl_finish(void);
+/* Forgets all textures, buffers and settings and gives their memory back, as for a new context. */
+void delta_gl_reset(void);
+/* The function of this library with that name, or NULL. */
+void *delta_gl_get_proc(const char *name);
 
 /* State & Clear */
 void glEnable(GLenum cap);
 void glDisable(GLenum cap);
+GLboolean glIsEnabled(GLenum cap);
 void glEnableClientState(GLenum array);
 void glDisableClientState(GLenum array);
 void glClear(GLbitfield mask);
@@ -239,6 +261,7 @@ void glAlphaFunc(GLenum func, GLclampf ref);
 void glShadeModel(GLenum mode);
 void glHint(GLenum target, GLenum mode);
 void glLineWidth(GLfloat width);
+void glPointSize(GLfloat size);
 void glPolygonOffset(GLfloat factor, GLfloat units);
 void glStencilFunc(GLenum func, GLint ref, GLuint mask);
 void glStencilMask(GLuint mask);
@@ -285,6 +308,8 @@ void glDeleteTextures(GLsizei n, const GLuint *textures);
 void glBindTexture(GLenum target, GLuint texture);
 void glTexParameteri(GLenum target, GLenum pname, GLint param);
 void glTexParameterf(GLenum target, GLenum pname, GLfloat param);
+void glTexParameteriv(GLenum target, GLenum pname, const GLint *params);
+void glTexParameterfv(GLenum target, GLenum pname, const GLfloat *params);
 void glTexEnvf(GLenum target, GLenum pname, GLfloat param);
 void glTexEnvi(GLenum target, GLenum pname, GLint param);
 void glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,

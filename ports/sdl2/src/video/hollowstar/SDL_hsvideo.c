@@ -27,11 +27,14 @@
  * and presents the changed rectangle. Keys come as key-down / key-up events with USB HID usages,
  * which are the numbers of SDL_Scancode; typed characters come separately for text input. The
  * relative mouse mode is the pointer lock of the desktop. Windows open in Game Mode, unless the
- * hint SDL_HOLLOWSTAR_GAME_MODE is "0". Drawing is in software (no OpenGL context yet). */
+ * hint SDL_HOLLOWSTAR_GAME_MODE is "0". OpenGL is the ES 1.1 of libGLESv1_CM, which draws into the
+ * same picture: one context at a time, because the library has one set of textures and settings. */
 
 #include <delta/window.h>
+#include <GLES/gl.h>
 
 #include "SDL_hints.h"
+#include "SDL_timer.h"
 #include "SDL_video.h"
 #include "SDL_mouse.h"
 #include "SDL_keyboard.h"
@@ -48,6 +51,14 @@
 #define EVENTS_PER_PUMP 256
 
 static SDL_VideoDevice *current_device;
+
+/* The one OpenGL context: its address is its handle. */
+static struct
+{
+    SDL_bool exists;
+    SDL_Window *window;  /* where it draws, or NULL */
+    int interval;
+} context;
 
 /* Opens the desktop window the first time it is needed, when the title is known. */
 static int HOLLOWSTAR_Open(SDL_Window *window)
@@ -102,7 +113,6 @@ static int HOLLOWSTAR_CreateWindow(_THIS, SDL_Window *window)
     }
     data->handle = -1;
     window->driverdata = data;
-    window->flags &= ~SDL_WINDOW_OPENGL;
     return 0;
 }
 
@@ -118,6 +128,10 @@ static void HOLLOWSTAR_DestroyWindow(_THIS, SDL_Window *window)
     (void)_this;
     if (!data) {
         return;
+    }
+    if (context.window == window) {
+        context.window = NULL;
+        delta_gl_set_framebuffer(NULL, 0, 0);
     }
     if (data->handle >= 0) {
         delta_window_close(data->handle);
@@ -184,6 +198,135 @@ static void HOLLOWSTAR_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
 {
     (void)_this;
     (void)window;
+}
+
+static int HOLLOWSTAR_GL_LoadLibrary(_THIS, const char *path)
+{
+    (void)_this;
+    (void)path; /* It is a part of the program. */
+    return 0;
+}
+
+static void *HOLLOWSTAR_GL_GetProcAddress(_THIS, const char *name)
+{
+    void *function = delta_gl_get_proc(name);
+    (void)_this;
+    if (!function) {
+        SDL_SetError("OpenGL ES 1.1 has no %s here", name);
+    }
+    return function;
+}
+
+static void HOLLOWSTAR_GL_UnloadLibrary(_THIS)
+{
+    (void)_this;
+}
+
+static void HOLLOWSTAR_GL_DefaultProfileConfig(_THIS, int *mask, int *major, int *minor)
+{
+    (void)_this;
+    *mask = SDL_GL_CONTEXT_PROFILE_ES;
+    *major = 1;
+    *minor = 1;
+}
+
+static int HOLLOWSTAR_GL_MakeCurrent(_THIS, SDL_Window *window, SDL_GLContext wanted)
+{
+    SDL_WindowData *data;
+    uint32_t w = 0, h = 0;
+    uint32_t *picture;
+    (void)_this;
+
+    if (!window || !wanted) {
+        context.window = NULL;
+        delta_gl_set_framebuffer(NULL, 0, 0);
+        return 0;
+    }
+    if (wanted != (SDL_GLContext)&context || !context.exists) {
+        return SDL_SetError("There is no such OpenGL context");
+    }
+    if (HOLLOWSTAR_Open(window) < 0) {
+        return -1;
+    }
+    data = (SDL_WindowData *)window->driverdata;
+    picture = delta_window_pixels(data->handle, &w, &h);
+    if (!picture) {
+        return SDL_SetError("The window has no picture");
+    }
+    delta_gl_set_framebuffer(picture, (int)w, (int)h);
+    context.window = window;
+    return 0;
+}
+
+static SDL_GLContext HOLLOWSTAR_GL_CreateContext(_THIS, SDL_Window *window)
+{
+    const int profile = _this->gl_config.profile_mask, major = _this->gl_config.major_version;
+
+    if (context.exists) {
+        SDL_SetError("Only one OpenGL context at a time");
+        return NULL;
+    }
+    /* Programs for desktop OpenGL 1.x may work too, newer ones cannot. */
+    if (profile == SDL_GL_CONTEXT_PROFILE_CORE || major > 1) {
+        SDL_SetError("Only OpenGL ES 1.1, not version %d.%d", major, _this->gl_config.minor_version);
+        return NULL;
+    }
+    context.exists = SDL_TRUE;
+    context.interval = 0;
+    if (HOLLOWSTAR_GL_MakeCurrent(_this, window, (SDL_GLContext)&context) < 0) {
+        context.exists = SDL_FALSE;
+        return NULL;
+    }
+    return (SDL_GLContext)&context;
+}
+
+static void HOLLOWSTAR_GL_DeleteContext(_THIS, SDL_GLContext old)
+{
+    (void)_this;
+    if (old == (SDL_GLContext)&context && context.exists) {
+        delta_gl_reset();
+        context.exists = SDL_FALSE;
+        context.window = NULL;
+    }
+}
+
+static int HOLLOWSTAR_GL_SetSwapInterval(_THIS, int interval)
+{
+    (void)_this;
+    if (interval != 0 && interval != 1) {
+        return SDL_Unsupported();
+    }
+    context.interval = interval;
+    return 0;
+}
+
+static int HOLLOWSTAR_GL_GetSwapInterval(_THIS)
+{
+    (void)_this;
+    return context.interval;
+}
+
+static int HOLLOWSTAR_GL_SwapWindow(_THIS, SDL_Window *window)
+{
+    SDL_WindowData *data = (SDL_WindowData *)window->driverdata;
+    (void)_this;
+
+    if (!data || data->handle < 0) {
+        return SDL_SetError("The window is not open");
+    }
+    /* Copies what OpenGL has drawn to the window too. */
+    if (delta_window_present(data->handle, 0, 0, 0, 0) < 0) {
+        return SDL_SetError("Present failed");
+    }
+    if (context.interval) {
+        /* Nobody sees more than 60 pictures per second. */
+        const Uint32 took = SDL_GetTicks() - data->swapped;
+        if (took < 16) {
+            SDL_Delay(16 - took);
+        }
+        data->swapped = SDL_GetTicks();
+    }
+    return 0;
 }
 
 /* The pointer lock of the focused window. The desktop lets go of it by itself on Esc. */
@@ -410,6 +553,16 @@ static SDL_VideoDevice *HOLLOWSTAR_CreateDevice(void)
     device->CreateWindowFramebuffer = HOLLOWSTAR_CreateWindowFramebuffer;
     device->UpdateWindowFramebuffer = HOLLOWSTAR_UpdateWindowFramebuffer;
     device->DestroyWindowFramebuffer = HOLLOWSTAR_DestroyWindowFramebuffer;
+    device->GL_LoadLibrary = HOLLOWSTAR_GL_LoadLibrary;
+    device->GL_GetProcAddress = HOLLOWSTAR_GL_GetProcAddress;
+    device->GL_UnloadLibrary = HOLLOWSTAR_GL_UnloadLibrary;
+    device->GL_CreateContext = HOLLOWSTAR_GL_CreateContext;
+    device->GL_MakeCurrent = HOLLOWSTAR_GL_MakeCurrent;
+    device->GL_SetSwapInterval = HOLLOWSTAR_GL_SetSwapInterval;
+    device->GL_GetSwapInterval = HOLLOWSTAR_GL_GetSwapInterval;
+    device->GL_SwapWindow = HOLLOWSTAR_GL_SwapWindow;
+    device->GL_DeleteContext = HOLLOWSTAR_GL_DeleteContext;
+    device->GL_DefaultProfileConfig = HOLLOWSTAR_GL_DefaultProfileConfig;
     device->free = HOLLOWSTAR_DeleteDevice;
     return device;
 }

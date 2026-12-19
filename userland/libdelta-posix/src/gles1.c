@@ -1,5 +1,6 @@
 /* Clean-room OpenGL ES 1.1 software rasterizer for Hollow Star OS (LGPL-2.1-or-later). */
 #include <GLES/gl.h>
+#include <GLES/glext.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@ typedef struct {
     int width, height;
     int wrap_s, wrap_t;
     int smooth;
+    int alpha; /* the format has transparency */
     uint32_t *pixels; /* 0xAARRGGBB */
     /* What the other computer of host3d has: whether it exists there, and rows that changed. */
     int known, dirty_from, dirty_to;
@@ -86,6 +88,9 @@ static struct {
     float fog_color[4];
     int color_mask[4];
     int lighting_on;
+    GLenum tex_mode; /* of glTexEnv */
+    int unpack_alignment, unpack_row;
+    GLenum error;
 
     float cur_r, cur_g, cur_b, cur_a;
     float cur_nx, cur_ny, cur_nz;
@@ -151,6 +156,8 @@ static void gl_ensure_init(void) {
     gl.cur_r = gl.cur_g = gl.cur_b = gl.cur_a = 1.0f;
     gl.cur_nz = 1.0f;
     gl.matrix_mode = GL_MODELVIEW;
+    gl.tex_mode = GL_MODULATE;
+    gl.unpack_alignment = 4;
     mat_ident(&gl.mv[0]);
     mat_ident(&gl.proj[0]);
     mat_ident(&gl.tex[0]);
@@ -173,6 +180,20 @@ void delta_gl_set_framebuffer(uint32_t *pixels, int width, int height) {
         gl.zb_cap = gl.zb ? need : 0;
     }
     host_begin();
+}
+
+void delta_gl_reset(void) {
+    delta_gl_finish();
+    if (gl.host == 1) delta_host3d_close();
+    for (int i = 0; i < MAX_TEXTURES; i++) free(gl.textures[i].pixels);
+    for (int i = 0; i < MAX_BUFFERS; i++) free(gl.buffers[i].data);
+    free(gl.zb);
+    memset(&gl, 0, sizeof gl);
+}
+
+/* Keeps the first error for glGetError. */
+static void fault(GLenum error) {
+    if (gl.error == GL_NO_ERROR) gl.error = error;
 }
 
 static Mat4 *cur_mat(void) {
@@ -208,34 +229,34 @@ static inline uint32_t pack_rgb(float r, float g, float b) {
 }
 
 /* State & Clear */
-void glEnable(GLenum cap) {
+static int *switch_of(GLenum cap) {
     gl_ensure_init();
     switch (cap) {
-        case GL_DEPTH_TEST:   gl.depth_test = 1; break;
-        case GL_CULL_FACE:    gl.cull_face = 1; break;
-        case GL_BLEND:        gl.blend_on = 1; break;
-        case GL_ALPHA_TEST:   gl.alpha_test = 1; break;
-        case GL_TEXTURE_2D:   gl.tex2d_on = 1; break;
-        case GL_FOG:          gl.fog_on = 1; break;
-        case GL_SCISSOR_TEST: gl.scissor_on = 1; break;
-        case GL_LIGHTING:     gl.lighting_on = 1; break;
-        default: break;
+        case GL_DEPTH_TEST:   return &gl.depth_test;
+        case GL_CULL_FACE:    return &gl.cull_face;
+        case GL_BLEND:        return &gl.blend_on;
+        case GL_ALPHA_TEST:   return &gl.alpha_test;
+        case GL_TEXTURE_2D:   return &gl.tex2d_on;
+        case GL_FOG:          return &gl.fog_on;
+        case GL_SCISSOR_TEST: return &gl.scissor_on;
+        case GL_LIGHTING:     return &gl.lighting_on;
+        default:              return NULL;
     }
 }
 
+void glEnable(GLenum cap) {
+    int *on = switch_of(cap);
+    if (on) *on = 1;
+}
+
 void glDisable(GLenum cap) {
-    gl_ensure_init();
-    switch (cap) {
-        case GL_DEPTH_TEST:   gl.depth_test = 0; break;
-        case GL_CULL_FACE:    gl.cull_face = 0; break;
-        case GL_BLEND:        gl.blend_on = 0; break;
-        case GL_ALPHA_TEST:   gl.alpha_test = 0; break;
-        case GL_TEXTURE_2D:   gl.tex2d_on = 0; break;
-        case GL_FOG:          gl.fog_on = 0; break;
-        case GL_SCISSOR_TEST: gl.scissor_on = 0; break;
-        case GL_LIGHTING:     gl.lighting_on = 0; break;
-        default: break;
-    }
+    int *on = switch_of(cap);
+    if (on) *on = 0;
+}
+
+GLboolean glIsEnabled(GLenum cap) {
+    const int *on = switch_of(cap);
+    return on && *on ? GL_TRUE : GL_FALSE;
 }
 
 void glEnableClientState(GLenum array) {
@@ -317,16 +338,30 @@ void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
 void glCullFace(GLenum mode) { gl_ensure_init(); gl.cull_mode = mode; }
 void glFrontFace(GLenum mode) { gl_ensure_init(); gl.front_face = mode; }
 void glBlendFunc(GLenum s, GLenum d) { gl_ensure_init(); gl.blend_src = s; gl.blend_dst = d; }
+/* A window has no transparency of its own, so the factors for it change nothing. */
+void glBlendFuncSeparateOES(GLenum s, GLenum d, GLenum sa, GLenum da) {
+    (void)sa; (void)da;
+    glBlendFunc(s, d);
+}
 void glAlphaFunc(GLenum func, GLclampf ref) { gl_ensure_init(); gl.alpha_func = func; gl.alpha_ref = ref; }
 void glShadeModel(GLenum mode) { (void)mode; }
 void glHint(GLenum target, GLenum mode) { (void)target; (void)mode; }
 void glLineWidth(GLfloat width) { (void)width; }
+void glPointSize(GLfloat size) { (void)size; }
 void glPolygonOffset(GLfloat factor, GLfloat units) { (void)factor; (void)units; }
 void glStencilFunc(GLenum f, GLint r, GLuint m) { (void)f; (void)r; (void)m; }
 void glStencilMask(GLuint m) { (void)m; }
 void glStencilOp(GLenum a, GLenum b, GLenum c) { (void)a; (void)b; (void)c; }
-void glPixelStorei(GLenum p, GLint v) { (void)p; (void)v; }
-GLenum glGetError(void) { return GL_NO_ERROR; }
+void glPixelStorei(GLenum p, GLint v) {
+    gl_ensure_init();
+    if (p == GL_UNPACK_ALIGNMENT && (v == 1 || v == 2 || v == 4 || v == 8)) gl.unpack_alignment = v;
+    else if (p == GL_UNPACK_ROW_LENGTH && v >= 0) gl.unpack_row = v;
+}
+GLenum glGetError(void) {
+    GLenum error = gl.error;
+    gl.error = GL_NO_ERROR;
+    return error;
+}
 void glFlush(void) {
     if (gl.host == 1 && !delta_host3d_submit()) host_lost();
 }
@@ -347,7 +382,7 @@ const GLubyte *glGetString(GLenum name) {
                 ? "Intel HD Haswell 3D (RCS0) / Delta GLES 1.1"
                 : "Delta SoftGL ES 1.1 (x87/SSE)");
         case GL_VERSION:    return (const GLubyte *)"OpenGL ES-CM 1.1";
-        case GL_EXTENSIONS: return (const GLubyte *)"";
+        case GL_EXTENSIONS: return (const GLubyte *)"GL_OES_blend_func_separate";
         default:            return (const GLubyte *)"";
     }
 }
@@ -370,12 +405,27 @@ void glGetIntegerv(GLenum pname, GLint *params) {
         params[0] = gl.vp_x; params[1] = gl.vp_y; params[2] = gl.vp_w; params[3] = gl.vp_h;
     } else if (pname == GL_MAX_TEXTURE_SIZE) {
         params[0] = 2048;
+    } else if (pname == GL_SCISSOR_BOX) {
+        params[0] = gl.sc_x; params[1] = gl.sc_y; params[2] = gl.sc_w; params[3] = gl.sc_h;
+    } else {
+        switch (pname) {
+            case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: params[0] = 8; break;
+            case GL_DEPTH_BITS:         params[0] = 24; break;
+            case GL_MATRIX_MODE:        params[0] = (GLint)gl.matrix_mode; break;
+            case GL_TEXTURE_BINDING_2D: params[0] = (GLint)gl.bound_tex; break;
+            case GL_MAX_TEXTURE_UNITS:  params[0] = 1; break;
+            case GL_MAX_MODELVIEW_STACK_DEPTH:  params[0] = MAX_MV_STACK; break;
+            case GL_MAX_PROJECTION_STACK_DEPTH: params[0] = MAX_PROJ_STACK; break;
+            case GL_MAX_TEXTURE_STACK_DEPTH:    params[0] = MAX_TEX_STACK; break;
+            default:                    params[0] = 0; break; /* no transparency, no stencil */
+        }
     }
 }
 
 void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, GLvoid *pixels) {
     (void)type;
-    if (!gl.fb || !pixels || fmt != GL_RGBA) return;
+    if (fmt != GL_RGBA) { fault(GL_INVALID_ENUM); return; }
+    if (!gl.fb || !pixels) return;
     delta_gl_finish();
     uint8_t *dst = (uint8_t *)pixels;
     for (int row = 0; row < h; row++) {
@@ -415,6 +465,8 @@ void glPushMatrix(void) {
     } else if (gl.matrix_mode == GL_MODELVIEW && gl.mv_top + 1 < MAX_MV_STACK) {
         gl.mv[gl.mv_top + 1] = gl.mv[gl.mv_top];
         gl.mv_top++;
+    } else {
+        fault(GL_STACK_OVERFLOW);
     }
 }
 
@@ -423,6 +475,7 @@ void glPopMatrix(void) {
     if (gl.matrix_mode == GL_PROJECTION && gl.proj_top > 0) gl.proj_top--;
     else if (gl.matrix_mode == GL_TEXTURE && gl.tex_top > 0) gl.tex_top--;
     else if (gl.matrix_mode == GL_MODELVIEW && gl.mv_top > 0) gl.mv_top--;
+    else fault(GL_STACK_UNDERFLOW);
 }
 
 void glTranslatef(GLfloat x, GLfloat y, GLfloat z) {
@@ -547,6 +600,7 @@ void glGenTextures(GLsizei n, GLuint *textures) {
             textures[found++] = i;
         }
     }
+    if (found < n) fault(GL_OUT_OF_MEMORY);
     while (found < n) textures[found++] = 0;
 }
 
@@ -582,14 +636,39 @@ void glTexParameteri(GLenum target, GLenum pname, GLint param) {
     (void)target;
     gl_ensure_init();
     GlTex *t = &gl.textures[gl.bound_tex];
+    if (param == GL_CLAMP) param = GL_CLAMP_TO_EDGE;
     if (pname == GL_TEXTURE_WRAP_S) t->wrap_s = param;
     else if (pname == GL_TEXTURE_WRAP_T) t->wrap_t = param;
     /* Only the other computer has smooth pixels. */
     else if (pname == GL_TEXTURE_MAG_FILTER) t->smooth = param == GL_LINEAR;
 }
 void glTexParameterf(GLenum t, GLenum p, GLfloat v) { glTexParameteri(t, p, (GLint)v); }
-void glTexEnvf(GLenum t, GLenum p, GLfloat v) { (void)t; (void)p; (void)v; }
-void glTexEnvi(GLenum t, GLenum p, GLint v) { (void)t; (void)p; (void)v; }
+void glTexParameteriv(GLenum t, GLenum p, const GLint *v) { if (v) glTexParameteri(t, p, v[0]); }
+void glTexParameterfv(GLenum t, GLenum p, const GLfloat *v) { if (v) glTexParameterf(t, p, v[0]); }
+void glTexEnvi(GLenum t, GLenum p, GLint v) {
+    gl_ensure_init();
+    if (t == GL_TEXTURE_ENV && p == GL_TEXTURE_ENV_MODE) gl.tex_mode = (GLenum)v;
+}
+void glTexEnvf(GLenum t, GLenum p, GLfloat v) { glTexEnvi(t, p, (GLint)v); }
+
+/* GL_REPLACE: the picture without the color of the vertices. */
+static int only_texture(void) {
+    const GlTex *t = &gl.textures[gl.bound_tex];
+    if (!gl.tex2d_on || gl.bound_tex == 0 || !t->pixels) return 0;
+    return gl.tex_mode == GL_REPLACE || (gl.tex_mode == GL_DECAL && !t->alpha);
+}
+
+/* Bytes from one row of a picture of the program to the next. */
+static size_t row_bytes(GLsizei width, GLenum format, GLenum type) {
+    size_t texel = 1;
+    if (type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_4_4_4_4
+        || type == GL_UNSIGNED_SHORT_5_5_5_1 || format == GL_LUMINANCE_ALPHA) texel = 2;
+    else if (format == GL_RGBA) texel = 4;
+    else if (format == GL_RGB) texel = 3;
+    size_t step = (size_t)gl.unpack_alignment;
+    size_t bytes = (size_t)(gl.unpack_row > 0 ? gl.unpack_row : width) * texel;
+    return (bytes + step - 1) / step * step;
+}
 
 static uint32_t decode_texel(const uint8_t *src, int idx, GLenum format, GLenum type) {
     if (type == GL_UNSIGNED_SHORT_5_6_5) {
@@ -647,14 +726,18 @@ void glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei widt
     t->known = 0;
     size_t count = (size_t)width * (size_t)height;
     t->pixels = (uint32_t *)malloc(count * sizeof(uint32_t));
-    if (!t->pixels) { t->width = t->height = 0; return; }
+    t->alpha = format != GL_RGB && format != GL_LUMINANCE;
+    if (!t->pixels) { t->width = t->height = 0; fault(GL_OUT_OF_MEMORY); return; }
     if (!pixels) {
         memset(t->pixels, 0, count * sizeof(uint32_t));
         return;
     }
     const uint8_t *src = (const uint8_t *)pixels;
-    for (size_t i = 0; i < count; i++) {
-        t->pixels[i] = decode_texel(src, (int)i, format, type);
+    size_t stride = row_bytes(width, format, type);
+    for (int y = 0; y < height; y++) {
+        uint32_t *row = t->pixels + (size_t)y * (size_t)width;
+        for (int x = 0; x < width; x++) row[x] = decode_texel(src, x, format, type);
+        src += stride;
     }
 }
 
@@ -676,13 +759,14 @@ void glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, G
             if (to > t->dirty_to) t->dirty_to = to;
         }
     }
-    for (int y = 0; y < height; y++) {
+    size_t stride = row_bytes(width, format, type);
+    for (int y = 0; y < height; y++, src += stride) {
         int dy = yoffset + y;
         if (dy < 0 || dy >= t->height) continue;
         for (int x = 0; x < width; x++) {
             int dx = xoffset + x;
             if (dx < 0 || dx >= t->width) continue;
-            t->pixels[dy * t->width + dx] = decode_texel(src, y * width + x, format, type);
+            t->pixels[dy * t->width + dx] = decode_texel(src, x, format, type);
         }
     }
 }
@@ -697,6 +781,7 @@ void glGenBuffers(GLsizei n, GLuint *buffers) {
             buffers[found++] = i;
         }
     }
+    if (found < n) fault(GL_OUT_OF_MEMORY);
     while (found < n) buffers[found++] = 0;
 }
 
@@ -807,6 +892,11 @@ static float read_comp(const uint8_t *p, int i, GLenum type, int norm) {
             memcpy(&v, p + i * 2, 2);
             return norm ? (v / 32767.0f) : (float)v;
         }
+        case GL_UNSIGNED_SHORT: {
+            uint16_t v;
+            memcpy(&v, p + i * 2, 2);
+            return norm ? (v / 65535.0f) : (float)v;
+        }
         case GL_UNSIGNED_BYTE:
             return norm ? (p[i] / 255.0f) : (float)p[i];
         case GL_BYTE:
@@ -865,6 +955,10 @@ static ClipVert fetch_vertex(int idx, const Mat4 *mv, const Mat4 *mvp) {
     } else {
         v.r = gl.cur_r; v.g = gl.cur_g; v.b = gl.cur_b; v.a = gl.cur_a;
     }
+    if (only_texture()) {
+        v.r = v.g = v.b = 1.0f;
+        if (gl.textures[gl.bound_tex].alpha) v.a = 1.0f;
+    }
     return v;
 }
 
@@ -905,6 +999,8 @@ static inline float blend_factor(GLenum f, float sr, float sg, float sb, float s
         case GL_DST_COLOR:           return ch == 0 ? dr : (ch == 1 ? dg : db);
         case GL_ONE_MINUS_DST_COLOR: return 1.0f - (ch == 0 ? dr : (ch == 1 ? dg : db));
         case GL_SRC_COLOR:           return ch == 0 ? sr : (ch == 1 ? sg : sb);
+        case GL_ONE_MINUS_DST_ALPHA:
+        case GL_SRC_ALPHA_SATURATE:  return 0.0f; /* the window is not transparent */
         case GL_ONE_MINUS_SRC_COLOR: return 1.0f - (ch == 0 ? sr : (ch == 1 ? sg : sb));
         default:                     return 1.0f;
     }
@@ -914,8 +1010,8 @@ static inline uint32_t sample_tex(const GlTex *t, float u, float v) {
     if (!t || !t->pixels || t->width <= 0 || t->height <= 0) return 0xFFFFFFFFu;
     int tx, ty;
     if (t->wrap_s == GL_CLAMP_TO_EDGE) {
-        float fu = clamp01(u) * (float)(t->width - 1);
-        tx = (int)fu;
+        tx = (int)(clamp01(u) * (float)t->width);
+        if (tx >= t->width) tx = t->width - 1;
     } else {
         float fu = u - floorf(u);
         tx = (int)(fu * (float)t->width);
@@ -923,8 +1019,8 @@ static inline uint32_t sample_tex(const GlTex *t, float u, float v) {
         if (tx < 0) tx = 0;
     }
     if (t->wrap_t == GL_CLAMP_TO_EDGE) {
-        float fv = clamp01(v) * (float)(t->height - 1);
-        ty = (int)fv;
+        ty = (int)(clamp01(v) * (float)t->height);
+        if (ty >= t->height) ty = t->height - 1;
     } else {
         float fv = v - floorf(v);
         ty = (int)(fv * (float)t->height);
@@ -932,6 +1028,53 @@ static inline uint32_t sample_tex(const GlTex *t, float u, float v) {
         if (ty < 0) ty = 0;
     }
     return t->pixels[ty * t->width + tx];
+}
+
+/* Everything that happens to a pixel after the depth test. */
+static inline __attribute__((always_inline)) void shade(uint32_t *pixel, float *depth, const GlTex *tex, int write_color, float z,
+                         float u, float v, float ez, float r, float g, float bl, float al) {
+    if (tex && tex->pixels) {
+        uint32_t tx = sample_tex(tex, u, v);
+        r  *= (float)((tx >> 16) & 0xFF) * (1.0f / 255.0f);
+        g  *= (float)((tx >> 8) & 0xFF)  * (1.0f / 255.0f);
+        bl *= (float)(tx & 0xFF)         * (1.0f / 255.0f);
+        al *= (float)((tx >> 24) & 0xFF) * (1.0f / 255.0f);
+    }
+
+    if (gl.alpha_test && !alpha_pass(al)) return;
+
+    /* Without the test, nothing is written there either. */
+    if (gl.depth_test && gl.depth_mask && depth) *depth = z;
+    if (!write_color) return;
+
+    if (gl.fog_on) {
+        float f;
+        if (gl.fog_mode == GL_LINEAR) {
+            float denom = gl.fog_end - gl.fog_start;
+            f = denom > 1e-5f ? (gl.fog_end - ez) / denom : 1.0f;
+        } else {
+            float far = gl.fog_density * ez;
+            f = expf(gl.fog_mode == GL_EXP2 ? -far * far : -far);
+        }
+        f = clamp01(f);
+        r  = r  * f + gl.fog_color[0] * (1.0f - f);
+        g  = g  * f + gl.fog_color[1] * (1.0f - f);
+        bl = bl * f + gl.fog_color[2] * (1.0f - f);
+    }
+
+    if (gl.blend_on) {
+        uint32_t dst = *pixel;
+        float dr = (float)((dst >> 16) & 0xFF) * (1.0f / 255.0f);
+        float dg = (float)((dst >> 8) & 0xFF)  * (1.0f / 255.0f);
+        float db = (float)(dst & 0xFF)         * (1.0f / 255.0f);
+        r  = r  * blend_factor(gl.blend_src, r, g, bl, al, dr, dg, db, 0)
+           + dr * blend_factor(gl.blend_dst, r, g, bl, al, dr, dg, db, 0);
+        g  = g  * blend_factor(gl.blend_src, r, g, bl, al, dr, dg, db, 1)
+           + dg * blend_factor(gl.blend_dst, r, g, bl, al, dr, dg, db, 1);
+        bl = bl * blend_factor(gl.blend_src, r, g, bl, al, dr, dg, db, 2)
+           + db * blend_factor(gl.blend_dst, r, g, bl, al, dr, dg, db, 2);
+    }
+    *pixel = pack_rgb(r, g, bl);
 }
 
 static void raster_tri_clipped(const ClipVert *a, const ClipVert *b, const ClipVert *c) {
@@ -983,6 +1126,12 @@ static void raster_tri_clipped(const ClipVert *a, const ClipVert *b, const ClipV
     if (max_y > clip_y1) max_y = clip_y1;
     if (min_x > max_x || min_y > max_y) return;
 
+    /* A pixel on the edge between two triangles belongs to the one of which it is the left or the
+     * upper edge, or half transparent pictures would get a line there. */
+    #define OWNS(px, py, qx, qy) (qy < py || (qy == py && qx > px))
+    int own0 = OWNS(bx, by, cx, cy), own1 = OWNS(cx, cy, ax, ay), own2 = OWNS(ax, ay, bx, by);
+    #undef OWNS
+
     float inv_area = 1.0f / area;
     float dscale = 0.5f * (gl.depth_far - gl.depth_near);
     float dbias = 0.5f * (gl.depth_far + gl.depth_near);
@@ -1005,6 +1154,7 @@ static void raster_tri_clipped(const ClipVert *a, const ClipVert *b, const ClipV
             float w1 = (cx - px) * (ay - py) - (cy - py) * (ax - px);
             float w2 = (ax - px) * (by - py) - (ay - py) * (bx - px);
             if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+            if ((w0 == 0.0f && !own0) || (w1 == 0.0f && !own1) || (w2 == 0.0f && !own2)) continue;
 
             float l0 = w0 * inv_area, l1 = w1 * inv_area, l2 = w2 * inv_area;
             float z = l0 * za + l1 * zb + l2 * zc;
@@ -1015,52 +1165,14 @@ static void raster_tri_clipped(const ClipVert *a, const ClipVert *b, const ClipV
             float bl = l0 * a->b + l1 * b->b + l2 * c->b;
             float al = l0 * a->a + l1 * b->a + l2 * c->a;
 
+            float u = 0.0f, v = 0.0f, ez = 0.0f;
             if (tex && tex->pixels) {
                 float iw = l0 * inv_wa + l1 * inv_wb + l2 * inv_wc;
-                float u = (l0 * ua + l1 * ub + l2 * uc) / iw;
-                float v = (l0 * va + l1 * vb + l2 * vc) / iw;
-                uint32_t tx = sample_tex(tex, u, v);
-                r  *= (float)((tx >> 16) & 0xFF) * (1.0f / 255.0f);
-                g  *= (float)((tx >> 8) & 0xFF)  * (1.0f / 255.0f);
-                bl *= (float)(tx & 0xFF)         * (1.0f / 255.0f);
-                al *= (float)((tx >> 24) & 0xFF) * (1.0f / 255.0f);
+                u = (l0 * ua + l1 * ub + l2 * uc) / iw;
+                v = (l0 * va + l1 * vb + l2 * vc) / iw;
             }
-
-            if (gl.alpha_test && !alpha_pass(al)) continue;
-
-            /* Without the test, nothing is written there either. */
-            if (gl.depth_test && gl.depth_mask && zb_row) zb_row[x] = z;
-            if (!write_color) continue;
-
-            if (gl.fog_on) {
-                float ez = l0 * a->eye_z + l1 * b->eye_z + l2 * c->eye_z;
-                float f;
-                if (gl.fog_mode == GL_LINEAR) {
-                    float denom = gl.fog_end - gl.fog_start;
-                    f = denom > 1e-5f ? (gl.fog_end - ez) / denom : 1.0f;
-                } else {
-                    float far = gl.fog_density * ez;
-                    f = expf(gl.fog_mode == GL_EXP2 ? -far * far : -far);
-                }
-                f = clamp01(f);
-                r  = r  * f + gl.fog_color[0] * (1.0f - f);
-                g  = g  * f + gl.fog_color[1] * (1.0f - f);
-                bl = bl * f + gl.fog_color[2] * (1.0f - f);
-            }
-
-            if (gl.blend_on) {
-                uint32_t dst = fb_row[x];
-                float dr = (float)((dst >> 16) & 0xFF) * (1.0f / 255.0f);
-                float dg = (float)((dst >> 8) & 0xFF)  * (1.0f / 255.0f);
-                float db = (float)(dst & 0xFF)         * (1.0f / 255.0f);
-                r  = r  * blend_factor(gl.blend_src, r, g, bl, al, dr, dg, db, 0)
-                   + dr * blend_factor(gl.blend_dst, r, g, bl, al, dr, dg, db, 0);
-                g  = g  * blend_factor(gl.blend_src, r, g, bl, al, dr, dg, db, 1)
-                   + dg * blend_factor(gl.blend_dst, r, g, bl, al, dr, dg, db, 1);
-                bl = bl * blend_factor(gl.blend_src, r, g, bl, al, dr, dg, db, 2)
-                   + db * blend_factor(gl.blend_dst, r, g, bl, al, dr, dg, db, 2);
-            }
-            fb_row[x] = pack_rgb(r, g, bl);
+            if (gl.fog_on) ez = l0 * a->eye_z + l1 * b->eye_z + l2 * c->eye_z;
+            shade(&fb_row[x], zb_row ? &zb_row[x] : NULL, tex, write_color, z, u, v, ez, r, g, bl, al);
         }
     }
 }
@@ -1101,6 +1213,71 @@ static void submit_tri(const ClipVert *v0, const ClipVert *v1, const ClipVert *v
     }
     if (n >= 3) raster_tri_clipped(&out[0], &out[1], &out[2]);
     if (n == 4) raster_tri_clipped(&out[0], &out[2], &out[3]);
+}
+
+/* One pixel of a point or a line. */
+static void submit_pixel(int x, int y, const ClipVert *at) {
+    if (x < 0 || y < 0 || x >= gl.fb_w || y >= gl.fb_h) return;
+    if (gl.scissor_on) {
+        int up = gl.fb_h - 1 - y;
+        if (x < gl.sc_x || x >= gl.sc_x + gl.sc_w || up < gl.sc_y || up >= gl.sc_y + gl.sc_h) return;
+    }
+    size_t place = (size_t)y * (size_t)gl.fb_w + (size_t)x;
+    float *depth = gl.zb ? gl.zb + place : NULL;
+    float z = 0.5f * (at->z / at->w * (gl.depth_far - gl.depth_near) + gl.depth_far + gl.depth_near);
+    if (gl.depth_test && depth && !depth_pass(z, *depth)) return;
+    const GlTex *tex = (gl.tex2d_on && gl.bound_tex > 0) ? &gl.textures[gl.bound_tex] : NULL;
+    int write_color = gl.color_mask[0] | gl.color_mask[1] | gl.color_mask[2];
+    shade(gl.fb + place, depth, tex, write_color, z, at->u, at->v, at->eye_z, at->r, at->g, at->b, at->a);
+}
+
+/* How far a vertex is inside of one of the six sides of the visible space. */
+static inline float inside(const ClipVert *v, int side) {
+    float at = side < 2 ? v->x : side < 4 ? v->y : v->z;
+    return v->w + (side & 1 ? at : -at);
+}
+
+static inline float screen_x(const ClipVert *v) {
+    return (float)gl.vp_x + (v->x / v->w + 1.0f) * 0.5f * (float)gl.vp_w;
+}
+
+static inline float screen_y(const ClipVert *v) {
+    return (float)gl.fb_h - ((float)gl.vp_y + (v->y / v->w + 1.0f) * 0.5f * (float)gl.vp_h);
+}
+
+static void submit_point(const ClipVert *v) {
+    for (int side = 0; side < 6; side++) if (inside(v, side) < 0.0f) return;
+    if (v->w > 1e-5f) submit_pixel((int)floorf(screen_x(v)), (int)floorf(screen_y(v)), v);
+}
+
+/* A line one pixel wide, without the pixel where it ends. */
+static void submit_line(const ClipVert *from, const ClipVert *to) {
+    ClipVert a = *from, b = *to;
+    for (int side = 0; side < 6; side++) {
+        float da = inside(&a, side), db = inside(&b, side);
+        if (da < 0.0f && db < 0.0f) return;
+        if (da < 0.0f) a = lerp_vert(&a, &b, da / (da - db));
+        else if (db < 0.0f) b = lerp_vert(&a, &b, da / (da - db));
+    }
+    if (a.w <= 1e-5f || b.w <= 1e-5f) return;
+    float ax = screen_x(&a), ay = screen_y(&a), dx = screen_x(&b) - ax, dy = screen_y(&b) - ay;
+    int flat = fabsf(dx) >= fabsf(dy);
+    float start = flat ? ax : ay, length = flat ? dx : dy;
+    if (length == 0.0f) return;
+    int step = length > 0.0f ? 1 : -1;
+    /* The pixels whose middle lies on the way; numbers are not exact, so a little earlier too. */
+    const float slack = 0.02f;
+    int first = step > 0 ? (int)ceilf(start - 0.5f - slack) : (int)floorf(start - 0.5f + slack);
+    int count = (int)ceilf(fabsf(length) + slack) + 1;
+    for (int i = 0; i < count; i++) {
+        int at = first + i * step;
+        float part = ((float)at + 0.5f - start) / length;
+        if (part * fabsf(length) >= fabsf(length) - slack) break;
+        ClipVert v = lerp_vert(&a, &b, clamp01(part));
+        float across = flat ? ay + dy * part : ax + dx * part;
+        int other = (int)floorf(across + 0.001f);
+        submit_pixel(flat ? at : other, flat ? other : at, &v);
+    }
 }
 
 static inline int read_index(const uint8_t *from, int k, GLenum type) {
@@ -1163,6 +1340,25 @@ static void draw_indexed(GLenum mode, GLsizei count, int base,
             submit_tri(&v0, &v1, &v2);
             v1 = v2;
         }
+    } else if (mode == GL_POINTS) {
+        for (int i = 0; i < count; i++) {
+            ClipVert v = fetch_vertex(GET_IDX(i), mv, &mvp);
+            submit_point(&v);
+        }
+    } else if (mode == GL_LINES) {
+        for (int i = 0; i + 1 < count; i += 2) {
+            ClipVert a = fetch_vertex(GET_IDX(i), mv, &mvp);
+            ClipVert b = fetch_vertex(GET_IDX(i + 1), mv, &mvp);
+            submit_line(&a, &b);
+        }
+    } else if ((mode == GL_LINE_STRIP || mode == GL_LINE_LOOP) && count >= 2) {
+        ClipVert first = fetch_vertex(GET_IDX(0), mv, &mvp), last = first;
+        for (int i = 1; i < count; i++) {
+            ClipVert next = fetch_vertex(GET_IDX(i), mv, &mvp);
+            submit_line(&last, &next);
+            last = next;
+        }
+        if (mode == GL_LINE_LOOP) submit_line(&last, &first);
     }
     #undef GET_IDX
 }
@@ -1197,6 +1393,10 @@ void delta_gl_finish(void) {
 /* Makes everything ready for a picture of this size. */
 static void host_begin(void) {
     if (gl.host < 0 || !gl.fb || gl.fb_w <= 0 || gl.fb_h <= 0) return;
+    if (gl.host == 0) {
+        const char *software = getenv("LIBGL_ALWAYS_SOFTWARE");
+        if (software && strcmp(software, "1") == 0) { gl.host = -1; return; }
+    }
     int count = gl.fb_w * gl.fb_h;
     if (gl.host == 0 || count > gl.host_pixels) {
         if (gl.host == 1) delta_host3d_close();
@@ -1358,7 +1558,7 @@ static int host_draw(GLenum mode, GLsizei count, int base, const uint8_t *indice
         uint32_t *place = places[i];
         place[0] = HOST_NONE;
         place[1] = place[2] = place[3] = place[4] = 0;
-        if (!a->enabled) continue;
+        if (!a->enabled || (a == &gl.va_col && only_texture())) continue;
         size_t size = (size_t)a->size * (size_t)type_bytes(a->type);
         size_t stride = a->stride ? (size_t)a->stride : size;
         place[2] = (uint32_t)stride;
@@ -1486,14 +1686,43 @@ static int host_draw(GLenum mode, GLsizei count, int base, const uint8_t *indice
     w[45] = bits(gl.fog_start);
     w[46] = bits(gl.fog_end);
     memcpy(w + 47, gl.fog_color, 12);
-    w[50] = bits(gl.cur_r);
-    w[51] = bits(gl.cur_g);
-    w[52] = bits(gl.cur_b);
-    w[53] = bits(gl.cur_a);
+    int plain = only_texture();
+    w[50] = bits(plain ? 1.0f : gl.cur_r);
+    w[51] = bits(plain ? 1.0f : gl.cur_g);
+    w[52] = bits(plain ? 1.0f : gl.cur_b);
+    w[53] = bits(plain && t && t->alpha ? 1.0f : gl.cur_a);
     memcpy(w + 54, mvp.m, 64);
     for (int i = 0; i < 4; i++) w[70 + i] = bits(mv->m[2 + i * 4]);
     w[74] = bits(tm->m[0]); w[75] = bits(tm->m[4]); w[76] = bits(tm->m[12]);
     w[77] = bits(tm->m[1]); w[78] = bits(tm->m[5]); w[79] = bits(tm->m[13]);
     gl.host_drawn = 1;
     return 1;
+}
+
+/* ---- Functions by name ---- */
+
+void *delta_gl_get_proc(const char *name) {
+    #define P(function) { #function, (void (*)(void))function },
+    static const struct { const char *name; void (*function)(void); } all[] = {
+    P(glAlphaFunc) P(glBindBuffer) P(glBindTexture) P(glBlendFunc) P(glBlendFuncSeparateOES)
+    P(glBufferData) P(glBufferSubData) P(glClear) P(glClearColor) P(glClearDepthf) P(glColor4f)
+    P(glColor4ub) P(glColorMask) P(glColorPointer) P(glCullFace) P(glDeleteBuffers)
+    P(glDeleteTextures) P(glDepthFunc) P(glDepthMask) P(glDepthRange) P(glDepthRangef) P(glDisable)
+    P(glDisableClientState) P(glDrawArrays) P(glDrawElements) P(glEnable) P(glEnableClientState)
+    P(glFinish) P(glFlush) P(glFogf) P(glFogfv) P(glFogi) P(glFogx) P(glFrontFace) P(glFrustum)
+    P(glFrustumf) P(glGenBuffers) P(glGenTextures) P(glGetError) P(glGetFloatv) P(glGetIntegerv)
+    P(glGetString) P(glHint) P(glIsEnabled) P(glLightModelf) P(glLightModelfv) P(glLightfv)
+    P(glLineWidth) P(glLoadIdentity) P(glLoadMatrixf) P(glMatrixMode) P(glMultMatrixf) P(glNormal3f)
+    P(glNormalPointer) P(glOrtho) P(glOrthof) P(glPixelStorei) P(glPointSize) P(glPolygonOffset)
+    P(glPopMatrix) P(glPushMatrix) P(glReadPixels) P(glRotatef) P(glScalef) P(glScissor)
+    P(glShadeModel) P(glStencilFunc) P(glStencilMask) P(glStencilOp) P(glTexCoordPointer)
+    P(glTexEnvf) P(glTexEnvi) P(glTexImage2D) P(glTexParameterf) P(glTexParameterfv)
+    P(glTexParameteri) P(glTexParameteriv) P(glTexSubImage2D) P(glTranslatef) P(glVertexPointer)
+    P(glViewport)
+    };
+    #undef P
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
+        if (strcmp(all[i].name, name) == 0) return (void *)(uintptr_t)all[i].function;
+    }
+    return NULL;
 }

@@ -112,9 +112,9 @@ absolute path only. `ports/cxx-test` checks all of this in the smoke test (`C++ 
 `ports/sdl2/build.sh x86_64` downloads SDL 2.32.10 and builds `libSDL2.a` with drivers for this
 system (desktop windows, keys with key-up events, mouse and pointer lock, sound, threads) and the
 test program `/system/apps/SdlTest.hsapp`. A game links it with
-`$(target/ports/sdl2-x86_64/prefix/bin/sdl2-config --cflags --libs)`. Drawing is in software
-(`SDL_Renderer` or a window surface); OpenGL contexts are not there yet. See
-`ports/sdl2/README.md`.
+`$(target/ports/sdl2-x86_64/prefix/bin/sdl2-config --cflags --libs)`. It draws with
+`SDL_Renderer`, a window surface, or OpenGL ES 1.1 (`SDL_GL_CreateContext`; no shaders, no lighting
+yet). See `ports/sdl2/README.md`.
 
 ### 4c. Example: Bash (a program with `configure`)
 

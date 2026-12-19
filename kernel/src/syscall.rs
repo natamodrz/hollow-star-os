@@ -199,6 +199,7 @@ fn run(
             extensions::spawn_driver(me, request, b).map(|pid| pid as usize)
         }
 
+        SyscallId::ShmPages => shm_pages(me, a, b, c, d),
         SyscallId::GetFbMmioInfo => {
             let info = screen(me)?;
             user::write_value(me.space, a, &info).map(done)
@@ -265,6 +266,32 @@ fn pci_devices(me: Current, to: usize, most: usize) -> Result<usize, isize> {
         user::write_value(me.space, to + i * size_of::<PciDeviceInfo>(), info)?;
     }
     Ok(count)
+}
+
+/// Tells a driver which pages shared memory has, so that its device can use them.
+#[inline(never)]
+fn shm_pages(me: Current, id: usize, to: usize, first: usize, most: usize) -> Result<usize, isize> {
+    let devices = proc::devices(me.pid);
+    if !devices
+        .iter()
+        .any(|device| matches!(device.kind, DeviceKind::Pci(_)))
+    {
+        return Err(errno::EPERM);
+    }
+    let mut written = 0;
+    while written < most {
+        let mut part = [0u32; 64];
+        let room = part.len().min(most - written);
+        let count = shm::pages(me, id, first.saturating_add(written), &mut part[..room])?;
+        if count == 0 {
+            break;
+        }
+        for (i, page) in part[..count].iter().enumerate() {
+            user::write_value(me.space, to + (written + i) * size_of::<u32>(), page)?;
+        }
+        written += count;
+    }
+    Ok(written)
 }
 
 /// Tells the program where a shared region is, or undoes the mapping.

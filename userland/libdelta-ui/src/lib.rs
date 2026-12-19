@@ -19,6 +19,8 @@ pub mod flight;
 pub mod font;
 pub mod fx;
 pub mod glass;
+#[cfg(target_os = "none")]
+pub mod host;
 pub mod i18n;
 pub mod icons;
 pub mod menu;

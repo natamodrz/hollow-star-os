@@ -10,7 +10,7 @@ use libdelta::delta_abi::{
 use libdelta::delta_abi::{pack_msg, unpack_msg};
 use libdelta::{Result, Shm, port_call, service_lookup, sleep, uptime_ms};
 use libdelta_ui::client::pixels;
-use libdelta_ui::{Canvas, Rect};
+use libdelta_ui::{Canvas, Rect, host};
 
 /// Longer than all tests of the display driver.
 const DRIVER_MS: u64 = 10_000;
@@ -131,6 +131,8 @@ impl Screen {
     }
 
     pub fn canvas(&mut self) -> Canvas<'_> {
+        // The last picture may still be on its way to the window.
+        host::wait();
         Canvas::new(pixels(&mut self.frame), self.area.w as usize)
     }
 
@@ -160,13 +162,30 @@ impl Screen {
         let _ = port_call(self.port, &pack_msg(MSG_FB_SET_POSITION, &request));
     }
 
-    /// Shows an area that was drawn. `more`: other areas of the same picture follow.
-    pub fn show(&self, area: Rect, more: bool) {
-        let mut request = FbPacket::empty();
-        request.shm_id = self.frame.id() as u64;
-        request.dirty = [area.x, area.y, area.w, area.h].map(|v| v as u16);
-        request._pad[0] = if more { FB_MORE } else { 0 };
-        let _ = port_call(self.port, &pack_msg(MSG_FB_PRESENT, &request));
+    /// Shows areas that were drawn.
+    pub fn show(&self, areas: &[Rect; 4]) {
+        let mut shown = [Rect::new(0, 0, 0, 0); 4];
+        let mut count = 0;
+        for area in areas.iter().filter(|area| !area.is_empty()) {
+            shown[count] = *area;
+            count += 1;
+        }
+        let size = (self.area.w, self.area.h);
+        if count == 0 || host::show(&self.frame, size, &shown[..count]) {
+            return;
+        }
+        for (i, area) in shown[..count].iter().enumerate() {
+            let mut request = FbPacket::empty();
+            request.shm_id = self.frame.id() as u64;
+            request.dirty = [area.x, area.y, area.w, area.h].map(|v| v as u16);
+            // Other areas of the same picture follow.
+            request._pad[0] = if i + 1 < count { FB_MORE } else { 0 };
+            let _ = port_call(self.port, &pack_msg(MSG_FB_PRESENT, &request));
+        }
+    }
+
+    pub fn frame(&self) -> &Shm {
+        &self.frame
     }
 
     pub fn has_hw_cursor(&self) -> bool {

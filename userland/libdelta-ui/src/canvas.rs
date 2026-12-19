@@ -48,6 +48,12 @@ impl<'a> Canvas<'a> {
         self.pixels
     }
 
+    /// Where all pixels begin in memory, and how many there are.
+    #[cfg(target_os = "none")]
+    pub(crate) fn place(&self) -> (*const u32, usize) {
+        (self.pixels.as_ptr(), self.pixels.len())
+    }
+
     pub fn clip(&self) -> Rect {
         self.clip
     }
@@ -144,9 +150,13 @@ impl<'a> Canvas<'a> {
         let Some(glass) = glass.get_mut(..size).filter(|_| whole) else {
             return false;
         };
+        let color = chosen(color);
+        #[cfg(target_os = "none")]
+        if crate::host::frost(self, area, color, (alpha, radius), glass) {
+            return true;
+        }
         self.save(area, glass);
         blur(glass, scratch, area.w as usize, radius);
-        let color = chosen(color);
         for pixel in glass {
             *pixel = lerp_color(*pixel, color, alpha);
         }

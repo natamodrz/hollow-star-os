@@ -435,6 +435,9 @@ pub const HOST_POINTER_HIDDEN: u32 = 0;
 pub const HOST_POINTER_IMAGE: u32 = 1;
 /// A program only uses the movements of the mouse.
 pub const HOST_POINTER_LOCKED: u32 = 2;
+/// Standard edition: the desktop tells `svc.host` which memory ([`HostMemory`]) the computer of this
+/// virtual machine may use to show and draw pictures. Sent without waiting for an answer.
+pub const MSG_HOST_MEMORY: u64 = 0x7C0;
 pub const MSG_DESKTOP_POWER: u64 = 0x708;
 pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
 pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
@@ -736,6 +739,10 @@ pub enum SyscallId {
     GetTid = 117,
     /// Sleeps the calling thread for `ms` milliseconds (`args = [ms, 0, 0, 0]`, Standard edition).
     ThreadSleep = 118,
+    /// Physical page numbers of shared memory (Standard edition): `arg0 = shm_id, arg1 = buffer of
+    /// u32, arg2 = first page, arg3 = how many fit`. Returns how many were written. Only for
+    /// drivers of PCI devices, which can reach all memory anyway.
+    ShmPages = 119,
 }
 
 impl SyscallId {
@@ -801,6 +808,7 @@ impl SyscallId {
             116 => Some(Self::ThreadJoin),
             117 => Some(Self::GetTid),
             118 => Some(Self::ThreadSleep),
+            119 => Some(Self::ShmPages),
             _ => None,
         }
     }
@@ -1937,6 +1945,50 @@ impl VfsPacket {
         let n = (self.path_len as usize).min(VFS_MAX_PATH);
         &self.path[..n]
     }
+}
+
+/// Memory for [`MSG_HOST_MEMORY`]. The first one has at least [`host_gpu::WORDS`] 32-bit words for
+/// commands, and the others have pictures.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostMemory {
+    /// `shm_id` of each, or 0.
+    pub ids: [u32; host_gpu::MEMORIES],
+}
+
+/// Work that a virtual machine gives to the graphics processor of the computer that runs it
+/// (Standard edition). One command at a time is in the shared words: the desktop writes it, and then
+/// the new number to [`SUBMITTED`](host_gpu::SUBMITTED). The other side does it and writes the same
+/// number to [`DONE`](host_gpu::DONE).
+pub mod host_gpu {
+    /// Pieces of memory that the other side knows: the commands, then pictures.
+    pub const MEMORIES: usize = 8;
+    /// Words 0 and 1.
+    pub const MAGIC: [u32; 2] = [0x4753_4248, 0x9E1D_5A37];
+    /// The other side has written 1 here: it takes commands.
+    pub const READY: usize = 2;
+    pub const SUBMITTED: usize = 3;
+    pub const DONE: usize = 4;
+    /// 0, or the last command could not be done.
+    pub const STATUS: usize = 5;
+    /// The desktop has written 1 here: it got no answer and draws by itself.
+    pub const GIVEN_UP: usize = 6;
+    /// The command and what it needs.
+    pub const COMMAND: usize = 8;
+    pub const WORDS: usize = 40;
+
+    /// Shows areas of a picture as large as the screen: number of the memory, width, height,
+    /// count, and `x, y, w, h` of up to 4 areas.
+    pub const SHOW: u32 = 1;
+    /// Blurs an area and covers it with a color: number of the memory, first word and words per row
+    /// of the source; number and first word of the target, which has no space between rows; width,
+    /// height, color, how much of it (of 255), radius.
+    pub const FROST: u32 = 2;
+    /// Draws a leaning window (`libdelta_ui::flight`): number, first word and words per row of the
+    /// target; number and first word of the picture; then `x, y, w, h` of what may be changed, of
+    /// the whole window, of the part that the picture has, and of where it is drawn; radius of the
+    /// corners, tilt (bits of an `f32`), alpha (of 255).
+    pub const POSE: u32 = 3;
 }
 
 /// Encodes a `Copy` packet struct into an [`IpcMessage`].

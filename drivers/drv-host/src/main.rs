@@ -19,13 +19,14 @@ use libdelta::delta_abi::power::{
     MSG_POWER_ACK, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DesktopPacket, HOST_POINTER_IMAGE, HOST_POINTER_WORDS, IpcMessage,
-    KbdDiagPacket, MSG_DESKTOP_SET_MODE, MSG_KBD_DIAG, MSG_VFS_CHANGES, PciDeviceInfo, SVC_DESKTOP,
-    SVC_HOST, SVC_POWER, SVC_VFS, VfsPacket, errno, pack_msg, unpack_msg,
+    CLIPBOARD_SIZE, DesktopPacket, HOST_POINTER_IMAGE, HOST_POINTER_WORDS, HostMemory, IpcMessage,
+    KbdDiagPacket, MSG_DESKTOP_SET_MODE, MSG_HOST_MEMORY, MSG_KBD_DIAG, MSG_VFS_CHANGES,
+    PciDeviceInfo, SVC_DESKTOP, SVC_HOST, SVC_POWER, SVC_VFS, VfsPacket, errno, host_gpu, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, getpid, pci_devices, port_call, port_create, port_recv_timeout, port_reply,
-    port_send, println, service_lookup, service_register, uptime_ms, vm_allocate,
+    port_send, println, service_lookup, service_register, shm_pages, uptime_ms, vm_allocate,
 };
 use libdelta_ui::{Text, client};
 
@@ -47,6 +48,7 @@ const HOME: u8 = 12;
 const CHANGED: u8 = 13;
 const SIZE: u8 = 14;
 const POINTER: u8 = 15;
+const MEMORY: u8 = 16;
 
 const HEAD: usize = 8;
 /// Bytes of a file in one message. Files are written in multiples of this.
@@ -97,6 +99,18 @@ struct Link {
     size: Option<[u16; 2]>,
     /// What the pointer looks like, and the number of what the app knows.
     pointer: Option<(Shm, u32)>,
+    /// What the graphics processor of the app uses, until the app knows newer memory.
+    memory: [Option<Pictures>; 3],
+    /// The last of them, and the one that the app does not know yet.
+    group: u32,
+    news: Option<HostMemory>,
+}
+
+/// Memory of the desktop that the app may use.
+struct Pictures {
+    group: u32,
+    /// Keeps it from being used for something else.
+    _parts: [Option<Shm>; host_gpu::MEMORIES],
 }
 
 #[unsafe(no_mangle)]
@@ -153,6 +167,9 @@ fn run() -> Result<()> {
         served: 0,
         size: None,
         pointer: None,
+        memory: [None, None, None],
+        group: 0,
+        news: None,
     };
     service_register(SVC_HOST, link.port)?;
     let input = memory(INPUT)?;
@@ -188,6 +205,7 @@ fn run() -> Result<()> {
             link.serve(IDLE_MS);
         }
         link.show_pointer()?;
+        link.share()?;
         if link.connected && uptime_ms() - checked >= CHECK_MS {
             checked = uptime_ms();
             link.check()?;
@@ -237,6 +255,8 @@ impl Link {
             HELLO => {
                 self.connected = true;
                 self.home = Path::default();
+                // A new app knows nothing.
+                self.memory = [None, None, None];
                 self.check()?;
             }
             CLIPBOARD => {
@@ -255,6 +275,14 @@ impl Link {
                 if let [w, width, h, height] = *body {
                     self.size = Some([[w, width], [h, height]].map(u16::from_le_bytes));
                     self.set_size();
+                }
+            }
+            // The app does not use older memory any more.
+            MEMORY => {
+                if let Some((group, _)) = number(body) {
+                    for old in &mut self.memory {
+                        old.take_if(|old| old.group < group);
+                    }
                 }
             }
             PUT => {
@@ -526,6 +554,55 @@ impl Link {
         Ok(())
     }
 
+    /// Tells the app which memory its graphics processor may use: number of the group, place in the
+    /// group, bytes, and numbers of the pages. The commands come last, when the app knows the rest.
+    fn share(&mut self) -> Result<()> {
+        let Some(free) = self.memory.iter().position(Option::is_none) else {
+            return Ok(());
+        };
+        let Some(news) = self.news.take().filter(|_| self.connected) else {
+            return Ok(());
+        };
+        self.group += 1;
+        let mut parts = [const { None }; host_gpu::MEMORIES];
+        for (place, id) in news.ids.into_iter().enumerate().rev() {
+            if id == 0 {
+                continue;
+            }
+            let Ok(part) = Shm::open(id as usize) else {
+                return Ok(());
+            };
+            let count = part.len().div_ceil(PAGE);
+            let mut head = HEAD;
+            for number in [self.group, place as u32, part.len() as u32] {
+                self.out[head..head + 4].copy_from_slice(&number.to_le_bytes());
+                head += 4;
+            }
+            let mut sent = 0;
+            while sent < count {
+                let mut pages = [0; 256];
+                let room = pages.len().min(count - sent);
+                let found = shm_pages(id as usize, sent, &mut pages[..room])?;
+                if found == 0 {
+                    return Err(errno::EIO);
+                }
+                for page in &pages[..found] {
+                    let place = self.out.get_mut(head..head + 4).ok_or(errno::EMSGSIZE)?;
+                    place.copy_from_slice(&page.to_le_bytes());
+                    head += 4;
+                }
+                sent += found;
+            }
+            self.send_filled(MEMORY, head - HEAD)?;
+            parts[place] = Some(part);
+        }
+        self.memory[free] = Some(Pictures {
+            group: self.group,
+            _parts: parts,
+        });
+        Ok(())
+    }
+
     /// For long work: asking has to wait a little, so it must not happen each time.
     fn serve_meanwhile(&mut self) {
         if uptime_ms() - self.served >= SERVE_MS {
@@ -537,6 +614,13 @@ impl Link {
     /// wait forever.
     fn serve(&mut self, mut ms: usize) {
         while let Ok(msg) = port_recv_timeout(self.port, ms) {
+            if msg.tag == MSG_HOST_MEMORY {
+                // Only the desktop has such memory, and it does not wait.
+                if libdelta::process_user(msg.sender_pid as usize) == Ok(0) {
+                    self.news = unpack_msg(&msg);
+                }
+                return;
+            }
             let reply = match msg.tag {
                 MSG_POWER_STATUS => pack_msg(MSG_POWER_ACK, &self.battery),
                 MSG_KBD_DIAG => pack_msg(MSG_POWER_ACK, &KbdDiagPacket::empty()),

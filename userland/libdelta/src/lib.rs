@@ -498,6 +498,14 @@ pub fn shm_map(id: usize) -> Result<(*mut u8, usize)> {
     Ok((address as *mut u8, size))
 }
 
+/// Physical page numbers of shared memory that is mapped here, beginning with page `first`. Only for
+/// drivers of PCI devices. Returns how many were written.
+pub fn shm_pages(id: usize, first: usize, pages: &mut [u32]) -> Result<usize> {
+    let (to, most) = (pages.as_mut_ptr() as usize, pages.len());
+    // SAFETY: the kernel writes at most `most` numbers.
+    unsafe { syscall(SyscallId::ShmPages, [id, to, first, most]) }
+}
+
 /// # Safety
 ///
 /// The caller must not use the mapping any more.

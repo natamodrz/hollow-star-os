@@ -32,6 +32,10 @@ impl Pose {
         let Some(pixels) = pixels.get(..(known.w * known.h) as usize) else {
             return;
         };
+        #[cfg(target_os = "none")]
+        if crate::host::pose(self, canvas, pixels, whole, known, radius) {
+            return;
+        }
         let (w, h) = (whole.w as f32, whole.h as f32);
         let scale = self.area.w as f32 / w;
         // Good enough for small angles.

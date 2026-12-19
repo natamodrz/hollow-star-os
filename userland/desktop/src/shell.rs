@@ -778,6 +778,10 @@ impl Glass {
         }
     }
 
+    pub fn memory(&self) -> &Shm {
+        &self.pixels
+    }
+
     pub fn fits(&self, area: Rect) -> bool {
         self.area == area
     }

@@ -37,6 +37,7 @@ use libdelta::{
     spawn_elf_with, try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
+use libdelta_ui::host::{self, Host};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::motion::Motion;
@@ -297,6 +298,8 @@ struct Desktop {
     now: u64,
     /// For effects: as many pixels as the screen.
     scratch: Shm,
+    /// The computer that runs this virtual machine helps to draw.
+    host: Option<Host>,
     /// As large: pictures of windows that move, and what is below a menu that appears.
     flight: Shm,
     /// For the blurred background of title bars, and how much they are blurred.
@@ -418,6 +421,7 @@ fn serve() -> Result<()> {
         menu_start: None,
         now: 0,
         scratch: Shm::new((area.w * area.h * 4) as usize)?,
+        host: None,
         flight: Shm::new((area.w * area.h * 4) as usize)?,
         bars: Shm::new((area.w * TITLE_HEIGHT * 2 * 4) as usize)?,
         bar_blur: 0,
@@ -510,6 +514,9 @@ fn serve() -> Result<()> {
             desktop.screen.change_top(area);
         }
         desktop.animate(now);
+        if host::changed() {
+            desktop.screen.change(desktop.screen.area);
+        }
         desktop.draw();
         let windows = desktop.windows.iter_mut().chain([&mut desktop.home]);
         for window in windows.flatten() {
@@ -892,13 +899,16 @@ impl Desktop {
         }
         let width = (packet.width.clamp(1024, 3840) & !7) as i32;
         let height = packet.height.clamp(600, 2160) as i32;
+        let port = service_lookup(SVC_HOST)?;
+        // It uses the old memory.
+        self.host = None;
         let mut reply = DesktopPacket::empty();
         // First, so that the old pointer leaves the picture.
         let drawn = self.shown.take().map(|shown| shown.1);
         if let Some(area) = drawn {
             self.screen.change(area);
         }
-        reply.shm_id = self.screen.use_host_pointer(service_lookup(SVC_HOST)?)? as u64;
+        reply.shm_id = self.screen.use_host_pointer(port)? as u64;
         self.hw_cursor_shape = None;
         let locked = self.pointer_locked();
         self.screen.hide_cursor(locked);
@@ -907,6 +917,17 @@ impl Desktop {
         {
             println!("[screen] The size stays: error {code}");
         }
+        let pictures = [
+            self.screen.frame(),
+            &self.flight,
+            &self.bars,
+            self.topbar_glass.memory(),
+            self.dock_glass.memory(),
+            self.start_glass.memory(),
+        ];
+        // Without it, the processor draws.
+        self.host = Host::new(port, &pictures).ok();
+        self.screen.change(self.screen.area);
         Ok(reply)
     }
 
@@ -3192,10 +3213,7 @@ impl Desktop {
                             self.draw_area(*area);
                         }
                     }
-                    let mut areas = areas.into_iter().filter(|area| !area.is_empty()).peekable();
-                    while let Some(area) = areas.next() {
-                        self.screen.show(area, areas.peek().is_some());
-                    }
+                    self.screen.show(&areas);
                     return;
                 }
             } else {
@@ -3208,10 +3226,7 @@ impl Desktop {
                         self.draw_area(*area);
                     }
                 }
-                let mut areas = areas.into_iter().filter(|area| !area.is_empty()).peekable();
-                while let Some(area) = areas.next() {
-                    self.screen.show(area, areas.peek().is_some());
-                }
+                self.screen.show(&areas);
                 return;
             }
         }
@@ -3237,10 +3252,7 @@ impl Desktop {
                 screen::add(&mut areas, area);
             }
         }
-        let mut areas = areas.into_iter().filter(|area| !area.is_empty()).peekable();
-        while let Some(area) = areas.next() {
-            self.screen.show(area, areas.peek().is_some());
-        }
+        self.screen.show(&areas);
     }
 
     /// Returns the topmost visible window index when a Game Mode window completely covers `area`

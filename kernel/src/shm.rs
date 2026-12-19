@@ -183,6 +183,20 @@ pub fn unmap(me: Current, id: usize) -> Result<(), isize> {
     Ok(())
 }
 
+/// Writes page numbers of a region that the caller has mapped, beginning with page `first`.
+pub fn pages(me: Current, id: usize, first: usize, to: &mut [u32]) -> Result<usize, isize> {
+    let mut table = TABLE.lock();
+    let region = table.get(id)?;
+    if !region.mappings.iter().flatten().any(|m| m.0 == me.pid) {
+        return Err(errno::EPERM);
+    }
+    let frames = region.frames.iter().skip(first);
+    let pages = to.iter_mut().zip(frames);
+    Ok(pages
+        .map(|(to, frame)| *to = frame.frame_index() as u32)
+        .count())
+}
+
 /// Bytes of the regions that a process has made.
 pub fn made_by(pid: u64) -> usize {
     let table = TABLE.lock();

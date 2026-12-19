@@ -98,6 +98,11 @@ pub fn lookup(me: Current, name: &[u8]) -> Result<usize, isize> {
     IPC.lock().lookup(me.pid, &ancestors, name)
 }
 
+/// Whether the process offers services to its children, or did until it ended.
+pub fn has_private_services(pid: u64) -> bool {
+    IPC.lock().has_private_services(pid)
+}
+
 /// Delivers the IRQ of the caller's device to `port`.
 pub fn bind_irq(me: Current, port: usize, irq: usize) -> Result<(), isize> {
     let irq = own_irq(me, irq)?;

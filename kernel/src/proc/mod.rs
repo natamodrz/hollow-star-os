@@ -48,6 +48,9 @@ struct Process {
     pid: u64,
     /// `0` = nobody waits for the exit code.
     parent: u64,
+    /// Without a parent: the process whose private services it finds, also after the end of that
+    /// process, so that it does not get the public ones instead. `0` = none.
+    home: u64,
     /// Process group, which gets the signals of the terminal together.
     group: u64,
     thread: Option<ThreadId>,
@@ -69,6 +72,7 @@ impl Process {
     const UNUSED: Self = Self {
         pid: 0,
         parent: 0,
+        home: 0,
         group: 0,
         thread: None,
         exit_code: None,
@@ -80,6 +84,14 @@ impl Process {
         pages: 0,
         exiting: false,
     };
+
+    /// Where the search for private services goes on.
+    fn above(&self) -> u64 {
+        match self.parent {
+            0 => self.home,
+            parent => parent,
+        }
+    }
 }
 
 /// Secondary OS thread belonging to a process (shares its `pid` and `CR3` address space).
@@ -270,6 +282,7 @@ fn start_process(
     *slot = Process {
         pid,
         parent,
+        home: 0,
         group,
         thread: Some(thread),
         exit_code: None,
@@ -723,10 +736,21 @@ pub fn exit(code: usize) -> ! {
         unsafe { me.space.destroy() };
     }
 
+    let has_services = ipc::has_private_services(me.pid);
     let parent = {
         let mut table = TABLE.lock();
+        let home = match table.get(me.pid) {
+            Some(process) if !has_services => process.above(),
+            _ => me.pid,
+        };
+        for process in &mut table.processes {
+            if process.pid != 0 && process.parent == 0 && process.home == me.pid {
+                process.home = home;
+            }
+        }
         for child in table.processes.iter_mut().filter(|p| p.parent == me.pid) {
             child.parent = 0;
+            child.home = home;
             if child.exit_code.is_some() {
                 *child = Process::UNUSED;
             }
@@ -1189,7 +1213,7 @@ pub fn ancestors(pid: u64) -> [u64; 8] {
     let mut current = pid;
     core::array::from_fn(|_| {
         if current != 0 {
-            current = table.get(current).map_or(0, |process| process.parent);
+            current = table.get(current).map_or(0, |process| process.above());
         }
         current
     })

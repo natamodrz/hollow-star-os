@@ -48,6 +48,7 @@ fn run() -> Result<()> {
     service_register_for_children(SVC_UART, port)?;
     let width = COLUMNS * CHARACTER_WIDTH + 2 * MARGIN;
     let mut window = Window::resizable("Terminal", width, ROWS * LINE_HEIGHT + 2 * MARGIN)?;
+    window.reports_close = true;
     window.set_menus(|bar| {
         bar.menu(tr("Edit", "Edycja"))
             .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
@@ -95,6 +96,10 @@ fn run() -> Result<()> {
             false => Pointer::Arrow,
         };
         while let Some(event) = window.event_over(0, pointer) {
+            if matches!(event, Event::Close) {
+                hang_up(&terminal);
+                return Ok(());
+            }
             let view = screen.view(window.canvas().width(), window.canvas().height());
             if let Some(first) = bar.react(&event, &view) {
                 screen.scroll(view.first - first);
@@ -275,6 +280,17 @@ fn signal_key(letter: u8, screen: &mut Screen, terminal: &mut Terminal) -> bool 
     send_foreground(terminal, number, true);
     let shown = [b'^', letter.to_ascii_uppercase()];
     terminal.input.interrupt(&shown, screen)
+}
+
+/// The terminal goes away: the shell and the program in the foreground end, also if they are
+/// stopped. Bash tells its other jobs.
+fn hang_up(terminal: &Terminal) {
+    for group in [terminal.foreground, terminal.shell as i64] {
+        if group > 0 {
+            let _ = libdelta::send_signal(-(group as isize), signal::HUP);
+            let _ = libdelta::send_signal(-(group as isize), signal::CONT);
+        }
+    }
 }
 
 /// Sends a signal to the foreground group. A shell that does not set one (the built-in one)

@@ -195,7 +195,7 @@ fn scoped_services_are_seen_only_below_their_process() {
     let received = w.ipc.receive(TERMINAL, private, wake).unwrap();
     assert_eq!(received.map(|m| m.tag), Some(5));
 
-    // Other programs get the public service, and so does the shell once the terminal is gone.
+    // Other programs get the public service, but not the shell once the terminal is gone.
     let public = |w: &mut World, pid, ancestors: &[u64]| {
         let found = w.ipc.lookup(pid, ancestors, name).unwrap();
         w.ipc.send(pid, w.client, found, msg, &mut |_| ()).unwrap();
@@ -203,6 +203,20 @@ fn scoped_services_are_seen_only_below_their_process() {
         assert_eq!(received.map(|m| m.tag), Some(5));
     };
     public(&mut w, CLIENT, &[]);
+    assert!(w.ipc.has_private_services(TERMINAL));
     w.release(TERMINAL);
-    public(&mut w, SHELL, &[TERMINAL]);
+    assert!(w.ipc.has_private_services(TERMINAL));
+    let gone = w.ipc.lookup(SHELL, &[TERMINAL], name);
+    assert_eq!(gone, Err(errno::ENOENT));
+    public(&mut w, CLIENT, &[]);
+
+    // Places of ended services do not run out.
+    for pid in 10..10 + 2 * MAX_SERVICES as u64 {
+        let port = w.ipc.create_port(pid, w.client, 1).unwrap();
+        w.ipc.register(pid, name, port, pid).unwrap();
+        w.ipc.lookup(SHELL, &[pid], name).unwrap();
+        w.release(pid);
+        assert_eq!(w.ipc.lookup(SHELL, &[pid], name), Err(errno::ENOENT));
+    }
+    public(&mut w, CLIENT, &[]);
 }

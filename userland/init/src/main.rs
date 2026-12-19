@@ -11,7 +11,8 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_START_STEP, SVC_DESKTOP, SVC_UART, SVC_VFS, pack_msg,
 };
 use libdelta::{
-    fs, port_call, println, service_lookup, spawn_elf, sys_caps, wait_for_service, wait_pid,
+    fs, port_call, println, service_lookup, sleep_ms, spawn_elf, sys_caps, wait_for_service,
+    wait_pid,
 };
 
 static VFSD: &[u8] = include_bytes!(env!("PROGRAM_VFSD"));
@@ -42,11 +43,11 @@ fn delta_main() -> usize {
     loop {
         match spawn_elf("shell", SHELL).and_then(wait_pid) {
             Ok(code) => println!("[init]   Shell ended with code {code}, starting it again"),
-            Err(code) => {
-                println!("[init]   Cannot start the shell: error {code}");
-                return 1;
-            }
+            // Maybe there is memory later.
+            Err(code) => println!("[init]   Cannot start the shell: error {code}"),
         }
+        // Keeps the computer usable when the shell cannot work.
+        sleep_ms(1000);
     }
 }
 

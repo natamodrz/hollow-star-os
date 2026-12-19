@@ -80,11 +80,19 @@ struct Call {
 
 #[derive(Clone, Copy)]
 struct Service {
+    /// `None` = unused, or a private service whose process has ended. The place of that one stays
+    /// taken until another service needs it.
     port: Option<usize>,
     /// Process whose descendants can find the service. `0` = everybody can.
     scope: u64,
     name: [u8; MAX_NAME],
     name_len: usize,
+}
+
+impl Service {
+    fn name(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -333,8 +341,12 @@ impl Ipc {
                 slot
             }
             None => {
-                let unused = |s: &Service| s.port.is_none();
-                self.services.iter().position(unused).ok_or(errno::ENOMEM)?
+                let unused = |s: &Service| s.port.is_none() && s.scope == 0;
+                let ended = |s: &Service| s.port.is_none();
+                let mut services = self.services.iter();
+                let slot = services.position(unused);
+                slot.or_else(|| self.services.iter().position(ended))
+                    .ok_or(errno::ENOMEM)?
             }
         };
         let service = &mut self.services[slot];
@@ -346,10 +358,20 @@ impl Ipc {
     }
 
     /// Handle for sending to a named service. Repeated lookups return the same handle. The nearest
-    /// of `ancestors` that offers the service comes first.
+    /// of `ancestors` that offers the service comes first. If that one has ended, there is no
+    /// service: the public one is not for programs that had their own.
     pub fn lookup(&mut self, pid: u64, ancestors: &[u64], name: &[u8]) -> Result<usize, isize> {
         let mut scopes = ancestors.iter().copied().chain([0]);
-        let slot = scopes.find_map(|scope| self.service(name, scope));
+        let slot = scopes.find_map(|scope| {
+            let ended = |s: &Service| s.port.is_none() && s.scope == scope && s.name() == name;
+            let ended = || self.services.iter().position(ended);
+            let found = self.service(name, scope);
+            if scope == 0 {
+                found
+            } else {
+                found.or_else(ended)
+            }
+        });
         let slot = slot.ok_or(errno::ENOENT)?;
         let port = self.services[slot].port.ok_or(errno::ENOENT)?;
         let known = self.caps.iter().position(|c| {
@@ -359,6 +381,11 @@ impl Ipc {
             Some(cap) => Ok(self.handle(cap)),
             None => self.grant(pid, Target::Port(port), rights::SEND),
         }
+    }
+
+    /// Whether the process offers services to its children, or did until it ended.
+    pub fn has_private_services(&self, pid: u64) -> bool {
+        pid != 0 && self.services.iter().any(|s| s.scope == pid)
     }
 
     /// Delivers hardware interrupt `irq` to a port.
@@ -480,7 +507,7 @@ impl Ipc {
     fn service(&self, name: &[u8], scope: u64) -> Option<usize> {
         self.services
             .iter()
-            .position(|s| s.port.is_some() && s.scope == scope && &s.name[..s.name_len] == name)
+            .position(|s| s.port.is_some() && s.scope == scope && s.name() == name)
     }
 
     fn handle(&self, cap: usize) -> usize {

@@ -307,12 +307,12 @@ fn system_info() -> SysCaps {
 
 fn screen(me: Current) -> Result<ScreenInfo, isize> {
     let devices = proc::devices(me.pid);
-    let find = |device: &Device| match device.kind {
-        DeviceKind::Screen(screen) => Some(screen),
+    let find = |device: &Device| match (device.kind, device.memory) {
+        (DeviceKind::Screen(screen), Some((_, bytes))) => Some((screen, bytes, device.ports[0])),
         _ => None,
     };
-    let screen = devices.iter().find_map(find).ok_or(errno::EPERM)?;
-    let virt_base = proc::map_device(me, screen.addr, screen.bytes(), Access::Screen)?;
+    let (screen, bytes, ports) = devices.iter().find_map(find).ok_or(errno::EPERM)?;
+    let virt_base = proc::map_device(me, screen.addr, bytes, Access::Screen)?;
     let mut blitter = delta_abi::BlitterInfo::default();
     for device in devices.iter() {
         if let (DeviceKind::Blitter(info), Some((phys, bytes))) = (device.kind, device.memory) {
@@ -348,8 +348,9 @@ fn screen(me: Current) -> Result<ScreenInfo, isize> {
         pitch: screen.pitch,
         bpp: screen.bpp.into(),
         colors: screen.colors.map(|(shift, bits)| [shift, bits]),
-        _pad: [0; 2],
+        mode_ports: ports.start,
         blitter,
+        bytes,
     })
 }
 

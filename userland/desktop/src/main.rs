@@ -25,11 +25,11 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE,
     MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY,
     MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
-    MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET,
-    MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_ABS_MAX, POINTER_FLAG_ABSOLUTE,
-    POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
-    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn,
-    unpack_msg,
+    MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE,
+    MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, POINTER_ABS_MAX,
+    POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS,
+    errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -338,6 +338,8 @@ struct Desktop {
     /// Position, once the pointer has moved.
     pointer: Option<(i32, i32)>,
     buttons: u8,
+    /// What the mouse, the touchpad and the tablet each hold.
+    held: [u8; 3],
     grab: Grab,
     /// Title button under the pointer.
     hovered: Option<(u64, Part)>,
@@ -440,6 +442,7 @@ fn serve() -> Result<()> {
         under: Shm::new(shell::Pointer::PIXELS * 4)?,
         pointer: None,
         buttons: 0,
+        held: [0; 3],
         grab: Grab::None,
         hovered: None,
         title_click: (0, 0),
@@ -740,6 +743,7 @@ impl Desktop {
                 self.screen.change(shell::boot_area(self.screen.area));
                 Ok(DesktopPacket::empty())
             }
+            MSG_DESKTOP_SET_MODE => self.set_mode(sender, &packet),
             MSG_DESKTOP_REFRESH_CFG => {
                 // The program that changed the settings goes on at once, and the screen reads
                 // them before the next picture.
@@ -881,6 +885,76 @@ impl Desktop {
         Ok(DesktopPacket::empty())
     }
 
+    /// Changes the size of the screen, because the window of this virtual machine has another one.
+    fn set_mode(&mut self, sender: u64, packet: &DesktopPacket) -> Result<DesktopPacket> {
+        if libdelta::process_user(sender as usize) != Ok(0) {
+            return Err(errno::EPERM);
+        }
+        let width = (packet.width.clamp(1024, 3840) & !7) as i32;
+        let height = packet.height.clamp(600, 2160) as i32;
+        let mut reply = DesktopPacket::empty();
+        // First, so that the old pointer leaves the picture.
+        let drawn = self.shown.take().map(|shown| shown.1);
+        if let Some(area) = drawn {
+            self.screen.change(area);
+        }
+        reply.shm_id = self.screen.use_host_pointer(service_lookup(SVC_HOST)?)? as u64;
+        self.hw_cursor_shape = None;
+        let locked = self.pointer_locked();
+        self.screen.hide_cursor(locked);
+        if (width, height) != (self.screen.area.w, self.screen.area.h)
+            && let Err(code) = self.set_size(width, height)
+        {
+            println!("[screen] The size stays: error {code}");
+        }
+        Ok(reply)
+    }
+
+    fn set_size(&mut self, width: i32, height: i32) -> Result<()> {
+        let area = Rect::new(0, 0, width, height);
+        let bytes = (width * height * 4) as usize;
+        // All memory first: without it, everything stays as it was.
+        let (scratch, flight) = (Shm::new(bytes)?, Shm::new(bytes)?);
+        let bars = Shm::new((width * TITLE_HEIGHT * 2 * 4) as usize)?;
+        let mut glasses = [
+            Glass::new(shell::topbar_area(area))?,
+            Glass::new(Rect::new(0, 0, width, 2 * settings::DOCK_ICON + 20))?,
+            Glass::new(shell::start_max_area(area))?,
+        ];
+        self.set_menu(Menu::None);
+        (self.grab, self.snap, self.hovered) = (Grab::None, None, None);
+        let full = [false, true].map(|borderless| self.full_room(borderless));
+        self.screen.set_size(width, height)?;
+
+        (self.scratch, self.flight, self.bars) = (scratch, flight, bars);
+        let old = [&self.topbar_glass, &self.dock_glass, &self.start_glass];
+        for (new, old) in glasses.iter_mut().zip(old) {
+            new.blur = old.blur;
+        }
+        [self.topbar_glass, self.dock_glass, self.start_glass] = glasses;
+        self.dock = self.dock_now();
+        self.last_place = None;
+        self.pointer = self
+            .pointer
+            .map(|(x, y)| (x.min(width - 1), y.min(height - 1)));
+        if let Some(home) = &mut self.home {
+            home.start_resize(false);
+            home.resize(width, height);
+        }
+        let room = [false, true].map(|borderless| self.room(borderless));
+        let new_full = [false, true].map(|borderless| self.full_room(borderless));
+        for window in self.windows.iter_mut().flatten() {
+            let kind = usize::from(window.borderless);
+            if window.content == full[kind] {
+                window.refill(new_full[kind]);
+            } else {
+                window.fit(room[kind], self.setup);
+            }
+        }
+        println!("[screen] Desktop with {width}x{height} pixels");
+        Ok(())
+    }
+
     /// Where new windows are.
     fn room(&self, borderless: bool) -> Rect {
         let screen = self.screen.area;
@@ -977,6 +1051,15 @@ impl Desktop {
                 window.on_top = flags & DESKTOP_ON_TOP != 0;
                 self.arrange(index);
             }
+            return Ok(reply);
+        }
+        if background
+            && let Some(home) = self.home.as_mut()
+            && home.pid == pid
+            && home.ready
+        {
+            home.set_next(frame, (w, h), room, home.borderless);
+            home.flags = flags;
             return Ok(reply);
         }
         self.remove(pid);
@@ -2497,9 +2580,16 @@ impl Desktop {
             }
             None => self.motion[usize::from(touchpad)].step(report.x.into(), report.y.into()),
         };
-        let pressed = report.buttons & !self.buttons;
-        let released = self.buttons & !report.buttons;
-        self.buttons = report.buttons;
+        // Moving one device does not release the buttons of another.
+        let device = match place {
+            Some(_) => 2,
+            None => usize::from(touchpad),
+        };
+        self.held[device] = report.buttons;
+        let buttons = self.held.iter().fold(0, |all, held| all | held);
+        let pressed = buttons & !self.buttons;
+        let released = self.buttons & !buttons;
+        self.buttons = buttons;
 
         if self.pointer_locked()
             && let Some(index) = self.focus()
@@ -2610,6 +2700,8 @@ impl Desktop {
             }
         }
         if pressed != 0 {
+            // A tablet can press where the pointer has not been before.
+            self.hover(x, y);
             self.press(pressed, x, y);
         }
         if report.wheel != 0
@@ -3085,7 +3177,7 @@ impl Desktop {
                     Some((s, l, hx, hy)) if s == shape && l == look => (hx, hy),
                     _ => {
                         let (buf, hx, hy) = look.hw_bitmap(shape);
-                        if self.screen.set_cursor_image(&buf) {
+                        if self.screen.set_cursor_image(&buf, (hx, hy)) {
                             self.hw_cursor_shape = Some((shape, look, hx, hy));
                         }
                         (hx, hy)
@@ -3107,7 +3199,8 @@ impl Desktop {
                     return;
                 }
             } else {
-                self.screen.move_cursor(0, 0, false);
+                let locked = self.pointer_locked();
+                self.screen.hide_cursor(locked);
                 self.shown = None;
                 for area in &mut areas {
                     if !area.is_empty() {
@@ -3299,6 +3392,10 @@ impl Desktop {
             match self.home.as_mut().filter(|home| home.ready) {
                 Some(home) => {
                     self.painted = wallpaper::Painted::default();
+                    // Until its picture has the new size of the screen.
+                    if home.content.intersect(screen) != screen {
+                        canvas.fill(screen, 0);
+                    }
                     home.draw_content(&mut canvas, 0, &mut [], &mut []);
                 }
                 None => {

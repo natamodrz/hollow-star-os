@@ -8,6 +8,7 @@
 mod engine;
 mod flip;
 mod gma;
+mod mode;
 mod render;
 
 use flip::Flip;
@@ -15,11 +16,12 @@ use gma::Gma;
 use libdelta::delta_abi::{
     BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE, FB_STOPPED,
     FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE, MSG_FB_GET_INFO,
-    MSG_FB_GPU_3D_DRAW, MSG_FB_GPU_3D_PING, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB,
-    ScreenInfo, errno, pack_msg, unpack_msg,
+    MSG_FB_GPU_3D_DRAW, MSG_FB_GPU_3D_PING, MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_FB_SET_POSITION,
+    SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, port_create, port_recv, port_reply, println, screen_info, service_register,
+    Result, Shm, port_create, port_recv, port_reply, println, process_user, screen_info,
+    service_register,
 };
 use libgma::Area;
 
@@ -267,6 +269,15 @@ fn serve() -> Result<()> {
                 let result = match msg.tag {
                     MSG_FB_GET_INFO => Ok(()),
                     MSG_FB_PRESENT => screen.present(&packet),
+                    // The desktop must know the size.
+                    MSG_FB_SET_MODE if process_user(msg.sender_pid as usize) != Ok(0) => {
+                        Err(errno::EPERM)
+                    }
+                    MSG_FB_SET_MODE => {
+                        // The frame is too small or large now.
+                        (screen.frame, screen.shift) = (None, [0; 2]);
+                        mode::set(&mut screen.info, packet.width, packet.height)
+                    }
                     MSG_FB_SET_POSITION => {
                         screen.set_position(&packet);
                         Ok(())
@@ -337,6 +348,7 @@ fn serve() -> Result<()> {
                     }
                     _ => Err(errno::ENOSYS),
                 };
+                let info = &screen.info;
                 packet.width = info.width;
                 packet.height = info.height;
                 packet.pitch = info.width * 4;

@@ -5,7 +5,8 @@ use board_pc::PcBoard;
 use board_pc::acpi::PowerOff;
 use board_pc::lapic::LocalApic;
 use hal_core::{
-    BootInfo, InterruptController, LocalIrq, MemoryKind, MemoryRegion, SerialConsole, Timer,
+    BootInfo, FramebufferInfo, InterruptController, LocalIrq, MemoryKind, MemoryRegion,
+    SerialConsole, Timer,
 };
 
 pub const NAME: &str = PcBoard::NAME;
@@ -75,6 +76,11 @@ pub fn power_off() {
         board_pc::pci::stop_devices(&crate::arch::map_device_page);
         power_off.run();
     }
+}
+
+/// Goes back to the size that the screen had at the start, for the last message.
+pub fn restore_screen(screen: &FramebufferInfo) {
+    board_pc::bochs::restore(screen);
 }
 
 /// About a microsecond.

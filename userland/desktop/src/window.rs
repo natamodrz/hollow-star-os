@@ -514,6 +514,26 @@ impl Window {
         self.restore = restore;
     }
 
+    /// Comes back into `room` after the screen has changed its size, or to its middle.
+    pub fn fit(&mut self, room: Rect, centered: bool) {
+        let place = |area: Rect| {
+            let at = |at: i32, start: i32, room: i32, size: i32| match centered {
+                true => start + ((room - size) / 2).max(0),
+                false => at.min(start + room - size).max(start),
+            };
+            let x = at(area.x, room.x, room.w, area.w);
+            Rect::new(x, at(area.y, room.y, room.h, area.h), area.w, area.h)
+        };
+        self.restore = self.restore.map(place);
+        self.content = place(self.content);
+        let Rect { x, y, w, h } = self.content;
+        if self.resizable && (w > room.w || h > room.h) {
+            self.start_resize(false);
+            self.place = Some((x, y));
+            self.resize(w.min(room.w), h.min(room.h));
+        }
+    }
+
     /// `room` is where windows may be.
     pub fn set_next(
         &mut self,

@@ -1,8 +1,11 @@
 //! Picture of the whole screen, and which parts of it have changed.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use libdelta::delta_abi::{
-    FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE, FbPacket, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE,
-    MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_POSITION, SVC_FB, errno,
+    FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE, FbPacket, HOST_POINTER_HIDDEN, HOST_POINTER_IMAGE,
+    HOST_POINTER_LOCKED, HOST_POINTER_WORDS, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE,
+    MSG_FB_GET_INFO, MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_FB_SET_POSITION, SVC_FB, errno,
 };
 use libdelta::delta_abi::{pack_msg, unpack_msg};
 use libdelta::{Result, Shm, port_call, service_lookup, sleep, uptime_ms};
@@ -22,6 +25,29 @@ pub struct Screen {
     below: Rect,
     /// 64×64 ARGB32 shared buffer for Intel HD hardware cursor (`None` when using software cursor).
     cursor: Option<Shm>,
+    /// The computer that runs this virtual machine draws the pointer from this memory.
+    host: Option<HostPointer>,
+}
+
+/// See [`MSG_DESKTOP_SET_MODE`](libdelta::delta_abi::MSG_DESKTOP_SET_MODE).
+struct HostPointer(Shm);
+
+impl HostPointer {
+    /// Changes the words after the number, which is odd meanwhile.
+    fn change(&mut self, change: impl FnOnce(&mut [u32])) {
+        let (number, rest) = pixels(&mut self.0).split_at_mut(1);
+        // SAFETY: the memory lives as long as `self`, and the driver only reads this word.
+        let number = unsafe { AtomicU32::from_ptr(&raw mut number[0]) };
+        number.fetch_add(1, Ordering::AcqRel);
+        change(rest);
+        number.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn set_kind(&mut self, kind: u32) {
+        if pixels(&mut self.0)[1] != kind {
+            self.change(|words| words[0] = kind);
+        }
+    }
 }
 
 /// Adds an area, together with others that are close.
@@ -71,7 +97,37 @@ impl Screen {
             changes: [Rect::new(0, 0, 0, 0); 4],
             below: Rect::new(0, 0, 0, 0),
             cursor,
+            host: None,
         })
+    }
+
+    /// Changes the size, if the adapter can. Everything must be drawn again.
+    pub fn set_size(&mut self, width: i32, height: i32) -> Result<()> {
+        let frame = Shm::new((width * height * 4) as usize)?;
+        frame.allow(self.port)?;
+        let mut request = FbPacket::empty();
+        (request.width, request.height) = (width as u32, height as u32);
+        let reply = port_call(self.port, &pack_msg(MSG_FB_SET_MODE, &request))?;
+        let info: FbPacket = unpack_msg(&reply).ok_or(errno::EIO)?;
+        if info.status != 0 {
+            return Err(info.status as isize);
+        }
+        self.area = Rect::new(0, 0, info.width as i32, info.height as i32);
+        self.frame = frame;
+        self.take_below();
+        self.take_changes();
+        self.change(self.area);
+        Ok(())
+    }
+
+    /// Lets the process behind `port` draw the pointer. Returns the number of the memory with its
+    /// look.
+    pub fn use_host_pointer(&mut self, port: usize) -> Result<usize> {
+        let memory = Shm::new(HOST_POINTER_WORDS * 4)?;
+        memory.allow(port)?;
+        let id = memory.id();
+        self.host = Some(HostPointer(memory));
+        Ok(id)
     }
 
     pub fn canvas(&mut self) -> Canvas<'_> {
@@ -114,12 +170,19 @@ impl Screen {
     }
 
     pub fn has_hw_cursor(&self) -> bool {
-        self.cursor.is_some()
+        self.cursor.is_some() || self.host.is_some()
     }
 
     /// Uploads a 64×64 ARGB32 cursor bitmap (`0xAARRGGBB`) to the hardware cursor plane.
     /// Falls back permanently to software cursor if the display driver rejects it.
-    pub fn set_cursor_image(&mut self, argb: &[u32; 64 * 64]) -> bool {
+    pub fn set_cursor_image(&mut self, argb: &[u32; 64 * 64], hot: (i32, i32)) -> bool {
+        if let Some(host) = &mut self.host {
+            host.change(|words| {
+                words[..3].copy_from_slice(&[HOST_POINTER_IMAGE, hot.0 as u32, hot.1 as u32]);
+                words[3..3 + argb.len()].copy_from_slice(argb);
+            });
+            return true;
+        }
         let Some(buf) = &mut self.cursor else {
             return false;
         };
@@ -136,8 +199,21 @@ impl Screen {
         ok
     }
 
+    /// Hides the pointer. `locked`: a program uses its movements.
+    pub fn hide_cursor(&mut self, locked: bool) {
+        match &mut self.host {
+            Some(host) if locked => host.set_kind(HOST_POINTER_LOCKED),
+            Some(host) => host.set_kind(HOST_POINTER_HIDDEN),
+            None => self.move_cursor(0, 0, false),
+        }
+    }
+
     /// Moves or hides the hardware cursor plane without redrawing the screen.
-    pub fn move_cursor(&self, x: i32, y: i32, visible: bool) {
+    pub fn move_cursor(&mut self, x: i32, y: i32, visible: bool) {
+        // That one knows where it is.
+        if let Some(host) = &mut self.host {
+            return host.set_kind(HOST_POINTER_IMAGE);
+        }
         if self.cursor.is_none() {
             return;
         }

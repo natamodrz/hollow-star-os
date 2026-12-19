@@ -81,6 +81,7 @@ fn draw(write: impl Fn(&mut Page)) {
     let Some(pictures) = PICTURES.try_lock().and_then(|pictures| *pictures) else {
         return;
     };
+    crate::board::restore_screen(&pictures.screen);
     let places = [Some(pictures.screen.addr), pictures.second];
     for (slot, phys) in places.into_iter().enumerate() {
         let Some(phys) = phys else {

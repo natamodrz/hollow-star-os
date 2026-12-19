@@ -13,16 +13,18 @@ mod virtio;
 
 use core::fmt::Write;
 use core::slice::from_raw_parts_mut;
+use core::sync::atomic::{AtomicU32, Ordering, fence};
 
 use libdelta::delta_abi::power::{
     MSG_POWER_ACK, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, IpcMessage, KbdDiagPacket, MSG_KBD_DIAG, MSG_VFS_CHANGES, PciDeviceInfo,
-    SVC_DESKTOP, SVC_POWER, SVC_VFS, VfsPacket, errno, pack_msg, unpack_msg,
+    CLIPBOARD_SIZE, DesktopPacket, HOST_POINTER_IMAGE, HOST_POINTER_WORDS, IpcMessage,
+    KbdDiagPacket, MSG_DESKTOP_SET_MODE, MSG_KBD_DIAG, MSG_VFS_CHANGES, PciDeviceInfo, SVC_DESKTOP,
+    SVC_HOST, SVC_POWER, SVC_VFS, VfsPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, fs, getpid, pci_devices, port_call, port_create, port_recv_timeout, port_reply,
+    Result, Shm, fs, getpid, pci_devices, port_call, port_create, port_recv_timeout, port_reply,
     port_send, println, service_lookup, service_register, uptime_ms, vm_allocate,
 };
 use libdelta_ui::{Text, client};
@@ -43,6 +45,8 @@ const REMOVE: u8 = 10;
 const MAKE_FOLDER: u8 = 11;
 const HOME: u8 = 12;
 const CHANGED: u8 = 13;
+const SIZE: u8 = 14;
+const POINTER: u8 = 15;
 
 const HEAD: usize = 8;
 /// Bytes of a file in one message. Files are written in multiples of this.
@@ -89,6 +93,10 @@ struct Link {
     serves_battery: bool,
     /// When programs were last answered.
     served: u64,
+    /// Size of the window of the app, until the desktop knows it.
+    size: Option<[u16; 2]>,
+    /// What the pointer looks like, and the number of what the app knows.
+    pointer: Option<(Shm, u32)>,
 }
 
 #[unsafe(no_mangle)]
@@ -143,7 +151,10 @@ fn run() -> Result<()> {
         battery: PowerStatusPacket::default(),
         serves_battery: false,
         served: 0,
+        size: None,
+        pointer: None,
     };
+    service_register(SVC_HOST, link.port)?;
     let input = memory(INPUT)?;
     link.send(
         HELLO,
@@ -176,6 +187,7 @@ fn run() -> Result<()> {
         } else {
             link.serve(IDLE_MS);
         }
+        link.show_pointer()?;
         if link.connected && uptime_ms() - checked >= CHECK_MS {
             checked = uptime_ms();
             link.check()?;
@@ -237,6 +249,12 @@ impl Link {
             POWER => {
                 if let [present, percent, flags, _, low, high] = *body {
                     self.set_battery(present != 0, percent, flags, [low, high]);
+                }
+            }
+            SIZE => {
+                if let [w, width, h, height] = *body {
+                    self.size = Some([[w, width], [h, height]].map(u16::from_le_bytes));
+                    self.set_size();
                 }
             }
             PUT => {
@@ -446,6 +464,68 @@ impl Link {
         }
     }
 
+    /// Gives the screen the size of the window, and gets the memory with the look of the pointer.
+    fn set_size(&mut self) {
+        let Some([width, height]) = self.size else {
+            return;
+        };
+        // Tried again later while the desktop starts.
+        let Ok(desktop) = service_lookup(SVC_DESKTOP) else {
+            return;
+        };
+        self.size = None;
+        let mut request = DesktopPacket::empty();
+        (request.width, request.height) = (width.into(), height.into());
+        let reply = port_call(desktop, &pack_msg(MSG_DESKTOP_SET_MODE, &request));
+        let reply: Option<DesktopPacket> = reply.ok().and_then(|reply| unpack_msg(&reply));
+        match reply {
+            Some(reply) if reply.status == 0 => {
+                // The memory before has the same size, so the new one may not fit beside it.
+                self.pointer = None;
+                let memory = Shm::open(reply.shm_id as usize).ok();
+                let whole = memory.filter(|memory| memory.len() >= HOST_POINTER_WORDS * 4);
+                self.pointer = whole.map(|memory| (memory, 1));
+            }
+            Some(reply) => println!("[host]   The screen keeps its size: error {}", reply.status),
+            None => {}
+        }
+    }
+
+    /// Tells the app when the pointer looks different.
+    fn show_pointer(&mut self) -> Result<()> {
+        let Some((memory, known)) = &mut self.pointer else {
+            return Ok(());
+        };
+        let words = client::pixels(memory);
+        // SAFETY: the memory stays mapped as long as `memory` lives, and the desktop changes this
+        // word only as a whole.
+        let number = unsafe { AtomicU32::from_ptr(&raw mut words[0]) };
+        let before = number.load(Ordering::Acquire);
+        if before == *known || before % 2 != 0 {
+            return Ok(());
+        }
+        let kind = words[1];
+        let head = [kind as u8, words[2] as u8, words[3] as u8, 0];
+        self.out[HEAD..HEAD + 4].copy_from_slice(&head);
+        let mut size = 4;
+        if kind == HOST_POINTER_IMAGE {
+            for (pixel, out) in words[4..HOST_POINTER_WORDS]
+                .iter()
+                .zip(self.out[HEAD + 4..].as_chunks_mut::<4>().0)
+            {
+                *out = pixel.to_le_bytes();
+                size += 4;
+            }
+        }
+        fence(Ordering::Acquire);
+        // Otherwise it has changed meanwhile and comes next time.
+        if number.load(Ordering::Acquire) == before {
+            *known = before;
+            self.send_filled(POINTER, size)?;
+        }
+        Ok(())
+    }
+
     /// For long work: asking has to wait a little, so it must not happen each time.
     fn serve_meanwhile(&mut self) {
         if uptime_ms() - self.served >= SERVE_MS {
@@ -479,6 +559,8 @@ impl Link {
             self.send(HOME, &[home.as_bytes()])?;
             self.home = home;
         }
+
+        self.set_size();
 
         let mut buffer = [0; CLIPBOARD_SIZE];
         if let Ok(text) = client::paste(&mut buffer) {

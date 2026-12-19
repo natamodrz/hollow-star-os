@@ -4,7 +4,7 @@
 //! Generic x86 / x86_64 PC & Netbook HAL implementation (`board-pc`).
 
 pub mod acpi;
-mod bochs;
+pub mod bochs;
 pub mod cpuid;
 mod gma;
 mod igfx;
@@ -307,10 +307,12 @@ impl Board for PcBoard {
 
     fn screen(&self) -> Option<Device> {
         let screen = self.boot_info.framebuffer.or_else(bochs::set_mode)?;
+        let (ports, bytes) =
+            bochs::changeable(&screen).unwrap_or((PortRange::NONE, screen.bytes()));
         Some(Device {
             kind: DeviceKind::Screen(screen),
-            ports: [PortRange::NONE; 2],
-            memory: Some((screen.addr, screen.bytes())),
+            ports: [ports, PortRange::NONE],
+            memory: Some((screen.addr, bytes)),
             irq: 0,
         })
     }

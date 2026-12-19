@@ -33,6 +33,8 @@ pub const SVC_KBD: &str = "svc.kbd";
 pub const SVC_DESKTOP: &str = "svc.desktop";
 /// Service name registered by the UPS / battery fuel-gauge server (`drv-power`).
 pub const SVC_POWER: &str = "svc.power";
+/// Link to the computer that runs this virtual machine (`drv-host`, Standard edition).
+pub const SVC_HOST: &str = "svc.host";
 /// Service name registered by the VideoCore IV GPU server (`drv-v3d`).
 pub const SVC_GPU: &str = "svc.gpu";
 /// Date and time (Standard edition).
@@ -166,6 +168,8 @@ pub const MSG_VFS_ACK: u64 = 0x3FF;
 /// Display server IPC opcodes (`svc.fb`).
 pub const MSG_FB_GET_INFO: u64 = 0x401;
 pub const MSG_FB_PRESENT: u64 = 0x402;
+/// Changes the size of the screen to `width` x `height` if [`ScreenInfo::mode_ports`] says that the
+/// adapter can (virtual machines). Only for the desktop. Reply: the new size, as `MSG_FB_GET_INFO`.
 pub const MSG_FB_SET_MODE: u64 = 0x403;
 /// Powers the V3D GPU block on through the firmware mailbox (`drv-v3d` -> `drv-fb`). Reply:
 /// `status` `0` = powered, negative = not available; `width` = V3D clock in MHz (`0` = unknown).
@@ -418,7 +422,19 @@ pub const MSG_DESKTOP_POLL_KEY: u64 = 0x703;
 pub const MSG_DESKTOP_LAUNCH: u64 = 0x704;
 pub const MSG_DESKTOP_EXIT_TO_SHELL: u64 = 0x705;
 pub const MSG_DESKTOP_REFRESH_CFG: u64 = 0x706;
+/// Standard edition: `svc.host` asks for a screen of `width` x `height` pixels, because the window on
+/// the computer of this virtual machine has this size. That computer draws the pointer from then on.
+/// Reply: `shm_id` has [`HOST_POINTER_WORDS`] 32-bit words with the look of the pointer. Only for
+/// programs of the system.
 pub const MSG_DESKTOP_SET_MODE: u64 = 0x707;
+/// Words of the memory from [`MSG_DESKTOP_SET_MODE`]: a number that is odd while the rest changes and
+/// grows with each change, the kind ([`HOST_POINTER_HIDDEN`] and so on), the place in the picture
+/// that clicks (x, y), and 64x64 pixels `0xAARRGGBB`, multiplied by their alpha.
+pub const HOST_POINTER_WORDS: usize = 4 + 64 * 64;
+pub const HOST_POINTER_HIDDEN: u32 = 0;
+pub const HOST_POINTER_IMAGE: u32 = 1;
+/// A program only uses the movements of the mouse.
+pub const HOST_POINTER_LOCKED: u32 = 2;
 pub const MSG_DESKTOP_POWER: u64 = 0x708;
 pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
 pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
@@ -1053,8 +1069,12 @@ pub struct ScreenInfo {
     pub bpp: u32,
     /// Lowest bit and number of bits of red, green and blue.
     pub colors: [[u8; 2]; 3],
-    pub _pad: [u8; 2],
+    /// First of the ports (index and data) that change the size, as in the adapter of QEMU and
+    /// Bochs. 0 = the size is fixed.
+    pub mode_ports: u16,
     pub blitter: BlitterInfo,
+    /// Size of the memory at `virt_base`.
+    pub bytes: usize,
 }
 
 /// Part of the graphics adapter that copies pictures or shows two of them in turn.

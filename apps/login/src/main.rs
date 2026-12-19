@@ -105,10 +105,10 @@ fn delta_main() -> usize {
         let canvas = window.canvas();
         (canvas.width(), canvas.height())
     };
-    let screen = Rect::new(0, 0, width, height);
+    let mut screen = Rect::new(0, 0, width, height);
     let mut before = None;
     loop {
-        match show(&mut window, screen, before) {
+        match show(&mut window, &mut screen, before) {
             Ok(wallpaper) => before = Some(wallpaper),
             Err(code) => return code,
         }
@@ -121,9 +121,10 @@ fn delta_main() -> usize {
 /// something.
 fn show(
     window: &mut Window,
-    screen: Rect,
+    area: &mut Rect,
     before: Option<bool>,
 ) -> core::result::Result<bool, usize> {
+    let screen = *area;
     let (width, height) = (screen.w, screen.h);
     let Ok(mut base) = Shm::new((width * height * 4) as usize) else {
         return Err(1);
@@ -273,6 +274,17 @@ fn show(
             Pointer::hand(login.clickable(screen, x, y))
         });
         if let Some(event) = event {
+            // The screen of a virtual machine has another size: all pictures are made again.
+            if let Event::Resize { width, height } = event {
+                *area = Rect::new(0, 0, width, height);
+                return match login.leaving {
+                    Some(_) => {
+                        let _ = client::settings_changed();
+                        Err(0)
+                    }
+                    None => Ok(login.scene > 0),
+                };
+            }
             if matches!(event, Event::Settings)
                 && login.leaving.is_none()
                 && Window::purpose().is_ok_and(|new| (new.0, &*new.1) != (purpose.0, &*purpose.1))

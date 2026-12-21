@@ -82,13 +82,17 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.131"
+version = "0.7.132"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
 [profile.dev]
 panic = "abort"
 
+# Runs in every timer interrupt of every CPU with interrupts off. Unoptimized, it made those
+# interrupts take most of a tick in emulators.
+[profile.dev.package.sched-core]
+opt-level = 2
 
 [profile.release]
 panic = "abort"

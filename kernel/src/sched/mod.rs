@@ -84,6 +84,13 @@ static ALARMS: IrqSpinLock<[Option<(u64, ThreadId)>; MAX_THREADS]> =
 static SIGNAL_TIMERS: IrqSpinLock<[Option<(u64, u64, ThreadId)>; MAX_THREADS]> =
     IrqSpinLock::new([None; MAX_THREADS]);
 
+/// No entry of [`ALARMS`] or [`SIGNAL_TIMERS`] rings before these ticks, so that the timer
+/// interrupt only looks through the tables when one does. They are lowered under the lock of
+/// their table and recomputed there. Looking every tick made the interrupt of CPU 0 slower than
+/// a tick in emulators, and a tick that is waiting slows the code with interrupts off even more.
+static NEXT_ALARM: AtomicU64 = AtomicU64::new(u64::MAX);
+static NEXT_SIGNAL: AtomicU64 = AtomicU64::new(u64::MAX);
+
 /// `SignalAlarm` of the calling thread: `SIGALRM` after `first_ms`, then every `every_ms`
 /// (`first_ms = 0` stops it; `only_ask` changes nothing). Returns the ms left of the old timer.
 pub fn signal_timer(first_ms: usize, every_ms: usize, only_ask: bool) -> usize {
@@ -98,6 +105,9 @@ pub fn signal_timer(first_ms: usize, every_ms: usize, only_ask: bool) -> usize {
     });
     if !only_ask {
         *slot = (first_ms > 0).then(|| (now + ticks(first_ms).max(1), ticks(every_ms), me));
+        if let Some((tick, _, _)) = *slot {
+            NEXT_SIGNAL.fetch_min(tick, Ordering::AcqRel);
+        }
     }
     left as usize
 }
@@ -231,7 +241,11 @@ pub fn block() {
 /// Like [`block`], but also wakes at timer tick `tick`.
 pub fn block_until(tick: u64) {
     let me = current();
-    ALARMS.lock()[me.slot()] = Some((tick, me));
+    {
+        let mut alarms = ALARMS.lock();
+        alarms[me.slot()] = Some((tick, me));
+        NEXT_ALARM.fetch_min(tick, Ordering::AcqRel);
+    }
     if irq::timer_ticks() < tick {
         block();
     }
@@ -242,16 +256,23 @@ pub fn block_until(tick: u64) {
 pub fn ring_alarms(now: u64) {
     // Collect woken/signaled threads before calling `wake()` / `signal::raise()` so we never hold
     // `ALARMS` or `SIGNAL_TIMERS` while acquiring `SCHED` or sending SMP IPIs.
+    if now < NEXT_ALARM.load(Ordering::Acquire) && now < NEXT_SIGNAL.load(Ordering::Acquire) {
+        return;
+    }
     let mut to_wake = [None; MAX_THREADS];
     let mut n_wake = 0usize;
-    {
+    if now >= NEXT_ALARM.load(Ordering::Acquire) {
         let mut alarms = ALARMS.lock();
+        let mut next = u64::MAX;
         for alarm in alarms.iter_mut() {
             if let Some((_, thread)) = alarm.take_if(|(tick, _)| *tick <= now) {
                 to_wake[n_wake] = Some(thread);
                 n_wake += 1;
+            } else if let Some((tick, _)) = alarm {
+                next = next.min(*tick);
             }
         }
+        NEXT_ALARM.store(next, Ordering::Release);
     }
     for thread in to_wake[..n_wake].iter().flatten() {
         wake(*thread);
@@ -259,8 +280,9 @@ pub fn ring_alarms(now: u64) {
 
     let mut to_signal = [None; MAX_THREADS];
     let mut n_signal = 0usize;
-    {
+    if now >= NEXT_SIGNAL.load(Ordering::Acquire) {
         let mut timers = SIGNAL_TIMERS.lock();
+        let mut next = u64::MAX;
         for timer in timers.iter_mut() {
             if let Some((tick, every, thread)) = *timer
                 && tick <= now
@@ -269,7 +291,11 @@ pub fn ring_alarms(now: u64) {
                 to_signal[n_signal] = Some(thread);
                 n_signal += 1;
             }
+            if let Some((tick, _, _)) = *timer {
+                next = next.min(tick);
+            }
         }
+        NEXT_SIGNAL.store(next, Ordering::Release);
     }
     for thread in to_signal[..n_signal].iter().flatten() {
         signal::raise(*thread, delta_abi::signal::ALRM);

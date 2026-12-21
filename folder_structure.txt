@@ -6,6 +6,7 @@ hollow-star-os/
 ├── rust-toolchain.toml       # Pinned Rust stable toolchain & required components (rustfmt, clippy, llvm-tools, rust-src)
 ├── .cargo/config.toml        # Default build config & QEMU runner
 ├── .gitignore                # Ignores build/, target/, disk images, OS noise, and first-prompt.txt
+├── .github/workflows/images.yml # GitHub builds the CD/DVD and USB images of each push, releases them
 ├── targets/
 │   └── i686-unknown-none.json# Freestanding 32-bit IA-32 soft-float Rust target specification
 ├── delta.sh                  # Unified dual-arch build/check/unit/smoke/ci script (i386 + x86_64)

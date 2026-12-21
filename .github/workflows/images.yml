@@ -1,6 +1,7 @@
 # Builds the images for testing on real PCs: a CD/DVD image (.iso) and a USB stick image (.img),
 # both with x86 and x86_64. They are kept as artifacts of the run (Actions → the run → Artifacts),
-# not as a release.
+# and each version pushed to testing or main becomes a release (Releases): a pre-release from
+# testing. A version that already has one gets its files replaced.
 name: Images
 
 on:
@@ -11,6 +12,9 @@ on:
 concurrency:
   group: images-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   images:
@@ -59,3 +63,25 @@ jobs:
           name: hollow-star-os-${{ env.VERSION }}-${{ github.ref_name }}
           path: out/
           retention-days: 30
+
+      - name: Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/* --clobber
+          else
+            kind=()
+            title="Hollow Star OS $VERSION"
+            if [ "$GITHUB_REF_NAME" != main ]; then
+              kind=(--prerelease)
+              title="$title (testing)"
+            fi
+            git log -1 --format='%s%n%n%b' > notes.txt
+            printf '\nhollow-star-os-%s.iso: CD/DVD. hollow-star-os-%s-usb.img: USB stick. Both start x86 and x86_64. SHA256SUMS checks them.\n' \
+              "$VERSION" "$VERSION" >> notes.txt
+            gh release create "$tag" out/* "${kind[@]}" --target "$GITHUB_SHA" --title "$title" \
+              --notes-file notes.txt
+          fi

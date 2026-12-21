@@ -3,8 +3,8 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{
-    FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FbPacket, MSG_FB_GET_INFO, SVC_FB,
-    pack_msg, unpack_msg,
+    DESKTOP_GRAPHICS_HOST, DesktopPacket, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY,
+    FbPacket, MSG_DESKTOP_GRAPHICS, MSG_FB_GET_INFO, SVC_DESKTOP, SVC_FB, pack_msg, unpack_msg,
 };
 use libdelta::{fs, hardware_text, port_call, service_lookup, sys_caps};
 use libdelta_ui::i18n::tr;
@@ -16,6 +16,21 @@ const ROW: i32 = 20;
 
 /// Who brings the pictures to the screen.
 pub fn graphics() -> &'static str {
+    let host = || {
+        let port = service_lookup(SVC_DESKTOP).ok()?;
+        let reply = port_call(
+            port,
+            &pack_msg(MSG_DESKTOP_GRAPHICS, &DesktopPacket::empty()),
+        )
+        .ok()?;
+        unpack_msg::<DesktopPacket>(&reply).map(|reply| reply.arg & DESKTOP_GRAPHICS_HOST != 0)
+    };
+    if host() == Some(true) {
+        return tr(
+            "the graphics processor of the computer that runs this virtual machine",
+            "procesor graficzny komputera, na którym działa ta maszyna wirtualna",
+        );
+    }
     let state = || {
         let port = service_lookup(SVC_FB).ok()?;
         let reply = port_call(port, &pack_msg(MSG_FB_GET_INFO, &FbPacket::empty())).ok()?;

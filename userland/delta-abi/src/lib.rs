@@ -486,6 +486,10 @@ pub const MSG_DESKTOP_GAME_STATE: u64 = 0x786;
 /// `shm_id` holds UTF-8 `"title\nbody"` (`w` bytes), `arg` = duration in ms (`0` = default 4500),
 /// `flags` = kind (`NOTIFY_INFO = 0`, `NOTIFY_OK = 1`, `NOTIFY_WARN = 2`).
 pub const MSG_DESKTOP_NOTIFY: u64 = 0x787;
+/// Who draws the desktop (Standard edition). Reply `arg`: [`DESKTOP_GRAPHICS_HOST`] when the graphics
+/// processor of the computer that runs this one as a virtual machine does, else 0.
+pub const MSG_DESKTOP_GRAPHICS: u64 = 0x788;
+pub const DESKTOP_GRAPHICS_HOST: u64 = 1;
 pub const NOTIFY_INFO: u32 = 0;
 pub const NOTIFY_OK: u32 = 1;
 pub const NOTIFY_WARN: u32 = 2;

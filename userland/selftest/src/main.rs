@@ -8,8 +8,8 @@ use core::arch::asm;
 
 use libdelta::delta_abi::{IpcMessage, SyscallId, errno, vm_prot};
 use libdelta::{
-    port_call, port_create, port_recv, service_lookup, service_register, shm_map, syscall,
-    vm_allocate, vm_protect,
+    port_call, port_create, port_recv, service_lookup, service_register, shm_map, shm_unmap,
+    syscall, vm_allocate, vm_protect,
 };
 
 include!("jobs.rs");
@@ -131,6 +131,10 @@ fn share(init: usize, id: usize) {
     port_call(init, &IpcMessage::new(READY)).expect("init answers");
     let (memory, size) = shm_map(id).expect("init allowed it");
     assert_eq!(size, SHARED_BYTES);
+    // Mapped twice, it stays after it was unmapped once.
+    assert_eq!(shm_map(id), Ok((memory, size)));
+    // SAFETY: `memory` is still mapped, as its first reading below shows.
+    unsafe { shm_unmap(id) }.expect("region is mapped");
     // SAFETY: `init` waits for our exit before it uses the memory again.
     let memory = unsafe { core::slice::from_raw_parts_mut(memory, size) };
     assert!(memory.iter().all(|&b| b == 0x11));

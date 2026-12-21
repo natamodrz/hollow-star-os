@@ -168,6 +168,12 @@ pub extern "C" fn delta_host3d_close() {
     *host() = None;
 }
 
+/// What the other side can do, as [`delta_abi::host_3d::FEATURES`].
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_features() -> u32 {
+    host().as_ref().map_or(0, Host3d::features)
+}
+
 /// Room for the `words` words of a command, which must be filled before the next call, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn delta_host3d_command(kind: u32, words: u32) -> *mut u32 {

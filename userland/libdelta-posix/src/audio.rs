@@ -13,8 +13,8 @@ use crate::{Global, fail};
 
 /// The audio server reads the samples straight from shared memory while it plays them, so each
 /// call gets the next buffer of a ring: a queued sound is never overwritten before it is heard.
-/// The server keeps at most 8 sounds of one program.
-const BUFFERS: usize = 8;
+/// The server keeps at most 8 sounds of one program, and the ninth buffer is for the one after them.
+const BUFFERS: usize = 9;
 
 struct Ring {
     buffers: [Option<Shm>; BUFFERS],
@@ -29,9 +29,7 @@ static PCM_SHM: Global<Ring> = Global::new(Ring {
 fn ensure_shm(port: usize, bytes: usize) -> Result<&'static mut Shm, isize> {
     // SAFETY: single-process POSIX audio buffers.
     let ring = unsafe { &mut *PCM_SHM.get() };
-    let index = ring.next;
-    ring.next = (index + 1) % BUFFERS;
-    let slot = &mut ring.buffers[index];
+    let slot = &mut ring.buffers[ring.next];
     let need_new = slot.as_ref().is_none_or(|s| s.len() < bytes);
     if need_new {
         let alloc = bytes.max(32 * 1024).next_multiple_of(4096);
@@ -77,7 +75,13 @@ pub unsafe extern "C" fn delta_audio_play_pcm(
     match port_call(port, &msg) {
         Ok(reply) => match unpack_msg::<AudioPacket>(&reply) {
             Some(ans) if ans.status < 0 => fail(ans.status as isize),
-            Some(_) => 0,
+            Some(_) => {
+                // A buffer that the server did not take is used again.
+                // SAFETY: as in `ensure_shm`, and `shm` is not used any more.
+                let ring = unsafe { &mut *PCM_SHM.get() };
+                ring.next = (ring.next + 1) % BUFFERS;
+                0
+            }
             None => fail(code::EIO),
         },
         Err(e) => fail(e),

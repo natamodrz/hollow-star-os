@@ -72,8 +72,9 @@ with the processor, or with the graphics processor of the Mac in Hollow Star VM.
 - `LIBGL_ALWAYS_SOFTWARE=1` makes the processor draw, also in the virtual machine.
 - `SdlTest --opengl 5` compares pictures that were drawn in each way and prints `SDL GL OK`.
 
-Not there: lighting, a second texture unit, stencil, smaller versions of textures (mipmaps). Programs
-for desktop OpenGL 1.x would also need a thin layer to GLES 1.1 for `glBegin`/`glEnd`, display lists
+There are lights and materials, 3 texture units with `GL_COMBINE`, stencil, clip planes, point sprites
+and polygon offset. Smaller versions of textures (mipmaps) are only used by the Mac. Programs for
+desktop OpenGL 1.x would also need a thin layer to GLES 1.1 for `glBegin`/`glEnd`, display lists
 and the like.
 
 ## License

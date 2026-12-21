@@ -29,6 +29,14 @@ typedef int32_t        GLclampx;
 typedef intptr_t       GLintptr;
 typedef ptrdiff_t      GLsizeiptr;
 
+/* This is OpenGL ES 1.1 with floating point (the common profile). */
+#define GL_VERSION_ES_CM_1_0              1
+#define GL_VERSION_ES_CL_1_0              1
+#define GL_VERSION_ES_CM_1_1              1
+#define GL_VERSION_ES_CL_1_1              1
+#define GL_OES_VERSION_1_0                1
+#define GL_OES_VERSION_1_1                1
+
 /* Boolean */
 #define GL_FALSE                          0
 #define GL_TRUE                           1
@@ -107,6 +115,16 @@ typedef ptrdiff_t      GLsizeiptr;
 #define GL_LIGHT1                         0x4001
 #define GL_LIGHT2                         0x4002
 #define GL_LIGHT3                         0x4003
+#define GL_LIGHT4                         0x4004
+#define GL_LIGHT5                         0x4005
+#define GL_LIGHT6                         0x4006
+#define GL_LIGHT7                         0x4007
+#define GL_CLIP_PLANE0                    0x3000
+#define GL_CLIP_PLANE1                    0x3001
+#define GL_CLIP_PLANE2                    0x3002
+#define GL_CLIP_PLANE3                    0x3003
+#define GL_CLIP_PLANE4                    0x3004
+#define GL_CLIP_PLANE5                    0x3005
 
 /* Client states */
 #define GL_VERTEX_ARRAY                   0x8074
@@ -149,6 +167,12 @@ typedef ptrdiff_t      GLsizeiptr;
 #define GL_SAMPLES                        0x80A9
 #define GL_TEXTURE_BINDING_2D             0x8069
 #define GL_MAX_TEXTURE_UNITS              0x84E2
+#define GL_ACTIVE_TEXTURE                 0x84E0
+#define GL_CLIENT_ACTIVE_TEXTURE          0x84E1
+#define GL_MAX_LIGHTS                     0x0D31
+#define GL_MAX_CLIP_PLANES                0x0D32
+#define GL_ARRAY_BUFFER_BINDING           0x8894
+#define GL_ELEMENT_ARRAY_BUFFER_BINDING   0x8895
 
 /* Fog */
 #define GL_EXP                            0x0800
@@ -165,10 +189,25 @@ typedef ptrdiff_t      GLsizeiptr;
 #define GL_DIFFUSE                        0x1201
 #define GL_SPECULAR                       0x1202
 #define GL_POSITION                       0x1203
+#define GL_SPOT_DIRECTION                 0x1204
+#define GL_SPOT_EXPONENT                  0x1205
+#define GL_SPOT_CUTOFF                    0x1206
+#define GL_CONSTANT_ATTENUATION           0x1207
+#define GL_LINEAR_ATTENUATION             0x1208
+#define GL_QUADRATIC_ATTENUATION          0x1209
+#define GL_EMISSION                       0x1600
+#define GL_SHININESS                      0x1601
+#define GL_AMBIENT_AND_DIFFUSE            0x1602
 #define GL_LIGHT_MODEL_AMBIENT            0x0B53
 #define GL_LIGHT_MODEL_TWO_SIDE           0x0B52
 #define GL_FLAT                           0x1D00
 #define GL_SMOOTH                         0x1D01
+
+/* Points */
+#define GL_POINT_SIZE_MIN                 0x8126
+#define GL_POINT_SIZE_MAX                 0x8127
+#define GL_POINT_FADE_THRESHOLD_SIZE      0x8128
+#define GL_POINT_DISTANCE_ATTENUATION     0x8129
 
 /* Hints */
 #define GL_PERSPECTIVE_CORRECTION_HINT    0x0C50
@@ -208,6 +247,37 @@ typedef ptrdiff_t      GLsizeiptr;
 #define GL_MODULATE                       0x2100
 #define GL_REPLACE                        0x1E01
 #define GL_DECAL                          0x2101
+#define GL_ADD                            0x0104
+#define GL_TEXTURE_ENV_COLOR              0x2201
+#define GL_GENERATE_MIPMAP                0x8191
+#define GL_TEXTURE0                       0x84C0
+#define GL_TEXTURE1                       0x84C1
+#define GL_TEXTURE2                       0x84C2
+#define GL_COMBINE                        0x8570
+#define GL_COMBINE_RGB                    0x8571
+#define GL_COMBINE_ALPHA                  0x8572
+#define GL_RGB_SCALE                      0x8573
+#define GL_ADD_SIGNED                     0x8574
+#define GL_INTERPOLATE                    0x8575
+#define GL_CONSTANT                       0x8576
+#define GL_PRIMARY_COLOR                  0x8577
+#define GL_PREVIOUS                       0x8578
+#define GL_SUBTRACT                       0x84E7
+#define GL_DOT3_RGB                       0x86AE
+#define GL_DOT3_RGBA                      0x86AF
+#define GL_ALPHA_SCALE                    0x0D1C
+#define GL_SRC0_RGB                       0x8580
+#define GL_SRC1_RGB                       0x8581
+#define GL_SRC2_RGB                       0x8582
+#define GL_SRC0_ALPHA                     0x8588
+#define GL_SRC1_ALPHA                     0x8589
+#define GL_SRC2_ALPHA                     0x858A
+#define GL_OPERAND0_RGB                   0x8590
+#define GL_OPERAND1_RGB                   0x8591
+#define GL_OPERAND2_RGB                   0x8592
+#define GL_OPERAND0_ALPHA                 0x8598
+#define GL_OPERAND1_ALPHA                 0x8599
+#define GL_OPERAND2_ALPHA                 0x859A
 
 /* Stencil ops */
 #define GL_KEEP                           0x1E00
@@ -263,6 +333,10 @@ void glHint(GLenum target, GLenum mode);
 void glLineWidth(GLfloat width);
 void glPointSize(GLfloat size);
 void glPolygonOffset(GLfloat factor, GLfloat units);
+void glPointParameterf(GLenum pname, GLfloat param);
+void glPointParameterfv(GLenum pname, const GLfloat *params);
+void glClipPlanef(GLenum plane, const GLfloat *equation);
+void glClearStencil(GLint value);
 void glStencilFunc(GLenum func, GLint ref, GLuint mask);
 void glStencilMask(GLuint mask);
 void glStencilOp(GLenum fail, GLenum zfail, GLenum zpass);
@@ -294,7 +368,12 @@ void glFrustum(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdou
 void glColor4f(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 void glColor4ub(GLubyte r, GLubyte g, GLubyte b, GLubyte a);
 void glNormal3f(GLfloat nx, GLfloat ny, GLfloat nz);
+void glLightf(GLenum light, GLenum pname, GLfloat param);
 void glLightfv(GLenum light, GLenum pname, const GLfloat *params);
+void glGetLightfv(GLenum light, GLenum pname, GLfloat *params);
+void glMaterialf(GLenum face, GLenum pname, GLfloat param);
+void glMaterialfv(GLenum face, GLenum pname, const GLfloat *params);
+void glGetMaterialfv(GLenum face, GLenum pname, GLfloat *params);
 void glLightModelf(GLenum pname, GLfloat param);
 void glLightModelfv(GLenum pname, const GLfloat *params);
 void glFogf(GLenum pname, GLfloat param);
@@ -306,6 +385,12 @@ void glFogx(GLenum pname, GLfixed param);
 void glGenTextures(GLsizei n, GLuint *textures);
 void glDeleteTextures(GLsizei n, const GLuint *textures);
 void glBindTexture(GLenum target, GLuint texture);
+GLboolean glIsTexture(GLuint texture);
+/* Up to GL_MAX_TEXTURE_UNITS textures at once. */
+void glActiveTexture(GLenum texture);
+void glClientActiveTexture(GLenum texture);
+void glMultiTexCoord4f(GLenum target, GLfloat s, GLfloat t, GLfloat r, GLfloat q);
+void glTexEnvfv(GLenum target, GLenum pname, const GLfloat *params);
 void glTexParameteri(GLenum target, GLenum pname, GLint param);
 void glTexParameterf(GLenum target, GLenum pname, GLfloat param);
 void glTexParameteriv(GLenum target, GLenum pname, const GLint *params);
@@ -320,6 +405,7 @@ void glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, G
 /* VBOs & Vertex Arrays */
 void glGenBuffers(GLsizei n, GLuint *buffers);
 void glDeleteBuffers(GLsizei n, const GLuint *buffers);
+GLboolean glIsBuffer(GLuint buffer);
 void glBindBuffer(GLenum target, GLuint buffer);
 void glBufferData(GLenum target, GLsizeiptr size, const GLvoid *data, GLenum usage);
 void glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const GLvoid *data);

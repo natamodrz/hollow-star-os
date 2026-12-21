@@ -492,6 +492,7 @@ pub fn shm_allow_port(id: usize, port: usize) -> Result<()> {
 }
 
 /// Maps shared memory and returns its address and size.
+/// Mapped again, it has the same address, and each time needs its own [`shm_unmap`].
 pub fn shm_map(id: usize) -> Result<(*mut u8, usize)> {
     let mut address = 0usize;
     // SAFETY: the kernel writes one address.

@@ -24,8 +24,16 @@ struct Region {
     frames: FrameList,
     /// Processes besides the owner that may map the region.
     allowed: [u64; MAX_PEERS],
-    /// `(pid, address)` of each mapping.
-    mappings: [Option<(u64, usize)>; MAX_PEERS],
+    mappings: [Option<Mapping>; MAX_PEERS],
+}
+
+#[derive(Clone, Copy)]
+struct Mapping {
+    pid: u64,
+    address: usize,
+    /// How often the process has mapped it. It stays until it was unmapped as often, so that a server
+    /// can use one region for two requests.
+    count: u32,
 }
 
 struct Table {
@@ -122,7 +130,11 @@ pub fn create(me: Current, bytes: usize) -> Result<(usize, usize), isize> {
                 allowed: [0; MAX_PEERS],
                 mappings: [None; MAX_PEERS],
             };
-            region.mappings[0] = Some((me.pid, address));
+            region.mappings[0] = Some(Mapping {
+                pid: me.pid,
+                address,
+                count: 1,
+            });
             table.regions[slot] = region;
             table.last_id = id;
             Ok((id as usize, address))
@@ -155,25 +167,33 @@ pub fn map(me: Current, id: usize) -> Result<(usize, usize), isize> {
     if region.owner != me.pid && !region.allowed.contains(&me.pid) {
         return Err(errno::EPERM);
     }
-    let known = region.mappings.iter().flatten().find(|m| m.0 == me.pid);
-    if let Some(&(_, address)) = known {
-        return Ok((address, region.bytes));
+    let mut mappings = region.mappings.iter_mut().flatten();
+    if let Some(known) = mappings.find(|m| m.pid == me.pid) {
+        known.count = known.count.checked_add(1).ok_or(errno::ENOMEM)?;
+        return Ok((known.address, region.bytes));
     }
     let frames = region.frames;
     let free = region.mappings.iter_mut().find(|m| m.is_none());
     let free = free.ok_or(errno::ENOMEM)?;
     let address = map_frames(me, frames)?;
-    *free = Some((me.pid, address));
+    *free = Some(Mapping {
+        pid: me.pid,
+        address,
+        count: 1,
+    });
     Ok((address, region.bytes))
 }
 
-/// Unmaps a region from the caller. The last user frees it.
+/// Takes back one `create` or `map` of the caller. The last user frees the region.
 pub fn unmap(me: Current, id: usize) -> Result<(), isize> {
     let frames = {
         let mut table = TABLE.lock();
         let region = table.get(id)?;
-        if !region.mappings.iter().flatten().any(|m| m.0 == me.pid) {
-            return Err(errno::ENOENT);
+        let mut mappings = region.mappings.iter_mut().flatten();
+        let mapping = mappings.find(|m| m.pid == me.pid).ok_or(errno::ENOENT)?;
+        mapping.count -= 1;
+        if mapping.count > 0 {
+            return Ok(());
         }
         unmap_region(me, region)
     };
@@ -187,7 +207,7 @@ pub fn unmap(me: Current, id: usize) -> Result<(), isize> {
 pub fn pages(me: Current, id: usize, first: usize, to: &mut [u32]) -> Result<usize, isize> {
     let mut table = TABLE.lock();
     let region = table.get(id)?;
-    if !region.mappings.iter().flatten().any(|m| m.0 == me.pid) {
+    if !region.mappings.iter().flatten().any(|m| m.pid == me.pid) {
         return Err(errno::EPERM);
     }
     let frames = region.frames.iter().skip(first);
@@ -227,9 +247,9 @@ pub fn release(me: Current) {
 
 /// Returns the frames to free if nobody uses the region any more.
 fn unmap_region(me: Current, region: &mut Region) -> Option<FrameList> {
-    let mine = |m: &mut (u64, usize)| m.0 == me.pid;
+    let mine = |m: &mut Mapping| m.pid == me.pid;
     for mapping in &mut region.mappings {
-        if let Some((_, address)) = mapping.take_if(mine) {
+        if let Some(Mapping { address, .. }) = mapping.take_if(mine) {
             for page in 0..region.frames.len {
                 me.space.unmap(address + page * PAGE_SIZE);
             }

@@ -78,6 +78,7 @@ hollow-star-os/
 │   ├── busybox/              # BusyBox 1.37: build.sh (download, check, build, --pack) and applets.txt
 │   ├── cc-hello/             # The smallest one, run by the smoke test
 │   ├── cxx-test/             # CxxTest.hsapp: exceptions, RTTI, thread_local, threads, stdio, std::filesystem (smoke test)
+│   ├── neverball/            # The game Neverball 1.6 (GPL): build.sh with its libraries, pack.py and fs_hollowstar.c (data in one file)
 │   └── sdl2/                 # SDL 2.32 (zlib): build.sh, sdl2.patch, SDL_config.h, drivers in src/*/hollowstar
 │       └── test/sdltest.c    # SdlTest.hsapp: window, keys, mouse, sound; --selftest for the smoke test
 ├── apps/

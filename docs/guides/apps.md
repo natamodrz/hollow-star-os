@@ -83,7 +83,8 @@ The smoke test does not open your program. To see it, start the system in QEMU w
 ### 5. Give it to others: a package
 
 A package carries programs, sound themes (`.stheme`) and fonts (`.ttf`). Files may only go to
-`/user/apps/`, `/user/sounds/` and `/user/Fonts/`, so a package never changes the system.
+`/user/apps/`, `/user/sounds/` and `/user/Fonts/`, so a package never changes the system. It has at
+most 64 files, and a path at most 64 bytes.
 
 ```text
 # manifest.txt

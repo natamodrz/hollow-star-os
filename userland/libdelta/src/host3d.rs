@@ -5,8 +5,8 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use delta_abi::host_3d::{
-    COMMANDS, DONE, ENDED, HALF, LENGTH, MAGIC, PICTURE, PLACE, Painter, READ, READY, STATUS,
-    SUBMITTED,
+    COMMANDS, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, PICTURE, PLACE, Painter, READ, READY,
+    STATUS, SUBMITTED,
 };
 use delta_abi::{HostMemory, MSG_HOST_3D, SVC_HOST, host_gpu, pack_msg};
 
@@ -54,6 +54,11 @@ impl Host3d {
             sleep_ms(5);
         }
         Some(host)
+    }
+
+    /// What the other side can do besides the first commands, as [`FEATURES`].
+    pub fn features(&self) -> u32 {
+        self.word(FEATURES).load(Ordering::Relaxed)
     }
 
     /// Pixels that a picture can have.

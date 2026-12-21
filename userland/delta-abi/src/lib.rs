@@ -2020,6 +2020,10 @@ pub mod host_3d {
     /// Which half the commands are in, and how many words they have.
     pub const PLACE: usize = 7;
     pub const LENGTH: usize = 8;
+    /// What the other side can do, written before [`READY`]. Older ones leave 0 there.
+    pub const FEATURES: usize = 9;
+    /// It knows [`DRAW_MORE`], the stencil of [`CLEAR`], and smaller pictures of textures.
+    pub const MORE: u32 = 1;
 
     pub const COMMANDS: usize = 4096;
     pub const HALF: usize = 2 << 20;
@@ -2029,9 +2033,11 @@ pub mod host_3d {
 
     /// Size of the picture, which is empty after that: width, height.
     pub const TARGET: u32 = 1;
-    /// What to clear (1 color, 2 depth), color, depth (`f32`), and `x, y, w, h` from the upper left.
+    /// What to clear (1 color, 2 depth, 4 stencil), color, depth (`f32`), and `x, y, w, h` from the
+    /// upper left. Then the number for the stencil, if it is cleared.
     pub const CLEAR: u32 = 2;
-    /// Makes a texture, or makes it new: number, width, height.
+    /// Makes a texture, or makes it new: number, width, height. With 1 behind them, the other side
+    /// makes smaller pictures of it for when it is far away.
     pub const TEXTURE: u32 = 3;
     /// Whole rows of a texture: number, first row, count, pixels.
     pub const TEXELS: u32 = 4;
@@ -2045,6 +2051,8 @@ pub mod host_3d {
     pub const READ: u32 = 9;
     /// The [`draw`] words, then data that they use.
     pub const DRAW: u32 = 10;
+    /// The [`draw`] words, the [`more`] words, then data that they use.
+    pub const DRAW_MORE: u32 = 11;
 
     /// What takes the commands.
     pub trait Painter {
@@ -2080,7 +2088,8 @@ pub mod host_3d {
         pub const ALPHA_FUNCTION: usize = 27;
         pub const ALPHA_LIMIT: usize = 28;
         pub const TEXTURE: usize = 29;
-        /// How both directions go on at the edges, and 1 for smooth pixels.
+        /// How both directions go on at the edges, and bits: 1 for smooth pixels, 2 for smaller
+        /// pictures, 4 if those are smooth, and 8 if one goes over into the next.
         pub const WRAP: usize = 30;
         pub const SMOOTH: usize = 32;
         /// `x, y, w, h` from the upper left, and the depths of both ends.
@@ -2114,6 +2123,65 @@ pub mod host_3d {
         pub const RED: u32 = 1 << 8;
         pub const GREEN: u32 = 1 << 9;
         pub const BLUE: u32 = 1 << 10;
+    }
+
+    /// Places of the words that [`DRAW_MORE`] has besides [`draw`]: light, more textures at once, a
+    /// stencil, planes that cut, and points that are pictures. Its textures are only those in
+    /// [`UNITS`](more::UNITS). Places are seen from the eye.
+    pub mod more {
+        /// Directions of the surface and the coordinates for the second and the third texture, as
+        /// [`draw::PLACES`](super::draw::PLACES).
+        pub const NORMAL: usize = 80;
+        pub const SWITCHES: usize = 95;
+        /// Columns of the matrix from places to what the eye sees.
+        pub const VIEWED: usize = 96;
+        /// Three rows of the matrix for directions.
+        pub const NORMALS: usize = 112;
+        /// Ambient, diffuse, specular and emission, 4 words each, and the shininess.
+        pub const MATERIAL: usize = 121;
+        /// Light that is everywhere.
+        pub const SCENE: usize = 138;
+        /// The direction of all vertices without an array.
+        pub const NORMAL_NOW: usize = 142;
+        /// 6 planes with 4 words each.
+        pub const CLIPS: usize = 145;
+        /// Function, number, bits to compare, bits to write, and what happens to the number when
+        /// the test fails, when the depth test fails, and otherwise.
+        pub const STENCIL: usize = 169;
+        /// Factor for the slope, and units.
+        pub const OFFSET: usize = 176;
+        /// Size, least, most, and three numbers for how it shrinks with the distance.
+        pub const POINT: usize = 178;
+        /// 3 textures with [`UNIT`] words each: bits (1 used, 2 whole over each point), number,
+        /// both edges and smoothness as in [`draw`](super::draw), two rows of the matrix, how the
+        /// color and the transparency are mixed, a color, two factors for the result, and the
+        /// coordinates without an array.
+        ///
+        /// Mixing has a function in the lowest 4 bits (0 the first number, 1 product, 2 sum,
+        /// 3 sum - 0.5, 4 between the first two by the third, 5 difference, 6 and 7 the dot
+        /// products of `GL_DOT3_RGB` and `GL_DOT3_RGBA`), then for each of three numbers 2 bits for
+        /// where from (texture, the color here, the color of the vertices, the result before) and
+        /// 2 for what of it (color, 1 - color, transparency, 1 - transparency).
+        pub const UNITS: usize = 184;
+        pub const UNIT: usize = 21;
+        pub const LIGHT_COUNT: usize = 247;
+        /// 8 lights with [`LIGHT`] words each: place (4), ambient, diffuse and specular color (4
+        /// each), direction (3), exponent, cosine of the largest angle (-1 for all), and three
+        /// numbers for how it fades with the distance.
+        pub const LIGHTS: usize = 248;
+        pub const LIGHT: usize = 24;
+        pub const WORDS: usize = 440;
+
+        pub const LIT: u32 = 1;
+        /// The material has the color of the vertices.
+        pub const COLORED: u32 = 1 << 1;
+        pub const NORMALIZED: u32 = 1 << 2;
+        /// The back of a surface is lit too.
+        pub const TWO_SIDES: u32 = 1 << 3;
+        pub const STENCILED: u32 = 1 << 4;
+        pub const SHIFTED: u32 = 1 << 5;
+        /// The first of 6 bits for the planes.
+        pub const CLIPPED: u32 = 1 << 8;
     }
 }
 

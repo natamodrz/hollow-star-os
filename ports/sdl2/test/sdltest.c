@@ -538,6 +538,272 @@ static int gl_picture(Uint8 *out, const char *who)
     return ok;
 }
 
+#define ROUND_PARTS 24
+
+/* A ball at the place where the matrix is, with directions of its surface and texture coordinates. */
+static void draw_ball(void)
+{
+    static GLfloat corners[(ROUND_PARTS + 1) * 2 * 5];
+    int i, k, n;
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 20, corners);
+    glNormalPointer(GL_FLOAT, 20, corners);
+    glTexCoordPointer(2, GL_FLOAT, 20, corners + 3);
+    for (i = 0; i < ROUND_PARTS / 2; i++) {
+        GLfloat *to = corners;
+        for (k = 0; k <= ROUND_PARTS; k++) {
+            for (n = 0; n < 2; n++) {
+                float down = (float)(i + n) * 2 / ROUND_PARTS, around = (float)k / ROUND_PARTS;
+                *to++ = SDL_sinf(down * 3.14159265f) * SDL_cosf(around * 6.2831853f);
+                *to++ = SDL_cosf(down * 3.14159265f);
+                *to++ = -SDL_sinf(down * 3.14159265f) * SDL_sinf(around * 6.2831853f);
+                *to++ = around;
+                *to++ = down;
+            }
+        }
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, (ROUND_PARTS + 1) * 2);
+    }
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+}
+
+/* A square from -1 to 1 with whole textures for the first `units` of them. */
+static void draw_square(int units)
+{
+    static const GLfloat corners[8] = { -1, -1, 1, -1, -1, 1, 1, 1 }, whole[8] = { 0, 0, 1, 0, 0, 1, 1, 1 };
+    int i;
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, corners);
+    for (i = 0; i < units; i++) {
+        glClientActiveTexture(GL_TEXTURE0 + i);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2, GL_FLOAT, 0, whole);
+    }
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    for (i = 0; i < units; i++) {
+        glClientActiveTexture(GL_TEXTURE0 + i);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    }
+    glClientActiveTexture(GL_TEXTURE0);
+}
+
+static void place(float x, float y, float size)
+{
+    glLoadIdentity();
+    glTranslatef(x, y, -5);
+    glScalef(size, size, size);
+}
+
+/* Four pixels with these colors, as a texture of the active unit. */
+static void four_pixels(const GLubyte *rgba)
+{
+    GLuint name;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+}
+
+/* Light, a stencil, planes that cut, several textures at once, shifted depths and points. One unit
+ * of this picture is 50 pixels, and 0, 0 is its middle. */
+static int scene_picture(Uint8 *out)
+{
+    static const GLushort same[4] = { 0, 0, 0, 0 };
+    GLuint indices;
+    static const GLfloat sun[4] = { 1, 1, 1, 0 }, down[3] = { 0, -1, -1 };
+    static const GLfloat warm[4] = { 0.8f, 0.6f, 0.3f, 1 }, cold[4] = { 0.1f, 0.3f, 0.9f, 1 };
+    static const GLfloat white[4] = { 1, 1, 1, 1 }, dark[4] = { 0, 0, 0, 1 }, glow[4] = { 0.1f, 0, 0, 1 };
+    static const GLfloat cut[4] = { -1, 0, 0, 0.25f }, fade[3] = { 0, 0, 0.04f }, mix[4] = { 0, 0, 1, 1 };
+    static const GLfloat dots[6] = { 0, 0, 0, 1.5f, 0, 0 };
+    static const GLubyte colors[16] = { 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255, 60, 60, 60, 255 };
+    static const GLubyte clear[16] = { 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128, 0, 0, 0, 255 };
+    SDL_Window *window;
+    SDL_GLContext context;
+    GLfloat w = WIDTH / 100.0f, h = HEIGHT / 100.0f;
+    int ok = 1, units = 0, stencil = 0, i;
+    GLfloat value[4];
+
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    window = gl_window();
+    context = window ? SDL_GL_CreateContext(window) : NULL;
+    if (!context) {
+        printf("SDL GL scene: %s\n", SDL_GetError());
+        SDL_DestroyWindow(window);
+        return 0;
+    }
+    glGetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+    ok &= check(SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &stencil) == 0 && stencil == 8 && units >= 3,
+                "GL stencil and textures");
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0, 0, 0, 1);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrthof(-w, w, -h, h, 1, 10);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_CULL_FACE);
+
+    /* Balls in the light of the sun, of a lamp, and cut open so that the back is seen. */
+    glEnable(GL_LIGHTING);
+    glEnable(GL_NORMALIZE);
+    glEnable(GL_LIGHT1);
+    glLightfv(GL_LIGHT1, GL_POSITION, sun);
+    glLightfv(GL_LIGHT1, GL_DIFFUSE, warm);
+    glLightfv(GL_LIGHT1, GL_SPECULAR, white);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, white);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, glow);
+    glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 20);
+    place(-4.5f, 2.5f, 1);
+    draw_ball();
+    glLightfv(GL_LIGHT1, GL_SPECULAR, dark);
+    place(-2, 2.5f, 1);
+    glClipPlanef(GL_CLIP_PLANE1, cut);
+    glEnable(GL_CLIP_PLANE1);
+    glDisable(GL_CULL_FACE);
+    glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, 1);
+    glRotatef(30, 0, 1, 0);
+    draw_ball();
+    glDisable(GL_CLIP_PLANE1);
+    glEnable(GL_CULL_FACE);
+    glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, 0);
+    glDisable(GL_LIGHT1);
+    glLoadIdentity();
+    glEnable(GL_LIGHT2);
+    glLightfv(GL_LIGHT2, GL_POSITION, (const GLfloat[4]){ 0.5f, 4, -2, 1 });
+    glLightfv(GL_LIGHT2, GL_DIFFUSE, cold);
+    glLightfv(GL_LIGHT2, GL_SPOT_DIRECTION, down);
+    glLightf(GL_LIGHT2, GL_SPOT_CUTOFF, 25);
+    glLightf(GL_LIGHT2, GL_SPOT_EXPONENT, 3);
+    glLightf(GL_LIGHT2, GL_LINEAR_ATTENUATION, 0.1f);
+    glColor4f(1, 1, 0.5f, 1);
+    glEnable(GL_COLOR_MATERIAL);
+    glGetMaterialfv(GL_FRONT, GL_DIFFUSE, value);
+    ok &= check(value[1] == 1.0f && value[2] == 0.5f, "GL color material");
+    place(0.5f, 2.5f, 1);
+    draw_ball();
+    glDisable(GL_COLOR_MATERIAL);
+    glDisable(GL_LIGHT2);
+    glDisable(GL_LIGHTING);
+
+    /* Only inside of a ball: the stencil. */
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_FALSE);
+    place(3, 2.5f, 0.8f);
+    draw_ball();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glStencilFunc(GL_EQUAL, 1, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glColor4f(0, 0.5f, 1, 1);
+    place(3, 2.5f, 1);
+    draw_square(0);
+    glDisable(GL_STENCIL_TEST);
+
+    /* Colors, then the second texture darkens them, and the third chooses between that and white. */
+    glColor4f(1, 1, 1, 1);
+    glEnable(GL_TEXTURE_2D);
+    four_pixels(colors);
+    glActiveTexture(GL_TEXTURE1);
+    glEnable(GL_TEXTURE_2D);
+    four_pixels(clear);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, GL_PREVIOUS);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, GL_TEXTURE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB, GL_ONE_MINUS_SRC_ALPHA);
+    glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_ALPHA, GL_PREVIOUS);
+    glMatrixMode(GL_TEXTURE);
+    glScalef(2, 2, 1);
+    glMatrixMode(GL_MODELVIEW);
+    place(-4.5f, 0, 1);
+    draw_square(2);
+    glActiveTexture(GL_TEXTURE2);
+    glEnable(GL_TEXTURE_2D);
+    four_pixels(clear);
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, mix);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_INTERPOLATE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, GL_PREVIOUS);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, GL_CONSTANT);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SRC2_RGB, GL_TEXTURE);
+    place(-2, 0, 1);
+    draw_square(3);
+    glDisable(GL_TEXTURE_2D);
+    glActiveTexture(GL_TEXTURE1);
+    glDisable(GL_TEXTURE_2D);
+    glActiveTexture(GL_TEXTURE0);
+    /* The other ways to use a texture. */
+    for (i = 0; i < 4; i++) {
+        static const GLenum modes[4] = { GL_REPLACE, GL_DECAL, GL_BLEND, GL_ADD };
+        static const GLubyte half[16] = { 255, 0, 0, 128, 0, 255, 0, 255, 90, 90, 90, 64, 0, 0, 255, 0 };
+        four_pixels(half);
+        glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, mix);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)modes[i]);
+        glColor4f(0.5f, 0.25f, 0, 1);
+        place(0 + i % 2 * 1.0f, 0.5f - i / 2 * 1.0f, 0.45f);
+        draw_square(1);
+    }
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+    /* Points that are pictures and become smaller with the distance, which is 5: 60 pixels. */
+    four_pixels(colors);
+    glColor4f(1, 1, 1, 1);
+    glEnable(GL_POINT_SPRITE_OES);
+    glTexEnvi(GL_POINT_SPRITE_OES, GL_COORD_REPLACE_OES, GL_TRUE);
+    glPointParameterfv(GL_POINT_DISTANCE_ATTENUATION, fade);
+    glPointSize(60);
+    place(3, 0, 1);
+    glVertexPointer(3, GL_FLOAT, 0, dots);
+    glDrawArrays(GL_POINTS, 0, 2);
+    glDisable(GL_POINT_SPRITE_OES);
+    glDisable(GL_TEXTURE_2D);
+
+    /* The second square is as far away as the first one, but drawn first it would win. */
+    place(-4.5f, -2.5f, 1);
+    glRotatef(50, 0, 1, 0);
+    glColor4f(1, 0, 0, 1);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1, -2);
+    /* glDrawArrays does not look at the buffer with indices. */
+    glGenBuffers(1, &indices);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof same, same, GL_STATIC_DRAW);
+    draw_square(0);
+    glDeleteBuffers(1, &indices);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColor4f(0, 1, 0, 1);
+    glScalef(1.4f, 0.5f, 1);
+    draw_square(0);
+
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, out);
+#define AT(x, y) pixel_at(out, (int)(WIDTH / 2 + (x) * 50), (int)(HEIGHT / 2 + (y) * 50))
+    ok &= check((AT(-4.2f, 2.8f) >> 16) > 200 && (AT(-5.1f, 1.9f) >> 16) < 100 && AT(-3.4f, 3.4f) == 0, "GL light");
+    ok &= check(AT(-2.4f, 2.5f) != 0 && AT(-1.5f, 2.5f) == 0, "GL clip plane");
+    ok &= check(AT(3, 2.5f) == 0x0080FF && AT(3.9f, 3.4f) == 0, "GL stencil");
+    ok &= check(AT(-5.4f, -0.9f) == 0xFF0000 && AT(-4.9f, -0.9f) == 0, "GL two textures");
+    ok &= check(AT(2.7f, 0.3f) == 0xFF0000 && AT(3.3f, 0.3f) == 0x00FF00 && AT(3.7f, 0) == 0 &&
+                AT(4.2f, -0.3f) == 0xFFFFFF, "GL point sprites");
+    ok &= check(AT(-4.5f, -2.5f) == 0xFF0000, "GL shifted depth");
+#undef AT
+    SDL_GL_SwapWindow(window);
+    ok &= check(glGetError() == GL_NO_ERROR, "GL errors in the scene");
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    return ok;
+}
+
 /* Draws with SDL_Renderer, over OpenGL or in software. */
 static int renderer_picture(Uint8 *out, Uint32 flags)
 {
@@ -616,7 +882,7 @@ static int different(const Uint8 *a, const Uint8 *b)
 
 static int opengl_test(int seconds)
 {
-    Uint8 *pictures[5];
+    Uint8 *pictures[7];
     SDL_Window *window;
     SDL_GLContext context;
     Uint32 started, frames = 0;
@@ -626,21 +892,24 @@ static int opengl_test(int seconds)
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 7; i++) {
         pictures[i] = (Uint8 *)SDL_calloc(1, PICTURE);
     }
     setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
     ok &= gl_picture(pictures[0], "drawn by the processor");
     ok &= renderer_picture(pictures[2], SDL_RENDERER_ACCELERATED);
+    ok &= scene_picture(pictures[5]);
     unsetenv("LIBGL_ALWAYS_SOFTWARE");
     ok &= gl_picture(pictures[1], "as the computer can");
     ok &= renderer_picture(pictures[3], SDL_RENDERER_ACCELERATED);
     ok &= renderer_picture(pictures[4], 0);
+    ok &= scene_picture(pictures[6]);
     /* Edges of a turned shape may fall on either side of a pixel. */
     ok &= check(different(pictures[0], pictures[1]) < 600, "GL pictures alike");
+    ok &= check(different(pictures[5], pictures[6]) < 1200, "GL scenes alike");
     ok &= check(different(pictures[4], pictures[2]) < 40, "renderer pictures alike (processor)");
     ok &= check(different(pictures[4], pictures[3]) < 40, "renderer pictures alike (as the computer can)");
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 7; i++) {
         SDL_free(pictures[i]);
     }
 

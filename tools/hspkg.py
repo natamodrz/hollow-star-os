@@ -22,6 +22,8 @@ MAGIC = b"HSPKG\0\x01\0"
 PLACES = ("/user/apps/", "/user/sounds/", "/user/Fonts/", "/user/tray/",
           "/system/Library/Extensions/", "/system/bin/", "/system/etc/", "/system/tray/")
 NAME = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,39}$")
+# VFS_MAX_PATH of delta-abi.
+LONGEST_PATH = 64
 
 
 def allowed(path):
@@ -53,6 +55,8 @@ def pack(out, manifest_file, pairs):
         source, _, path = pair.partition("=")
         if not allowed(path):
             fail(f"{path}: files may only go below {', '.join(PLACES)}")
+        if len(path.encode()) > LONGEST_PATH:
+            fail(f"{path}: the system takes at most {LONGEST_PATH} bytes")
         if path != path.strip():
             fail(f"{path}: no spaces at the ends")
         with open(source, "rb") as f:

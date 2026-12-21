@@ -1,0 +1,61 @@
+# Builds the images for testing on real PCs: a CD/DVD image (.iso) and a USB stick image (.img),
+# both with x86 and x86_64. They are kept as artifacts of the run (Actions → the run → Artifacts),
+# not as a release.
+name: Images
+
+on:
+  push:
+    branches: [main, testing]
+  workflow_dispatch:
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make bison grub-common python3
+          rustup show active-toolchain
+
+      - name: libc++ sources (llvm-project 18.1.3)
+        run: |
+          llvm="$HOME/hollow-star-lab/llvm-libcxx"
+          git clone --depth 1 --filter=blob:none --sparse --branch llvmorg-18.1.3 \
+            https://github.com/llvm/llvm-project.git "$llvm"
+          git -C "$llvm" sparse-checkout set libcxx libcxxabi libunwind
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: CD/DVD image
+        run: ./delta.sh iso
+
+      - name: USB stick image
+        run: ./delta.sh usb
+
+      - name: Name the files
+        run: |
+          version="$(awk -F'"' '/^version/ {print $2; exit}' Cargo.toml)"
+          mkdir out
+          mv target/hollow-star-os.iso "out/hollow-star-os-$version.iso"
+          mv target/hollow-star-os-usb.img "out/hollow-star-os-$version-usb.img"
+          (cd out && sha256sum * > SHA256SUMS)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hollow-star-os-${{ env.VERSION }}-${{ github.ref_name }}
+          path: out/
+          retention-days: 30

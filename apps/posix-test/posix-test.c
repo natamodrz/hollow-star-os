@@ -88,6 +88,130 @@ static int replaced(char **argv) {
     return getpid() == atoi(argv[2]) ? 9 : 8;
 }
 
+/* "say <text> [times]" writes to both outputs, "copy" the input to the output, as cat does. */
+static int say(int argc, char **argv) {
+    char line[64];
+    int times = argc > 3 ? atoi(argv[3]) : 1;
+    for (int i = 0; i < times; i++) {
+        snprintf(line, sizeof line, "%s\n", argv[2]);
+        if (write(1, line, strlen(line)) != (ssize_t)strlen(line)) return 1;
+    }
+    return argc > 3 || write(2, "error\n", 6) == 6 ? 0 : 1;
+}
+
+static int copy(void) {
+    char part[7];
+    ssize_t got;
+    while ((got = read(0, part, sizeof part)) > 0)
+        if (write(1, part, (size_t)got) != got) return 1;
+    return got < 0;
+}
+
+/* Starts this program as a shell does: a copy that opens `name` (if any) at descriptor `fd`. */
+static pid_t start_with(const char *name, int flags, int fd, const char *what, const char *text,
+                        const char *times) {
+    pid_t pid = fork();
+    if (pid) return pid;
+    if (name) {
+        int opened = open(name, flags, 0644);
+        if (opened < 0) _exit(98);
+        dup2(opened, fd);
+        if (fd == 1) dup2(1, 2);
+        close(opened);
+    }
+    execl(SELF, "PosixTest", what, text, times, (char *)NULL);
+    _exit(99);
+}
+
+static int ended_well(pid_t pid) {
+    int status = -1;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+static int holds(const char *name, const char *wanted) {
+    char text[256] = "";
+    int fd = open(name, O_RDONLY);
+    ssize_t got = fd < 0 ? -1 : read(fd, text, sizeof text - 1);
+    if (fd >= 0) close(fd);
+    if (got == (ssize_t)strlen(wanted) && !memcmp(text, wanted, strlen(wanted))) return 1;
+    printf("  %s has %d bytes: \"%s\"\n", name, (int)got, text);
+    return 0;
+}
+
+#define NEW (O_WRONLY | O_CREAT | O_TRUNC)
+
+/* Files that a shell opens for the programs it starts. */
+static void redirections(void) {
+    const char *out = "posix;100%.txt", *other = "posix-two.txt";
+    check(ended_well(start_with(out, NEW, 1, "say", "one", NULL)) && holds(out, "one\nerror\n"),
+          "exec with > file 2>&1");
+    check(ended_well(start_with(out, O_WRONLY | O_CREAT | O_APPEND, 1, "say", "two", NULL)) &&
+              holds(out, "one\nerror\ntwo\nerror\n"),
+          "exec with >> file");
+    check(ended_well(start_with(out, NEW, 1, "say", "3", "1")) && holds(out, "3\n"),
+          "exec with > over a longer file");
+
+    /* (echo a; program; echo c; program) > file */
+    int saved = dup(1), saved_error = dup(2);
+    int fd = open(out, NEW, 0644);
+    dup2(fd, 1);
+    close(fd);
+    int good = write(1, "a\n", 2) == 2;
+    good &= ended_well(start_with(NULL, 0, 0, "say", "b", "1"));
+    good &= write(1, "c\n", 2) == 2;
+    good &= ended_well(start_with(NULL, 0, 0, "say", "d", "1"));
+    pid_t pid = fork();
+    if (pid == 0) _exit(write(1, "e\n", 2) != 2);
+    good &= ended_well(pid);
+    good &= lseek(1, 0, SEEK_CUR) == 10;
+    dup2(saved, 1);
+    check(good && holds(out, "a\nb\nc\nd\ne\n"), "programs that write to one file in turn");
+
+    /* Two at the same time, and one that is still writing when this program closes the file. */
+    fd = open(other, NEW, 0644);
+    dup2(fd, 1);
+    close(fd);
+    pid_t first = start_with(NULL, 0, 0, "say", "first", "300");
+    pid_t second = start_with(NULL, 0, 0, "say", "again", "300");
+    dup2(saved, 1);
+    good = ended_well(first) & ended_well(second);
+    struct stat info;
+    check(good && stat(other, &info) == 0 && info.st_size == 3600, "two programs with one file");
+
+    /* (read; program; read) < file, the output into another file. */
+    int saved_input = dup(0);
+    char text[8] = "";
+    fd = open(out, O_RDONLY);
+    dup2(fd, 0);
+    close(fd);
+    good = read(0, text, 4) == 4 && !memcmp(text, "a\nb\n", 4);
+    good &= ended_well(start_with(other, NEW, 1, "copy", NULL, NULL));
+    good &= read(0, text, 4) == 0 && lseek(0, 2, SEEK_SET) == 2 && read(0, text, 2) == 2 &&
+            text[0] == 'b';
+    dup2(saved_input, 0);
+    close(saved_input);
+    check(good && holds(other, "c\nd\ne\n"), "exec with < file from the place reached");
+    check(ended_well(start_with(out, O_RDONLY, 0, "copy", NULL, NULL)), "exec with < file");
+
+    /* posix_spawn passes them on too. */
+    fd = open(out, NEW, 0644);
+    good = write(fd, "x\n", 2) == 2;
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fd, 1);
+    char *arguments[] = {"PosixTest", "say", "y", "1", NULL};
+    good &= posix_spawn(&pid, SELF, &actions, NULL, arguments, environ) == 0 && ended_well(pid);
+    posix_spawn_file_actions_destroy(&actions);
+    good &= write(fd, "z\n", 2) == 2 && fstat(fd, &info) == 0 && info.st_size == 6;
+    close(fd);
+    check(good && holds(out, "x\ny\nz\n"), "posix_spawn with an open file");
+    dup2(saved_error, 2);
+    close(saved);
+    close(saved_error);
+    unlink(out);
+    unlink(other);
+}
+
 static int copied = 1;
 
 static int volatile caught;
@@ -107,6 +231,8 @@ static long ms_since(const struct timespec *start) {
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
+    if (argc > 2 && !strcmp(argv[1], "say")) return say(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "copy")) return copy();
     printf("POSIX test, %d argument(s):", argc);
     for (int i = 0; i < argc; i++) printf(" [%s]", argv[i]);
     printf("\n");
@@ -227,6 +353,7 @@ int main(int argc, char **argv) {
     }
     waitpid(again, &status, 0);
     check(again > 0 && WEXITSTATUS(status) == 9, "fork and execl");
+    redirections();
 
     /* Signals between programs: a handler in another process, blocking, groups, stop and
      * continue, and the end of a program by a signal. */

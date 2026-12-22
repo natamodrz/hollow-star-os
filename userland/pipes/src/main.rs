@@ -78,6 +78,18 @@ impl Pipe {
         Some(reply)
     }
 
+    /// Answers a request if that is possible now. A reader that is gone takes nothing out.
+    fn try_answer(&mut self, request: &IpcMessage) -> bool {
+        let before = (self.start, self.len);
+        let Some(reply) = self.answer(request) else {
+            return false;
+        };
+        if port_reply(request, &reply).is_err() && request.tag == MSG_PIPE_READ {
+            (self.start, self.len) = before;
+        }
+        true
+    }
+
     /// Answers those that waited, as far as possible now.
     fn serve(&mut self) {
         loop {
@@ -86,8 +98,7 @@ impl Pipe {
                 let Some(request) = self.waiting[place] else {
                     continue;
                 };
-                if let Some(reply) = self.answer(&request) {
-                    let _ = port_reply(&request, &reply);
+                if self.try_answer(&request) {
                     self.waiting[place] = None;
                     served = true;
                 }
@@ -171,15 +182,13 @@ fn handle(pipes: &mut [Pipe; MOST], request: &IpcMessage) -> Option<isize> {
             Some(0)
         }
         MSG_PIPE_READ | MSG_PIPE_WRITE => {
-            match pipe.answer(request) {
-                Some(reply) => {
-                    let _ = port_reply(request, &reply);
-                    pipe.serve();
-                }
-                None => match pipe.waiting.iter_mut().find(|w| w.is_none()) {
-                    Some(free) => *free = Some(*request),
-                    None => return Some(errno::EAGAIN),
-                },
+            if pipe.try_answer(request) {
+                pipe.serve();
+                return None;
+            }
+            match pipe.waiting.iter_mut().find(|w| w.is_none()) {
+                Some(free) => *free = Some(*request),
+                None => return Some(errno::EAGAIN),
             }
             None
         }

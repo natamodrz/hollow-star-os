@@ -140,6 +140,15 @@ fn mask(how: usize, mask: u32) -> u32 {
     syscall(SyscallId::SignalMask, [how, mask as usize, 0, 0]).unwrap_or(0) as u32
 }
 
+/// Holds all signals back until [`unblock`] gets the result.
+pub fn block_all() -> u32 {
+    mask(sig::BLOCK, u32::MAX)
+}
+
+pub fn unblock(before: u32) {
+    mask(sig::SET_MASK, before);
+}
+
 /// Signals of a `sigset_t`, which is 32 bits wide on `x86` and 64 on `x86_64`.
 #[allow(clippy::unnecessary_cast)]
 fn low(set: c_ulong) -> u32 {

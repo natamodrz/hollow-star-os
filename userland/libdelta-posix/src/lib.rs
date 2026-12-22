@@ -180,6 +180,7 @@ pub extern "C" fn exit(code: c_int) -> ! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _exit(code: c_int) -> ! {
+    files::close_files();
     files::close_pipes();
     libdelta::exit(code as u8 as usize)
 }
@@ -187,6 +188,7 @@ pub extern "C" fn _exit(code: c_int) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn abort() -> ! {
     files::flush_out();
+    files::close_files();
     files::close_pipes();
     libdelta::exit(134)
 }

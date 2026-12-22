@@ -89,15 +89,7 @@ struct Start {
 impl Start {
     /// The ends of pipes that the program gets.
     fn pipes(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
-        self.plan
-            .iter()
-            .flatten()
-            .flat_map(|what| match what {
-                Fd::Pipe { id, write } => [Some((*id, *write)), None],
-                Fd::Pair { read, write } => [Some((*read, false)), Some((*write, true))],
-                _ => [None, None],
-            })
-            .flatten()
+        files::ends_of(self.plan)
     }
 
     /// The sockets that the program gets.
@@ -116,7 +108,8 @@ impl Start {
 }
 
 /// Reads the program `name` and writes its start information: `argv`, `envp`, the folder and
-/// the descriptors after `actions`. Errors are negative.
+/// the descriptors after `actions`. Errors are negative. `stays` says that this program goes on and
+/// uses its open files at the same time.
 ///
 /// # Safety
 /// C arrays and strings as `posix_spawn` takes them; `actions` has `count` steps.
@@ -126,6 +119,7 @@ unsafe fn prepare(
     envp: *const *const c_char,
     actions: *const Action,
     count: c_int,
+    stays: bool,
 ) -> Result<Start, isize> {
     let path = crate::path::from_c(name).ok_or(code::ENOENT)?;
     let mut file = path;
@@ -164,7 +158,12 @@ unsafe fn prepare(
                     .to_str()
                     .unwrap_or("");
                 let path = info::current().join(path).unwrap_or(info::current());
-                let _ = write!(opened, "{fd}=o{}:{};", action.flags, path.as_str());
+                let _ = write!(
+                    opened,
+                    "{fd}=o{}:{};",
+                    action.flags,
+                    files::Name(path.as_str())
+                );
             }
             _ => return Err(code::EINVAL),
         }
@@ -174,6 +173,10 @@ unsafe fn prepare(
         if private {
             *what = None;
         }
+    }
+    files::settle_all();
+    if stays {
+        files::share_files(&plan);
     }
     let mut info = Info {
         bytes: [0; START_INFO_MAX],
@@ -228,7 +231,7 @@ pub unsafe extern "C" fn __delta_spawn(
     count: c_int,
 ) -> c_int {
     // SAFETY: the caller keeps the promises of `prepare`.
-    let start = match unsafe { prepare(name, argv, envp, actions, count) } {
+    let start = match unsafe { prepare(name, argv, envp, actions, count, true) } {
         Ok(start) => start,
         Err(error) => return error as c_int,
     };
@@ -297,6 +300,7 @@ pub unsafe extern "C" fn waitpid(pid: c_int, status: *mut c_int, options: c_int)
     }
     // Groups are not told apart: 0 and -group wait for any child, as -1 does.
     let target = pid.max(0) as usize;
+    files::settle_shared();
     let mut found = 0usize;
     let args = [target, flags, &raw mut found as usize, 0];
     // SAFETY: the kernel writes one number to `found`.
@@ -321,6 +325,7 @@ pub unsafe extern "C" fn wait(status: *mut c_int) -> c_int {
 #[unsafe(no_mangle)]
 pub extern "C" fn fork() -> c_int {
     files::flush_out();
+    files::share_all();
     // The copy gets its own ends of the pipes.
     files::pipe_ends().for_each(|(id, write)| pipe::share(id, write));
     files::sockets().for_each(|id| {
@@ -330,6 +335,7 @@ pub extern "C" fn fork() -> c_int {
         Ok(0) => {
             // The children of the original are not the copy's.
             children().fill(0);
+            files::forked();
             crate::pthread::forked();
             0
         }
@@ -365,7 +371,7 @@ pub unsafe extern "C" fn execve(
     envp: *const *const c_char,
 ) -> c_int {
     // SAFETY: the caller passes C strings and arrays.
-    let start = match unsafe { prepare(name, argv, envp, core::ptr::null(), 0) } {
+    let start = match unsafe { prepare(name, argv, envp, core::ptr::null(), 0, false) } {
         Ok(start) => start,
         Err(error) => return fail(error),
     };

@@ -76,6 +76,9 @@ pub unsafe extern "C" fn stat(name: *const c_char, out: *mut Stat) -> c_int {
     let Some(path) = path::from_c(name) else {
         return fail(code::ENOENT);
     };
+    if files::device(path.as_str()).is_some() {
+        return fill(out, S_IFCHR, 0);
+    }
     match fs::stat(path.as_str()) {
         Ok(found) if found.is_dir => fill(out, S_IFDIR, 0),
         Ok(found) => fill(out, S_IFREG, found.size),
@@ -96,7 +99,7 @@ pub unsafe extern "C" fn lstat(name: *const c_char, out: *mut Stat) -> c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
     match files::get(fd) {
-        Some(Fd::Terminal) | Some(Fd::Random) => fill(out, S_IFCHR, 0),
+        Some(Fd::Terminal | Fd::Random | Fd::Null) => fill(out, S_IFCHR, 0),
         Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0),
         Some(Fd::Socket { .. }) | Some(Fd::Pair { .. }) => fill(out, S_IFSOCK, 0),
         Some(Fd::File(_)) => fill(out, S_IFREG, files::size(fd)),
@@ -107,7 +110,11 @@ pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
 /// 0 if `name` exists. Everything may be read, written and run.
 #[unsafe(no_mangle)]
 pub extern "C" fn access(name: *const c_char, _mode: c_int) -> c_int {
-    match path::from_c(name).map(|p| fs::stat(p.as_str())) {
+    let path = path::from_c(name);
+    if path.is_some_and(|p| files::device(p.as_str()).is_some()) {
+        return 0;
+    }
+    match path.map(|p| fs::stat(p.as_str())) {
         Some(Ok(_)) => 0,
         Some(Err(error)) => fail(error),
         None => fail(code::ENOENT),

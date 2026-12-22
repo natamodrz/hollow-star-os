@@ -205,7 +205,25 @@ static void redirections(void) {
     good &= write(fd, "z\n", 2) == 2 && fstat(fd, &info) == 0 && info.st_size == 6;
     close(fd);
     check(good && holds(out, "x\ny\nz\n"), "posix_spawn with an open file");
+
+    /* /dev/null, also for programs that are started: only the errors reach the file. */
+    fd = open("/dev/null", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    good = fd >= 0 && write(fd, "gone", 4) == 4 && read(fd, text, 4) == 0 &&
+           stat("/dev/null", &info) == 0 && S_ISCHR(info.st_mode) && !access("/dev/null", W_OK);
+    close(fd);
+    check(good, "/dev/null");
+    fd = open(out, NEW, 0644);
+    dup2(fd, 2);
+    close(fd);
+    fd = open("/dev/null", O_WRONLY);
+    dup2(fd, 1);
+    close(fd);
+    good = ended_well(start_with(NULL, 0, 0, "say", "unseen", NULL));
+    dup2(saved, 1);
     dup2(saved_error, 2);
+    check(good && holds(out, "error\n"), "exec with > /dev/null");
+    check(ended_well(start_with("/dev/null", O_RDONLY, 0, "copy", NULL, NULL)),
+          "exec with < /dev/null");
     close(saved);
     close(saved_error);
     unlink(out);

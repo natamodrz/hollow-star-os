@@ -65,6 +65,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Folders | `chdir`, `getcwd`, relative paths |
 | Programs | `fork`, `vfork` (a full copy), `execve`, `execv`, `execvp`, `execl`, `execlp`, `execle`, `posix_spawn`, `posix_spawnp` (with file actions), `waitpid`, `wait`, `getpid`, `exit`, `_exit`, `abort` |
 | Files of other programs | Open files, pipes and sockets reach programs started with `fork`, `exec*` and `posix_spawn` (0.7.141), with a common place in the file, so `(echo a; cat b) > c` and `2>&1` work in a shell. |
+| Devices | `/dev/null` (0.7.142), `/dev/urandom`, `/dev/random` |
 | Environment | `getenv`, `setenv`, `unsetenv`, `putenv`, `environ` |
 | Time | `time`, `clock_gettime`, `gettimeofday`, `sleep`, `usleep`, `nanosleep`, `gmtime`, `localtime`, `mktime`, `strftime` |
 | Signals | `signal`, `sigaction` (`SA_RESTART`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`), `sigprocmask`, `sigsuspend`, `pause`, `raise`, `kill`, `killpg` between programs; default actions end, stop or ignore as on Linux; `SIGCHLD` when a child ends or stops |

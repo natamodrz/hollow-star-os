@@ -341,6 +341,17 @@ pub enum Fd {
     },
     /// `/dev/urandom` and `/dev/random` backed by `libdelta::entropy`.
     Random,
+    /// `/dev/null`: empty to read, and what is written is gone.
+    Null,
+}
+
+/// The devices that this library has itself.
+pub fn device(name: &str) -> Option<Fd> {
+    match name {
+        "/dev/urandom" | "/dev/random" => Some(Fd::Random),
+        "/dev/null" => Some(Fd::Null),
+        _ => None,
+    }
 }
 
 struct Table {
@@ -525,8 +536,8 @@ fn read_lazy(file: &mut File, out: &mut [u8]) -> Result<usize, isize> {
 /// Opens a file for a descriptor. Errors as negative numbers.
 fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
     let name = path.as_str();
-    if matches!(name, "/dev/urandom" | "/dev/random") {
-        return Ok(Fd::Random);
+    if let Some(device) = device(name) {
+        return Ok(device);
     }
     let stat = fs::stat(name);
     if stat.as_ref().is_ok_and(|s| s.is_dir) {
@@ -646,6 +657,7 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
             to_screen(data);
             count as isize
         }
+        Some(Fd::Null) => count as isize,
         Some(Fd::Pipe { id, write: true }) | Some(Fd::Pair { write: id, .. }) => {
             match pipe::write(id, data) {
                 Ok(count) => count as isize,
@@ -697,6 +709,7 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
     let out = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), count) };
     match get(fd) {
         Some(Fd::Terminal) => crate::terminal::read(out),
+        Some(Fd::Null) => 0,
         Some(Fd::Random) => {
             crate::random::fill_entropy(out);
             out.len() as isize
@@ -742,6 +755,9 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
+    if get(fd) == Some(Fd::Null) {
+        return 0;
+    }
     let Some(file) = file(fd) else {
         return fail(if get(fd).is_some() { -29 } else { EBADF }).into();
     };
@@ -779,7 +795,7 @@ pub extern "C" fn close(fd: c_int) -> c_int {
     };
     table().fds[fd as usize] = None;
     match what {
-        Fd::Terminal | Fd::Random => 0,
+        Fd::Terminal | Fd::Random | Fd::Null => 0,
         Fd::Pipe { id, write } => {
             if write {
                 flush_out();
@@ -820,7 +836,7 @@ pub extern "C" fn close(fd: c_int) -> c_int {
 /// Another descriptor for the same thing.
 fn share(what: Fd) {
     match what {
-        Fd::Terminal | Fd::Random => {}
+        Fd::Terminal | Fd::Random | Fd::Null => {}
         Fd::Pipe { id, write } => pipe::share(id, write),
         Fd::Pair { read, write } => {
             pipe::share(read, false);
@@ -1086,6 +1102,7 @@ pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
     for (fd, what) in plan.iter().enumerate() {
         let _ = match what {
             Some(Fd::Terminal) => write!(out, "{fd}=t;"),
+            Some(Fd::Null) => write!(out, "{fd}=n;"),
             Some(Fd::Pipe { id, write }) => {
                 write!(out, "{fd}=p{id}{};", if *write { 'w' } else { 'r' })
             }
@@ -1142,6 +1159,7 @@ pub fn take_inherited(text: &str) {
         let mut chars = what.chars();
         match chars.next() {
             Some('t') => install(fd, Fd::Terminal),
+            Some('n') => install(fd, Fd::Null),
             Some('p') => {
                 let rest = chars.as_str();
                 let write = rest.ends_with('w');

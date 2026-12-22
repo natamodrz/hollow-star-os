@@ -109,7 +109,12 @@ echo "Built $work/sdltest ($(wc -c < "$work/sdltest" | tr -d ' ') bytes)"
 DELTA_ARCH="$ARCH" tools/delta-cc -O2 -std=gnu11 -I "$prefix/include/SDL2" -o "$work/shaders" \
   ports/sdl2/test/shaders.c -L "$prefix/lib" -lSDL2 -lGLESv2 -lGLESv1_CM
 echo "Built $work/shaders ($(wc -c < "$work/shaders" | tr -d ' ') bytes)"
-printf '%s\n' "$work/sdltest=$INSTALL" "$work/shaders=/system/apps/Shaders.hsapp/exec" > "$work/install.txt"
+# And for OpenCL: ray tracing, path tracing, particles and a reaction.
+DELTA_ARCH="$ARCH" tools/delta-cc -O2 -std=gnu11 -I "$prefix/include/SDL2" -o "$work/compute" \
+  ports/sdl2/test/compute.c -L "$prefix/lib" -lSDL2 -lGLESv1_CM -lOpenCL
+echo "Built $work/compute ($(wc -c < "$work/compute" | tr -d ' ') bytes)"
+printf '%s\n' "$work/sdltest=$INSTALL" "$work/shaders=/system/apps/Shaders.hsapp/exec" \
+  "$work/compute=/system/apps/Compute.hsapp/exec" > "$work/install.txt"
 
 if [ "$PACK" = "--pack" ]; then
   manifest="$work/manifest.txt"

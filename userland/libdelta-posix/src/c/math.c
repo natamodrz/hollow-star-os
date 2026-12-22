@@ -478,49 +478,68 @@ double tanh(double x) {
 
 float tanhf(float x) { return (float)tanh((double)x); }
 
+static int digit_of(char c, int base) {
+    int d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : 99;
+    return d < base ? d : -1;
+}
+
+/* Exact for up to 15 digits and powers of ten up to 22, which is what programs write. */
+static double scaled(double x, int tens) {
+    static const double powers[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13,
+                                     1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+    if (x == 0.0) return x;
+    for (; tens > 22 && x < 1e300; tens -= 22) x *= 1e22;
+    for (; tens < -22 && x > 0.0; tens += 22) x /= 1e22;
+    if (tens > 22) return HUGE_VAL;
+    if (tens < -22) return 0.0;
+    return tens < 0 ? x / powers[-tens] : x * powers[tens];
+}
+
+/* Decimal numbers, and hexadecimal ones such as 0x1.8p4. */
 double strtod(const char *s, char **end) {
     const char *p = s;
     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
-    double sign = 1.0;
-    if (*p == '-') { sign = -1.0; p++; }
-    else if (*p == '+') { p++; }
-
-    const char *start = p;
-    double val = 0.0;
-    while (*p >= '0' && *p <= '9') {
-        val = val * 10.0 + (double)(*p - '0');
-        p++;
+    int negative = *p == '-';
+    if (*p == '-' || *p == '+') p++;
+    int base = 10;
+    if (p[0] == '0' && (p[1] | 32) == 'x' && (digit_of(p[2], 16) >= 0 || (p[2] == '.' && digit_of(p[3], 16) >= 0))) {
+        base = 16;
+        p += 2;
     }
-    if (*p == '.') {
-        p++;
-        double frac = 0.1;
-        while (*p >= '0' && *p <= '9') {
-            val += (double)(*p - '0') * frac;
-            frac *= 0.1;
-            p++;
+
+    /* The first digits, and the place of the point after them. */
+    unsigned long long number = 0;
+    int place = 0, digits = 0, point = 0;
+    for (;; p++) {
+        int d = digit_of(*p, base);
+        if (*p == '.' && !point) { point = 1; continue; }
+        if (d < 0) break;
+        digits++;
+        if (number < (1ull << 59)) {
+            number = number * (unsigned)base + (unsigned)d;
+            if (point) place--;
+        } else if (!point) {
+            place++;
         }
     }
-    if (p == start || (p == start + 1 && *start == '.')) {
+    if (!digits) {
         if (end) *end = (char *)s;
         return 0.0;
     }
-    if (*p == 'e' || *p == 'E') {
-        const char *ep = p + 1;
-        int esign = 1;
-        if (*ep == '-') { esign = -1; ep++; }
-        else if (*ep == '+') { ep++; }
-        if (*ep >= '0' && *ep <= '9') {
-            int e = 0;
-            while (*ep >= '0' && *ep <= '9') {
-                if (e < 1000) e = e * 10 + (*ep - '0');
-                ep++;
-            }
-            p = ep;
-            val *= pow(10.0, (double)(esign * e));
+    int more = 0;
+    if ((*p | 32) == (base == 16 ? 'p' : 'e')) {
+        const char *q = p + 1;
+        int down = *q == '-';
+        if (*q == '-' || *q == '+') q++;
+        if (*q >= '0' && *q <= '9') {
+            for (; *q >= '0' && *q <= '9'; q++) if (more < 100000) more = more * 10 + (*q - '0');
+            if (down) more = -more;
+            p = q;
         }
     }
     if (end) *end = (char *)p;
-    return sign * val;
+    double value = base == 16 ? ldexp((double)number, place * 4 + more) : scaled((double)number, place + more);
+    return negative ? -value : value;
 }
 
 float strtof(const char *s, char **end) { return (float)strtod(s, end); }

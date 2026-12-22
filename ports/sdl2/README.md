@@ -8,7 +8,7 @@ ports/sdl2/build.sh x86_64          # or x86; --pack also makes target/ports/Sdl
 ```
 
 `./delta.sh` builds it for every disk (`SYSTEM_PORTS`), and the smoke test runs
-`SdlTest --selftest`, which has to print `SDL OK`, and `Shaders --selftest` (`GLES2 OK`).
+`SdlTest --selftest`, which has to print `SDL OK`, `Shaders --selftest` (`GLES2 OK`) and `Compute --selftest` (`OPENCL OK`).
 
 ## What is here
 
@@ -22,6 +22,7 @@ ports/sdl2/build.sh x86_64          # or x86; --pack also makes target/ports/Sdl
 | `src/thread/hollowstar` | Threads (pthreads of `libdelta-posix`) |
 | `src/filesystem/hollowstar` | `SDL_GetBasePath` and `SDL_GetPrefPath` |
 | `test/sdltest.c` | The test program `/system/apps/SdlTest.hsapp` |
+| `test/compute.c`, `test/compute_tests.inc` | Ray tracing, path tracing, particles and a reaction with OpenCL, and tests of its language: `/system/apps/Compute.hsapp` |
 | `test/shaders.c` | Water, shadows, motion blur, a mirror and a landscape with shaders, and their tests: `/system/apps/Shaders.hsapp` |
 
 SDL's own sources are never committed: they are downloaded to `target/ports/`.
@@ -77,7 +78,8 @@ with the processor, or with the graphics processor of the Mac in Hollow Star VM.
   it has no textures as targets; version 2.0 and the software renderer, which is the default, have them.
 - `LIBGL_ALWAYS_SOFTWARE=1` makes the processor draw, also in the virtual machine.
 - `SdlTest --opengl 5` compares pictures that were drawn in each way and prints `SDL GL OK`;
-  `Shaders --opengl 10` does the same with shaders and prints `SDL GLES2 OK`.
+  `Shaders --opengl 10` does the same with shaders and prints `SDL GLES2 OK`,
+  and `Compute --opencl 10` with OpenCL (`SDL OPENCL OK`).
 
 There are lights and materials, 3 texture units with `GL_COMBINE`, stencil, clip planes, point sprites
 and polygon offset. Smaller versions of textures (mipmaps) are only used by the Mac. Programs for

@@ -22,6 +22,7 @@ extern "C" {
 #define _SC_PAGESIZE 30
 #define _SC_PAGE_SIZE _SC_PAGESIZE
 #define _SC_NPROCESSORS_CONF 83
+#define _SC_PHYS_PAGES 85
 #define _SC_NPROCESSORS_ONLN 84
 extern char **environ;
 ssize_t read(int fd, void *data, size_t count);

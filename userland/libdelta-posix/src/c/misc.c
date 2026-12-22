@@ -28,6 +28,7 @@ int gethostname(char *name, size_t size) {
 }
 
 long __delta_cpu_count(void);
+long __delta_memory_pages(void);
 
 long sysconf(int name) {
     switch (name) {
@@ -37,6 +38,7 @@ long sysconf(int name) {
     case _SC_ARG_MAX: return 4088;
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN: return __delta_cpu_count();
+    case _SC_PHYS_PAGES: return __delta_memory_pages();
     default: errno = EINVAL; return -1;
     }
 }

@@ -428,7 +428,9 @@ int main(int argc, char **argv) {
     /* Hardware FPU/SSE + libm + strtod accuracy. */
     char *dend = NULL;
     double parsed = strtod(" -12.75e2!", &dend);
-    int math_ok = fabs(sqrt(2.0) - M_SQRT2) < 1e-12 &&
+    int hex_ok = strtod("0x1.8p4f", &dend) == 24.0 && *dend == 'f' && strtod("0.1", NULL) == 0.1;
+    parsed = strtod(" -12.75e2!", &dend);
+    int math_ok = hex_ok && fabs(sqrt(2.0) - M_SQRT2) < 1e-12 &&
                   fabs(sin(M_PI / 6.0) - 0.5) < 1e-12 &&
                   fabs(cos(M_PI / 3.0) - 0.5) < 1e-12 &&
                   fabs(atan2(1.0, 1.0) - M_PI_4) < 1e-12 &&

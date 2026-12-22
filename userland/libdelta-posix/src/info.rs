@@ -309,3 +309,9 @@ pub unsafe extern "C" fn __delta_space(
 pub extern "C" fn __delta_cpu_count() -> c_long {
     libdelta::cpu_times().map_or(1, |(_, count)| count.max(1) as c_long)
 }
+
+/// Memory of the computer in pages (`sysconf(_SC_PHYS_PAGES)`).
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_memory_pages() -> c_long {
+    libdelta::sys_caps().map_or(-1, |caps| (caps.ram_total_bytes / 4096) as c_long)
+}

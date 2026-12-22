@@ -2048,6 +2048,15 @@ pub mod host_3d {
     pub const MORE: u32 = 1;
     /// It knows [`PROGRAM`] and all that follow, for OpenGL ES 2.0.
     pub const SHADERS: u32 = 2;
+    /// It knows [`COMPUTE_MEMORY`] and all that follow, for OpenCL.
+    pub const COMPUTES: u32 = 4;
+    /// What kernels did wrong, written by [`COMPUTE_READ`]: 1 one used memory that is not there, 2 one
+    /// ran too long, 4 one could not run at all. The bits from 8 on count how often it was written.
+    pub const FAULTS: usize = 10;
+    /// Bytes that [`COMPUTE_MEMORY`] can have at most.
+    pub const MEMORY_MOST: usize = 11;
+    /// 16 words with the name of the graphics processor (UTF-8, then 0).
+    pub const NAME: usize = 16;
 
     pub const COMMANDS: usize = 4096;
     pub const HALF: usize = 2 << 20;
@@ -2108,6 +2117,28 @@ pub mod host_3d {
     pub const DRAW_PROGRAM: u32 = 20;
     /// Copies a part of the target: `x, y, w, h`, and to which byte of the memory.
     pub const READ_PART: u32 = 21;
+
+    /// Makes the memory for all buffers of OpenCL, or makes it larger: bytes. What was there stays, and
+    /// the rest is 0.
+    pub const COMPUTE_MEMORY: u32 = 22;
+    /// First byte, bytes, data.
+    pub const COMPUTE_WRITE: u32 = 23;
+    /// Finishes everything, copies a part of that memory (first byte, bytes, which may be 0) to this
+    /// byte of the shared one, and writes [`FAULTS`].
+    pub const COMPUTE_READ: u32 = 24;
+    /// First byte, bytes, bytes of the pattern (at most 128), pattern.
+    pub const COMPUTE_FILL: u32 = 25;
+    /// From which byte, to which byte, bytes.
+    pub const COMPUTE_COPY: u32 = 26;
+    /// A kernel: number (1 to 4095), temporaries, uniforms, bytes of private memory, 1 if it may be less
+    /// exact, constants, lines of code; then the constants, and the code with 5 words for each line:
+    /// operation, result, three operands. They are explained in
+    /// `userland/libdelta-posix/src/cl/clc.h`.
+    pub const KERNEL: u32 = 27;
+    pub const DELETE_KERNEL: u32 = 28;
+    /// Runs a kernel: number, groups in three directions, items of a group in three directions, first
+    /// item in three directions, bytes of local memory, uniforms.
+    pub const COMPUTE: u32 = 29;
 
     /// Places of the words of [`DRAW_PROGRAM`]. The first 6 are those of [`draw`].
     pub mod program {

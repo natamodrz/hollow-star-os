@@ -61,6 +61,18 @@ wait
 rm -f "$root/lib/libGLESv2.a" "$root/lib/libgles2_delta.a"
 "$tools/llvm-ar" rcs "$root/lib/libgles2_delta.a" "${gles2[@]}"
 echo "EXTERN(delta_gl2_get_proc) INPUT(-lgles2_delta)" > "$root/lib/libGLESv2.a"
+# OpenCL 1.2 (libOpenCL.a).
+cl=()
+rm -f "$root"/obj/cl-*.o
+for part in clc run host cl; do
+  "${DELTA_HOST_CC:-clang}" "${clang_target[@]}" -std=gnu11 "${gles2_opt[@]}" -ffreestanding -nostdlibinc -fPIE \
+    -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections -Wall -Wextra -Wno-psabi \
+    -I "$root/include" -c "userland/libdelta-posix/src/cl/$part.c" -o "$root/obj/cl-$part.o" &
+  cl+=("$root/obj/cl-$part.o")
+done
+wait
+rm -f "$root/lib/libOpenCL.a"
+"$tools/llvm-ar" rcs "$root/lib/libOpenCL.a" "${cl[@]}"
 for empty in m pthread rt crypt util dl; do
   rm -f "$root/lib/lib$empty.a"
   "$tools/llvm-ar" rcs "$root/lib/lib$empty.a"

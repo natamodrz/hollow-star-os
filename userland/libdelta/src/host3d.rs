@@ -5,8 +5,8 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use delta_abi::host_3d::{
-    COMMANDS, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, PICTURE, PLACE, PROGRAM, Painter, READ,
-    READ_PART, READY, STATUS, SUBMITTED,
+    COMMANDS, COMPUTE, COMPUTE_READ, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, PICTURE, PLACE,
+    PROGRAM, Painter, READ, READ_PART, READY, STATUS, SUBMITTED,
 };
 use delta_abi::{HostMemory, MSG_HOST_3D, SVC_HOST, host_gpu, pack_msg};
 
@@ -18,6 +18,8 @@ const START_MS: u64 = 400;
 const PATIENCE_MS: u64 = 3000;
 /// The same for a program with shaders, which the other side must compile first.
 const COMPILER_MS: u64 = 20_000;
+/// The same for a program with kernels, which can compute for a long time.
+const COMPUTE_MS: u64 = 300_000;
 
 /// Where one program draws.
 pub struct Host3d {
@@ -86,8 +88,10 @@ impl Host3d {
         if self.used + words + 1 > ROOM && !self.submit() {
             return None;
         }
-        if kind == PROGRAM {
-            self.patience = COMPILER_MS;
+        match kind {
+            PROGRAM => self.patience = COMPILER_MS,
+            COMPUTE => self.patience = COMPUTE_MS,
+            _ => {}
         }
         let start = self.used;
         self.used += words + 1;
@@ -157,6 +161,24 @@ impl Host3d {
         words[..4].copy_from_slice(&area);
         words[4] = PICTURE as u32;
         self.result(pixels)
+    }
+
+    /// Finishes everything and gives a part of the memory for OpenCL.
+    pub fn computed(&mut self, first: u32, bytes: usize) -> Option<&[u8]> {
+        if bytes > self.memory.len() - PICTURE {
+            return None;
+        }
+        let words = self.command(COMPUTE_READ, 3)?;
+        words.copy_from_slice(&[first, bytes as u32, PICTURE as u32]);
+        if !self.submit() || !self.wait() {
+            return None;
+        }
+        self.memory.get(PICTURE..PICTURE + bytes)
+    }
+
+    /// One of the words that the other side writes for the program, before it answers.
+    pub fn told(&self, place: usize) -> u32 {
+        self.word(place).load(Ordering::Relaxed)
     }
 
     fn result(&mut self, pixels: usize) -> Option<&[u32]> {

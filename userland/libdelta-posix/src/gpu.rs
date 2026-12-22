@@ -218,3 +218,62 @@ pub fn before_present() {
         finish();
     }
 }
+
+/// Computing by that computer. `cl.c` calls these functions only while it holds its lock.
+static COMPUTER: Global<Option<Host3d>> = Global::new(None);
+
+fn computer() -> &'static mut Option<Host3d> {
+    // SAFETY: the lock of `cl.c` lets in one thread, and nobody keeps the result.
+    unsafe { &mut *COMPUTER.get() }
+}
+
+/// Returns 1 if there is another computer. It gives at most `bytes` bytes at once.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostcl_open(bytes: u32) -> i32 {
+    *computer() = Host3d::open(bytes.div_ceil(4) as usize);
+    computer().is_some().into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostcl_close() {
+    *computer() = None;
+}
+
+/// One of the words that it tells, as [`delta_abi::host_3d::FEATURES`].
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostcl_word(place: u32) -> u32 {
+    match computer() {
+        Some(host) if place < 32 => host.told(place as usize),
+        _ => 0,
+    }
+}
+
+/// As [`delta_host3d_command`].
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostcl_command(kind: u32, words: u32) -> *mut u32 {
+    let room = computer()
+        .as_mut()
+        .and_then(|host| host.command(kind, words as usize));
+    room.map_or(core::ptr::null_mut(), |room| room.as_mut_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostcl_submit() -> i32 {
+    computer().as_mut().is_some_and(Host3d::submit).into()
+}
+
+/// Waits until all kernels have ended.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostcl_finish() -> i32 {
+    let end = computer().as_mut().and_then(|host| host.computed(0, 0));
+    end.is_some().into()
+}
+
+/// Waits too, and gives a part of the memory, which is valid until the next command, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostcl_read(first: u32, bytes: u32) -> *const u8 {
+    let part = computer()
+        .as_mut()
+        .and_then(|host| host.computed(first, bytes as usize));
+    part.map_or(core::ptr::null(), <[u8]>::as_ptr)
+}

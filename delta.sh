@@ -620,13 +620,14 @@ cmd_smoke() {
     # On x86_64, a 32-bit x86 program (`Hello32.hsapp`) runs natively in IA-32 compatibility mode.
     # A program in C writes a file and reads it back (TBA-7).
     # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;C++ OK$extra_expect" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;OPENCL OK;C++ OK$extra_expect" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "${extra_cmd[@]}" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \
       "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp" \
       "cat /cd/Disc note.txt" "run /system/bin/bash --version" \
       "run /system/apps/SdlTest.hsapp --selftest" "run /system/apps/Shaders.hsapp --selftest" \
+      "run /system/apps/Compute.hsapp --selftest" \
       "run /system/apps/CxxTest.hsapp"
     # The same disk on the other controller still has the file.
     smoke_one "$a" ahci "saved on IDE;built by delta-cc;Read from the CD" "hello" "cat /user/smoke.txt" \

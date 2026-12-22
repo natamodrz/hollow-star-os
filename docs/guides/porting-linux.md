@@ -117,6 +117,10 @@ test program `/system/apps/SdlTest.hsapp`. A game links it with
 `ports/sdl2/README.md`. `ports/neverball` is a whole game made this way, with its libraries and with
 more than 1000 data files in one.
 
+OpenCL 1.2 programs link with `-lOpenCL` and include `<CL/cl.h>`. Kernels run on all processors, and in
+Hollow Star VM on the graphics processor of the Mac. There are no images, no `double`, and no `printf`
+or `#include` in kernels; `clBuildProgram` says so in its log. `ports/sdl2/test/compute.c` is an example.
+
 ### 4c. Example: Bash (a program with `configure`)
 
 `ports/bash/build.sh x86_64 --pack` shows how to port a program that uses autoconf: run

@@ -41,8 +41,26 @@ rm -f "$root/lib/libc.a"
   -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections -Wall -Wextra \
   -I "$root/include" -c userland/libdelta-posix/src/gles1.c -o "$root/obj/gles1.o"
 rm -f "$root/lib/libGLESv1_CM.a" "$root/lib/libGL.a"
+# A program can link both versions of OpenGL. The functions with the same names are then those of 2.0.
+"$tools/llvm-objcopy" --wildcard --weaken-symbol='gl[A-Z]*' "$root/obj/gles1.o"
 "$tools/llvm-ar" rcs "$root/lib/libGLESv1_CM.a" "$root/obj/gles1.o"
 cp "$root/lib/libGLESv1_CM.a" "$root/lib/libGL.a"
+# OpenGL ES 2.0 (libGLESv2.a). SDL looks for delta_gl2_get_proc only when it runs, so the linker must
+# be told to take the library even if nothing else names it.
+gles2_opt=(-O3 -fno-math-errno)
+[ "$arch" = x86 ] && gles2_opt+=(-msse2 -mfpmath=sse -mstackrealign)
+gles2=()
+rm -f "$root"/obj/gles2-*.o      # so that a failed one is missed below
+for part in glsl shade raster host gles2; do
+  "${DELTA_HOST_CC:-clang}" "${clang_target[@]}" -std=c11 "${gles2_opt[@]}" -ffreestanding -nostdlibinc -fPIE \
+    -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections -Wall -Wextra -Wno-psabi \
+    -I "$root/include" -c "userland/libdelta-posix/src/gles2/$part.c" -o "$root/obj/gles2-$part.o" &
+  gles2+=("$root/obj/gles2-$part.o")
+done
+wait
+rm -f "$root/lib/libGLESv2.a" "$root/lib/libgles2_delta.a"
+"$tools/llvm-ar" rcs "$root/lib/libgles2_delta.a" "${gles2[@]}"
+echo "EXTERN(delta_gl2_get_proc) INPUT(-lgles2_delta)" > "$root/lib/libGLESv2.a"
 for empty in m pthread rt crypt util dl; do
   rm -f "$root/lib/lib$empty.a"
   "$tools/llvm-ar" rcs "$root/lib/lib$empty.a"

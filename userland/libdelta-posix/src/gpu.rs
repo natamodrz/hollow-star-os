@@ -197,6 +197,13 @@ pub extern "C" fn delta_host3d_picture(pixels: u32) -> *const u32 {
     picture.map_or(core::ptr::null(), <[u32]>::as_ptr)
 }
 
+/// Waits for a part of what is drawn into now. It is valid until the next command, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_read(x: u32, y: u32, w: u32, h: u32) -> *const u32 {
+    let part = host().as_mut().and_then(|host| host.part([x, y, w, h]));
+    part.map_or(core::ptr::null(), <[u32]>::as_ptr)
+}
+
 /// `finish` runs before each `delta_window_present`.
 #[unsafe(no_mangle)]
 pub extern "C" fn delta_host3d_before_present(finish: Option<extern "C" fn()>) {

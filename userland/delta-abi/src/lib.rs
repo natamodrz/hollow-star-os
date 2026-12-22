@@ -2046,6 +2046,8 @@ pub mod host_3d {
     pub const FEATURES: usize = 9;
     /// It knows [`DRAW_MORE`], the stencil of [`CLEAR`], and smaller pictures of textures.
     pub const MORE: u32 = 1;
+    /// It knows [`PROGRAM`] and all that follow, for OpenGL ES 2.0.
+    pub const SHADERS: u32 = 2;
 
     pub const COMMANDS: usize = 4096;
     pub const HALF: usize = 2 << 20;
@@ -2069,12 +2071,75 @@ pub mod host_3d {
     /// Number, first byte, bytes, data.
     pub const BUFFER_DATA: u32 = 7;
     pub const DELETE_BUFFER: u32 = 8;
-    /// Copies the picture to this byte of the memory.
+    /// Copies the picture to this byte of the memory. After this, as after [`TARGET`], drawings go
+    /// into it again and not into what [`ATTACH`] has named.
     pub const READ: u32 = 9;
     /// The [`draw`] words, then data that they use.
     pub const DRAW: u32 = 10;
     /// The [`draw`] words, the [`more`] words, then data that they use.
     pub const DRAW_MORE: u32 = 11;
+
+    /// A program of shaders: number, numbers of all uniforms, textures, which of them are cubes
+    /// (bits), numbers of all varyings; then for the vertex shader temporaries, inputs, constants and
+    /// lines of code, and for the fragment shader temporaries, constants and lines of code. Behind
+    /// these 12 words: for each input of the vertex shader its attribute * 4 + part, for each varying
+    /// the temporary of the vertex shader that has it, then constants and code of the vertex shader,
+    /// and those of the fragment shader. A line has 5 words: operation, result, three operands. They
+    /// are explained in `userland/libdelta-posix/src/gles2/glsl.h`.
+    pub const PROGRAM: u32 = 12;
+    pub const DELETE_PROGRAM: u32 = 13;
+    /// Makes a texture that can be drawn into, or makes it new: number (not 0), kind (0 flat, 1 cube,
+    /// 2 depth and stencil), width, height, and 0 if it has all smaller pictures. The first row is
+    /// the lowest one for OpenGL.
+    pub const SURFACE: u32 = 14;
+    /// Whole rows: number, side of the cube, which of the smaller pictures, first row, count, pixels
+    /// (or depths as `f32`).
+    pub const SURFACE_TEXELS: u32 = 15;
+    /// Computes the smaller pictures: number.
+    pub const SURFACE_MIPS: u32 = 16;
+    pub const DELETE_SURFACE: u32 = 17;
+    /// Where the following commands draw: a surface with colors, its side and smaller picture, and a
+    /// surface with depths. `u32::MAX` means none, and four times 0 the picture of [`TARGET`].
+    pub const ATTACH: u32 = 18;
+    /// What to clear (as [`CLEAR`]), four colors (`f32`), depth (`f32`), stencil, `x, y, w, h` in rows
+    /// of the target, colors to write (bits), bits of the stencil to write.
+    pub const CLEAR_MORE: u32 = 19;
+    /// The [`program`] words, all uniforms, then data that they use.
+    pub const DRAW_PROGRAM: u32 = 20;
+    /// Copies a part of the target: `x, y, w, h`, and to which byte of the memory.
+    pub const READ_PART: u32 = 21;
+
+    /// Places of the words of [`DRAW_PROGRAM`]. The first 6 are those of [`draw`].
+    pub mod program {
+        pub const PROGRAM: usize = 6;
+        /// 1 depth test, 2 writes depths, 4 leaves out a side, 8 mixes, 16 cuts, 32 stencil, 64 offset.
+        pub const FLAGS: usize = 7;
+        pub const DEPTH_FUNCTION: usize = 8;
+        pub const CULL: usize = 9;
+        pub const FRONT: usize = 10;
+        /// Factors for the new color, the old color, the new alpha and the old alpha, and both
+        /// equations.
+        pub const BLEND: usize = 11;
+        pub const BLEND_COLOR: usize = 17;
+        pub const MASK: usize = 21;
+        /// `x, y, w, h` in rows of the target.
+        pub const VIEW: usize = 22;
+        pub const DEPTHS: usize = 26;
+        pub const SCISSOR: usize = 28;
+        /// For both sides: function, number, bits to compare, bits to write, and what happens.
+        pub const STENCIL: usize = 32;
+        pub const OFFSET: usize = 46;
+        pub const UNIFORMS: usize = 48;
+        /// 16 with 5 words each, as [`draw::PLACES`](super::draw::PLACES). The last word has 256 too
+        /// if whole numbers become parts of 1.
+        pub const ATTRIBUTES: usize = 52;
+        /// What the attributes are without an array, 4 numbers each.
+        pub const CONSTANTS: usize = 132;
+        /// 16 with a surface, how it goes on in both directions, and bits: 1 smooth when larger, 2
+        /// smaller pictures, 4 smooth when smaller, 8 one goes over into the next.
+        pub const TEXTURES: usize = 196;
+        pub const WORDS: usize = 260;
+    }
 
     /// What takes the commands.
     pub trait Painter {

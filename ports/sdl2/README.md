@@ -8,7 +8,7 @@ ports/sdl2/build.sh x86_64          # or x86; --pack also makes target/ports/Sdl
 ```
 
 `./delta.sh` builds it for every disk (`SYSTEM_PORTS`), and the smoke test runs
-`SdlTest --selftest`, which has to print `SDL OK`.
+`SdlTest --selftest`, which has to print `SDL OK`, and `Shaders --selftest` (`GLES2 OK`).
 
 ## What is here
 
@@ -22,6 +22,7 @@ ports/sdl2/build.sh x86_64          # or x86; --pack also makes target/ports/Sdl
 | `src/thread/hollowstar` | Threads (pthreads of `libdelta-posix`) |
 | `src/filesystem/hollowstar` | `SDL_GetBasePath` and `SDL_GetPrefPath` |
 | `test/sdltest.c` | The test program `/system/apps/SdlTest.hsapp` |
+| `test/shaders.c` | Water, shadows, motion blur, a mirror and a landscape with shaders, and their tests: `/system/apps/Shaders.hsapp` |
 
 SDL's own sources are never committed: they are downloaded to `target/ports/`.
 
@@ -63,14 +64,20 @@ For `x86`, use `DELTA_ARCH=x86` and `target/ports/sdl2-x86/`. The program goes i
 with the processor, or with the graphics processor of the Mac in Hollow Star VM. `sdl2-config
 --libs` links it; the header is `<SDL_opengles.h>`.
 
-- Ask for nothing, or for `SDL_GL_CONTEXT_PROFILE_ES` 1.1. Programs that want version 2 or newer (or
-  the core profile) get an error, because there are no shaders.
+- Ask for nothing, or for `SDL_GL_CONTEXT_PROFILE_ES` 1.1. Version 3 or newer and the core profile
+  give an error.
+- For shaders ask for version 2.0 and link with `sdl2-config --gles2-libs` (it adds `-lGLESv2`); the
+  header is `<SDL_opengles2.h>`. Without the library such a context gives an error. A program that
+  links it has only version 2.0, because both versions have functions with the same names.
+- Shaders are GLSL ES 1.00, with `GL_OES_standard_derivatives` and depth textures. The processor
+  runs them too, but slowly: keep pictures small there.
 - One context at a time. Deleting it gives back its textures and buffers, and a new one can follow.
 - `SDL_GL_SetSwapInterval` knows `0` and `1` (at most 60 pictures per second).
-- `SDL_Renderer` uses OpenGL when the program asks for `SDL_RENDERER_ACCELERATED`. It has no
-  textures as targets; the software renderer, which is the default, has them.
+- `SDL_Renderer` uses OpenGL when the program asks for `SDL_RENDERER_ACCELERATED`. With version 1.1
+  it has no textures as targets; version 2.0 and the software renderer, which is the default, have them.
 - `LIBGL_ALWAYS_SOFTWARE=1` makes the processor draw, also in the virtual machine.
-- `SdlTest --opengl 5` compares pictures that were drawn in each way and prints `SDL GL OK`.
+- `SdlTest --opengl 5` compares pictures that were drawn in each way and prints `SDL GL OK`;
+  `Shaders --opengl 10` does the same with shaders and prints `SDL GLES2 OK`.
 
 There are lights and materials, 3 texture units with `GL_COMBINE`, stencil, clip planes, point sprites
 and polygon offset. Smaller versions of textures (mipmaps) are only used by the Mac. Programs for

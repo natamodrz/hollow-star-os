@@ -5,8 +5,8 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use delta_abi::host_3d::{
-    COMMANDS, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, PICTURE, PLACE, Painter, READ, READY,
-    STATUS, SUBMITTED,
+    COMMANDS, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, PICTURE, PLACE, PROGRAM, Painter, READ,
+    READ_PART, READY, STATUS, SUBMITTED,
 };
 use delta_abi::{HostMemory, MSG_HOST_3D, SVC_HOST, host_gpu, pack_msg};
 
@@ -16,6 +16,8 @@ use crate::{Shm, port_send, service_lookup, sleep_ms, uptime_ms, yield_now};
 const START_MS: u64 = 400;
 /// After this time without an answer, the program draws by itself.
 const PATIENCE_MS: u64 = 3000;
+/// The same for a program with shaders, which the other side must compile first.
+const COMPILER_MS: u64 = 20_000;
 
 /// Where one program draws.
 pub struct Host3d {
@@ -24,6 +26,7 @@ pub struct Host3d {
     /// Words in this half.
     used: usize,
     works: bool,
+    patience: u64,
 }
 
 impl Host3d {
@@ -37,6 +40,7 @@ impl Host3d {
             half: 0,
             used: 0,
             works: true,
+            patience: PATIENCE_MS,
         };
         for (i, word) in MAGIC.into_iter().enumerate() {
             host.word(i).store(word, Ordering::Relaxed);
@@ -82,6 +86,9 @@ impl Host3d {
         if self.used + words + 1 > ROOM && !self.submit() {
             return None;
         }
+        if kind == PROGRAM {
+            self.patience = COMPILER_MS;
+        }
         let start = self.used;
         self.used += words + 1;
         let first = COMMANDS + self.half * HALF;
@@ -115,7 +122,7 @@ impl Host3d {
         while self.word(DONE).load(Ordering::Acquire) != number {
             turns += 1;
             if turns.is_multiple_of(64) {
-                if uptime_ms() - start > PATIENCE_MS {
+                if uptime_ms() - start > self.patience {
                     crate::println!("[3d]     The graphics of this computer do not answer");
                     self.works = false;
                     return false;
@@ -137,11 +144,27 @@ impl Host3d {
             return None;
         }
         self.command(READ, 1)?[0] = PICTURE as u32;
+        self.result(pixels)
+    }
+
+    /// Finishes everything and gives a part of what is drawn into now, `x, y, w, h`.
+    pub fn part(&mut self, area: [u32; 4]) -> Option<&[u32]> {
+        let pixels = (area[2] as usize).checked_mul(area[3] as usize)?;
+        if pixels > self.room() {
+            return None;
+        }
+        let words = self.command(READ_PART, 5)?;
+        words[..4].copy_from_slice(&area);
+        words[4] = PICTURE as u32;
+        self.result(pixels)
+    }
+
+    fn result(&mut self, pixels: usize) -> Option<&[u32]> {
         if !self.submit() || !self.wait() {
             return None;
         }
-        // SAFETY: every bit pattern is a valid `u32`, and the other side writes there only for a
-        // `READ` command, which needs `&mut self`.
+        // SAFETY: every bit pattern is a valid `u32`, and the other side writes there only for
+        // `READ` and `READ_PART`, which need `&mut self`.
         let all = unsafe { self.memory[PICTURE..].align_to::<u32>().1 };
         all.get(..pixels)
     }

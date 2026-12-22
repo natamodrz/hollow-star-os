@@ -27,8 +27,9 @@
  * and presents the changed rectangle. Keys come as key-down / key-up events with USB HID usages,
  * which are the numbers of SDL_Scancode; typed characters come separately for text input. The
  * relative mouse mode is the pointer lock of the desktop. Windows open in Game Mode, unless the
- * hint SDL_HOLLOWSTAR_GAME_MODE is "0". OpenGL is the ES 1.1 of libGLESv1_CM, which draws into the
- * same picture: one context at a time, because the library has one set of textures and settings. */
+ * hint SDL_HOLLOWSTAR_GAME_MODE is "0". OpenGL is the ES 1.1 of libGLESv1_CM, or the ES 2.0 of
+ * libGLESv2 if the program links it. They draw into the same picture: one context at a time, because
+ * a library has one set of textures and settings. */
 
 #include <delta/window.h>
 #include <GLES/gl.h>
@@ -50,15 +51,36 @@
 /* Events read from one window in one call of SDL_PumpEvents. */
 #define EVENTS_PER_PUMP 256
 
+/* libGLESv2 is there only if the program links it. */
+extern void delta_gl2_set_framebuffer(uint32_t *pixels, int w, int h) __attribute__((weak));
+extern void delta_gl2_reset(void) __attribute__((weak));
+extern void *delta_gl2_get_proc(const char *name) __attribute__((weak));
+
 static SDL_VideoDevice *current_device;
 
 /* The one OpenGL context: its address is its handle. */
 static struct
 {
     SDL_bool exists;
+    SDL_bool shaders;    /* OpenGL ES 2.0 */
     SDL_Window *window;  /* where it draws, or NULL */
     int interval;
 } context;
+
+/* Whether the program has OpenGL ES 2.0. The renderer "opengles2" asks too. */
+SDL_bool HOLLOWSTAR_HasShaders(void)
+{
+    return delta_gl2_get_proc ? SDL_TRUE : SDL_FALSE;
+}
+
+static void HOLLOWSTAR_DrawInto(uint32_t *picture, int w, int h)
+{
+    if (context.shaders) {
+        delta_gl2_set_framebuffer(picture, w, h);
+    } else {
+        delta_gl_set_framebuffer(picture, w, h);
+    }
+}
 
 /* Opens the desktop window the first time it is needed, when the title is known. */
 static int HOLLOWSTAR_Open(SDL_Window *window)
@@ -131,7 +153,7 @@ static void HOLLOWSTAR_DestroyWindow(_THIS, SDL_Window *window)
     }
     if (context.window == window) {
         context.window = NULL;
-        delta_gl_set_framebuffer(NULL, 0, 0);
+        HOLLOWSTAR_DrawInto(NULL, 0, 0);
     }
     if (data->handle >= 0) {
         delta_window_close(data->handle);
@@ -209,10 +231,12 @@ static int HOLLOWSTAR_GL_LoadLibrary(_THIS, const char *path)
 
 static void *HOLLOWSTAR_GL_GetProcAddress(_THIS, const char *name)
 {
-    void *function = delta_gl_get_proc(name);
-    (void)_this;
+    /* Before there is a context, the version that the program has asked for counts. */
+    const SDL_bool shaders = context.exists ? context.shaders
+                           : (_this->gl_config.major_version == 2 && HOLLOWSTAR_HasShaders());
+    void *function = shaders ? delta_gl2_get_proc(name) : delta_gl_get_proc(name);
     if (!function) {
-        SDL_SetError("OpenGL ES 1.1 has no %s here", name);
+        SDL_SetError("OpenGL ES %s has no %s here", shaders ? "2.0" : "1.1", name);
     }
     return function;
 }
@@ -239,7 +263,7 @@ static int HOLLOWSTAR_GL_MakeCurrent(_THIS, SDL_Window *window, SDL_GLContext wa
 
     if (!window || !wanted) {
         context.window = NULL;
-        delta_gl_set_framebuffer(NULL, 0, 0);
+        HOLLOWSTAR_DrawInto(NULL, 0, 0);
         return 0;
     }
     if (wanted != (SDL_GLContext)&context || !context.exists) {
@@ -253,7 +277,7 @@ static int HOLLOWSTAR_GL_MakeCurrent(_THIS, SDL_Window *window, SDL_GLContext wa
     if (!picture) {
         return SDL_SetError("The window has no picture");
     }
-    delta_gl_set_framebuffer(picture, (int)w, (int)h);
+    HOLLOWSTAR_DrawInto(picture, (int)w, (int)h);
     context.window = window;
     return 0;
 }
@@ -266,12 +290,17 @@ static SDL_GLContext HOLLOWSTAR_GL_CreateContext(_THIS, SDL_Window *window)
         SDL_SetError("Only one OpenGL context at a time");
         return NULL;
     }
-    /* Programs for desktop OpenGL 1.x may work too, newer ones cannot. */
-    if (profile == SDL_GL_CONTEXT_PROFILE_CORE || major > 1) {
-        SDL_SetError("Only OpenGL ES 1.1, not version %d.%d", major, _this->gl_config.minor_version);
+    /* Programs for desktop OpenGL 1.x and 2.x may work too, newer ones cannot. */
+    if (profile == SDL_GL_CONTEXT_PROFILE_CORE || major > 2) {
+        SDL_SetError("Only OpenGL ES 1.1 and 2.0, not version %d.%d", major, _this->gl_config.minor_version);
+        return NULL;
+    }
+    if (major == 2 && !HOLLOWSTAR_HasShaders()) {
+        SDL_SetError("This program was built without OpenGL ES 2.0 (-lGLESv2)");
         return NULL;
     }
     context.exists = SDL_TRUE;
+    context.shaders = major == 2 ? SDL_TRUE : SDL_FALSE;
     context.interval = 0;
     if (HOLLOWSTAR_GL_MakeCurrent(_this, window, (SDL_GLContext)&context) < 0) {
         context.exists = SDL_FALSE;
@@ -284,7 +313,11 @@ static void HOLLOWSTAR_GL_DeleteContext(_THIS, SDL_GLContext old)
 {
     (void)_this;
     if (old == (SDL_GLContext)&context && context.exists) {
-        delta_gl_reset();
+        if (context.shaders) {
+            delta_gl2_reset();
+        } else {
+            delta_gl_reset();
+        }
         context.exists = SDL_FALSE;
         context.window = NULL;
     }

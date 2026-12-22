@@ -132,7 +132,9 @@
 
 /* Drawing: OpenGL ES 1.1 (libGLESv1_CM), and the software renderer, which is tried first. */
 #define SDL_VIDEO_OPENGL_ES 1
+#define SDL_VIDEO_OPENGL_ES2 1
 #define SDL_VIDEO_RENDER_OGL_ES 1
+#define SDL_VIDEO_RENDER_OGL_ES2 1
 #define SDL_VIDEO_RENDER_SW 1
 
 #endif /* SDL_config_h_ */

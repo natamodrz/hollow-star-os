@@ -113,7 +113,7 @@ absolute path only. `ports/cxx-test` checks all of this in the smoke test (`C++ 
 system (desktop windows, keys with key-up events, mouse and pointer lock, sound, threads) and the
 test program `/system/apps/SdlTest.hsapp`. A game links it with
 `$(target/ports/sdl2-x86_64/prefix/bin/sdl2-config --cflags --libs)`. It draws with
-`SDL_Renderer`, a window surface, or OpenGL ES 1.1 (`SDL_GL_CreateContext`; no shaders). See
+`SDL_Renderer`, a window surface, or OpenGL ES 1.1 or, with shaders, 2.0 (`SDL_GL_CreateContext`). See
 `ports/sdl2/README.md`. `ports/neverball` is a whole game made this way, with its libraries and with
 more than 1000 data files in one.
 

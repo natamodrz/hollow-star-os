@@ -8,6 +8,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write;
 use core::ptr::null_mut;
 use core::slice;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use libdelta::delta_abi::errno as code;
 use libdelta::{Shm, fs};
@@ -105,10 +106,40 @@ struct Out {
     len: usize,
 }
 
+impl Out {
+    /// Gives what waits and is empty then.
+    fn take(&mut self) -> ([u8; 256], usize) {
+        (self.bytes, core::mem::take(&mut self.len))
+    }
+}
+
 static OUT: Global<Out> = Global::new(Out {
     bytes: [0; 256],
     len: 0,
 });
+
+/// Whether a thread is using `OUT`. Every sleep of every thread shows what waits there.
+static OUT_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Runs `what` with the text that waits, while no other thread changes it.
+fn with_out<T>(what: impl FnOnce(&mut Out) -> T) -> T {
+    // A signal handler may write while its own thread is in here, so this does not wait for ever.
+    let mut rounds = 0;
+    while OUT_BUSY.swap(true, Ordering::Acquire) && rounds < 1100 {
+        if rounds < 1000 {
+            libdelta::yield_now();
+        } else {
+            libdelta::sleep_ms(1);
+        }
+        rounds += 1;
+    }
+    // SAFETY: `OUT` is used only here, by the thread that has set `OUT_BUSY`, and `what` does not
+    // come back here. The one that has waited in vain is a handler on top of the thread that is in
+    // here, which goes on only after it; the length is always within the array.
+    let result = what(unsafe { OUT.get() });
+    OUT_BUSY.store(false, Ordering::Release);
+    result
+}
 
 fn table() -> &'static mut Table {
     // SAFETY: programs have one thread, and no caller keeps the reference across another call.
@@ -129,12 +160,8 @@ fn show(bytes: &[u8]) {
 }
 
 pub fn flush_out() {
-    // SAFETY: see `table`.
-    let out = unsafe { OUT.get() };
-    if out.len > 0 {
-        show(&out.bytes[..out.len]);
-        out.len = 0;
-    }
+    let (bytes, len) = with_out(Out::take);
+    show(&bytes[..len]);
 }
 
 /// For `fflush` (`src/c/stdio.c`): what was written to the terminal goes on the screen now.
@@ -144,19 +171,22 @@ pub extern "C" fn __delta_flush_terminal() {
     flush_out();
 }
 
-fn to_screen(bytes: &[u8]) {
-    for byte in bytes {
-        // SAFETY: see `table`; the reference ends before `flush_out` takes another.
-        if unsafe { OUT.get() }.len == 256 {
-            flush_out();
+fn to_screen(mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        let line = bytes.iter().position(|byte| *byte == b'\n');
+        let (taken, full) = with_out(|out| {
+            let room = out.bytes.len() - out.len;
+            let count = line.map_or(bytes.len(), |at| at + 1).min(room);
+            out.bytes[out.len..out.len + count].copy_from_slice(&bytes[..count]);
+            out.len += count;
+            let ends = line.is_some_and(|at| at < count) || out.len == out.bytes.len();
+            (count, ends.then(|| out.take()))
+        });
+        // The other threads need not wait until it is on the screen.
+        if let Some((text, len)) = full {
+            show(&text[..len]);
         }
-        // SAFETY: as above.
-        let out = unsafe { OUT.get() };
-        out.bytes[out.len] = *byte;
-        out.len += 1;
-        if *byte == b'\n' {
-            flush_out();
-        }
+        bytes = &bytes[taken..];
     }
 }
 

@@ -34,6 +34,25 @@ diff -ruN a/src/dynapi/SDL_dynapi.h b/src/dynapi/SDL_dynapi.h
  #elif defined(__PSP__) && __PSP__
  #define SDL_DYNAMIC_API 0
  #elif defined(__riscos__) && __riscos__ /* probably not useful on RISC OS, since dlopen() can't be used when using static linking. */
+diff -ruN a/src/render/opengles2/SDL_render_gles2.c b/src/render/opengles2/SDL_render_gles2.c
+--- a/src/render/opengles2/SDL_render_gles2.c	2025-01-01 16:47:53
++++ b/src/render/opengles2/SDL_render_gles2.c	2026-12-22 18:00:00
+@@ -2039,6 +2039,15 @@
+     int profile_mask = 0, major = 0, minor = 0;
+     SDL_bool changed_window = SDL_FALSE;
+ 
++#ifdef SDL_VIDEO_DRIVER_HOLLOWSTAR
++    {
++        /* Asked before the window is made again. */
++        extern SDL_bool HOLLOWSTAR_HasShaders(void);
++        if (!HOLLOWSTAR_HasShaders()) {
++            return SDL_SetError("This program was built without OpenGL ES 2.0 (-lGLESv2)");
++        }
++    }
++#endif
+     if (SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, &profile_mask) < 0) {
+         goto error;
+     }
 diff -ruN a/src/video/SDL_sysvideo.h b/src/video/SDL_sysvideo.h
 --- a/src/video/SDL_sysvideo.h	2025-05-19 23:24:41
 +++ b/src/video/SDL_sysvideo.h	2026-12-18 13:28:21

@@ -198,16 +198,17 @@ impl Labels {
 /// Place, shape and look of the pointer.
 type Drawn = (i32, i32, Shape, shell::Pointer);
 
-/// What happens while the left button is held.
+/// What happens while the left button is held. Windows are known by their number, because another
+/// one can open and become active in the meantime.
 #[derive(Clone, Copy)]
 enum Grab {
     None,
-    /// Moves the top window, held at this point.
-    Move(i32, i32),
-    /// Moves an edge of the top window. The pointer was here, and the picture there.
-    Resize(Edge, (i32, i32), Rect),
-    /// The active window gets the movements.
-    Content,
+    /// Moves this window, held at this point.
+    Move(u32, i32, i32),
+    /// Moves an edge of this window. The pointer was here, and the picture there.
+    Resize(u32, Edge, (i32, i32), Rect),
+    /// This window gets the movements. The desktop with the icons has number 0.
+    Content(u32),
     /// A file is dragged to a window.
     /// With the number of files.
     File(Text<64>, &'static Icon, u32),
@@ -1151,7 +1152,7 @@ impl Desktop {
             self.grab,
             Grab::Move(..) | Grab::Resize(..) | Grab::StartTile(..)
         ) || self.locked()
-            || (self.in_game_mode() && !matches!(self.grab, Grab::Content))
+            || (self.in_game_mode() && !matches!(self.grab, Grab::Content(_)))
             || self.windows.iter().flatten().any(|w| w.motion.is_some());
         if window_busy && part != self.screen.area {
             return true;
@@ -1398,9 +1399,11 @@ impl Desktop {
         }
         let found = self.windows.iter().flatten().position(|w| w.pid == pid);
         if let Some(i) = found {
-            self.windows[i] = None;
+            let number = self.windows[i].take().map(|window| window.number);
             self.windows[i..].rotate_left(1);
-            self.grab = Grab::None;
+            if number.is_some() && number == self.grabbed() {
+                (self.grab, self.snap) = (Grab::None, None);
+            }
             self.screen.change(self.screen.area);
         }
         if self.tray.remove(pid) {
@@ -1608,6 +1611,23 @@ impl Desktop {
     fn focused(&mut self) -> Option<&mut Window> {
         let index = self.focus()?;
         self.windows[index].as_mut()
+    }
+
+    /// Number of the window that is held with the pointer.
+    fn grabbed(&self) -> Option<u32> {
+        match self.grab {
+            Grab::Move(number, ..) | Grab::Resize(number, ..) | Grab::Content(number) => {
+                Some(number)
+            }
+            _ => None,
+        }
+    }
+
+    /// Place of the window with this number, if it can be seen.
+    fn numbered(&self, number: u32) -> Option<usize> {
+        let same = |w: &Window| w.number == number && w.visible();
+        let mut windows = self.windows.iter();
+        windows.position(|w| w.as_ref().is_some_and(same))
     }
 
     /// Gets keys and clicks.
@@ -2669,13 +2689,15 @@ impl Desktop {
         }
 
         match self.grab {
-            Grab::Move(from_x, from_y) => {
-                self.drag(x - from_x, y - from_y);
-                self.update_snap_preview(x, y);
+            Grab::Move(number, from_x, from_y) => {
+                self.drag(number, x - from_x, y - from_y);
+                self.update_snap_preview(number, x, y);
             }
-            Grab::Resize(edge, from, start) => self.resize(edge, x - from.0, y - from.1, start),
-            Grab::Content if (x, y) != (old_x, old_y) => {
-                self.send_pointer(KeyCode::PointerDrag, buttons, x, y);
+            Grab::Resize(number, edge, from, start) => {
+                self.resize(number, edge, x - from.0, y - from.1, start);
+            }
+            Grab::Content(number) if (x, y) != (old_x, old_y) => {
+                self.send_pointer_to(number, KeyCode::PointerDrag, buttons, x, y);
             }
             Grab::File(..) => {
                 self.screen.change(shell::dragged_area(old_x, old_y));
@@ -2699,14 +2721,16 @@ impl Desktop {
         }
         if released != 0 {
             match core::mem::replace(&mut self.grab, Grab::None) {
-                Grab::Move(..) => {
+                Grab::Move(number, ..) => {
                     if let Some(zone) = self.snap.take() {
                         let preview = self.snap_rect(zone, false);
                         self.screen.change_top(preview);
-                        self.apply_snap(zone);
+                        self.apply_snap(number, zone);
                     }
                 }
-                Grab::Content => self.send_pointer(KeyCode::PointerRelease, released, x, y),
+                Grab::Content(number) => {
+                    self.send_pointer_to(number, KeyCode::PointerRelease, released, x, y);
+                }
                 Grab::File(path, ..) => self.drop_file(path, x, y),
                 Grab::StartTile(from, sx, sy) => {
                     let dragged = (x - sx).abs() > 8 || (y - sy).abs() > 8;
@@ -2796,18 +2820,24 @@ impl Desktop {
     fn hold(&mut self, sender: u64) -> Result<DesktopPacket> {
         let (x, y) = self.pointer.ok_or(errno::EPERM)?;
         let window = self.focused().filter(|window| window.pid == sender);
-        let outer = window.ok_or(errno::EPERM)?.outer();
+        let window = window.ok_or(errno::EPERM)?;
+        let (number, outer) = (window.number, window.outer());
         if self.buttons & pointer_btn::LEFT != 0 {
-            self.grab = Grab::Move(x - outer.x, y - outer.y);
+            self.grab = Grab::Move(number, x - outer.x, y - outer.y);
         }
         Ok(DesktopPacket::empty())
     }
 
-    /// Moves the active window so that its title bar starts here.
-    fn drag(&mut self, x: i32, y: i32) {
+    /// Moves a window so that its title bar starts here.
+    fn drag(&mut self, number: u32, x: i32, y: i32) {
         let screen = self.screen.area;
         let lowest = screen.h - self.dock.space() - TITLE_HEIGHT;
-        let Some(window) = self.focused() else { return };
+        let Some(index) = self.numbered(number) else {
+            return;
+        };
+        let Some(window) = &mut self.windows[index] else {
+            return;
+        };
         let (old, before) = (window.outer(), window.covered());
         window.content.x += x.clamp(80 - old.w, screen.w - 80) - old.x;
         window.content.y += y.clamp(TOPBAR_HEIGHT, lowest) - old.y;
@@ -2827,8 +2857,9 @@ impl Desktop {
         }
     }
 
-    fn update_snap_preview(&mut self, x: i32, y: i32) {
-        let resizable = self.focused().is_some_and(|w| w.resizable);
+    fn update_snap_preview(&mut self, number: u32, x: i32, y: i32) {
+        let window = self.numbered(number).and_then(|i| self.windows[i].as_ref());
+        let resizable = window.is_some_and(|w| w.resizable);
         let screen = self.screen.area;
         let next = if !resizable {
             None
@@ -2852,8 +2883,10 @@ impl Desktop {
         }
     }
 
-    fn apply_snap(&mut self, zone: SnapZone) {
-        let Some(index) = self.focus() else { return };
+    fn apply_snap(&mut self, number: u32, zone: SnapZone) {
+        let Some(index) = self.numbered(number) else {
+            return;
+        };
         if zone == SnapZone::Maximize {
             self.fill(index);
             return;
@@ -2874,9 +2907,12 @@ impl Desktop {
         }
     }
 
-    /// Moves an edge of the top window, which had the place `start`.
-    fn resize(&mut self, edge: Edge, x: i32, y: i32, start: Rect) {
-        let borderless = self.focused().is_some_and(|w| w.borderless);
+    /// Moves an edge of a window, which had the place `start`.
+    fn resize(&mut self, number: u32, edge: Edge, x: i32, y: i32, start: Rect) {
+        let Some(index) = self.numbered(number) else {
+            return;
+        };
+        let borderless = self.windows[index].as_ref().is_some_and(|w| w.borderless);
         let room = self.room(borderless);
         let size = |size: i32, change: i32, least: i32, most: i32| match change {
             0 => size,
@@ -2884,13 +2920,23 @@ impl Desktop {
         };
         let width = size(start.w, x * edge.x, MIN_WIDTH, room.w);
         let height = size(start.h, y * edge.y, MIN_HEIGHT, room.h);
-        if let Some(window) = self.focused() {
+        if let Some(window) = &mut self.windows[index] {
             window.resize(width, height);
         }
     }
 
     fn send_pointer(&mut self, kind: KeyCode, buttons: u8, x: i32, y: i32) {
-        if let Some(window) = self.active() {
+        if let Some(number) = self.active().map(|window| window.number) {
+            self.send_pointer_to(number, kind, buttons, x, y);
+        }
+    }
+
+    fn send_pointer_to(&mut self, number: u32, kind: KeyCode, buttons: u8, x: i32, y: i32) {
+        let window = match self.numbered(number) {
+            Some(index) => self.windows[index].as_mut(),
+            None => self.home.as_mut().filter(|_| number == 0),
+        };
+        if let Some(window) = window {
             let (x, y) = (x - window.content.x, y - window.content.y);
             let ch = buttons;
             window.send(Event { kind, ch, x, y });
@@ -2978,7 +3024,7 @@ impl Desktop {
                 self.screen.change(screen);
             }
             self.home_active = true;
-            self.grab = Grab::Content;
+            self.grab = Grab::Content(0);
             return self.send_pointer(KeyCode::PointerClick, buttons, x, y);
         };
         if self.focus() != Some(index) {
@@ -2990,13 +3036,13 @@ impl Desktop {
         };
         match window.part(x, y) {
             Some(Part::Content) => {
-                self.grab = Grab::Content;
+                self.grab = Grab::Content(window.number);
                 self.send_pointer(KeyCode::PointerClick, buttons, x, y);
             }
             _ if buttons & pointer_btn::LEFT == 0 => {}
             Some(Part::Edge(edge)) => {
                 window.start_resize(edge.x < 0);
-                self.grab = Grab::Resize(edge, (x, y), window.content);
+                self.grab = Grab::Resize(window.number, edge, (x, y), window.content);
             }
             Some(Part::Title) => {
                 let now = uptime_ms();
@@ -3007,7 +3053,7 @@ impl Desktop {
                     return self.fill(index);
                 }
                 let outer = window.outer();
-                self.grab = Grab::Move(x - outer.x, y - outer.y);
+                self.grab = Grab::Move(window.number, x - outer.x, y - outer.y);
             }
             Some(_) if self.setup => {}
             Some(Part::Minimize) => self.minimize(index),
@@ -3120,8 +3166,12 @@ impl Desktop {
         };
         match self.grab {
             Grab::Move(..) => return Shape::Move,
-            Grab::Resize(edge, ..) => return Shape::Edge(edge),
-            Grab::Content => return program(active),
+            Grab::Resize(_, edge, ..) => return Shape::Edge(edge),
+            Grab::Content(0) => return program(self.home.as_ref()),
+            Grab::Content(number) => {
+                let index = self.numbered(number);
+                return program(index.and_then(|i| self.windows[i].as_ref()));
+            }
             Grab::File(..) | Grab::StartTile(..) => return arrow,
             Grab::None => {}
         }
@@ -3272,7 +3322,7 @@ impl Desktop {
             || self.menu != Menu::None
             || self.snap.is_some()
             || self.notifs.any()
-            || !matches!(self.grab, Grab::None | Grab::Content)
+            || !matches!(self.grab, Grab::None | Grab::Content(_))
         {
             return None;
         }

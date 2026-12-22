@@ -13,7 +13,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::fmt::{self, Write};
 use core::ptr::null_mut;
 use core::slice;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use libdelta::delta_abi::errno as code;
 use libdelta::{Shm, fs};
@@ -303,6 +303,9 @@ pub fn share_all() {
 
 /// In the copy after `fork`, which does not have the shared memory of the original.
 pub fn forked() {
+    // The other threads of the original are not here to finish.
+    SHOWING.store(0, Ordering::Relaxed);
+    OUT_BUSY.store(false, Ordering::Relaxed);
     for file in open_files() {
         if matches!(file.content, Content::Read(_) | Content::Lazy(..)) {
             core::mem::forget(core::mem::replace(&mut file.content, Content::Unread));
@@ -432,9 +435,32 @@ fn show(bytes: &[u8]) {
     }
 }
 
+/// The thread that is showing text it took out of `OUT`, plus one. The next one takes its text only
+/// afterwards, so that the text of several threads keeps its order.
+static SHOWING: AtomicUsize = AtomicUsize::new(0);
+
 pub fn flush_out() {
+    // Threads that sleep often come here for nothing.
+    if SHOWING.load(Ordering::Acquire) == 0 && with_out(|out| out.len) == 0 {
+        return;
+    }
+    let me = libdelta::gettid() + 1;
+    let mut rounds = 0;
+    let mine = loop {
+        match SHOWING.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => break true,
+            // A signal handler on top of the thread that shows text, or one that never comes back.
+            Err(other) if other == me || rounds == 3000 => break false,
+            Err(_) if rounds < 1000 => libdelta::yield_now(),
+            Err(_) => libdelta::sleep_ms(1),
+        }
+        rounds += 1;
+    };
     let (bytes, len) = with_out(Out::take);
     show(&bytes[..len]);
+    if mine {
+        SHOWING.store(0, Ordering::Release);
+    }
 }
 
 /// For `fflush` (`src/c/stdio.c`): what was written to the terminal goes on the screen now.
@@ -453,11 +479,11 @@ fn to_screen(mut bytes: &[u8]) {
             out.bytes[out.len..out.len + count].copy_from_slice(&bytes[..count]);
             out.len += count;
             let ends = line.is_some_and(|at| at < count) || out.len == out.bytes.len();
-            (count, ends.then(|| out.take()))
+            (count, ends)
         });
-        // The other threads need not wait until it is on the screen.
-        if let Some((text, len)) = full {
-            show(&text[..len]);
+        // Other threads can go on writing until it is on the screen.
+        if full {
+            flush_out();
         }
         bytes = &bytes[taken..];
     }

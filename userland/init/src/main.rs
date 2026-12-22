@@ -16,6 +16,7 @@ use libdelta::{
 };
 
 static VFSD: &[u8] = include_bytes!(env!("PROGRAM_VFSD"));
+static NETFS: &[u8] = include_bytes!(env!("PROGRAM_NETFS"));
 static PIPES: &[u8] = include_bytes!(env!("PROGRAM_PIPES"));
 static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
 
@@ -69,6 +70,10 @@ fn start_files() {
     if let Err(code) = spawn_elf("vfsd", VFSD) {
         println!("[init]   Cannot start the file server: error {code}");
         return;
+    }
+    // Connects to other computers only when the user asks for it.
+    if let Err(code) = spawn_elf("netfs", NETFS) {
+        println!("[init]   Cannot start the server of network drives: error {code}");
     }
     wait_for_service(SVC_VFS);
     let mut count = 0;

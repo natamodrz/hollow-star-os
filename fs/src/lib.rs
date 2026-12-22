@@ -905,6 +905,12 @@ impl<D: Disk> Vfs<D> {
                     let _ = writeln!(text, "{}", session.name());
                 }
             }
+            // Their user numbers.
+            "proc/users" => {
+                for (_, user) in self.logins.iter().flatten() {
+                    let _ = writeln!(text, "{user}");
+                }
+            }
             "proc/mounts" => {
                 for mount in self.mounts.iter_mut().flatten() {
                     let (name, disk) = (mount.name, mount.disk);

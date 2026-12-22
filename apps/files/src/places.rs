@@ -1,13 +1,17 @@
 //! List of places at the left edge of a window: pinned folders, disks and the network.
 
-use libdelta::delta_abi::errno;
+use core::fmt::Write;
+
+use libdelta::delta_abi::{NET_FOLDER, errno};
 use libdelta::{Result, fs};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{
-    ACCENT_DIM, BORDER, Canvas, MUTED, PANEL, Rect, TEXT, Text, client, font, icons, settings,
+    ACCENT_DIM, BORDER, Canvas, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, client, font, icons,
+    settings,
 };
 
-use crate::items::{DESKTOP, Kind, Path};
+use crate::connect::{self, Saved};
+use crate::items::{self, DESKTOP, Item, Kind, Path};
 
 pub const WIDTH: i32 = 172;
 /// Narrower windows have no list.
@@ -16,6 +20,7 @@ const TITLE: i32 = 24;
 const ROW: i32 = 28;
 const MAX_PINS: usize = 6;
 pub const MAX_DISKS: usize = 8;
+const MAX_NETWORK: usize = 6;
 const DOCUMENTS: &str = "/user/documents";
 const MUSIC: &str = "/user/music";
 /// Folders that are pinned at first.
@@ -30,8 +35,28 @@ pub struct Places {
     disks: [Option<Path>; MAX_DISKS],
     disk_names: [Text<40>; MAX_DISKS],
     kinds: [Option<Kind>; MAX_DISKS],
-    /// [`SHARED`], if it exists.
-    network: [Option<Path>; 1],
+    /// [`SHARED`], if it exists, and the network drives.
+    network: [Option<Path>; 1 + MAX_NETWORK],
+    /// Servers that were connected before, as `net://` and their name.
+    known: [Option<Path>; MAX_NETWORK],
+}
+
+/// What the user can click in the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    Folder(Path),
+    /// A server that is not connected now, as `net://` and its name.
+    Server(Path),
+    /// The button that adds a network drive.
+    Add,
+}
+
+/// Number of the title of the network places.
+const NETWORK: i32 = 3;
+
+/// The button at the right end of a title.
+fn add_button(title: Rect) -> Rect {
+    Rect::new(title.x + title.w - 25, title.y + 2, 22, 20)
 }
 
 /// Where a click next to the name of a disk ejects it.
@@ -67,8 +92,43 @@ impl Places {
         }
         (self.disks, self.disk_names) = (disks, names);
         let shared = fs::stat(SHARED).is_ok_and(|found| found.is_dir);
-        let network = [shared.then(|| Path::from(SHARED))];
-        changed | (core::mem::replace(&mut self.network, network) != network)
+        let mut network = [None; 1 + MAX_NETWORK];
+        network[0] = shared.then(|| Path::from(SHARED));
+        if let Ok(list) = fs::list(NET_FOLDER) {
+            let names = core::str::from_utf8(&list).unwrap_or("").lines();
+            let names = names.filter_map(Item::parse);
+            for (place, item) in network[1..].iter_mut().zip(names) {
+                *place = items::join(NET_FOLDER, &item.name).ok();
+            }
+        }
+        let changed = changed | (core::mem::replace(&mut self.network, network) != network);
+        if changed {
+            self.read_known();
+        }
+        changed
+    }
+
+    /// Finds the servers from earlier that are not connected.
+    pub fn read_known(&mut self) {
+        let network = self.network;
+        let connected = |saved: &Saved| {
+            let mut drives = network[1..].iter().flatten();
+            drives.any(|path| path.rsplit_once('/').is_some_and(|p| p.1 == saved.name))
+        };
+        let list = connect::load();
+        let mut saved = Saved::all(&list).filter(|saved| !connected(saved));
+        self.known = [(); MAX_NETWORK].map(|()| {
+            saved.next().map(|saved| {
+                let mut place = Path::default();
+                let _ = write!(place, "net://{}", saved.name);
+                place
+            })
+        });
+    }
+
+    /// Whether a network drive is connected.
+    pub fn has(&self, drive: &str) -> bool {
+        self.network.iter().flatten().any(|path| &**path == drive)
     }
 
     /// Folders, names and kinds of the disks that can be ejected.
@@ -133,28 +193,37 @@ impl Places {
             (tr("Disks", "Dyski"), &self.disks[..]),
             (tr("Network", "Sieć"), &self.network[..]),
         ];
+        let known = self.known.iter().flatten();
         for (title, paths) in groups {
             visit(Rect::new(6, y, WIDTH - 12, TITLE), title, None);
             y += TITLE;
-            for path in paths.iter().flatten() {
+            let more = known.clone().filter(|_| paths.len() == self.network.len());
+            for path in paths.iter().flatten().chain(more) {
                 visit(Rect::new(6, y, WIDTH - 12, ROW - 2), "", Some(path));
                 y += ROW;
             }
             y += 4;
         }
-        if self.network != [None] {
+        if self.network.iter().any(Option::is_some) || known.count() > 0 {
             return;
         }
         let none = tr("No network places", "Brak miejsc sieciowych");
         visit(Rect::new(6, y - 4, WIDTH - 12, TITLE), none, None);
     }
 
-    /// Folder at a point.
-    pub fn hit(&self, top: i32, x: i32, y: i32) -> Option<Path> {
+    /// What is at a point.
+    pub fn hit(&self, top: i32, x: i32, y: i32) -> Option<Hit> {
         let mut found = None;
+        let mut titles = 0;
         self.lines(top, |area, _, path| {
-            if area.contains(x, y) {
-                found = path.copied();
+            titles += i32::from(path.is_none());
+            if path.is_none() && titles == NETWORK && add_button(area).contains(x, y) {
+                found = Some(Hit::Add);
+            } else if area.contains(x, y) {
+                found = path.map(|path| match path.starts_with("net://") {
+                    true => Hit::Server(*path),
+                    false => Hit::Folder(*path),
+                });
             }
         });
         found
@@ -162,7 +231,8 @@ impl Places {
 
     /// Whether a click at this place is for ejecting the disk.
     pub fn ejects(&self, path: &str, x: i32) -> bool {
-        x >= WIDTH - 6 - EJECT && self.removable().any(|disk| **disk.0 == *path)
+        let drive = fs::network_drive(path).is_some() || self.removable().any(|d| **d.0 == *path);
+        x >= WIDTH - 6 - EJECT && drive
     }
 
     /// `open` is the folder that the window shows.
@@ -180,6 +250,11 @@ impl Places {
                     _ => (&font::TEXT, row.x + 8),
                 };
                 canvas.text(letters, x, row.y + 7, title, MUTED);
+                if titles == NETWORK {
+                    let button = add_button(row);
+                    canvas.rounded(button, 6, PANEL_ALT, 255);
+                    canvas.icon(&icons::PLUS, button.x - 1, button.y - 2, 24);
+                }
                 return;
             };
             if &**path == open {
@@ -203,7 +278,8 @@ impl Places {
                 _ => describe(path),
             };
             let mut room = row.w - 42;
-            if titles == 2 && fs::can_eject(path) {
+            let known = path.starts_with("net://");
+            if titles == 2 && fs::can_eject(path) || fs::network_drive(path).is_some() {
                 room -= EJECT;
                 let x = row.x + row.w - EJECT + 1;
                 canvas.icon(&icons::EJECT, x, row.y + 1, 24);
@@ -212,7 +288,9 @@ impl Places {
                 canvas.icon(icon, row.x + 6, row.y + 1, 24);
             }
             let name = font::TEXT.shorten(name, room);
-            canvas.text(&font::TEXT, row.x + 36, row.y + 8, &name, TEXT);
+            // Servers that are not connected are grey.
+            let color = if known { MUTED } else { TEXT };
+            canvas.text(&font::TEXT, row.x + 36, row.y + 8, &name, color);
         });
         canvas.set_clip(clip);
     }
@@ -226,6 +304,7 @@ fn describe(path: &str) -> (&'static str, &str) {
         DOCUMENTS => ("text", tr("Documents", "Dokumenty")),
         MUSIC => ("player", tr("Music", "Muzyka")),
         SHARED => ("folder", tr("Mac folder", "Folder Maca")),
+        _ if fs::is_network(path) || path.starts_with("net://") => ("network", name),
         _ => ("folder", name),
     }
 }

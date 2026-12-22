@@ -254,6 +254,24 @@ pub const MSG_KBD_DIAG: u64 = 0x603;
 pub const SVC_USB: &str = "svc.usb";
 /// Wired network (Standard edition, `drv-net`).
 pub const SVC_NET: &str = "svc.net";
+/// Network drives (`fs/netfs`): takes the requests of `svc.vfs` for paths below [`NET_FOLDER`].
+/// Standard edition.
+pub const SVC_NETFS: &str = "svc.netfs";
+/// Folder with the network drives of an account, such as `/net/Music`. [`MSG_VFS_EJECT`] disconnects
+/// one, [`MSG_VFS_STATFS`] with its path gives one [`VfsPartitionStat`] (without `mount`), and the
+/// `size` that [`MSG_VFS_STAT`] gives for the folder itself grows with every change that is made in
+/// one of the drives through this computer.
+pub const NET_FOLDER: &str = "/net";
+/// Connects a drive to a server (request and reply: [`VfsPacket`]). `path` is the name it should get,
+/// `offset` one of `NETFS_*`, and the `Shm` has the address (`host[:port]/folder`; for SMB the share
+/// comes first), the user and the password, separated by zero bytes; the server clears it. Reply:
+/// `path` = its folder.
+pub const MSG_NETFS_CONNECT: u64 = 0x7D0;
+pub const NETFS_FTP: u64 = 0;
+/// SMB 2 of Windows, Samba and macOS.
+pub const NETFS_SMB: u64 = 1;
+/// Longest name of a network drive in bytes.
+pub const NETFS_NAME: usize = 16;
 /// Pipes between programs in C (`userland/pipes`). Standard edition.
 pub const SVC_PIPE: &str = "svc.pipe";
 /// New pipe with one reader and one writer. Reply: `flags` = its number, or a negative error.

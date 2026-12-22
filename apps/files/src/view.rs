@@ -5,7 +5,7 @@ use core::fmt::Write;
 use libdelta::delta_abi::{
     ARROW_SHIFT, CLIPBOARD_SIZE, ClockPacket, KeyCode, LAUNCH_DELETE, LAUNCH_FACE, LAUNCH_FOLDER,
     LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM,
-    LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, errno, pointer_btn,
+    LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, NET_FOLDER, errno, pointer_btn,
 };
 use libdelta::{Result, clock, fs, uptime_ms};
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, drag_path, open_path};
@@ -18,10 +18,10 @@ use libdelta_ui::{
     Text, font, icons, menu, settings,
 };
 
-use crate::copy;
 use crate::items::{self, DESKTOP, Item, Kind, Path, TRASH};
-use crate::places::{MAX_DISKS, Places};
+use crate::places::{Hit, MAX_DISKS, Places};
 use crate::spots::Spots;
+use crate::{connect, copy};
 
 const MAX_ITEMS: usize = 150;
 const CELL_WIDTH: i32 = 94;
@@ -57,12 +57,16 @@ enum Action {
     Info,
     Wallpaper,
     Face,
-    Ftp,
+    ConnectFtp,
+    ConnectSmb,
     Keep,
     DeleteAll,
     Arrange,
     Grid,
     Free,
+    Forget,
+    CopyPlace,
+    PastePlace,
 }
 
 impl Action {
@@ -89,7 +93,11 @@ impl Action {
             Self::Arrange => tr("Arrange icons", "Uporządkuj ikony"),
             Self::Grid => tr("Align icons to the grid", "Wyrównuj ikony do siatki"),
             Self::Free => tr("Place icons freely", "Układaj ikony swobodnie"),
-            Self::Ftp => tr("Connect to FTP...", "Połącz z FTP..."),
+            Self::ConnectFtp => tr("FTP server...", "Serwer FTP..."),
+            Self::ConnectSmb => tr("Windows, Samba (SMB)...", "Windows, Samba (SMB)..."),
+            Self::CopyPlace => tr("Copy the location", "Kopiuj lokalizację"),
+            Self::PastePlace => tr("Paste and go there", "Wklej i przejdź"),
+            Self::Forget => tr("Remove from the list", "Usuń z listy"),
         }
     }
 }
@@ -108,7 +116,7 @@ struct Grip {
 const MOST_ACTIONS: usize = 7;
 
 /// In the order of their numbers.
-const ACTIONS: [Action; 17] = [
+const ACTIONS: [Action; 18] = [
     Action::Open,
     Action::Copy,
     Action::Paste,
@@ -125,7 +133,8 @@ const ACTIONS: [Action; 17] = [
     Action::Info,
     Action::Wallpaper,
     Action::Face,
-    Action::Ftp,
+    Action::ConnectFtp,
+    Action::ConnectSmb,
 ];
 
 /// Menus in the top bar.
@@ -138,11 +147,10 @@ pub fn menus(bar: &mut MenuBar) {
         }
     };
     use Action::*;
-    let file = [
-        Open, Info, NewFolder, NewText, Rename, ToTrash, EmptyTrash, Ftp,
-    ];
+    let file = [Open, Info, NewFolder, NewText, Rename, ToTrash, EmptyTrash];
     add(tr("File", "Plik"), &file);
     add(tr("Edit", "Edycja"), &[Copy, Paste]);
+    add(tr("Network", "Sieć"), &[ConnectFtp, ConnectSmb]);
 }
 
 struct Menu {
@@ -157,6 +165,12 @@ struct NewName {
     ending: Text<60>,
     /// The first character replaces the old name.
     untouched: bool,
+}
+
+struct Address {
+    text: Text<96>,
+    /// All of it is selected: the first character replaces it.
+    whole: bool,
 }
 
 struct Press {
@@ -186,11 +200,15 @@ pub struct View {
     scroll: i32,
     bar: ScrollBar,
     places: Places,
+    /// Changes when something on a network drive does (see `NET_FOLDER`).
+    network: usize,
     /// Place in the list whose menu is open.
     pinned: Option<Path>,
     menu: Option<Menu>,
     /// New name of the selected item.
     name: Option<NewName>,
+    /// What is typed as the address.
+    address: Option<Address>,
     press: Option<Press>,
     /// Computer, Trash or a disk that is being moved on the desktop, and how far.
     shift: Option<(usize, i32, i32)>,
@@ -253,9 +271,11 @@ impl View {
             } else {
                 Places::new()
             },
+            network: 0,
             pinned: None,
             menu: None,
             name: None,
+            address: None,
             press: None,
             shift: None,
             grip: None,
@@ -313,12 +333,30 @@ impl View {
             self.checksum = 0;
             self.change_all();
         }
+        let drive = fs::network_drive(&self.dir);
+        if let Some(drive) = drive {
+            if !self.places.has(drive) {
+                // It was disconnected.
+                return self.leave("/");
+            }
+            // Asking the server takes time, so only after changes and when the user wants it.
+            let changes = fs::stat(NET_FOLDER).map_or(0, |folder| folder.size);
+            if self.busy() || changes == self.network && self.checksum != 0 {
+                return;
+            }
+            self.network = changes;
+        }
         let list = fs::list(&self.dir);
+        if let (Err(code), Some(drive)) = (&list, drive) {
+            self.report(Err(*code));
+            // Only this folder may be closed to the user.
+            let refused = matches!(*code, errno::EACCES | errno::ENOENT) && *drive != *self.dir;
+            let parent = self.dir.rsplit_once('/').map_or("/", |p| p.0);
+            return self.leave(&Path::from(if refused { parent } else { "/" }));
+        }
         if list.is_err() && fs::can_eject(&self.dir) {
             // The disk is gone.
-            self.dir = Path::from("/");
-            (self.selected, self.scroll) = (None, 0);
-            return self.reload();
+            return self.leave("/");
         }
         let text = list.as_deref().unwrap_or(&[]);
         let checksum = text.iter().fold(1, |sum: u32, byte| {
@@ -364,6 +402,14 @@ impl View {
         }
         self.selected = selected.and_then(|name| self.find(&name));
         self.change_all();
+    }
+
+    /// Shows another folder instead of one that cannot be read any more.
+    fn leave(&mut self, dir: &str) {
+        self.dir = Path::from(dir);
+        self.unselect();
+        self.scroll = 0;
+        self.reload();
     }
 
     /// The items must stay where they are.
@@ -452,7 +498,7 @@ impl View {
     }
 
     /// Place from the list at a point.
-    fn place(&self, x: i32, y: i32) -> Option<Path> {
+    fn place(&self, x: i32, y: i32) -> Option<Hit> {
         let inside = x < self.side() && (HEADER..self.screen.h - FOOTER).contains(&y);
         self.places.hit(HEADER, x, y).filter(|_| inside)
     }
@@ -649,12 +695,15 @@ impl View {
     fn actions(&self, index: Option<usize>) -> &'static [Action] {
         use Action::*;
         let in_trash = &*self.dir == TRASH;
+        let all_disks = matches!(&*self.dir, "/" | NET_FOLDER);
+        // The Trash only has room for files of `/user`.
+        let no_trash = fs::is_removable(&self.dir) || fs::is_network(&self.dir);
         if index.is_none() && self.several() {
             return match () {
                 () if in_trash => &[Restore, Delete],
-                () if &*self.dir == "/" => &[],
+                () if all_disks => &[],
                 () if fs::is_disc(&self.dir) => &[Copy],
-                () if fs::is_removable(&self.dir) => &[Copy, Delete],
+                () if no_trash => &[Copy, Delete],
                 () => &[Copy, ToTrash],
             };
         }
@@ -664,20 +713,17 @@ impl View {
             Some(kind) if kind.is_disk() => &[Open, Eject, Info],
             Some(_) if in_trash => &[Restore, Delete, Info],
             // Partitions stay where they are.
-            Some(_) if &*self.dir == "/" => &[Open, Info],
+            Some(_) if all_disks => &[Open, Info],
             Some(Kind::Picture) if fs::is_disc(&self.dir) => &[Open, Wallpaper, Face, Copy, Info],
             Some(_) if fs::is_disc(&self.dir) => &[Open, Copy, Info],
             None if fs::is_disc(&self.dir) => &[Info],
-            // The Trash only has room for files of `/user`.
-            Some(Kind::Picture) if fs::is_removable(&self.dir) => {
-                &[Open, Wallpaper, Face, Copy, Rename, Delete, Info]
-            }
-            Some(_) if fs::is_removable(&self.dir) => &[Open, Copy, Rename, Delete, Info],
+            Some(Kind::Picture) if no_trash => &[Open, Wallpaper, Face, Copy, Rename, Delete, Info],
+            Some(_) if no_trash => &[Open, Copy, Rename, Delete, Info],
             Some(Kind::Folder) if !self.home => &[Open, Copy, Rename, Pin, ToTrash, Info],
             Some(Kind::Picture) => &[Open, Wallpaper, Face, Copy, Rename, ToTrash, Info],
             Some(_) => &[Open, Copy, Rename, ToTrash, Info],
             None if in_trash => &[EmptyTrash],
-            None if &*self.dir == "/" => &[],
+            None if all_disks => &[],
             None if self.home && self.spots.grid => {
                 &[NewFolder, NewText, Paste, Arrange, Free, Info]
             }
@@ -688,7 +734,8 @@ impl View {
 
     fn open_menu(&mut self, x: i32, y: i32) {
         let actions = match self.pinned {
-            Some(path) if fs::can_eject(&path) => &[Action::Eject],
+            Some(path) if path.starts_with("net://") => &[Action::Forget],
+            Some(path) if fs::can_eject(&path) || fs::is_network(&path) => &[Action::Eject],
             Some(_) => &[Action::Unpin],
             None => self.actions(self.selected),
         };
@@ -727,12 +774,15 @@ impl View {
 
     /// Icons can be clicked too, but a hand over all of them would be too much.
     pub fn pointer(&self, x: i32, y: i32) -> Pointer {
+        if !self.home && self.menu.is_none() && address_area(self.screen.w).contains(x, y) {
+            return Pointer::Text;
+        }
         Pointer::hand(match &self.menu {
             Some(menu) => menu::hit(menu.area, menu.actions.len(), x, y).is_some(),
             None => {
                 !self.home
                     && (up_button().contains(x, y)
-                        || ftp_button(self.screen.w).contains(x, y)
+                        || refresh_button(self.screen.w).contains(x, y)
                         || self.place(x, y).is_some())
             }
         })
@@ -790,6 +840,7 @@ impl View {
                 self.change_all();
                 if !self.home {
                     self.places.read_pins();
+                    self.places.read_known();
                 }
                 self.reload();
             }
@@ -806,7 +857,15 @@ impl View {
 
     fn key(&mut self, key: KeyCode, ch: char) {
         self.change_all();
+        let place = self.address.is_some() && key == KeyCode::MenuAction;
+        // Edit in the menu bar is for the address while it is typed.
+        let key = match ACTIONS.get(ch as usize) {
+            Some(Action::Copy) if place => KeyCode::CtrlC,
+            Some(Action::Paste) if place => KeyCode::CtrlV,
+            _ => key,
+        };
         if key == KeyCode::MenuAction {
+            self.address = None;
             let Some(action) = ACTIONS.get(ch as usize) else {
                 return;
             };
@@ -814,12 +873,20 @@ impl View {
             // The Trash can always be emptied.
             let possible =
                 self.actions(self.selected).contains(action) || self.actions(None).contains(action);
-            if possible || matches!(*action, Action::EmptyTrash | Action::Ftp) {
+            if possible
+                || matches!(
+                    *action,
+                    Action::EmptyTrash | Action::ConnectFtp | Action::ConnectSmb
+                )
+            {
                 self.perform(*action);
             } else {
                 sound::play(Sound::Exclamation);
             }
             return;
+        }
+        if self.address.is_some() {
+            return self.type_address(key, ch);
         }
         if let Some(name) = &mut self.name {
             match key {
@@ -901,6 +968,94 @@ impl View {
         }
     }
 
+    /// Takes a key while the address is typed.
+    fn type_address(&mut self, key: KeyCode, ch: char) {
+        let Some(address) = &mut self.address else {
+            return;
+        };
+        match key {
+            KeyCode::Char if !ch.is_control() => {
+                if core::mem::take(&mut address.whole) {
+                    address.text = Text::default();
+                }
+                address.text.push(ch);
+            }
+            KeyCode::Backspace if core::mem::take(&mut address.whole) => {
+                address.text = Text::default();
+            }
+            KeyCode::Backspace => address.text.pop(),
+            KeyCode::CtrlA => address.whole = true,
+            KeyCode::Left | KeyCode::Right => address.whole = false,
+            KeyCode::CtrlC | KeyCode::CtrlX => {
+                let copied = client::copy(&address.text);
+                if key == KeyCode::CtrlX && copied.is_ok() {
+                    address.text = Text::default();
+                }
+                self.report(copied);
+            }
+            KeyCode::CtrlV => {
+                let mut buffer = [0; CLIPBOARD_SIZE];
+                let Ok(text) = client::paste(&mut buffer) else {
+                    return sound::play(Sound::Exclamation);
+                };
+                if core::mem::take(&mut address.whole) {
+                    address.text = Text::default();
+                }
+                address.text.push_str(text.lines().next().unwrap_or(""));
+            }
+            KeyCode::Enter => {
+                let text = address.text;
+                if self.visit(&text) {
+                    self.address = None;
+                }
+            }
+            KeyCode::Esc => self.address = None,
+            _ => {}
+        }
+    }
+
+    /// Goes to a typed location: a folder, a file, which is opened, or a server. Returns whether
+    /// there is something.
+    fn visit(&mut self, text: &str) -> bool {
+        let text = text.trim();
+        let result = self.find_place(text);
+        if let Err(code) = result
+            && client::show_error(text, code).is_err()
+        {
+            sound::play(Sound::Error);
+        }
+        result.is_ok()
+    }
+
+    fn find_place(&mut self, text: &str) -> Result<()> {
+        let share = text.strip_prefix("\\\\");
+        if share.is_some() || text.starts_with("ftp://") || text.starts_with("smb://") {
+            let mut url = Text::<96>::default();
+            if let Some(share) = share {
+                url.push_str("smb://");
+                for character in share.chars() {
+                    url.push(if character == '\\' { '/' } else { character });
+                }
+            } else {
+                url.push_str(text);
+            }
+            // The desktop passes no more on.
+            if url.len() > 64 {
+                return Err(errno::EINVAL);
+            }
+            return open_path(LAUNCH_FOLDER, &url);
+        }
+        let path = items::resolve(&self.dir, text)?;
+        if fs::stat(&path)?.is_dir {
+            self.go_to(path);
+            return Ok(());
+        }
+        let (folder, name) = path.rsplit_once('/').ok_or(errno::EINVAL)?;
+        self.go_to(Path::from(if folder.is_empty() { "/" } else { folder }));
+        self.selected = self.find(name);
+        self.open()
+    }
+
     fn unselect(&mut self) {
         self.selected = None;
         self.marks.fill(false);
@@ -927,12 +1082,22 @@ impl View {
             }
             return;
         }
+        self.address = None;
+        if !self.home && address_area(self.screen.w).contains(x, y) {
+            if buttons & pointer_btn::LEFT == 0 {
+                return self.show_menu(x, y, &[Action::CopyPlace, Action::PastePlace]);
+            }
+            self.address = Some(Address {
+                text: Text::from(&*self.dir),
+                whole: true,
+            });
+            return;
+        }
         if !self.home && up_button().contains(x, y) {
             return self.go_up();
         }
-        if !self.home && ftp_button(self.screen.w).contains(x, y) {
-            self.report(open_path(LAUNCH_FOLDER, "ftp://"));
-            return;
+        if !self.home && refresh_button(self.screen.w).contains(x, y) {
+            return self.reload();
         }
         let hit = self.hit(x, y);
         self.pinned = None;
@@ -948,7 +1113,19 @@ impl View {
         }
         self.unselect();
         self.selected = hit;
-        if let Some(path) = self.place(x, y) {
+        let place = self.place(x, y);
+        if let Some(Hit::Add) = place {
+            self.selected = None;
+            return self.show_menu(x, y, &[Action::ConnectFtp, Action::ConnectSmb]);
+        }
+        if let Some(Hit::Server(server)) = place {
+            if buttons & pointer_btn::LEFT != 0 {
+                return self.report(open_path(LAUNCH_FOLDER, &server));
+            }
+            self.pinned = Some(server);
+            return self.open_menu(x, y);
+        }
+        if let Some(Hit::Folder(path)) = place {
             if self.places.ejects(&path, x) {
                 self.pinned = Some(path);
                 return self.perform(Action::Eject);
@@ -959,7 +1136,8 @@ impl View {
                     Err(code) => self.report(Err(code)),
                 };
             }
-            if self.places.is_pinned(&path) || fs::can_eject(&path) {
+            let drive = fs::can_eject(&path) || fs::is_network(&path);
+            if self.places.is_pinned(&path) || drive {
                 self.pinned = Some(path);
                 self.open_menu(x, y);
             }
@@ -1125,7 +1303,12 @@ impl View {
                 }
             }
         }
-        let place = self.place(x, y);
+        let place = match self.place(x, y) {
+            Some(Hit::Folder(path)) => Some(path),
+            // Nothing can be dropped here.
+            Some(_) => return,
+            None => None,
+        };
         let dir = match self.item(target) {
             _ if place.is_some() => place.ok_or(errno::ENOENT),
             Some(item) if item.kind == Kind::Trash => Ok(Path::from(TRASH)),
@@ -1252,7 +1435,24 @@ impl View {
                 let path = self.pinned.take().map_or(path, Ok);
                 return self.eject(path);
             }
-            Action::Ftp => open_path(LAUNCH_FOLDER, "ftp://"),
+            Action::ConnectFtp => open_path(LAUNCH_FOLDER, "ftp://"),
+            Action::ConnectSmb => open_path(LAUNCH_FOLDER, "smb://"),
+            Action::CopyPlace => return self.report(client::copy(&self.dir)),
+            Action::PastePlace => {
+                let mut buffer = [0; CLIPBOARD_SIZE];
+                return match client::paste(&mut buffer) {
+                    Ok(text) => {
+                        self.visit(text.lines().next().unwrap_or(""));
+                    }
+                    Err(code) => self.report(Err(code)),
+                };
+            }
+            Action::Forget => {
+                let server = self.pinned.take().unwrap_or_default();
+                let result = connect::forget(server.trim_start_matches("net://"));
+                self.places.read_known();
+                result
+            }
         };
         self.report(result);
         if action != Action::Open {
@@ -1291,11 +1491,12 @@ impl View {
     }
 
     fn eject(&mut self, path: Result<Path>) {
-        let disc = path.is_ok_and(|path| fs::is_disc(&path));
+        // Only a disk can be unplugged.
+        let quiet = path.is_ok_and(|path| fs::is_disc(&path) || fs::is_network(&path));
         let result = path.and_then(|path| fs::eject(&path));
         self.report(result);
         // A drive that opens says it itself.
-        if result.is_ok() && !disc {
+        if result.is_ok() && !quiet {
             let text = tr("You can unplug the disk now.", "Możesz już odłączyć dysk.");
             let _ = client::show_message(LAUNCH_NOTICE, text);
         }
@@ -1388,6 +1589,7 @@ impl View {
             | Kind::Card
             | Kind::Disc
             | Kind::AudioCd
+            | Kind::Network
             | Kind::Trash
             | Kind::Folder => open_path(LAUNCH_FOLDER, &path),
             Kind::App => open_path(LAUNCH_PROGRAM, &path),
@@ -1538,19 +1740,36 @@ impl View {
         canvas.fill(Rect::new(0, HEADER - 1, w, 1), BORDER);
         canvas.rounded(up_button(), 6, PANEL_ALT, 255);
         canvas.text_centered(&font::BOLD, up_button(), "↑", ACCENT);
-        let ftp = ftp_button(w);
-        canvas.rounded(ftp, 6, PANEL_ALT, 255);
-        canvas.outline(ftp, 6, BORDER);
-        canvas.text_centered(&font::BOLD, ftp, "FTP", ACCENT);
-        let address = Rect::new(46, 7, (ftp.x - 54).max(60), 26);
+        let refresh = refresh_button(w);
+        canvas.rounded(refresh, 6, PANEL_ALT, 255);
+        canvas.icon(&icons::REFRESH, refresh.x + 3, refresh.y + 1, 24);
+        let address = address_area(w);
         canvas.rounded(address, 6, BG, 255);
         canvas.outline(address, 6, BORDER);
         let place = match &*self.dir {
+            _ if self.address.is_some() => "",
             "/" => tr("Computer", "Komputer"),
             TRASH => tr("Trash", "Kosz"),
             dir => dir,
         };
         canvas.text(&font::TEXT, address.x + 10, address.y + 8, place, TEXT);
+        if let Some(typed) = &self.address {
+            canvas.outline(address, 6, ACCENT);
+            let clip = canvas.clip();
+            canvas.set_clip(clip.intersect(address.grow(-3)));
+            // The end stays visible, because typing happens there.
+            let width = font::TEXT.width(&typed.text);
+            let x = address.x + 10 + (address.w - 24 - width).min(0);
+            if typed.whole && width > 0 {
+                let selected = Rect::new(x - 3, address.y + 5, width + 6, 17);
+                canvas.rounded(selected, 4, ACCENT_DIM, 255);
+            }
+            let end = canvas.text(&font::TEXT, x, address.y + 8, &typed.text, TEXT);
+            if !typed.whole || width == 0 {
+                canvas.fill(Rect::new(end + 1, address.y + 6, 2, 15), ACCENT);
+            }
+            canvas.set_clip(clip);
+        }
 
         let footer = Rect::new(0, self.screen.h - FOOTER, w, FOOTER);
         canvas.fill(footer, PANEL);
@@ -1576,8 +1795,12 @@ fn up_button() -> Rect {
     Rect::new(8, 7, 30, 26)
 }
 
-fn ftp_button(width: i32) -> Rect {
-    Rect::new(width - 56, 7, 48, 26)
+fn address_area(width: i32) -> Rect {
+    Rect::new(46, 7, (refresh_button(width).x - 54).max(60), 26)
+}
+
+fn refresh_button(width: i32) -> Rect {
+    Rect::new(width - 38, 7, 30, 26)
 }
 
 fn labels_of<'a>(

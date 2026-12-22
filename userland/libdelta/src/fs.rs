@@ -1,11 +1,11 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
-    MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
-    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT,
-    MSG_VFS_WRITE_FILE, SVC_VFS, VFS_MAX_PATH, VfsPacket, VfsPartitionStat, errno, pack_msg,
-    unpack_msg,
+    LOGIN_ALL_OUT, LOGIN_LOCK, MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_CREATE, MSG_VFS_EJECT,
+    MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
+    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
+    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_MAX_PATH, VfsPacket,
+    VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -66,6 +66,56 @@ pub fn is_disc(path: &str) -> bool {
 /// Whether [`eject`] works with a folder: a disk that can be unplugged or a disc.
 pub fn can_eject(path: &str) -> bool {
     is_removable(path) || is_disc(path)
+}
+
+/// Whether a path is on a network drive, or the folder with all of them.
+pub fn is_network(path: &str) -> bool {
+    let rest = path.strip_prefix(NET_FOLDER);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The folder of the network drive that a path is on.
+pub fn network_drive(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(NET_FOLDER)?.strip_prefix('/')?;
+    let name = rest.split('/').next().filter(|name| !name.is_empty())?;
+    path.get(..NET_FOLDER.len() + 1 + name.len())
+}
+
+/// The folder of a new network drive.
+#[derive(Clone, Copy)]
+pub struct Place(VfsPacket);
+
+impl core::ops::Deref for Place {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        core::str::from_utf8(self.0.path_bytes()).unwrap_or("")
+    }
+}
+
+/// Connects a server as a network drive (`kind` is `delta_abi::NETFS_FTP` or `NETFS_SMB`) and
+/// returns its folder, `/net/` with `name` if that is free. [`eject`] disconnects it. Waits for the
+/// server, which can take some seconds.
+pub fn connect(kind: u64, name: &str, address: &str, user: &str, password: &str) -> Result<Place> {
+    let parts = [address, "\0", user, "\0", password];
+    let mut memory = Shm::new(parts.iter().map(|part| part.len()).sum())?;
+    let mut len = 0;
+    for part in parts {
+        memory[len..len + part.len()].copy_from_slice(part.as_bytes());
+        len += part.len();
+    }
+    let reply = request_to(SVC_NETFS, MSG_NETFS_CONNECT, name, kind, Some(&memory));
+    memory.fill(0);
+    reply.map(Place)
+}
+
+/// Size and free space of the network drive `path`; zeros if its server does not tell.
+pub fn network_space(path: &str) -> Result<(u64, u64)> {
+    let table = Shm::new(size_of::<VfsPartitionStat>())?;
+    request(MSG_VFS_STATFS, path, Some(&table))?;
+    // SAFETY: plain data of the right size, copied without assuming its alignment.
+    let stat = unsafe { table.as_ptr().cast::<VfsPartitionStat>().read_unaligned() };
+    Ok((stat.total_bytes, stat.free_bytes))
 }
 
 pub fn stat(path: &str) -> Result<Stat> {
@@ -308,10 +358,22 @@ fn request(tag: u64, path: &str, memory: Option<&Shm>) -> Result<VfsPacket> {
 }
 
 fn request_at(tag: u64, path: &str, offset: u64, memory: Option<&Shm>) -> Result<VfsPacket> {
+    // Network drives have a server of their own, so that a slow network stops no other files.
+    let server = if is_network(path) { SVC_NETFS } else { SVC_VFS };
+    request_to(server, tag, path, offset, memory)
+}
+
+fn request_to(
+    server: &str,
+    tag: u64,
+    path: &str,
+    offset: u64,
+    memory: Option<&Shm>,
+) -> Result<VfsPacket> {
     if path.len() > VFS_MAX_PATH {
         return Err(errno::EINVAL);
     }
-    let vfs = service_lookup(SVC_VFS)?;
+    let vfs = service_lookup(server)?;
     let mut packet = VfsPacket::for_path(path.as_bytes());
     packet.offset = offset;
     if let Some(memory) = memory {

@@ -3,9 +3,9 @@
 
 //! Files as icons: on the desktop behind all windows, and in windows of their own.
 
+mod connect;
 mod copy;
 mod dialog;
-mod ftp;
 mod items;
 mod places;
 mod spots;
@@ -45,9 +45,9 @@ fn delta_main() -> usize {
         return usize::from(dialog::run(*launch, text).is_err());
     }
     if let Ok((_, path)) = &purpose
-        && path.starts_with("ftp://")
+        && path.contains("://")
     {
-        return usize::from(ftp::run(path).is_err());
+        return usize::from(connect::run(path).is_err());
     }
     let opened = purpose.and_then(|(_, path)| match &*path {
         "desktop" => Ok((Window::background()?, None)),

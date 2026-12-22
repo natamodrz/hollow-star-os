@@ -34,6 +34,31 @@ fn sha256_and_hmac() {
 }
 
 #[test]
+fn md4_md5_and_hmac() {
+    use crate::legacy::{hmac_md5, md4, md5};
+    // RFC 1320 and RFC 1321, appendix A.5.
+    assert_eq!(md4(b""), hex("31d6cfe0d16ae931b73c59d7e0c089c0"));
+    assert_eq!(md4(b"abc"), hex("a448017aaf21d8525fc10ae87aa6729d"));
+    let long = b"12345678901234567890123456789012345678901234567890123456789012345678901234567890";
+    assert_eq!(md4(long), hex("e33b4ddc9c38f2199c3e7b164fcc0536"));
+    assert_eq!(md5(b""), hex("d41d8cd98f00b204e9800998ecf8427e"));
+    assert_eq!(md5(b"abc"), hex("900150983cd24fb0d6963f7d28e17f72"));
+    assert_eq!(md5(long), hex("57edf4a22be3c955ac49da2e2107b67a"));
+    // RFC 2202, cases 2 and 6.
+    assert_eq!(
+        hmac_md5(b"Jefe", &[b"what do ya want ", b"for nothing?"]),
+        hex("750c783e6ab0b503eaa86e310a5db738")
+    );
+    assert_eq!(
+        hmac_md5(
+            &[0xaa; 80],
+            &[b"Test Using Larger Than Block-Size Key - Hash Key First"]
+        ),
+        hex("6b1ab7fe4bd7bf8f0b62e6ce61b9d0cd")
+    );
+}
+
+#[test]
 fn hkdf() {
     // RFC 5869, case 1.
     let prk = hkdf_extract(&hex::<13>("000102030405060708090a0b0c"), &[0x0b; 22]);

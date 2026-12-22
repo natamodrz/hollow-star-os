@@ -35,6 +35,8 @@ pub enum Kind {
     Card,
     Disc,
     AudioCd,
+    /// Network drive, in the folder with all of them.
+    Network,
     Folder,
     App,
     Text,
@@ -53,6 +55,7 @@ impl Kind {
         let mut kind = match path {
             _ if fs::is_disc(path) => Self::Disc,
             _ if fs::is_card(path) => Self::Card,
+            _ if fs::is_network(path) => Self::Network,
             _ => Self::Disk,
         };
         if kind == Self::Disc {
@@ -99,6 +102,7 @@ impl Item {
             Kind::Card => &icons::SDCARD,
             Kind::Disc => &icons::DISC,
             Kind::AudioCd => &icons::AUDIOCD,
+            Kind::Network => &icons::NETWORK,
             Kind::Folder => &icons::FOLDER,
             Kind::App if self.name.starts_with("Install.") => &icons::INSTALL,
             Kind::App => &icons::APP,
@@ -176,6 +180,22 @@ pub fn join(dir: &str, name: &str) -> Result<Path> {
     Ok(path)
 }
 
+/// The path that `text` means in the folder `dir`: `..` leads to the folder above, and without a
+/// slash at the start it is inside `dir`.
+pub fn resolve(dir: &str, text: &str) -> Result<Path> {
+    let mut path = Path::from(if text.starts_with('/') { "/" } else { dir });
+    for name in text.split('/').filter(|name| !matches!(*name, "" | ".")) {
+        path = match name {
+            ".." => match path.rsplit_once('/') {
+                Some((above, _)) if !above.is_empty() => Path::from(above),
+                _ => Path::from("/"),
+            },
+            name => join(&path, name)?,
+        };
+    }
+    Ok(path)
+}
+
 /// First free name like `Letter.txt`, `Letter 2.txt`, and so on.
 pub fn free_path(dir: &str, name: &str) -> Result<Path> {
     let (stem, ending) = match name.rfind('.') {
@@ -218,7 +238,9 @@ pub fn move_to(path: &str, dir: &str) -> Result<()> {
 /// Whether moving `path` into `dir` must be a copy, because `dir` is on another partition.
 pub fn copies(path: &str, dir: &str) -> bool {
     let partition = |path: &str| path.split('/').nth(1).map(Text::<64>::from);
-    partition(path) != partition(dir) && !dir.starts_with(TRASH)
+    let other =
+        partition(path) != partition(dir) || fs::network_drive(path) != fs::network_drive(dir);
+    other && !dir.starts_with(TRASH)
 }
 
 /// Removes a file, or a directory with everything in it.

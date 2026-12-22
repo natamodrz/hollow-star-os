@@ -43,6 +43,8 @@ hollow-star-os/
 │   ├── src/install.rs        # Installs the system on a disk next to other systems
 │   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
+│   ├── netdrive/             # Clients for network drives without a heap: ftp.rs, smb.rs (SMB 2), ntlm.rs (NTLMv2), with host tests
+│   ├── netfs/                # Ring-3 server of network drives (svc.netfs): /net/<name>, one thread for each drive
 │   └── vfsd/                 # Ring-3 file server (svc.vfs)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, PS/2 set-1 to USB usage table in scancode.rs, layout checks)
@@ -84,7 +86,7 @@ hollow-star-os/
 │       └── test/sdltest.c    # SdlTest.hsapp: window, keys, mouse, sound; --selftest for the smoke test
 ├── apps/
 │   ├── calculator/           # Calculator with exact decimals
-│   ├── files/                # Icons on the desktop, file windows, built-in FTP client, messages, wallpapers from files and the Trash
+│   ├── files/                # Icons on the desktop, file windows, network drives (connect.rs), messages, wallpapers from files and the Trash
 │   ├── hello/                # Demo program started from the shell (future: setup, notes, files and others)
 │   ├── hello-c/              # The first program in C (hello.c), built with libdelta-posix
 │   ├── hello-window/         # The smallest program with a window; template of tools/new-app.sh

@@ -176,6 +176,14 @@ fn reason(code: isize) -> Text<160> {
             "This cannot be done here. The name may be too long or not allowed.",
             "Tego nie da się tu zrobić. Nazwa może być za długa albo niedozwolona.",
         ),
+        errno::EACCES | errno::EPERM => tr(
+            "You are not allowed to do this here.",
+            "Nie masz tu na to pozwolenia.",
+        ),
+        errno::ETIMEDOUT | errno::ECONNRESET | errno::EHOSTUNREACH | errno::ENETUNREACH => tr(
+            "The server does not answer. Check the network.",
+            "Serwer nie odpowiada. Sprawdź sieć.",
+        ),
         NOT_EMPTY => tr("The folder is not empty.", "Folder nie jest pusty."),
         READ_ONLY => tr(
             "Nothing can be changed in this place.",
@@ -258,8 +266,10 @@ impl Dialog {
         let stat = fs::stat(path);
         let is_dir = stat.is_ok_and(|stat| stat.is_dir);
         // Partitions are the folders that are not in another one.
-        let partition = folder.is_empty() && is_dir;
+        let network = fs::network_drive(path) == Some(path);
+        let partition = folder.is_empty() && is_dir && !fs::is_network(path);
         let kind = match partition {
+            _ if network => Kind::Network,
             true if fs::can_eject(path) => Kind::of_disk(path),
             _ => Kind::of(name, is_dir),
         };
@@ -269,6 +279,7 @@ impl Dialog {
         let kind = match kind {
             Kind::AudioCd => tr("Audio CD", "Płyta Audio CD"),
             Kind::Disc => tr("Disc", "Płyta"),
+            Kind::Network => tr("Network drive", "Dysk sieciowy"),
             _ if partition => tr("Disk partition", "Partycja dysku"),
             Kind::App => tr("Program", "Program"),
             Kind::Text => tr("Text", "Tekst"),
@@ -291,6 +302,14 @@ impl Dialog {
         self.facts[2] = (tr("Size", "Rozmiar"), size);
         if is_dir {
             self.facts[3] = (tr("Contents", "Zawartość"), Text::from("…"));
+        }
+        if let Some(drive) = fs::network_drive(path)
+            && let Ok((total, free)) = fs::network_space(drive)
+            && total > 0
+        {
+            let mut text = amount(free);
+            let _ = write!(text, " {} {}", tr("of", "z"), &*amount(total));
+            self.facts[4] = (tr("Free", "Wolne"), text);
         }
         let _ = fs::partitions(|part| {
             let inside = path.strip_prefix(part.path);

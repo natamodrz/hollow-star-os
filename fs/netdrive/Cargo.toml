@@ -1,0 +1,10 @@
+[package]
+name = "netdrive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Clients of file servers for network drives of Hollow Star OS: FTP and SMB 2 (Windows, Samba)"
+
+[dependencies]
+delta-abi = { path = "../../userland/delta-abi" }
+libcrypto = { path = "../../userland/libcrypto" }

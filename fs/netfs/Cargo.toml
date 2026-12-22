@@ -1,0 +1,16 @@
+[package]
+name = "netfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ring-3 server of network drives of Hollow Star OS (svc.netfs)"
+
+[[bin]]
+name = "netfs"
+test = false
+bench = false
+
+[dependencies]
+libcrypto = { path = "../../userland/libcrypto" }
+libdelta = { path = "../../userland/libdelta" }
+netdrive = { path = "../netdrive" }

@@ -27,7 +27,9 @@ mkdir <path>         create a directory
 rm <path>            remove a file or an empty directory
 df                   partitions and free space
 disks                disks with their names
-eject <path>         take out a disk or disc
+eject <path>         take out a disk or disc, or disconnect a network drive
+connect <address>    network drive in /net: ftp://user:password@host/folder
+                     or smb://user:password@host/share
 label <path> [name]  give a partition a name
 format <path> fat32|deltafs [mbr|gpt] [name]
                      erase a partition, or with a table the whole disk
@@ -104,6 +106,7 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
             println!("{path}: {name}, {} MiB", mib(disk.total_bytes));
         })?,
         "eject" => fs::eject(rest)?,
+        "connect" => network::connect(rest)?,
         "label" => {
             let (path, name) = rest.split_once(' ').unwrap_or((rest, ""));
             fs::set_label(path, name.trim())?;

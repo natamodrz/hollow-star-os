@@ -12,6 +12,7 @@ pub mod bignum;
 pub mod chacha;
 pub mod ecc;
 pub mod hash;
+pub mod legacy;
 pub mod rsa;
 pub mod sha512;
 pub mod tls;

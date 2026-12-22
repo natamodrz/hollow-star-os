@@ -3,9 +3,9 @@
 #[path = "../../../apps/utilities/nettools/src/ntp.rs"]
 mod ntp_client;
 
-use libdelta::delta_abi::errno;
+use libdelta::delta_abi::{NETFS_FTP, NETFS_SMB, errno};
 use libdelta::net::{self, Ip, Socket};
-use libdelta::{Result, println, sleep, uptime_ms};
+use libdelta::{Result, fs, println, sleep, uptime_ms};
 
 fn show(ip: Ip) -> ShowIp {
     ShowIp(ip)
@@ -25,6 +25,29 @@ fn wait(name: &str) {
     if name != "localhost" && !name.starts_with("127.") {
         let _ = net::wait_for_address(10_000);
     }
+}
+
+/// Connects `ftp://` or `smb://` as a network drive with the name of its folder or server.
+pub fn connect(url: &str) -> Result<()> {
+    let (scheme, address) = url.split_once("://").ok_or(errno::EINVAL)?;
+    let kind = match scheme {
+        "ftp" => NETFS_FTP,
+        "smb" => NETFS_SMB,
+        _ => return Err(errno::EINVAL),
+    };
+    // Without the user, the password and the port.
+    let place = address.rsplit_once('@').map_or(address, |parts| parts.1);
+    let (host, folder) = place.split_once('/').unwrap_or((place, ""));
+    let host = host.split_once(':').map_or(host, |parts| parts.0);
+    let folder = folder.trim_end_matches('/');
+    let name = match folder.rsplit_once('/').map_or(folder, |parts| parts.1) {
+        "" => host,
+        name => name,
+    };
+    wait(host);
+    let place = fs::connect(kind, name, address, "", "")?;
+    println!("{}", &*place);
+    Ok(())
 }
 
 pub fn status() -> Result<()> {

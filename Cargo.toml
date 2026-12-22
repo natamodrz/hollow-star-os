@@ -20,6 +20,8 @@ members = [
     "drivers/drv-serial",
     "fs",
     "fs/vfsd",
+    "fs/netdrive",
+    "fs/netfs",
     "userland/delta-abi",
     "userland/libdelta",
     "userland/netstack",
@@ -82,7 +84,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.135"
+version = "0.7.136"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

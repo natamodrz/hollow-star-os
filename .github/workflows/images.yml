@@ -1,7 +1,8 @@
 # Builds the images for testing on real PCs: a CD/DVD image (.iso) and a USB stick image (.img),
 # both with x86 and x86_64. They are kept as artifacts of the run (Actions → the run → Artifacts),
 # and each version pushed to testing or main becomes a release (Releases): a pre-release from
-# testing. A version that already has one gets its files replaced.
+# testing. A version that already has one gets its files replaced. The Update program of an
+# installed system finds its files there too.
 name: Images
 
 on:
@@ -49,12 +50,17 @@ jobs:
       - name: USB stick image
         run: ./delta.sh usb
 
+      # For the Update program, which takes them from the newest release that has them.
+      - name: Files for updates of installed systems
+        run: ./delta.sh update-folder
+
       - name: Name the files
         run: |
           version="$(awk -F'"' '/^version/ {print $2; exit}' Cargo.toml)"
           mkdir out
           mv target/hollow-star-os.iso "out/hollow-star-os-$version.iso"
           mv target/hollow-star-os-usb.img "out/hollow-star-os-$version-usb.img"
+          mv target/update/* out/
           (cd out && sha256sum * > SHA256SUMS)
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
@@ -80,7 +86,7 @@ jobs:
               title="$title (testing)"
             fi
             git log -1 --format='%s%n%n%b' > notes.txt
-            printf '\nhollow-star-os-%s.iso: CD/DVD. hollow-star-os-%s-usb.img: USB stick. Both start x86 and x86_64. SHA256SUMS checks them.\n' \
+            printf '\nhollow-star-os-%s.iso: CD/DVD. hollow-star-os-%s-usb.img: USB stick. Both start x86 and x86_64. SHA256SUMS checks them. The other files are for Update in an installed system (Start, Utilities, Update).\n' \
               "$VERSION" "$VERSION" >> notes.txt
             gh release create "$tag" out/* "${kind[@]}" --target "$GITHUB_SHA" --title "$title" \
               --notes-file notes.txt

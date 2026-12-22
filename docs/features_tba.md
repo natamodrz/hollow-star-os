@@ -216,9 +216,10 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 
 ## TBA-12 — Aktualizacje OTA
 
-**Stan:** 🟡 Częściowo (0.7.99).
+**Stan:** 🟡 Częściowo (0.7.139).
+- **Zrobione (0.7.139):** aktualizacja prosto z wydań na GitHubie (HTTPS, wybór wersji testowych), podmiana wszystkich programów w `/system`, aktualizacja systemu w Hollow Star VM. Pliki sprawdza SHA-256 z tego samego wydania; osobnego podpisu jeszcze nie ma.
 - **Zrobione (0.7.99):** nieblokująca aplikacja `Aktualizacja` (`apps/utilities/update`) ze strumieniowym pobieraniem/kopiowaniem w porcjach `256 KiB` i paskiem postępu, weryfikacją SHA-256 i nagłówka ELF przed zapisem, atomową podmianą `kernel-<arch>.elf` (z zachowaniem `kernel-<arch>.old.elf`), synchronizacją `/system/tray/*`, `/system/bin/*` i `/system/etc/*` przez `system-<arch>.hspkg` oraz zachowaniem `/user` i innych partycji.
-- **Brakuje:** podpisów Ed25519 przez Guardiana (TBA-9), pobierania wprost z GitHub Releases po HTTPS i automatycznego powrotu w GRUB-ie po nieudanym starcie.
+- **Brakuje:** podpisów Ed25519 przez Guardiana (TBA-9) i automatycznego powrotu w GRUB-ie po nieudanym starcie.
 - Pobieranie z GitHub Releases, osobno dla `x86` i `x86_64`.
 - Weryfikacja podpisu przez Guardiana przed zapisem.
 - Dwa zestawy systemu na dysku. Po nieudanym starcie program rozruchowy wraca do poprzedniego.

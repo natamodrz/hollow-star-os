@@ -41,6 +41,7 @@ hollow-star-os/
 │   ├── src/accounts.rs       # Accounts in /user/accounts, passwords, /user of the account
 │   ├── src/audio.rs          # Audio CDs: tracks as WAV files, names from CD-Text
 │   ├── src/install.rs        # Installs the system on a disk next to other systems
+│   ├── src/releases.rs       # Versions, and the newest release in the answer of GitHub
 │   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
 │   ├── netdrive/             # Clients for network drives without a heap: ftp.rs, smb.rs (SMB 2), ntlm.rs (NTLMv2), with host tests
@@ -123,7 +124,7 @@ hollow-star-os/
 │       ├── tasks/            # Task manager: running programs, processor use, ending them
 │       ├── network/          # Network tools: card state, ping, DNS, ports, download speed
 │       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs, also used by update), ftp, ntp (ntp.rs, also used by settings/shell), netcfg
-│       ├── update/           # Updates an installed system from a USB stick or over HTTP(S) (SHA-256 checked)
+│       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
 │       └── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)

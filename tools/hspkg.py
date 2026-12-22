@@ -93,7 +93,12 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     command, package = sys.argv[1], sys.argv[2]
-    if command == "pack" and len(sys.argv) >= 4:
+    if command == "pack" and package == "--system" and len(sys.argv) >= 5:
+        # For ./delta.sh: only the Update program takes files for all of /system.
+        global PLACES
+        PLACES = ("/system/",)
+        pack(sys.argv[3], sys.argv[4], sys.argv[5:])
+    elif command == "pack" and len(sys.argv) >= 4:
         pack(package, sys.argv[3], sys.argv[4:])
     elif command == "list":
         manifest, _ = read(package)

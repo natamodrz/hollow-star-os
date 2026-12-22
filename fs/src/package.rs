@@ -165,6 +165,17 @@ impl<'a> Package<'a> {
     /// `x86_64`), the places of the files and their digests.
     pub fn check(&self, arch: &str) -> Result<(), Error> {
         self.check_layout(arch)?;
+        self.check_sums()
+    }
+
+    /// The same for the package of a system update, which may replace everything below `/system/`.
+    /// Only the Update program takes it, after it has checked the digest of the whole package.
+    pub fn check_system(&self, arch: &str) -> Result<(), Error> {
+        self.check_all(arch, |path| safe(path, "/system/"))?;
+        self.check_sums()
+    }
+
+    fn check_sums(&self) -> Result<(), Error> {
         for (number, entry) in self.files().enumerate() {
             let data = self.content(number).ok_or(Error::Damaged)?;
             if sha256::digest(data) != entry?.sum {
@@ -176,6 +187,10 @@ impl<'a> Package<'a> {
 
     /// [`Package::check`] without the digests of the files.
     pub fn check_layout(&self, arch: &str) -> Result<(), Error> {
+        self.check_all(arch, allowed)
+    }
+
+    fn check_all(&self, arch: &str, allowed: fn(&str) -> bool) -> Result<(), Error> {
         if !valid_name(self.name()) {
             return Err(Error::Manifest("name"));
         }
@@ -278,7 +293,12 @@ impl Package<'_> {
 
 /// Whether a package may write `path`: below [`PLACES`], without `..` or empty parts.
 pub fn allowed(path: &str) -> bool {
-    let Some(rest) = PLACES.iter().find_map(|place| path.strip_prefix(place)) else {
+    PLACES.iter().any(|place| safe(path, place))
+}
+
+/// Whether `path` is below `place`, without `..` or empty parts.
+fn safe(path: &str, place: &str) -> bool {
+    let Some(rest) = path.strip_prefix(place) else {
         return false;
     };
     path.len() <= 200
@@ -294,6 +314,24 @@ pub fn allowed(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_updates_replace_programs_of_the_system() {
+        let head = "name=hollow-star-apps\nversion=1.0\narch=x86\n";
+        let raw = pack(head, &[("/system/apps/Files.hsapp/exec", b"new")]);
+        let package = Package::parse(&raw).unwrap();
+        assert_eq!(package.check("x86"), Err(Error::Place(0)));
+        assert_eq!(package.check_system("x86"), Ok(()));
+        for path in ["/user/x", "/system/../user/x", "/system/", "/system//x"] {
+            let raw = pack(head, &[(path, b"new")]);
+            let package = Package::parse(&raw).unwrap();
+            assert_eq!(package.check_system("x86"), Err(Error::Place(0)), "{path}");
+        }
+        let mut damaged = pack(head, &[("/system/apps/a", b"new")]);
+        *damaged.last_mut().unwrap() ^= 1;
+        let package = Package::parse(&damaged).unwrap();
+        assert_eq!(package.check_system("x86"), Err(Error::Sum(0)));
+    }
 
     fn hex(bytes: [u8; 32]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()

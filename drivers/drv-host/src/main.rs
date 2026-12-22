@@ -19,8 +19,9 @@ use libdelta::delta_abi::power::{
     MSG_POWER_ACK, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DesktopPacket, HOST_POINTER_IMAGE, HOST_POINTER_WORDS, HostMemory, IpcMessage,
-    KbdDiagPacket, MSG_DESKTOP_SET_MODE, MSG_HOST_3D, MSG_HOST_MEMORY, MSG_KBD_DIAG,
+    CLIPBOARD_SIZE, DesktopPacket, HOST_KERNEL_FILE, HOST_KERNEL_NONE, HOST_KERNEL_TAKE,
+    HOST_POINTER_IMAGE, HOST_POINTER_WORDS, HostKernel, HostMemory, IpcMessage, KbdDiagPacket,
+    MSG_DESKTOP_SET_MODE, MSG_HOST_3D, MSG_HOST_KERNEL, MSG_HOST_MEMORY, MSG_KBD_DIAG,
     MSG_VFS_CHANGES, PciDeviceInfo, SVC_DESKTOP, SVC_HOST, SVC_POWER, SVC_VFS, VfsPacket, errno,
     host_gpu, pack_msg, unpack_msg,
 };
@@ -50,6 +51,7 @@ const SIZE: u8 = 14;
 const POINTER: u8 = 15;
 const MEMORY: u8 = 16;
 const DRAWING: u8 = 17;
+const KERNEL: u8 = 18;
 
 const HEAD: usize = 8;
 /// Bytes of a file in one message. Files are written in multiples of this.
@@ -108,6 +110,10 @@ struct Link {
     /// Programs that draw in 3D, and the number of the last one.
     programs: [Option<Program>; 8],
     last: u32,
+    /// Whether the app takes a new kernel, and how far it is ([`HostKernel::state`]).
+    kernel: u32,
+    /// Digest of a kernel that the app does not know yet.
+    offered: Option<[u8; 32]>,
 }
 
 struct Program {
@@ -184,6 +190,8 @@ fn run() -> Result<()> {
         news: None,
         programs: [const { None }; 8],
         last: 0,
+        kernel: HOST_KERNEL_NONE,
+        offered: None,
     };
     service_register(SVC_HOST, link.port)?;
     let input = memory(INPUT)?;
@@ -221,6 +229,9 @@ fn run() -> Result<()> {
         link.show_pointer()?;
         link.share()?;
         link.share_programs()?;
+        if let Some(sum) = link.offered.take() {
+            link.send(KERNEL, &[&sum, HOST_KERNEL_FILE.as_bytes()])?;
+        }
         if link.connected && uptime_ms() - checked >= CHECK_MS {
             checked = uptime_ms();
             link.check()?;
@@ -269,6 +280,7 @@ impl Link {
         match kind {
             HELLO => {
                 self.connected = true;
+                self.kernel = HOST_KERNEL_NONE;
                 self.home = Path::default();
                 // A new app knows nothing.
                 self.memory = [None, None, None];
@@ -307,6 +319,12 @@ impl Link {
                     for program in &mut self.programs {
                         program.take_if(|program| program.number == ended);
                     }
+                }
+            }
+            // How far the app is with a new kernel, first that it can take one.
+            KERNEL => {
+                if let Some((state, _)) = number(body) {
+                    self.kernel = state;
                 }
             }
             PUT => {
@@ -694,6 +712,22 @@ impl Link {
                 return;
             }
             let reply = match msg.tag {
+                MSG_HOST_KERNEL => {
+                    let mut kernel = HostKernel {
+                        state: self.kernel,
+                        sum: [0; 32],
+                    };
+                    if let Some(asked) = unpack_msg::<HostKernel>(&msg)
+                        && asked.state == HOST_KERNEL_TAKE
+                        && self.connected
+                        && self.kernel != HOST_KERNEL_NONE
+                    {
+                        self.kernel = HOST_KERNEL_TAKE;
+                        self.offered = Some(asked.sum);
+                        kernel.state = HOST_KERNEL_TAKE;
+                    }
+                    pack_msg(MSG_HOST_KERNEL, &kernel)
+                }
                 MSG_POWER_STATUS => pack_msg(MSG_POWER_ACK, &self.battery),
                 MSG_KBD_DIAG => pack_msg(MSG_POWER_ACK, &KbdDiagPacket::empty()),
                 _ => IpcMessage::new(MSG_POWER_ACK),

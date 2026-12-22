@@ -5,12 +5,17 @@
 //!
 //! A stick made by `./delta.sh usb` (or `./delta.sh update-folder` on a web server) has
 //! `version`, `sums` (SHA-256 digests), `grub.cfg`, `kernel-<arch>.elf`, and `system-<arch>.hspkg`
-//! (updated `/system/tray/*`, `/system/bin/*` and `/system/etc/*`).
+//! (updated `/system/tray/*`, `/system/bin/*` and `/system/etc/*`) and `apps-<arch>.hspkg` (the
+//! rest of `/system`). Each release on GitHub has the same files. Without an address of its own,
+//! Update asks GitHub for the list of releases and takes the newest that has them.
 //!
 //! Every large read, write and hash runs in 256 KiB chunks with `yield_now()` and event pumping so
 //! `vfsd` and the desktop stay responsive during an update. The new kernel is written to
 //! `kernel-<arch>.new.elf`, read back and verified against `sums` before swapping atomically; the
 //! previous kernel remains as `kernel-<arch>.old.elf` ("Previous version" in the boot menu).
+//!
+//! In Hollow Star VM the app starts the kernel from a file of its own. It gets the new one with
+//! `MSG_HOST_KERNEL`, and keeps the old one too.
 
 use core::fmt::Write;
 
@@ -18,14 +23,21 @@ use core::fmt::Write;
 #[allow(dead_code, reason = "shared with wget, which uses all of it")]
 mod https;
 
-use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT, errno};
-use libdelta::{Result, Shm, fs, net, println, reboot, uptime_ms, yield_now};
+use libdelta::delta_abi::{
+    HOST_KERNEL_FAILED, HOST_KERNEL_FILE, HOST_KERNEL_NONE, HOST_KERNEL_TAKE, HOST_KERNEL_TAKEN,
+    HostKernel, KeyCode, MSG_HOST_KERNEL, POWER_CMD_REBOOT, SVC_HOST, errno, pack_msg, unpack_msg,
+};
+use libdelta::{
+    Result, Shm, fs, net, port_call, println, reboot, service_lookup, sleep_ms, uptime_ms,
+    yield_now,
+};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{OK_GREEN, WARN_RED};
 use libdelta_ui::{ACCENT, ACCENT_AMBER, Align, BG, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
 use vfs_core::package::Package;
+use vfs_core::releases::{self, Version};
 use vfs_core::sha256::{self, Sha256};
 
 const WIDTH: i32 = 520;
@@ -37,35 +49,29 @@ const DOWNLOADS: &str = "/user/update";
 /// One line such as `http://<computer>:8000` or `https://...`, a folder with the same files as
 /// `/hollow-star` on a stick (`./delta.sh update-folder` makes them).
 const ADDRESS_FILES: [&str; 2] = ["/user/config/update-url", "/boot/hollow-star/update-url"];
-/// Without such a file: the files of the newest release on GitHub.
-const RELEASES: &str = "https://github.com/natamodrz/hollow-star-os/releases/latest/download";
+/// Without such a file: the releases on GitHub, first their list, then the files of one.
+const RELEASES: &str = "https://api.github.com/repos/natamodrz/hollow-star-os/releases?per_page=10";
+const RELEASE_FILES: &str = "https://github.com/natamodrz/hollow-star-os/releases/download/v";
+/// `0` there leaves out test versions.
+const TESTS_FILE: &str = "/user/config/update-tests";
 /// Largest file of an update whose length the server does not tell.
 const LARGEST: usize = 24 << 20;
 /// Chunk size for disk I/O and hashing: a multiple of both DeltaFS blocks (4 KiB) and every FAT32
 /// cluster size (up to 64 KiB), small enough to keep `vfsd` and the desktop responsive.
 const CHUNK: usize = 256 * 1024;
+/// The kernel that the installer of a live system puts on disks.
+const INSTALLER_KERNEL: &str = "/system/install/kernel.elf";
+/// Packages with the files below `/system`: `<name>-<arch>.hspkg`.
+const PACKAGES: [&str; 2] = ["system", "apps"];
+/// Steps of a download.
+const STEPS: usize = 4 + PACKAGES.len();
 /// How often the progress is drawn.
 const DRAW_MS: u64 = 120;
 
-#[derive(Clone, Copy, PartialEq, PartialOrd, Default)]
-struct Version(u32, u32, u32);
-
-impl Version {
-    /// Finds `0.7.13` in text such as `Hollow Star OS v0.7.13 (Delta Kernel)`.
-    fn find(text: &str) -> Option<Self> {
-        let word = text
-            .split_whitespace()
-            .find(|w| w.trim_start_matches('v').contains('.'))?;
-        let mut parts = word.trim_start_matches('v').split('.');
-        let mut next = || parts.next()?.parse().ok();
-        Some(Self(next()?, next()?, next()?))
-    }
-
-    fn text(self) -> Text<16> {
-        let mut text = Text::default();
-        let _ = write!(text, "{}.{}.{}", self.0, self.1, self.2);
-        text
-    }
+fn version_text(version: Version) -> Text<16> {
+    let mut text = Text::default();
+    let _ = write!(text, "{}.{}.{}", version.0, version.1, version.2);
+    text
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,6 +96,11 @@ struct Update {
     source: Text<32>,
     /// `x86` or `x86_64`: the kernel that is installed.
     arch: &'static str,
+    /// Whether to take test versions from GitHub, and whether the offered one is one.
+    tests: bool,
+    is_test: bool,
+    /// The app Hollow Star VM starts this system with a kernel of its own.
+    is_vm: bool,
 }
 
 fn read_text(path: &str, out: &mut [u8]) -> Option<usize> {
@@ -112,8 +123,16 @@ impl Update {
             "x86"
         };
         if !installed {
-            self.state = State::Live;
-            return;
+            self.is_vm = host_kernel(HOST_KERNEL_NONE, [0; 32]) != HOST_KERNEL_NONE;
+            if !self.is_vm {
+                self.state = State::Live;
+                return;
+            }
+            self.arch = if cfg!(target_arch = "x86_64") {
+                "x86_64"
+            } else {
+                "x86"
+            };
         }
         self.state = State::NoStick;
         let mut found = None;
@@ -144,75 +163,53 @@ impl Update {
             "The update cannot be downloaded. Check the network and the address.",
             "Nie można pobrać aktualizacji. Sprawdź sieć i adres.",
         );
-        let url = address();
         let _ = fs::make_dir(DOWNLOADS);
+        let mut url: Text<128> = Text::default();
+        self.is_test = false;
+        if let Some(set) = address() {
+            url = set;
+        } else {
+            let what = tr("Asking GitHub for versions", "Pytanie GitHuba o wersje");
+            let answer = fetch_one(window, RELEASES, "", what, 0, STEPS, failed)?;
+            let answer = core::str::from_utf8(&answer).map_err(|_| failed)?;
+            let Some((version, is_test)) = releases::newest(answer, self.tests) else {
+                println!("[update] GitHub has no version with the files of an update");
+                return Err(tr(
+                    "GitHub has no version with the files of an update yet.",
+                    "Na GitHubie nie ma jeszcze wersji z plikami aktualizacji.",
+                ));
+            };
+            println!("[update] newest on GitHub: {}", &*version_text(version));
+            self.is_test = is_test;
+            if version <= self.current {
+                return Ok(false);
+            }
+            let _ = write!(url, "{RELEASE_FILES}{}", &*version_text(version));
+        }
         let mut kernel: Text<32> = Text::default();
         let _ = write!(kernel, "kernel-{}.elf", self.arch);
-        let mut sys_pkg: Text<32> = Text::default();
-        let _ = write!(sys_pkg, "system-{}.hspkg", self.arch);
-
-        let ver_data = fetch_one(
-            window,
-            &url,
-            "version",
-            tr("Checking the version", "Sprawdzanie wersji"),
-            0,
-            5,
-            failed,
-        )?;
-        let ver_text = core::str::from_utf8(&ver_data).unwrap_or("");
-        self.offered = Version::find(ver_text).ok_or(failed)?;
+        let what = tr("Checking the version", "Sprawdzanie wersji");
+        let data = fetch_one(window, &url, "version", what, 0, STEPS, failed)?;
+        let text = core::str::from_utf8(&data).unwrap_or("");
+        self.offered = Version::find(text).ok_or(failed)?;
         if self.offered <= self.current {
             return Ok(false);
         }
-        drop(ver_data);
-
-        let sums_data = fetch_one(
-            window,
-            &url,
-            "sums",
-            tr("Downloading the checksums", "Pobieranie sum kontrolnych"),
-            1,
-            5,
-            failed,
-        )?;
-        let has_sys_pkg = core::str::from_utf8(&sums_data)
-            .ok()
-            .and_then(|s| sha256::expected(s, &sys_pkg))
-            .is_some();
-        drop(sums_data);
-        let steps = if has_sys_pkg { 5 } else { 4 };
-
-        let _ = fetch_one(
-            window,
-            &url,
-            "grub.cfg",
-            tr("Downloading the boot menu", "Pobieranie menu startowego"),
-            2,
-            steps,
-            failed,
-        )?;
-        let _ = fetch_one(
-            window,
-            &url,
-            &kernel,
-            tr("Downloading the system", "Pobieranie systemu"),
-            3,
-            steps,
-            failed,
-        )?;
-        if has_sys_pkg {
-            let _ = fetch_one(
-                window,
-                &url,
-                &sys_pkg,
-                tr("Downloading system tools", "Pobieranie narzędzi systemu"),
-                4,
-                steps,
-                failed,
-            )?;
-        } else {
-            let _ = fs::remove(&path(&[DOWNLOADS, "/", &sys_pkg]));
+        let what = tr("Downloading the checksums", "Pobieranie sum kontrolnych");
+        let sums = fetch_one(window, &url, "sums", what, 1, STEPS, failed)?;
+        let sums = core::str::from_utf8(&sums).map_err(|_| failed)?;
+        let what = tr("Downloading the boot menu", "Pobieranie menu startowego");
+        fetch_one(window, &url, "grub.cfg", what, 2, STEPS, failed)?;
+        let what = tr("Downloading the system", "Pobieranie systemu");
+        fetch_one(window, &url, &kernel, what, 3, STEPS, failed)?;
+        for (step, package) in PACKAGES.iter().enumerate() {
+            let name = package_name(package, self.arch);
+            if sha256::expected(sums, &name).is_some() {
+                let what = tr("Downloading programs", "Pobieranie programów");
+                fetch_one(window, &url, &name, what, 4 + step, STEPS, failed)?;
+            } else {
+                let _ = fs::remove(&path(&[DOWNLOADS, "/", &name]));
+            }
         }
         self.source = Text::from(DOWNLOADS);
         Ok(true)
@@ -229,11 +226,6 @@ impl Update {
             "The update files are damaged. Nothing was changed.",
             "Pliki aktualizacji są uszkodzone. Nic nie zmieniono.",
         );
-        let unwritable = tr(
-            "The disk cannot be written. Nothing was changed.",
-            "Nie można zapisać dysku. Nic nie zmieniono.",
-        );
-
         let mut progress =
             Progress::new(window, tr("Checking the files", "Sprawdzanie plików"), 0, 5);
         let sums = fs::read(&path(&[&self.source, "/sums"])).map_err(|_| unreadable)?;
@@ -252,28 +244,111 @@ impl Update {
             return Err(damaged);
         }
 
-        let mut sys_pkg_name: Text<32> = Text::default();
-        let _ = write!(sys_pkg_name, "system-{}.hspkg", self.arch);
-        let sys_pkg_path = path(&[&self.source, "/", &sys_pkg_name]);
-        let has_sys_pkg = fs::stat(&sys_pkg_path).is_ok();
-        let sys_pkg_expected = sha256::expected(sums, &sys_pkg_name);
-        if has_sys_pkg && let Some(expected) = sys_pkg_expected {
-            let actual = hash_file_chunked(&sys_pkg_path, &mut progress).map_err(|_| unreadable)?;
+        // Those that are there and right.
+        let mut packages = [false; PACKAGES.len()];
+        for (package, is_there) in PACKAGES.iter().zip(&mut packages) {
+            let name = package_name(package, self.arch);
+            let file = path(&[&self.source, "/", &name]);
+            // Older versions do not have all of them.
+            let Some(expected) = sha256::expected(sums, &name) else {
+                continue;
+            };
+            let actual = hash_file_chunked(&file, &mut progress).map_err(|_| unreadable)?;
             if actual != expected {
-                println!("[update] {}: wrong SHA-256", &*sys_pkg_name);
+                println!("[update] {}: wrong SHA-256", &*name);
                 return Err(damaged);
             }
+            *is_there = true;
         }
         progress.show(1, 1);
 
+        // After an update that could not replace all programs, the kernel is the new one already,
+        // and the one to go back to must stay.
+        let installed = path(&[BOOT, "/", &kernel_name]);
+        let given = path(&[&self.source, "/", &kernel_name]);
+        let has_installer = self.is_vm && fs::stat(INSTALLER_KERNEL).is_ok();
+        if self.is_vm {
+            give_kernel(window, &given, expected_kernel)?;
+            // The small disk of a live system may be full, and most of it is the kernel for the
+            // installer.
+            let _ = fs::remove(INSTALLER_KERNEL);
+        } else if !hash_file_chunked(&installed, &mut progress)
+            .is_ok_and(|sum| sum == expected_kernel)
+        {
+            self.replace_kernel(window, &kernel_name, expected_kernel, &grub)?;
+        }
+
+        // Then everything below `/system`.
+        let mut progress = Progress::new(
+            window,
+            tr("Updating programs", "Aktualizacja programów"),
+            4,
+            5,
+        );
+        let mut fine = true;
+        for (package, _) in PACKAGES.iter().zip(packages).filter(|(_, there)| *there) {
+            let file = path(&[&self.source, "/", &package_name(package, self.arch)]);
+            fine &= install_package(&file, self.arch, &mut progress);
+        }
+        if has_installer {
+            let copied =
+                copy_and_hash_chunked(&given, INSTALLER_KERNEL, true, &mut progress, "", "", "");
+            if copied.is_err() {
+                println!("[update] no room for the kernel of the installer");
+            }
+        }
+        if !fine {
+            return Err(tr(
+                "The system is updated, but some programs could not be replaced. Try again.",
+                "System jest zaktualizowany, ale nie udało się podmienić części programów. Spróbuj ponownie.",
+            ));
+        }
+        if self.source.starts_with(DOWNLOADS) {
+            for name in ["version", "sums", "grub.cfg", &*kernel_name] {
+                let _ = fs::remove(&path(&[DOWNLOADS, "/", name]));
+            }
+            for package in PACKAGES {
+                let _ = fs::remove(&path(&[DOWNLOADS, "/", &package_name(package, self.arch)]));
+            }
+        }
+        progress.show(1, 1);
+        println!(
+            "[update] {} -> {}",
+            &*version_text(self.current),
+            &*version_text(self.offered)
+        );
+        Ok(())
+    }
+
+    /// Writes the new kernel, checks it, and swaps it and the boot menu.
+    fn replace_kernel(
+        &mut self,
+        window: &mut Window,
+        kernel_name: &str,
+        expected_kernel: [u8; 32],
+        grub: &[u8],
+    ) -> core::result::Result<(), &'static str> {
+        let unreadable = tr(
+            "The update source cannot be read.",
+            "Nie można odczytać źródła aktualizacji.",
+        );
+        let damaged = tr(
+            "The update files are damaged. Nothing was changed.",
+            "Pliki aktualizacji są uszkodzone. Nic nie zmieniono.",
+        );
+        let unwritable = tr(
+            "The disk cannot be written. Nothing was changed.",
+            "Nie można zapisać dysku. Nic nie zmieniono.",
+        );
+
         // Stream the kernel in 256 KiB chunks straight to `kernel-<arch>.new.elf` while checking
         // the ELF header and computing its SHA-256, so we never hold 15 MiB in RAM or block vfsd.
-        let installed = path(&[BOOT, "/", &kernel_name]);
+        let installed = path(&[BOOT, "/", kernel_name]);
         let mut old: Text<64> = Text::default();
         let _ = write!(old, "{BOOT}/kernel-{}.old.elf", self.arch);
         let mut new: Text<64> = Text::default();
         let _ = write!(new, "{BOOT}/kernel-{}.new.elf", self.arch);
-        let src_kernel = path(&[&self.source, "/", &kernel_name]);
+        let src_kernel = path(&[&self.source, "/", kernel_name]);
 
         let mut progress = Progress::new(
             window,
@@ -292,7 +367,7 @@ impl Update {
         )?;
         if copied_sum != expected_kernel {
             let _ = fs::remove(&new);
-            println!("[update] {}: wrong SHA-256", &*kernel_name);
+            println!("[update] {kernel_name}: wrong SHA-256");
             return Err(damaged);
         }
 
@@ -328,44 +403,93 @@ impl Update {
         }
         let grub_new = path(&[BOOT, "/grub.cfg.new"]);
         let grub_dst = path(&[BOOT, "/grub.cfg"]);
-        if fs::write(&grub_new, &grub).is_ok() {
+        if fs::write(&grub_new, grub).is_ok() {
             let _ = fs::remove(&grub_dst);
             if fs::rename(&grub_new, &grub_dst).is_err() {
-                let _ = fs::write(&grub_dst, &grub);
+                let _ = fs::write(&grub_dst, grub);
                 let _ = fs::remove(&grub_new);
             }
         }
-        let _ = fs::write(&path(&[BOOT, "/version"]), self.offered.text().as_bytes());
+        let _ = fs::write(
+            &path(&[BOOT, "/version"]),
+            version_text(self.offered).as_bytes(),
+        );
         progress.show(1, 1);
 
-        // Update `/system/tray/*`, `/system/bin/*` and `/system/etc/*` from `system-<arch>.hspkg`.
-        let mut progress = Progress::new(
-            window,
-            tr("Updating system tools", "Aktualizacja narzędzi systemu"),
-            4,
-            5,
-        );
-        if has_sys_pkg {
-            install_system_package(&sys_pkg_path, self.arch, &mut progress);
-        }
-        if self.source.starts_with(DOWNLOADS) {
-            for name in ["version", "sums", "grub.cfg", &*kernel_name, &*sys_pkg_name] {
-                let _ = fs::remove(&path(&[DOWNLOADS, "/", name]));
-            }
-        }
-        progress.show(1, 1);
-        println!(
-            "[update] {} -> {}",
-            &*self.current.text(),
-            &*self.offered.text()
-        );
         Ok(())
     }
 }
 
-/// The address of the update folder that the user has set, or the releases on GitHub.
-fn address() -> Text<128> {
-    let set = ADDRESS_FILES.iter().find_map(|file| {
+/// Asks the app that runs this virtual machine about its kernel, or offers a new one.
+fn host_kernel(state: u32, sum: [u8; 32]) -> u32 {
+    let ask = || {
+        let port = service_lookup(SVC_HOST).ok()?;
+        let reply = port_call(port, &pack_msg(MSG_HOST_KERNEL, &HostKernel { state, sum })).ok()?;
+        // Drivers before 0.7.139 answer everything they do not know with another message.
+        (reply.tag == MSG_HOST_KERNEL).then_some(())?;
+        unpack_msg::<HostKernel>(&reply)
+    };
+    ask().map_or(HOST_KERNEL_NONE, |answer| answer.state)
+}
+
+/// Gives the kernel in `file` to the app, which checks it too and uses it from the next start on.
+fn give_kernel(
+    window: &mut Window,
+    file: &str,
+    expected: [u8; 32],
+) -> core::result::Result<(), &'static str> {
+    let failed = tr(
+        "Hollow Star VM could not take the new system. Nothing was changed.",
+        "Hollow Star VM nie przyjęła nowego systemu. Nic nie zmieniono.",
+    );
+    let what = tr("Writing the new system", "Zapisywanie nowego systemu");
+    let mut progress = Progress::new(window, what, 1, 5);
+    let sum = copy_and_hash_chunked(
+        file,
+        HOST_KERNEL_FILE,
+        true,
+        &mut progress,
+        failed,
+        failed,
+        failed,
+    )?;
+    if sum != expected {
+        let _ = fs::remove(HOST_KERNEL_FILE);
+        return Err(failed);
+    }
+    let mut state = host_kernel(HOST_KERNEL_TAKE, sum);
+    let end = uptime_ms() + 120_000;
+    let mut progress = Progress::new(window, what, 2, 5);
+    while state == HOST_KERNEL_TAKE && uptime_ms() < end {
+        sleep_ms(100);
+        progress.show(0, 0);
+        state = host_kernel(HOST_KERNEL_NONE, sum);
+    }
+    let _ = fs::remove(HOST_KERNEL_FILE);
+    if state != HOST_KERNEL_TAKEN {
+        println!(
+            "[update] the app did not take the kernel{}",
+            if state == HOST_KERNEL_FAILED {
+                ": refused"
+            } else {
+                ""
+            }
+        );
+        return Err(failed);
+    }
+    Ok(())
+}
+
+/// `<package>-<arch>.hspkg`
+fn package_name(package: &str, arch: &str) -> Text<32> {
+    let mut name = Text::default();
+    let _ = write!(name, "{package}-{arch}.hspkg");
+    name
+}
+
+/// The address of the update folder that the user has set. Without one it is GitHub.
+fn address() -> Option<Text<128>> {
+    ADDRESS_FILES.iter().find_map(|file| {
         let mut buffer = [0; 128];
         let len = read_text(file, &mut buffer)?;
         let line = core::str::from_utf8(&buffer[..len])
@@ -375,11 +499,11 @@ fn address() -> Text<128> {
             .trim();
         let known = line.starts_with("http://") || line.starts_with("https://");
         known.then(|| Text::from(line))
-    });
-    set.unwrap_or(Text::from(RELEASES))
+    })
 }
 
-/// Downloads one update file into `/user/update/<name>` in chunks.
+/// Downloads one update file into `/user/update/<name>` in chunks. Without a name it only gives
+/// what is at `url`.
 fn fetch_one(
     window: &mut Window,
     url: &str,
@@ -390,11 +514,19 @@ fn fetch_one(
     failed: &'static str,
 ) -> core::result::Result<Shm, &'static str> {
     let mut from: Text<200> = Text::default();
-    let _ = write!(from, "{}/{name}", url.trim_end_matches('/'));
+    let _ = match name {
+        "" => write!(from, "{url}"),
+        name => write!(from, "{}/{name}", url.trim_end_matches('/')),
+    };
     let mut progress = Progress::new(window, what, step, steps);
+    progress.half = Some(0);
     let data = fetch(&from, &mut progress).map_err(|failure| {
         println!("[update] {}: {failure:?}", &*from);
         match failure {
+            https::Failure::Status(403 | 429) if name.is_empty() => tr(
+                "GitHub does not answer more questions from this network now. Try again in an hour.",
+                "GitHub nie przyjmuje teraz więcej pytań z tej sieci. Spróbuj za godzinę.",
+            ),
             https::Failure::Status(404) if step == 0 => tr(
                 "No update has been published at the address yet.",
                 "Pod tym adresem nie opublikowano jeszcze aktualizacji.",
@@ -406,6 +538,12 @@ fn fetch_one(
             _ => failed,
         }
     })?;
+    if name.is_empty() {
+        return Ok(data);
+    }
+    // The bar goes on from the half where the download has ended.
+    progress.half = Some(1);
+    progress.what = tr("Saving the files", "Zapisywanie plików");
     write_chunked(&path(&[DOWNLOADS, "/", name]), &data, &mut progress).map_err(|_| failed)?;
     Ok(data)
 }
@@ -543,44 +681,44 @@ fn make_parents(file_path: &str) {
     }
 }
 
-/// Extracts updated `/system/tray/*`, `/system/bin/*` and `/system/etc/*` files from
-/// `system-<arch>.hspkg` atomically. Logs errors without aborting a completed kernel swap.
-fn install_system_package(pkg_path: &str, arch: &str, progress: &mut Progress) {
+/// Puts the files of a package in their places, one after another. Returns whether all are there.
+fn install_package(pkg_path: &str, arch: &str, progress: &mut Progress) -> bool {
     let Ok(raw) = fs::read(pkg_path) else {
         println!("[update] cannot read {pkg_path}");
-        return;
+        return false;
     };
     let Ok(package) = Package::parse(&raw) else {
         println!("[update] {pkg_path}: invalid package");
-        return;
+        return false;
     };
-    if let Err(err) = package.check(arch) {
+    if let Err(err) = package.check_system(arch) {
         println!("[update] {pkg_path}: check failed ({err:?})");
-        return;
+        return false;
     }
+    let mut fine = true;
     let total = package.total_size().max(1);
     let mut done = 0;
     for (idx, entry) in package.files().enumerate() {
-        let Ok(entry) = entry else { continue };
-        if !entry.path.starts_with("/system/") {
-            continue;
-        }
-        let Some(data) = package.content(idx) else {
+        let (Ok(entry), Some(data)) = (entry, package.content(idx)) else {
             continue;
         };
         make_parents(entry.path);
         let tmp = path(&[entry.path, ".new"]);
-        if write_chunked(&tmp, data, progress).is_ok() {
+        let mut replaced = write_chunked(&tmp, data, progress);
+        if replaced.is_ok() {
             let _ = fs::remove(entry.path);
-            if fs::rename(&tmp, entry.path).is_err() {
-                let _ = fs::remove(&tmp);
-                println!("[update] failed to replace {}", entry.path);
-            }
+            replaced = fs::rename(&tmp, entry.path);
+        }
+        if let Err(code) = replaced {
+            let _ = fs::remove(&tmp);
+            println!("[update] {}: error {code}", entry.path);
+            fine = false;
         }
         done += entry.size;
         progress.show(done, total);
         yield_now();
     }
+    fine
 }
 
 /// Collects a download and shows how far it is.
@@ -621,6 +759,8 @@ struct Progress<'w> {
     what: &'static str,
     step: usize,
     steps: usize,
+    /// First or second half of the step, if it has two.
+    half: Option<usize>,
     total: Option<usize>,
     drawn: u64,
 }
@@ -632,6 +772,7 @@ impl<'w> Progress<'w> {
             what,
             step,
             steps,
+            half: None,
             total: None,
             drawn: 0,
         };
@@ -666,6 +807,7 @@ impl<'w> Progress<'w> {
             0 => 0,
             total => (done.min(total) as u64 * 1000 / total as u64) as usize,
         };
+        let part = self.half.map_or(part, |half| (half * 1000 + part) / 2);
         let whole = (self.step * 1000 + part) / self.steps.max(1);
         let bar = Rect::new(area.x, area.y + 28, area.w, 12);
         canvas.rounded(bar, 6, PANEL_ALT, 255);
@@ -694,6 +836,11 @@ fn button() -> Rect {
     Rect::new(WIDTH - MARGIN - 170, HEIGHT - MARGIN - 36, 170, 36)
 }
 
+/// The box and the text for test versions.
+fn tests_area() -> Rect {
+    Rect::new(MARGIN, HEIGHT - MARGIN - 36, 270, 36)
+}
+
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     match run() {
@@ -717,11 +864,21 @@ fn run() -> Result<()> {
         offered: Version::default(),
         source: Text::default(),
         arch: "x86",
+        tests: !fs::read(TESTS_FILE).is_ok_and(|text| text.starts_with(b"0")),
+        is_test: false,
+        is_vm: false,
     };
     update.look();
     loop {
         draw(&mut window, &update);
+        let can_choose = update.state == State::Online && address().is_none();
         let pressed = match window.event(2000) {
+            Some(Event::Click { x, y, .. }) if can_choose && tests_area().contains(x, y) => {
+                update.tests = !update.tests;
+                let _ = fs::make_dir("/user/config");
+                let _ = fs::write(TESTS_FILE, if update.tests { b"1" } else { b"0" });
+                false
+            }
             Some(Event::Key(KeyCode::Esc, _)) => return Ok(()),
             Some(Event::Key(KeyCode::Enter, _)) => true,
             Some(Event::Click { x, y, .. }) => button().contains(x, y),
@@ -786,7 +943,7 @@ fn draw(window: &mut Window, update: &Update) {
         line,
         "{}: {}",
         tr("This system", "Ten system"),
-        &*update.current.text()
+        &*version_text(update.current)
     );
     canvas.text(&font::TEXT, MARGIN, 52, &line, TEXT);
     let (message, color, action) = match update.state {
@@ -808,8 +965,8 @@ fn draw(window: &mut Window, update: &Update) {
         ),
         State::Online => (
             tr(
-                "Plug in a USB stick with a newer Hollow Star OS, or look for one on the network.",
-                "Włóż pendrive z nowszym Hollow Star OS albo poszukaj go w sieci.",
+                "Look for a newer Hollow Star OS on GitHub, or plug in a USB stick with one.",
+                "Poszukaj nowszego Hollow Star OS na GitHubie albo włóż pendrive z nowszym.",
             ),
             MUTED,
             tr("Check online", "Sprawdź w sieci"),
@@ -848,6 +1005,14 @@ fn draw(window: &mut Window, update: &Update) {
             MUTED,
             tr("Install anyway", "Zainstaluj mimo to"),
         ),
+        State::Done if update.is_vm => (
+            tr(
+                "Done. The old system stays in the menu Machine of Hollow Star VM.",
+                "Gotowe. Stary system zostaje w menu Maszyna aplikacji Hollow Star VM.",
+            ),
+            OK_GREEN,
+            tr("Restart", "Uruchom ponownie"),
+        ),
         State::Done => (
             tr(
                 "Done. The old system stays in the boot menu as \"Previous version\".",
@@ -862,14 +1027,19 @@ fn draw(window: &mut Window, update: &Update) {
         line = Text::default();
         let _ = write!(
             line,
-            "{} ({}): {}",
+            "{} ({}): {}{}",
             if update.source.starts_with(DOWNLOADS) {
                 tr("Downloaded", "Pobrano")
             } else {
                 tr("On the stick", "Na pendrivie")
             },
             &*update.source,
-            &*update.offered.text()
+            &*version_text(update.offered),
+            if update.is_test {
+                tr(" (test version)", " (wersja testowa)")
+            } else {
+                ""
+            }
         );
         canvas.text_wrapped(
             &font::TEXT,
@@ -886,6 +1056,29 @@ fn draw(window: &mut Window, update: &Update) {
         color,
         Align::Left,
     );
+    if update.state == State::Online && address().is_none() {
+        let area = tests_area();
+        let mark = Rect::new(area.x, area.y + 9, 18, 18);
+        canvas.rounded(mark, 5, if update.tests { ACCENT } else { PANEL_ALT }, 255);
+        if update.tests {
+            for (x, y) in [
+                (4, 8),
+                (5, 9),
+                (6, 10),
+                (7, 11),
+                (8, 10),
+                (9, 9),
+                (10, 8),
+                (11, 7),
+                (12, 6),
+                (13, 5),
+            ] {
+                canvas.fill(Rect::new(mark.x + x, mark.y + y, 2, 3), BG);
+            }
+        }
+        let text = tr("Also test versions", "Także wersje testowe");
+        canvas.text(&font::TEXT, mark.x + 28, area.y + 9, text, TEXT);
+    }
     let area = button();
     canvas.rounded(area, 8, ACCENT, 255);
     canvas.text_centered(&font::BOLD, area, action, BG);

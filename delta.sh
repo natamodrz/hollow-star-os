@@ -231,25 +231,32 @@ root_files() {
   echo "target/roots.der=/system/config/roots.der"
 }
 
+# `<file>=<path>` of all files below /system for architecture `$1`, which are on every disk and which
+# an update replaces.
+system_files() {
+  local arch="$1" package path
+  while read -r package path; do
+    echo "$(program_dir "$arch")/$package=$path"
+  done < <(disk_apps)
+  echo "$(program_dir "$arch")/cc-hello=/system/apps/CcHello.hsapp/exec"
+  # Names of the network commands, which Bash runs like those of BusyBox.
+  echo "drivers/drv-host/Info=/system/Library/Extensions/Host.dkex/Info"
+  echo "apps/utilities/nettools/nettools.applets=/system/bin/nettools.applets"
+  # Default values of settings, which Settings shows and goes back to.
+  echo "userland/libdelta-ui/defaults.cfg=/system/config/defaults.cfg"
+  root_files
+  port_files "$arch"
+}
+
 # Creates a disk image with the programs of one architecture. Passes other arguments to `mkdisk`.
 make_disk() {
   local arch="$1" image="$2" host_target sounds=()
   shift 2
   while IFS= read -r line; do sounds+=("$line"); done < <(sound_files)
-  while read -r package path; do
-    sounds+=("$(program_dir "$arch")/$package=$path")
-  done < <(disk_apps)
-  sounds+=("$(program_dir "$arch")/cc-hello=/system/apps/CcHello.hsapp/exec")
-  # Names of the network commands, which Bash runs like those of BusyBox.
-  sounds+=("drivers/drv-host/Info=/system/Library/Extensions/Host.dkex/Info")
-  sounds+=("apps/utilities/nettools/nettools.applets=/system/bin/nettools.applets")
-  # Default values of settings, which Settings shows and goes back to.
-  sounds+=("userland/libdelta-ui/defaults.cfg=/system/config/defaults.cfg")
-  while IFS= read -r line; do sounds+=("$line"); done < <(root_files)
   [ -n "$TESTS" ] && sounds+=("$(program_dir "$arch")/tests=/user/desktop/Tests.hsapp/exec")
   # Built here, where a failure stops the script.
   port_files "$arch" > /dev/null
-  while IFS= read -r line; do sounds+=("$line"); done < <(port_files "$arch")
+  while IFS= read -r line; do sounds+=("$line"); done < <(system_files "$arch")
   while IFS= read -r line; do sounds+=("$line"); done < <(deck_files)
   # shellcheck disable=SC2206
   [ -n "${EXTRA_FILES:-}" ] && sounds+=($EXTRA_FILES)
@@ -291,11 +298,24 @@ port_files() {
   done
 }
 
+# Packs the files of `system_files $1` whose path matches `$5` into target/boot/$3-$1.hspkg (version
+# `$2`, description `$4`) and prints it as `<file>=<path>` below `$6`.
+system_package() {
+  local arch="$1" name="$3-$1" files=() line
+  while IFS= read -r line; do
+    [[ "${line#*=}" =~ $5 ]] && files+=("$line")
+  done < <(system_files "$arch")
+  printf 'name=hollow-star-%s\nversion=%s\nauthor=Hollow Star OS\narch=%s\ndescription=%s\npermissions=system\n' \
+    "$3" "$2" "$arch" "$4" >"target/boot/$name.manifest"
+  python3 tools/hspkg.py pack --system "target/boot/$name.hspkg" "target/boot/$name.manifest" "${files[@]}" >&2
+  echo "target/boot/$name.hspkg=$6/$name.hspkg"
+}
+
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
 # Puts the kernels and the live disks of both architectures into `target/boot` and prints them as
 # `<file>=<path>`, with paths below `$1`.
 boot_files() {
-  local folder="$1" objcopy arch kernel ver pkg_files=() pkg dst built
+  local folder="$1" objcopy arch kernel ver
   objcopy="$(find_objcopy)"
   mkdir -p target/boot
   ver="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
@@ -310,31 +330,16 @@ boot_files() {
     gzip -9nf "target/boot/live-$arch.img"
     echo "target/boot/kernel-$arch.elf=$folder/kernel-$arch.elf"
     echo "target/boot/live-$arch.img.gz=$folder/live-$arch.img.gz"
-    # Pack updated /system/tray/* and /system/bin/* into system-$arch.hspkg so OTA/USB updates
-    # keep tray daemons and system tools in sync with the new kernel.
-    built="$(program_dir "$arch")"
-    pkg_files=()
-    while read -r pkg dst; do
-      case "$dst" in
-        /system/tray/*|/system/bin/*)
-          [ -f "$built/$pkg" ] && pkg_files+=("$built/$pkg=$dst")
-          ;;
-      esac
-    done < <(disk_apps)
-    [ -f ports/bash/bash.bashrc ] && pkg_files+=("ports/bash/bash.bashrc=/system/etc/bash.bashrc")
-    printf 'name=hollow-star-system\nversion=%s\nauthor=Hollow Star OS\narch=%s\ndescription=System tray daemons and tools\npermissions=system\n' \
-      "$ver" "$arch" >"target/boot/system-$arch.manifest"
-    if [ "${#pkg_files[@]}" -gt 0 ]; then
-      python3 tools/hspkg.py pack "target/boot/system-$arch.hspkg" "target/boot/system-$arch.manifest" "${pkg_files[@]}" >&2
-      echo "target/boot/system-$arch.hspkg=$folder/system-$arch.hspkg"
-    fi
+    # For updates: everything below /system. Versions before 0.7.139 know only the first package and
+    # refuse it if it has files for other folders.
+    system_package "$arch" "$ver" system "System tray daemons and tools" '^/system/(tray|bin|etc)/' "$folder"
+    system_package "$arch" "$ver" apps "Programs of the system" '^/system/(apps|config|Library)/' "$folder"
   done
   # For updates of installed systems: the version and SHA-256 digests of the files.
   (
     cd target/boot
     local sum_files=(kernel-x86.elf kernel-x86_64.elf grub.cfg)
-    [ -f system-x86.hspkg ] && sum_files+=(system-x86.hspkg)
-    [ -f system-x86_64.hspkg ] && sum_files+=(system-x86_64.hspkg)
+    sum_files+=(system-x86.hspkg system-x86_64.hspkg apps-x86.hspkg apps-x86_64.hspkg)
     shasum -a 256 "${sum_files[@]}" >sums
   )
   echo "target/boot/version=$folder/version"
@@ -348,7 +353,7 @@ boot_files() {
 
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
 # Puts the files of an update for installed systems into `target/update`: `version`, `sums`,
-# `grub.cfg`, `system-<arch>.hspkg` and the kernels of both architectures. Any web server can offer
+# `grub.cfg`, `system-<arch>.hspkg`, `apps-<arch>.hspkg` and the kernels of both architectures. Any web server can offer
 # the folder, for example `python3 -m http.server -d target/update 8000`; the Update program reads
 # its address from `/user/config/update-url` (such as `http://<computer>:8000`).
 cmd_update_folder() {
@@ -359,9 +364,7 @@ cmd_update_folder() {
   mkdir -p target/update
   cp target/boot/version target/boot/sums target/boot/grub.cfg target/boot/kernel-x86.elf \
     target/boot/kernel-x86_64.elf target/update/
-  for arch in x86 x86_64; do
-    [ -f "target/boot/system-$arch.hspkg" ] && cp "target/boot/system-$arch.hspkg" target/update/
-  done
+  cp target/boot/{system,apps}-{x86,x86_64}.hspkg target/update/
   (cd target/update && shasum -a 256 -c sums >/dev/null) || { err "The sums do not match"; exit 1; }
   ok "Update $(cat target/update/version) in target/update"
 }

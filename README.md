@@ -15,14 +15,14 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
 
 ---
 
-## Architecture & Planned Features
+## Architecture & Features
 
 - **Delta Microkernel (`kernel/`, Ring 0):**
   - Strictly hardware-agnostic microkernel core — PC chipset port I/O, ACPI/PCI, and MMIO details are isolated in `hal/board-pc` behind `hal-core` traits and Ring-3 driver servers.
-  - Dual-architecture support for **`x86` (32-bit `i686`)** and **`x86_64` (64-bit AMD64)** with Multiboot1/Multiboot2 (and upcoming UEFI) boot support, GDT/IDT fault diagnostics, `CR3` per-process virtual address spaces, and `W^X` protection.
+  - Dual-architecture support for **`x86` (32-bit `i686`)** and **`x86_64` (64-bit AMD64)** with Multiboot1/Multiboot2 boot support for BIOS and UEFI, GDT/IDT fault diagnostics, `CR3` per-process virtual address spaces, and `W^X` protection.
   - **BeOS-Inspired SMP Multitasking (`M3`):** Preemptive SMP scheduler with priority tiers `1..=120`, a dedicated **Real-Time tier (`100..=120`)** for glitch-free background audio, and IPC Priority Inheritance.
 - **ARM64 `.hsapp` Compatibility Layer (`compat-arm64/`, `M7`):**
-  - Shares the canonical **`delta-abi`** (`userland/delta-abi`) syscall numbers (`0..=51`), `128`-byte `IpcMessage`, `Shm`, `svc.desktop` / `svc.vfs` / `svc.audio` packet formats, **DeltaFS** WAL filesystem, and `<AppName>.hsapp/` bundle layout with `hollow-star-os-deck`.
+  - Shares the canonical **`delta-abi`** (`userland/delta-abi`) syscall numbers, `128`-byte `IpcMessage`, `Shm`, `svc.desktop` / `svc.vfs` / `svc.audio` packet formats, **DeltaFS** WAL filesystem, and `<AppName>.hsapp/` bundle layout with `hollow-star-os-deck`.
   - Dispatches native `EM_386`/`EM_X86_64` executables directly in Ring 3 and runs unmodified `EM_AARCH64` `.hsapp` apps inside an isolated Ring-3 ARM64 translator bridging `svc #0` and `Shm` onto native syscalls.
 - **Modular Netbook Desktop & UX (`userland/libdelta-ui`, `M6`):**
   - **Desktop Visual System:** Lightened deep-slate theme (`#131926` / `#1B2336`) accented with **Golden Yellow (`#F4B41A`)** and **Amber (`#FFD166`)**, concave-arc sharp-tip Hollow Star branding alongside clean convex-rounded / sharp `90°` window silhouettes (no inward corner bites), integer **frosted glass blur**, and smooth fixed-point **animations**.
@@ -36,18 +36,54 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
 
 | Architecture | Target / CPU Class | Boot / Firmware | Status |
 | :--- | :--- | :--- | :--- |
-| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS and IA-32 UEFI | **M6 desktop works** (`qemu-system-i386`) |
-| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS and x86_64 UEFI | **M6 desktop works** (`qemu-system-x86_64`) |
+| **`x86` (32-bit `i686`)** | Intel Atom N270/N280/N450 (32-bit), Celeron M, Pentium M, VIA C7 (`256 MiB+` RAM) | Legacy BIOS and IA-32 UEFI | **Works** (QEMU and an eMachines eM250 netbook) |
+| **`x86_64` (64-bit)** | Intel Atom N450/N550/D525, Core 2 Duo, early Core i3/i5 (`512 MiB+` RAM) | Legacy BIOS and x86_64 UEFI | **Works** (QEMU and a ThinkPad L540) |
 
 ---
 
-## Prebuilt Downloads (`.iso` / `.img`)
+## Downloads
 
-Official versioned boot images will be attached directly under **[GitHub Releases](../../releases)** using the naming convention:
-- `hollow-star-os-x86-vX.Y.Z.iso` (or `.img`)
-- `hollow-star-os-x86_64-vX.Y.Z.iso` (or `.img`)
+Every version is on **[GitHub Releases](../../releases)**. Those from the branch `testing` are marked as pre-releases.
 
-*(No `releases/` directory is tracked in Git. Local real-hardware test images belong strictly under `target/`. Currently in pre-`v1.0.0` kernel milestone development — build and test from source below.)*
+| File | For |
+| :--- | :--- |
+| `hollow-star-os-X.Y.Z.iso` | CD or DVD, or `-cdrom` in QEMU |
+| `hollow-star-os-X.Y.Z-usb.img` | USB stick |
+| `SHA256SUMS` | Checks the files: `sha256sum -c SHA256SUMS --ignore-missing` |
+| `version`, `sums`, `grub.cfg`, `kernel-*.elf`, `*.hspkg` | The Update program of an installed system; nothing to download by hand |
+
+Both images start on x86 and x86_64, with a BIOS or UEFI.
+
+---
+
+## Updates
+
+An installed system updates itself from GitHub: **Start → Utilities → Update → Check online**. It takes the newest release, downloads the kernel and all programs of the system over HTTPS, checks them with SHA-256 and installs them. Your files in `/user` stay, and the old kernel stays in the boot menu as *Previous version*.
+
+- *Also test versions* is on at first, because all versions so far are test versions. Turn it off to get only finished ones.
+- Without a network: plug in a USB stick with a newer Hollow Star OS, and Update offers that one.
+- From a server of your own: `./delta.sh update-folder` makes the files, and `/user/config/update-url` has the address of the folder (`http://<computer>:8000`).
+- Systems before 0.7.139 cannot do this yet. Update them once with a USB stick.
+
+A system that runs from a USB stick or disc is not updated; write the new image instead.
+
+---
+
+## Hollow Star VM (macOS)
+
+The app runs the x86_64 system in a window on a Mac, with QEMU for the emulation. It shares the clipboard, files and the battery, and draws with the graphics processor of the Mac: the desktop, OpenGL ES 1.1 and 2.0, and OpenCL. Update works in it as on an installed system. After the update choose *Restart*, and the app starts the new version; *Machine → Start Version Before the Update* goes back.
+
+---
+
+## Graphics and computing for programs
+
+| Library | On a PC | In Hollow Star VM |
+| :--- | :--- | :--- |
+| OpenGL ES 1.1 (`-lGLESv1_CM`), 2.0 with shaders (`-lGLESv2`) | processor | Metal |
+| OpenCL 1.2 (`-lOpenCL`) | all processor cores | Metal compute |
+| SDL 2 (`ports/sdl2`) | yes | yes |
+
+Try `/system/apps/Shaders.hsapp` and `/system/apps/Compute.hsapp`. How to build programs for the system: [docs/guides](docs/guides/README.md).
 
 ---
 
@@ -55,7 +91,7 @@ Official versioned boot images will be attached directly under **[GitHub Release
 
 This repository uses `MAJOR.MILESTONE.PATCH`:
 - **`MAJOR`**: Major architectural rewrite or breaking kernel/ABI milestone.
-- **`MILESTONE`**: The last completed milestone (M6 is `0.6.x`).
+- **`MILESTONE`**: The last completed milestone (M7 is `0.7.x`).
 - **`PATCH`**: Bugfixes and new features.
 
 ---
@@ -97,7 +133,7 @@ ARCH=x86_64 ./delta.sh run
 ```bash
 python3 tools/flash_usb.py
 ```
-The script lists the disks, asks which one to erase and writes the system to it. Then start the PC from the stick. Nothing on the PC's own disk is changed unless you write files there, and files on the live system are lost at restart. This has not been tested on a physical PC yet.
+The script lists the disks, asks which one to erase and writes the system to it. Then start the PC from the stick. Nothing on the PC's own disk is changed unless you write files there, and files on the live system are lost at restart.
 
 The first build needs `grub-mkimage` and the GRUB modules. Debian and Ubuntu: `apt install grub-common`.
 
@@ -127,7 +163,7 @@ The folder then shows the DeltaFS partitions, which you can read and write. A re
 - [Delta Scheduler Design (BeOS-Inspired)](docs/scheduler.md)
 - [Milestone Roadmap (M1–M7 & v1.0.0)](docs/MILESTONES.md)
 - [Planned features (TBA, in Polish)](docs/features_tba.md)
-- [Planned Repository Layout](folder_structure.txt)
+- [Repository Layout](folder_structure.txt)
 
 ---
 

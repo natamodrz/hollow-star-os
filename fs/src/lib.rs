@@ -13,6 +13,7 @@ pub mod fat32;
 pub mod install;
 pub mod iso9660;
 pub mod package;
+pub mod releases;
 pub mod sha256;
 pub mod table;
 

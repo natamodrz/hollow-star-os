@@ -460,6 +460,20 @@ pub const MSG_HOST_MEMORY: u64 = 0x7C0;
 /// in 3D with the graphics processor of the computer of this virtual machine ([`host_3d`]). Sent
 /// without waiting for an answer.
 pub const MSG_HOST_3D: u64 = 0x7C1;
+/// Standard edition: Update offers the kernel in [`HOST_KERNEL_FILE`] to the app that starts this
+/// virtual machine with a kernel of its own ([`HostKernel`]). The reply has the state.
+pub const MSG_HOST_KERNEL: u64 = 0x7C2;
+/// Where the new kernel for [`MSG_HOST_KERNEL`] is.
+pub const HOST_KERNEL_FILE: &str = "/user/update/kernel";
+/// [`HostKernel::state`]: only asks. In a reply: this system does not start like that.
+pub const HOST_KERNEL_NONE: u32 = 0;
+/// The app can take a new kernel.
+pub const HOST_KERNEL_READY: u32 = 1;
+/// Take the file. In a reply: the app is still at it.
+pub const HOST_KERNEL_TAKE: u32 = 2;
+/// The next start is with the new kernel.
+pub const HOST_KERNEL_TAKEN: u32 = 3;
+pub const HOST_KERNEL_FAILED: u32 = 4;
 pub const MSG_DESKTOP_POWER: u64 = 0x708;
 pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
 pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
@@ -1971,6 +1985,15 @@ impl VfsPacket {
         let n = (self.path_len as usize).min(VFS_MAX_PATH);
         &self.path[..n]
     }
+}
+
+/// Request and reply of [`MSG_HOST_KERNEL`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostKernel {
+    pub state: u32,
+    /// SHA-256 of the file.
+    pub sum: [u8; 32],
 }
 
 /// Memory for [`MSG_HOST_MEMORY`]. The first one has at least [`host_gpu::WORDS`] 32-bit words for

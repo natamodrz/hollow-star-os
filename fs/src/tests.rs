@@ -464,8 +464,10 @@ fn user_is_the_folder_of_the_account_that_logged_in() {
     let names = str::from_utf8(&out[..len]).unwrap();
     assert_eq!(
         names,
-        "[DIR]  config/\n[FILE] accounts (107 B)\n[DIR]  apps/\n"
+        "[DIR]  ola/\n[FILE] accounts (107 B)\n[DIR]  apps/\n"
     );
+    let len = vfs.list("/user/ola", &mut out).unwrap();
+    assert_eq!(&out[..len], b"[DIR]  config/\n");
     assert_eq!(vfs.read("/user/ola/config/os.cfg", 0, &mut out), Ok(8));
     assert_eq!(&out[..8], b"lang=en\n");
 
@@ -1555,6 +1557,15 @@ mod accounts_tests {
         assert_eq!(place("accounts"), "accounts");
         assert_eq!(place("jan/desktop"), "jan/desktop");
         assert_eq!(place("ola"), "ola");
+        for (path, home) in [
+            ("/user", true),
+            ("/user/jan/", true),
+            ("/user/apps", false),
+            ("/user/jan/desktop", false),
+            ("/jan", false),
+        ] {
+            assert_eq!(accounts::is_home(&names, path), home, "{path}");
+        }
         assert_eq!(
             accounts::place(None, &names, "config", &mut [0; 128]),
             "config"

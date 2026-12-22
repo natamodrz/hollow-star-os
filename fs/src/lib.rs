@@ -676,19 +676,20 @@ impl<D: Disk> Vfs<D> {
             }
             Some(_) => return Err(Error::NotDir),
             None => {
-                // In the folder of an account, `/user` also has what all accounts share.
-                let top = self.session.is_some() && path.trim_matches('/') == "user";
+                let session = self.session.filter(|_| path.trim_matches('/') == "user");
+                let Some(session) = session else {
+                    self.on(path, |fs, disk, path| {
+                        fs.list(disk, path, &mut |name, entry| text.line(name, entry))
+                    })?;
+                    return Ok(text.len);
+                };
+                // `/user` has one folder for each account, and what all of them share. Plain
+                // accounts see only their own.
                 let names = self.names;
-                self.on(path, |fs, disk, path| {
-                    fs.list(disk, path, &mut |name, entry| {
-                        let shared = accounts::SHARED.contains(&name) || names.contains(name);
-                        if !top || !shared {
-                            text.line(name, entry);
-                        }
-                    })
-                })?;
-                for name in accounts::SHARED.iter().filter(|_| top) {
-                    let mut path = [0; 16];
+                let visible = |name: &&str| session.admin || *name == session.name();
+                let accounts = names.iter().filter(visible);
+                for name in accounts.chain(accounts::SHARED) {
+                    let mut path = [0; 6 + accounts::NAME_MAX];
                     path[..6].copy_from_slice(b"/user/");
                     path[6..6 + name.len()].copy_from_slice(name.as_bytes());
                     let path = core::str::from_utf8(&path[..6 + name.len()]).unwrap_or("");

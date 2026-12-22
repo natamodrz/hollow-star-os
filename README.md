@@ -69,6 +69,12 @@ A system that runs from a USB stick or disc is not updated; write the new image 
 
 ---
 
+## Accounts and files
+
+Each account has its own folder, `/user/<name>`, with its desktop, documents, music and settings. `/user` shows these folders next to the shared ones (`apps`, `Fonts`, `sounds`, ...). Plain accounts cannot open the folders of others; administrators can. Programs may write `/user/desktop`, which means the desktop of the account that runs them.
+
+---
+
 ## Hollow Star VM (macOS)
 
 The app runs the x86_64 system in a window on a Mac, with QEMU for the emulation. It shares the clipboard, files and the battery, and draws with the graphics processor of the Mac: the desktop, OpenGL ES 1.1 and 2.0, and OpenCL. Update works in it as on an installed system. After the update choose *Restart*, and the app starts the new version; *Machine → Start Version Before the Update* goes back.

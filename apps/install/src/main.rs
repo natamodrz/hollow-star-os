@@ -22,7 +22,7 @@ use libdelta_ui::{
 };
 use vfs_core::disk::{CACHE_BYTES, Cached, Disk, SECTOR};
 use vfs_core::install::{self, Choice, Files, Grub, Plan, Survey, Table};
-use vfs_core::{MAX_DISKS, PARTITION_DELTAFS};
+use vfs_core::{MAX_DISKS, PARTITION_DELTAFS, accounts};
 
 const WIDTH: i32 = 580;
 const HEIGHT: i32 = 400;
@@ -30,11 +30,7 @@ const MARGIN: i32 = 28;
 const PAYLOAD: &str = "/system/install";
 /// What stays on the live system only. The installed one asks for its own first account, which then
 /// gets the files copied from the account of the live system.
-const SKIPPED: [&str; 3] = [
-    PAYLOAD,
-    "/user/desktop/Install.hsapp",
-    vfs_core::accounts::FILE,
-];
+const SKIPPED: [&str; 3] = [PAYLOAD, "/user/desktop/Install.hsapp", accounts::FILE];
 const ARCH: &str = if cfg!(target_arch = "x86_64") {
     "x86_64"
 } else {
@@ -375,7 +371,18 @@ fn walk(
     );
     let list = fs::list(path.as_str()).map_err(|_| LIST)?;
     let text = core::str::from_utf8(&list).unwrap_or("");
-    for line in text.lines() {
+    // `/user` lists the folders of the accounts. The files of this one are copied without its
+    // folder, for the first account of the new system.
+    let home = fs::home();
+    let has_home = path.as_str() == "/user" && *home != *"/user";
+    let own = match has_home {
+        true => Some(fs::list(&home).map_err(|_| LIST)?),
+        false => None,
+    };
+    let own = own.as_deref().unwrap_or(&[]);
+    let own = core::str::from_utf8(own).unwrap_or("").lines();
+    let lines = text.lines().map(|line| (line, true));
+    for (line, is_shared) in lines.chain(own.map(|line| (line, false))) {
         let (name, is_dir) = if let Some(name) = line.strip_prefix("[DIR]  ") {
             (name.trim_end_matches('/'), true)
         } else if let Some(rest) = line.strip_prefix("[FILE] ") {
@@ -383,6 +390,9 @@ fn walk(
         } else {
             continue;
         };
+        if has_home && is_shared != accounts::SHARED.contains(&name) {
+            continue;
+        }
         let len = path.len;
         if !path.push("/") || !path.push(name) {
             return Err(LIST);

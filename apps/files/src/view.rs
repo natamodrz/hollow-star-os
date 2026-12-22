@@ -186,6 +186,8 @@ pub struct View {
     /// Behind all windows.
     home: bool,
     dir: Path,
+    /// [`Self::dir`] with the folder of the account, for the user.
+    shown: Path,
     items: [Option<Item>; MAX_ITEMS],
     count: usize,
     /// Changes when the directory does.
@@ -256,7 +258,8 @@ impl View {
             screen: Rect::new(0, 0, width, height),
             dock_icon: settings::dock_icon(&all),
             home,
-            dir: path.unwrap_or(Path::from(DESKTOP)),
+            dir: items::short(&path.unwrap_or(Path::from(DESKTOP))),
+            shown: Path::default(),
             items: [None; MAX_ITEMS],
             count: 0,
             checksum: 0,
@@ -333,6 +336,9 @@ impl View {
             self.checksum = 0;
             self.change_all();
         }
+        if self.shown.is_empty() {
+            self.shown = items::whole(&self.dir);
+        }
         let drive = fs::network_drive(&self.dir);
         if let Some(drive) = drive {
             if !self.places.has(drive) {
@@ -406,7 +412,8 @@ impl View {
 
     /// Shows another folder instead of one that cannot be read any more.
     fn leave(&mut self, dir: &str) {
-        self.dir = Path::from(dir);
+        self.dir = items::short(dir);
+        self.shown = Path::default();
         self.unselect();
         self.scroll = 0;
         self.reload();
@@ -1088,7 +1095,7 @@ impl View {
                 return self.show_menu(x, y, &[Action::CopyPlace, Action::PastePlace]);
             }
             self.address = Some(Address {
-                text: Text::from(&*self.dir),
+                text: Text::from(&*self.shown),
                 whole: true,
             });
             return;
@@ -1314,7 +1321,7 @@ impl View {
             Some(item) if item.kind == Kind::Trash => Ok(Path::from(TRASH)),
             Some(item) if item.kind.is_disk() => self.path(target.unwrap_or(0)),
             Some(item) if item.kind == Kind::Folder => items::join(&self.dir, &item.name),
-            _ => Ok(self.dir),
+            _ => Ok(items::for_new(&self.dir)),
         };
         if own && target.is_none() {
             return self.place_icons(x, y, paths);
@@ -1374,14 +1381,15 @@ impl View {
 
     fn go_to(&mut self, dir: Path) {
         sound::play(Sound::Folder);
-        self.dir = dir;
+        self.dir = items::short(&dir);
+        self.shown = Path::default();
         self.unselect();
         self.scroll = 0;
         self.reload();
     }
 
     fn go_up(&mut self) {
-        let parent = self.dir.rsplit_once('/').map_or("", |p| p.0);
+        let parent = self.shown.rsplit_once('/').map_or("", |p| p.0);
         self.go_to(Path::from(if parent.is_empty() { "/" } else { parent }));
     }
 
@@ -1437,7 +1445,7 @@ impl View {
             }
             Action::ConnectFtp => open_path(LAUNCH_FOLDER, "ftp://"),
             Action::ConnectSmb => open_path(LAUNCH_FOLDER, "smb://"),
-            Action::CopyPlace => return self.report(client::copy(&self.dir)),
+            Action::CopyPlace => return self.report(client::copy(&self.shown)),
             Action::PastePlace => {
                 let mut buffer = [0; CLIPBOARD_SIZE];
                 return match client::paste(&mut buffer) {
@@ -1511,11 +1519,15 @@ impl View {
         if path.is_empty() || path.lines().any(|path| path.len() > 64) {
             return Err(errno::ENOENT);
         }
-        copy::start(path, &self.dir)
+        copy::start(path, &items::for_new(&self.dir))
     }
 
     /// Creates something and lets the user choose its name.
     fn create(&mut self, name: &str, make: impl Fn(&str) -> Result<()>) -> Result<()> {
+        let dir = items::for_new(&self.dir);
+        if dir != self.dir {
+            self.go_to(dir);
+        }
         let path = items::free_path(&self.dir, name)?;
         make(&path)?;
         self.reload();
@@ -1750,7 +1762,7 @@ impl View {
             _ if self.address.is_some() => "",
             "/" => tr("Computer", "Komputer"),
             TRASH => tr("Trash", "Kosz"),
-            dir => dir,
+            _ => &self.shown,
         };
         canvas.text(&font::TEXT, address.x + 10, address.y + 8, place, TEXT);
         if let Some(typed) = &self.address {

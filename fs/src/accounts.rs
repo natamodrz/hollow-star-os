@@ -518,6 +518,17 @@ pub enum Access {
     Disk,
 }
 
+/// Whether `path` is the folder of an account, or `/user`, and not something in it. Those are only
+/// made and removed together with the account.
+pub fn is_home(names: &Names, path: &str) -> bool {
+    let mut parts = path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".");
+    parts.next() == Some("user")
+        && parts.next().is_none_or(|name| names.contains(name))
+        && parts.next().is_none()
+}
+
 /// Whether `caller` may do `access` on `path`. `names` are the accounts. Plain accounts may not
 /// change `/system`, look into the folders of other accounts, change `/user/accounts` directly
 /// (only through `MSG_VFS_ACCOUNT`) or format and eject disks; administrators may all of it

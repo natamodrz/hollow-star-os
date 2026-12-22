@@ -207,6 +207,10 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Re
         MSG_VFS_LOGIN | MSG_VFS_CHANGES | MSG_VFS_ACCOUNT => return Err(errno::EPERM),
         _ => Access::Write,
     };
+    let moves = matches!(tag, MSG_VFS_REMOVE | MSG_VFS_RENAME);
+    if moves && *caller != Caller::System && accounts::is_home(files.names(), path(packet)?) {
+        return Err(errno::EACCES);
+    }
     match accounts::allowed(caller, files.names(), path(packet)?, access) {
         true => Ok(()),
         false => Err(errno::EACCES),

@@ -196,6 +196,43 @@ pub fn resolve(dir: &str, text: &str) -> Result<Path> {
     Ok(path)
 }
 
+/// `path` with the folder of the account in it: `/user/desktop` is in `/user/ola`. Too long ones
+/// stay as they are.
+pub fn whole(path: &str) -> Path {
+    let home = fs::home();
+    let own = [DESKTOP, TRASH].into_iter().chain(places::FOLDERS);
+    let mut own = own.filter_map(|folder| path.strip_prefix(folder));
+    let is_own = own.any(|rest| rest.is_empty() || rest.starts_with('/'));
+    match path.strip_prefix("/user") {
+        Some(rest) if is_own && home.len() + rest.len() <= 64 => {
+            let mut whole = Path::from(&*home);
+            whole.push_str(rest);
+            whole
+        }
+        _ => Path::from(path),
+    }
+}
+
+/// The other way round, so that these folders have one name for the rest of the program.
+pub fn short(path: &str) -> Path {
+    if let Some(rest) = path.strip_prefix(&*fs::home()).filter(|r| r.len() > 1) {
+        let mut short = Path::from("/user");
+        short.push_str(rest);
+        if *whole(&short) == *path {
+            return short;
+        }
+    }
+    Path::from(path)
+}
+
+/// Where new things go in the folder `dir`: `/user` itself only has the folders of the accounts.
+pub fn for_new(dir: &str) -> Path {
+    match dir {
+        "/user" => Path::from(&*fs::home()),
+        dir => Path::from(dir),
+    }
+}
+
 /// First free name like `Letter.txt`, `Letter 2.txt`, and so on.
 pub fn free_path(dir: &str, name: &str) -> Result<Path> {
     let (stem, ending) = match name.rfind('.') {

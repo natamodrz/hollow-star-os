@@ -274,6 +274,36 @@ pub fn session() -> Option<Session> {
     Some(session)
 }
 
+/// The folder of the account that is logged in, or `/user` without one. `/user/<file>` means the
+/// same as a file in it.
+pub fn home() -> HomePath {
+    let mut home = HomePath {
+        bytes: *b"/user/................",
+        len: 5,
+    };
+    if let Some(session) = session() {
+        let name = session.name().as_bytes();
+        home.bytes[6..6 + name.len()].copy_from_slice(name);
+        home.len = 6 + name.len();
+    }
+    home
+}
+
+/// See [`home`].
+#[derive(Clone, Copy)]
+pub struct HomePath {
+    bytes: [u8; 22],
+    len: usize,
+}
+
+impl core::ops::Deref for HomePath {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("/user")
+    }
+}
+
 /// Saves everything on a removable disk, so that it can be unplugged.
 /// Erases the partition `path` with a new file system of `kind` (`0x0C` FAT32, `0xDF` DeltaFS).
 pub fn format(path: &str, kind: u8) -> Result<()> {

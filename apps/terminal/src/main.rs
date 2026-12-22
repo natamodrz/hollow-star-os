@@ -8,6 +8,8 @@
 mod input;
 mod screen;
 
+use core::fmt::Write;
+
 use input::{ERASE, Input};
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_FOREGROUND, MSG_UART_MODE,
@@ -18,6 +20,7 @@ use libdelta::{
     Result, port_create, port_recv_timeout, port_reply, service_register_for_children,
     try_wait_pid, uptime_ms,
 };
+use libdelta_ui::Text;
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
@@ -124,9 +127,7 @@ fn run() -> Result<()> {
 }
 
 /// Variables of shells started from disk. `TERMCAP` describes what [`Screen`] understands.
-const ENVIRONMENT: [&str; 6] = [
-    "HOME=/user",
-    "PWD=/user",
+const ENVIRONMENT: [&str; 4] = [
     "PATH=/system/bin:/user/bin",
     "TERM=hollow",
     "TERMCAP=hollow|Hollow Star terminal:am:bs:co#80:li#25:le=^H:nd=\\E[C:up=\\E[A:\
@@ -148,9 +149,14 @@ fn start_bash(program: &str) -> Result<usize> {
     // Arguments, an empty one, variables, an empty one (see `START_INFO`).
     let mut info = [0; 1024];
     let mut len = 0;
+    let home = libdelta::fs::home();
+    let (mut home_line, mut place_line) = (Text::<32>::default(), Text::<32>::default());
+    let _ = write!(home_line, "HOME={}", &*home);
+    let _ = write!(place_line, "PWD={}", &*home);
+    let account: [&str; 3] = ["", &home_line, &place_line];
     let parts = first
         .iter()
-        .chain([&""])
+        .chain(&account)
         .chain(ENVIRONMENT.iter())
         .chain([&"SHELL=/system/bin/bash", &""]);
     for text in parts {

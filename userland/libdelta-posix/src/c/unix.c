@@ -332,11 +332,18 @@ static char *root_members[] = {NULL};
 static struct group root_group = {"root", "x", 0, root_members};
 static int user_listed, group_listed;
 
-struct passwd *getpwnam(const char *name) { return strcmp(name, "root") ? NULL : &root_user; }
-struct passwd *getpwuid(uid_t uid) { return uid ? NULL : &root_user; }
+/* The folder of the account, as the terminal says. */
+static struct passwd *root(void) {
+    char *home = getenv("HOME");
+    if (home && *home) root_user.pw_dir = home;
+    return &root_user;
+}
+
+struct passwd *getpwnam(const char *name) { return strcmp(name, "root") ? NULL : root(); }
+struct passwd *getpwuid(uid_t uid) { return uid ? NULL : root(); }
 void setpwent(void) { user_listed = 0; }
 void endpwent(void) { user_listed = 0; }
-struct passwd *getpwent(void) { return user_listed++ ? NULL : &root_user; }
+struct passwd *getpwent(void) { return user_listed++ ? NULL : root(); }
 struct group *getgrnam(const char *name) { return strcmp(name, "root") ? NULL : &root_group; }
 struct group *getgrgid(gid_t gid) { return gid ? NULL : &root_group; }
 void setgrent(void) { group_listed = 0; }

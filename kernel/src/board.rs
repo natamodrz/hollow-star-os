@@ -120,6 +120,55 @@ pub fn enable_pci(address: u32) {
     board_pc::pci::enable_device(address);
 }
 
+/// The registers behind two ports need several steps, which must not mix.
+static PCI: IrqSpinLock<()> = IrqSpinLock::new(());
+
+/// 32 bits of the settings of a PCI device, for the kernel console. `place` is
+/// `bus << 16 | device << 11 | function << 8 | offset`.
+pub fn read_pci(place: u32) -> u32 {
+    let _guard = PCI.lock();
+    board_pc::pci::read_settings(place)
+}
+
+pub fn write_pci(place: u32, value: u32) {
+    let _guard = PCI.lock();
+    board_pc::pci::write_settings(place, value);
+}
+
+/// Reads 1, 2 or 4 bytes from a port, for the kernel console.
+pub fn read_port(port: u16, size: u32) -> u32 {
+    // SAFETY: only for the head administrator, who asked for exactly this port.
+    unsafe {
+        match size {
+            1 => board_pc::port::inb(port).into(),
+            2 => board_pc::port::inw(port).into(),
+            _ => board_pc::port::inl(port),
+        }
+    }
+}
+
+pub fn write_port(port: u16, size: u32, value: u32) {
+    // SAFETY: as in `read_port`.
+    unsafe {
+        match size {
+            1 => board_pc::port::outb(port, value as u8),
+            2 => board_pc::port::outw(port, value as u16),
+            _ => board_pc::port::outl(port, value),
+        }
+    }
+}
+
+/// Whether the page at `start` is ordinary memory and not registers of a device.
+pub fn is_memory(start: u64) -> bool {
+    let memory = MEMORY.lock();
+    let mut regions = memory.iter().flat_map(BootInfo::regions);
+    regions.any(|region| {
+        region.kind == MemoryKind::UsableRam
+            && region.base.0 <= start
+            && start < region.base.0 + region.size
+    })
+}
+
 pub fn irq_handle() -> impl InterruptController {
     PcBoard::irq_handle()
 }

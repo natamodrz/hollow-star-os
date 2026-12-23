@@ -6,6 +6,7 @@
 
 mod arch;
 mod board;
+mod console;
 mod crash;
 mod extensions;
 mod fault;

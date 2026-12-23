@@ -1,9 +1,12 @@
 #![no_std]
 #![no_main]
 
-//! Text shell on the serial console.
+//! Kernel console `star>`: files, programs and work close to the hardware, on the serial port and as
+//! the command `star` in the Terminal. Only the head administrator (the first account) comes in.
 
+mod hardware;
 mod jobs;
+mod login;
 mod network;
 
 use jobs::Jobs;
@@ -46,19 +49,47 @@ wget <url> [path]    download over HTTP (to a file, or count the bytes)
 ntp [server]         synchronize the clock over NTP (default pool.ntp.org)
 reboot               restart the computer
 poweroff             switch the computer off
-'run' and 'hello' continue in the background with '&' at the end.";
+exit                 close the console (the next one asks for the password again)
+'run' and 'hello' continue in the background with '&' at the end.
+
+Close to the hardware (numbers are decimal, or hexadecimal with 0x; sizes 1, 2 or 4 bytes).
+Writing can stop the computer or damage data:
+mem <address> [bytes]         show physical memory
+poke <address> <value> [size] write physical memory (4 bytes)
+in <port> [size]              read a port (1 byte)
+out <port> <value> [size]     write a port (1 byte)
+pci                           all PCI devices
+pci <bus:dev.fn> [offset] [value]
+                              show the settings of a device, read or write 32 bits
+msr <number> [value]          read or write a model-specific register
+cpuid [leaf] [subleaf]        what the processor says about itself
+regs                          control registers
+sector <disk> <number>        show a sector of a built-in disk (0 is the first disk)
+ps                            all processes
+kill <pid>                    end any process but init. Without a part of the system
+                              (a driver, the file server) the computer needs a restart
+log                           last messages of the kernel
+hw                            hardware that the kernel found, and its command line
+crash                         stop the system with the crash screen";
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    println!("\nHollow Star OS shell. Type 'help' for commands.");
     let mut buffer = [0; 160];
+    if let Err(code) = login::open(&mut buffer) {
+        println!("The kernel console stays closed (error {code})");
+        return 1;
+    }
+    println!("\nHollow Star OS shell. Type 'help' for commands.");
     let mut jobs = Jobs::default();
     loop {
         jobs.report_finished();
         print!("star> ");
-        let Ok(line) = read_line(&mut buffer) else {
+        let Ok(line) = read_line(&mut buffer, true) else {
             return 1;
         };
+        if matches!(line.trim(), "exit" | "logout") {
+            return 0;
+        }
         if let Err(code) = run(line.trim(), &mut jobs) {
             println!("{} (error {code})", describe(code));
         }
@@ -171,6 +202,7 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
         "ntp" => network::ntp(rest)?,
         "reboot" => drop(reboot()?),
         "poweroff" => drop(power_off()?),
+        _ if hardware::run(command, rest)? => {}
         _ => println!("Unknown command '{command}'. Type 'help' for commands."),
     }
     Ok(())
@@ -188,6 +220,9 @@ fn print_text(data: &[u8]) {
 fn describe(code: isize) -> &'static str {
     match code {
         errno::ENOENT => "Not found",
+        errno::EPERM => "Not allowed",
+        errno::EFAULT => "There is nothing at this place",
+        errno::ESRCH => "There is no such process",
         errno::EIO => "The disk cannot be read or written",
         errno::ENOMEM => "Not enough memory",
         errno::EINVAL => "Wrong name or argument",
@@ -233,14 +268,14 @@ impl PathBuffer {
     }
 }
 
-/// Reads a line and shows it while it is typed. Ignores everything but printable ASCII.
 /// Where the last character starts.
 fn character_start(text: &[u8]) -> usize {
     let first = |byte: &u8| byte & 0xC0 != 0x80;
     text.iter().rposition(first).unwrap_or(0)
 }
 
-fn read_line(buffer: &mut [u8]) -> libdelta::Result<&str> {
+/// Reads a line and shows it while it is typed, unless it is a password. Ignores control characters.
+fn read_line(buffer: &mut [u8], shown: bool) -> libdelta::Result<&str> {
     const BACKSPACE: u8 = 8;
     const DELETE: u8 = 127;
     let mut len = 0;
@@ -252,14 +287,16 @@ fn read_line(buffer: &mut [u8]) -> libdelta::Result<&str> {
             }
             BACKSPACE | DELETE if len > 0 => {
                 len = character_start(&buffer[..len]);
-                print!("\x08 \x08");
+                if shown {
+                    print!("\x08 \x08");
+                }
             }
             byte @ (b' '..=b'~' | 0x80..) if len < buffer.len() => {
                 buffer[len] = byte;
                 len += 1;
                 // Some characters take several bytes.
                 let last = &buffer[character_start(&buffer[..len])..len];
-                if let Ok(character) = core::str::from_utf8(last) {
+                if shown && let Ok(character) = core::str::from_utf8(last) {
                     print!("{character}");
                 }
             }

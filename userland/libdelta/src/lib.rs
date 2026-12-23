@@ -240,6 +240,22 @@ pub fn process_user(pid: usize) -> Result<u32> {
     call(SyscallId::ProcessUser, [pid, 0, 0, 0]).map(|user| user as u32)
 }
 
+/// Asks the kernel for work close to the hardware (Standard edition): `what` is one of
+/// [`delta_abi::kernel_console`]. `EPERM` unless [`fs::open_console`] let this program in.
+pub fn kernel_console(what: u32, size: u32, place: u64, value: u64) -> Result<u64> {
+    let mut request = delta_abi::KernelRequest {
+        what,
+        size,
+        place,
+        value,
+    };
+    let args = [&raw mut request as usize, 0, 0, 0];
+    // SAFETY: the kernel reads and writes the request only; what else the call does is what a
+    // program that was let in asks for.
+    unsafe { syscall(SyscallId::KernelConsole, args) }?;
+    Ok(request.value)
+}
+
 /// Programs started from now on work for user `user`. Only the system may call it.
 pub fn set_child_user(user: u32) -> Result<()> {
     call(SyscallId::SetChildUser, [user as usize, 0, 0, 0]).map(drop)

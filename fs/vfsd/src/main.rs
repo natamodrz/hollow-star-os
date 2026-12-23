@@ -14,17 +14,18 @@ use changes::Changes;
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
     FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
-    MSG_VFS_CHANGES, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN,
-    MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
-    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB,
-    SVC_VFS, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL,
+    MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
+    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK,
+    SVC_SD, SVC_USB, SVC_VFS, VfsPacket, VfsPartitionStat, errno, kernel_console as ask, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_lookup, service_register, uptime_ms,
     vm_allocate, wait_for_service,
 };
 use usb::Usb;
-use vfs_core::accounts::{self, Access, Caller, Change};
+use vfs_core::accounts::{self, Access, Caller, Change, Guard};
 use vfs_core::disk::{CACHE_BYTES, Cached, Error};
 use vfs_core::table::Table;
 use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs};
@@ -61,6 +62,7 @@ fn serve() -> Result<()> {
     files.read_accounts();
     let mut usb = Usb::new(&buffer)?;
     let mut changes = Changes::new();
+    let mut guard = Guard::default();
     let mut next_disc_check = uptime_ms() + DISC_CHECK_MS;
 
     loop {
@@ -88,6 +90,10 @@ fn serve() -> Result<()> {
                     Ok(()) if msg.tag == MSG_VFS_CHANGES => {
                         changes.answer(&mut packet, msg.sender_pid);
                         Ok(())
+                    }
+                    Ok(()) if msg.tag == MSG_VFS_CONSOLE => {
+                        let pid = msg.sender_pid as usize;
+                        open_console(&mut files, &mut packet, &caller, &mut guard, pid)
                     }
                     Ok(()) => handle(&mut files, msg.tag, &mut packet, &caller),
                 };
@@ -151,6 +157,38 @@ fn removable_place(files: &Files, name: &str) -> Option<usize> {
     })
 }
 
+/// Lets the program `pid` use the kernel console if it knows the password of the head
+/// administrator.
+fn open_console(
+    files: &mut Files,
+    packet: &mut VfsPacket,
+    caller: &Caller,
+    guard: &mut Guard,
+    pid: usize,
+) -> Result<()> {
+    let now = uptime_ms();
+    let copy = *packet;
+    let name = path(&copy)?;
+    packet.offset = guard.wait(now);
+    if packet.offset > 0 && !name.is_empty() {
+        return Err(errno::EAGAIN);
+    }
+    let size = packet.size as usize;
+    let memory = match size {
+        0 => None,
+        _ => Some(Shm::open(packet.shm_id as usize)?),
+    };
+    let password = memory.as_deref().unwrap_or(&[]);
+    let password = password.get(..size).ok_or(errno::EINVAL)?;
+    let password = core::str::from_utf8(password).map_err(|_| errno::EINVAL)?;
+    let answer = files.check_console(*caller == Caller::System, name, password);
+    if !name.is_empty() {
+        guard.tried(now, answer.is_ok());
+    }
+    answer?;
+    libdelta::kernel_console(ask::ALLOW, 0, pid as u64, 0).map(drop)
+}
+
 fn eject_disc(files: &mut Files, drive: usize) -> Result<()> {
     let disk = files.disk_mut(drive).ok_or(errno::ENOENT)?;
     disk.disk_mut().eject().map_err(Error::errno)?;
@@ -203,8 +241,10 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Re
         MSG_VFS_EJECT => Access::Read,
         MSG_VFS_FORMAT | MSG_VFS_LABEL => Access::Disk,
         MSG_VFS_LOGIN | MSG_VFS_CHANGES if *caller == Caller::System => return Ok(()),
-        MSG_VFS_ACCOUNT if *caller != Caller::Nobody => return Ok(()),
-        MSG_VFS_LOGIN | MSG_VFS_CHANGES | MSG_VFS_ACCOUNT => return Err(errno::EPERM),
+        MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE if *caller != Caller::Nobody => return Ok(()),
+        MSG_VFS_LOGIN | MSG_VFS_CHANGES | MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE => {
+            return Err(errno::EPERM);
+        }
         _ => Access::Write,
     };
     let moves = matches!(tag, MSG_VFS_REMOVE | MSG_VFS_RENAME);

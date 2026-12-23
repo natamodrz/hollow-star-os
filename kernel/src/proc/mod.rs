@@ -64,6 +64,8 @@ struct Process {
     child_user: u32,
     /// Pages of memory of its own.
     pages: usize,
+    /// It may use the kernel console (`SyscallId::KernelConsole`). Never inherited.
+    console: bool,
     /// `true` once whole-process teardown has started so sibling threads exit cleanly.
     exiting: bool,
 }
@@ -82,6 +84,7 @@ impl Process {
         user: 0,
         child_user: 0,
         pages: 0,
+        console: false,
         exiting: false,
     };
 
@@ -292,6 +295,7 @@ fn start_process(
         user: owner,
         child_user: child_owner,
         pages,
+        console: false,
         exiting: false,
     };
     Ok(pid)
@@ -618,6 +622,7 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
         let mut table = TABLE.lock();
         if let Some(process) = table.get(me.pid) {
             process.pages = pages;
+            process.console = false;
             process.name = [0; PROCESS_NAME];
             process.name[..len].copy_from_slice(&short[..len]);
         }
@@ -1082,12 +1087,36 @@ fn system_pids(table: &mut Table) -> [u64; MAX_PROCESSES] {
     found
 }
 
+/// Lets a process use the kernel console.
+pub fn allow_console(pid: u64) -> Result<(), isize> {
+    let mut table = TABLE.lock();
+    let process = table.get(pid).filter(|p| pid != 0 && p.exit_code.is_none());
+    process.ok_or(errno::ESRCH)?.console = true;
+    Ok(())
+}
+
+pub fn may_use_console(me: Current) -> bool {
+    TABLE.lock().get(me.pid).is_some_and(|p| p.console)
+}
+
 /// Ends another program. Parts of the system cannot be ended.
 pub fn kill(me: Current, pid: u64) -> Result<(), isize> {
     let mut table = TABLE.lock();
     if pid == me.pid || system_pids(&mut table).contains(&pid) {
         return Err(errno::EPERM);
     }
+    end(&mut table, pid)
+}
+
+/// Like [`kill`], also for parts of the system. Only for the kernel console.
+pub fn kill_any(me: Current, pid: u64) -> Result<(), isize> {
+    if pid == me.pid || pid == INIT_PID {
+        return Err(errno::EPERM);
+    }
+    end(&mut TABLE.lock(), pid)
+}
+
+fn end(table: &mut Table, pid: u64) -> Result<(), isize> {
     let process = table.get(pid).filter(|_| pid != 0).ok_or(errno::ENOENT)?;
     let thread = process.thread.ok_or(errno::ENOENT)?;
     sched::kill(thread);

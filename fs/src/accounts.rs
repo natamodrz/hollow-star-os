@@ -85,6 +85,81 @@ pub fn find<'a>(text: &'a str, name: &str) -> Option<Account<'a>> {
     all(text).find(|account| account.name == name)
 }
 
+/// The head administrator: the administrator whose account was made first. Accounts keep their place
+/// in the file. Only this one opens the kernel console, so other administrators may not change it.
+pub fn head(text: &str) -> Option<Account<'_>> {
+    all(text).find(|account| account.admin)
+}
+
+/// Whether `name` and `password` open the kernel console. `system`: a program of the system asks
+/// (the serial port), which may use it as long as there are no accounts, with an empty `name`.
+pub fn opens_console(
+    text: &str,
+    system: bool,
+    name: &str,
+    password: &str,
+) -> Result<(), ConsoleRefusal> {
+    if name.is_empty() {
+        // A damaged file is not the same as none.
+        return match system && text.trim().is_empty() {
+            true => Ok(()),
+            false => Err(ConsoleRefusal::NeedsName),
+        };
+    }
+    let head = head(text).filter(|head| head.name == name);
+    match head {
+        Some(head) if !head.has_password() => Err(ConsoleRefusal::NoPassword),
+        Some(head) if head.check(password) => Ok(()),
+        _ => Err(ConsoleRefusal::Wrong),
+    }
+}
+
+/// Why the kernel console stays closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConsoleRefusal {
+    NeedsName,
+    /// The head administrator has no password, so anybody could come in.
+    NoPassword,
+    /// The name is not the one of the head administrator, or the password is wrong.
+    Wrong,
+}
+
+impl ConsoleRefusal {
+    pub const fn errno(self) -> isize {
+        match self {
+            Self::NeedsName => -2,
+            Self::NoPassword => -1,
+            Self::Wrong => -13,
+        }
+    }
+}
+
+/// Makes guessing the password of the kernel console slow: after the third wrong one in a row, each
+/// makes everybody wait twice as long, up to a minute.
+#[derive(Clone, Copy, Default)]
+pub struct Guard {
+    wrong: u32,
+    until: u64,
+}
+
+impl Guard {
+    /// Milliseconds until the next try is allowed.
+    pub fn wait(&self, now: u64) -> u64 {
+        self.until.saturating_sub(now)
+    }
+
+    pub fn tried(&mut self, now: u64, right: bool) {
+        if right {
+            *self = Self::default();
+            return;
+        }
+        self.wrong += 1;
+        if self.wrong >= 3 {
+            self.until = now + (2_000 << (self.wrong - 3).min(5)).min(60_000);
+        }
+    }
+}
+
 /// Small letters, digits, `-` and `_`, starting with a letter, and not a name that all accounts
 /// share.
 pub fn valid_name(name: &str) -> bool {
@@ -369,6 +444,8 @@ pub enum Refusal {
     NotFound,
     BadName,
     TooLong,
+    /// Nobody else changes the head administrator ([`head`]).
+    Head,
     /// The last administrator must stay one.
     LastAdmin,
     /// Nobody removes their own account or changes its kind.
@@ -390,6 +467,7 @@ impl Refusal {
             Self::BadName | Self::TooLong => -22,
             Self::LastAdmin | Self::Yourself | Self::LoggedIn => -16,
             Self::Full => -28,
+            Self::Head => -95,
         }
     }
 }
@@ -411,6 +489,13 @@ pub fn apply(
     let first = empty && matches!(change, Change::Add { admin: true, .. });
     let admin = first || session.is_some_and(|s| s.admin && find(text, s.name()).is_some());
     let yourself = session.is_some_and(|s| s.name() == name);
+    // Otherwise another administrator could set its password, or take its place.
+    if admin && !yourself && head(text).is_some_and(|head| head.name == name) {
+        return match change {
+            Change::Add { .. } => Err(Refusal::Exists),
+            _ => Err(Refusal::Head),
+        };
+    }
     let new = match change {
         Change::Add {
             admin: kind,

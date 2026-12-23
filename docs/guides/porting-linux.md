@@ -132,7 +132,8 @@ program cannot work when cross-compiling; give their answers as `bash_cv_...=` o
 variables before `configure`. Small source changes go into a `.patch` in `ports/<name>/`.
 Bash is the shell of every Terminal window (`/system/bin/bash`), with readline (arrows, history,
 Tab) and `/system/etc/bash.bashrc`, which sets `PATH=/system/bin:/user/bin` and makes the
-BusyBox applets commands. The built-in `star>` shell is only on the serial port.
+BusyBox applets commands. The kernel console `star>` is on the serial port, and
+in the Terminal as the command `star`, for the head administrator only.
 
 `./delta.sh` puts Bash and BusyBox (`SYSTEM_PORTS`) on every disk it makes, and builds them again
 when their recipe or the C library changed. More ports go on the disks with

@@ -1,8 +1,8 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    LOGIN_ALL_OUT, LOGIN_LOCK, MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_CREATE, MSG_VFS_EJECT,
-    MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
+    LOGIN_ALL_OUT, LOGIN_LOCK, MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
+    MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
     MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
     MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_MAX_PATH, VfsPacket,
     VfsPartitionStat, errno, pack_msg, unpack_msg,
@@ -208,6 +208,21 @@ pub fn log_in(name: &str, password: &str) -> Result<()> {
         }
     };
     request(MSG_VFS_LOGIN, name, memory.as_ref()).map(drop)
+}
+
+/// Lets this program use `kernel_console` with the name and password of the head administrator
+/// (see `MSG_VFS_CONSOLE`).
+pub fn open_console(name: &str, password: &str) -> Result<()> {
+    let memory = match password.len() {
+        0 => None,
+        len => {
+            let mut memory = Shm::new(len)?;
+            memory.truncate(len);
+            memory.copy_from_slice(password.as_bytes());
+            Some(memory)
+        }
+    };
+    request(MSG_VFS_CONSOLE, name, memory.as_ref()).map(drop)
 }
 
 /// Changes the account `name` (see `MSG_VFS_ACCOUNT`): `change` is the number of the change with

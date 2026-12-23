@@ -1406,6 +1406,45 @@ mod accounts_tests {
     }
 
     #[test]
+    fn only_the_first_administrator_opens_the_console() {
+        use accounts::{ConsoleRefusal, Guard, line, opens_console};
+        let file = |all: &[(&str, bool, &str)]| {
+            let lines = all.iter().map(|(name, admin, password)| {
+                format!("{}\n", line(name, *admin, password, 7).as_str())
+            });
+            lines.collect::<String>()
+        };
+        let both = file(&[("ola", true, "tajne"), ("jan", true, "inne")]);
+        assert_eq!(opens_console(&both, false, "ola", "tajne"), Ok(()));
+        for (name, password) in [("ola", ""), ("ola", "inne"), ("jan", "inne"), ("ewa", "")] {
+            let answer = opens_console(&both, true, name, password);
+            assert_eq!(answer, Err(ConsoleRefusal::Wrong));
+        }
+        let empty = file(&[("ola", true, "")]);
+        let answer = opens_console(&empty, true, "ola", "");
+        assert_eq!(answer, Err(ConsoleRefusal::NoPassword));
+        // Without accounts only the system comes in, and not when the file is damaged.
+        assert_eq!(opens_console("", true, "", ""), Ok(()));
+        for (text, system) in [("", false), (&*both, true), ("??", true)] {
+            let answer = opens_console(text, system, "", "");
+            assert_eq!(answer, Err(ConsoleRefusal::NeedsName));
+        }
+
+        let mut guard = Guard::default();
+        guard.tried(0, false);
+        guard.tried(0, false);
+        assert_eq!(guard.wait(0), 0);
+        guard.tried(100, false);
+        assert_eq!((guard.wait(100), guard.wait(2_100)), (2_000, 0));
+        for _ in 0..40 {
+            guard.tried(5_000, false);
+        }
+        assert_eq!(guard.wait(5_000), 60_000);
+        guard.tried(70_000, true);
+        assert_eq!(guard.wait(70_000), 0);
+    }
+
+    #[test]
     fn only_administrators_change_others() {
         use accounts::{Change, Refusal, apply};
         let mut out = [0; 1024];
@@ -1459,13 +1498,16 @@ mod accounts_tests {
         run(&mut file, ola, "jan", Change::Kind { admin: true }).unwrap();
         let account = accounts::find(&file, "jan").unwrap();
         assert!(account.admin && account.check("d"));
-        run(
-            &mut file,
-            Some(("jan", true)),
-            "ola",
+        // Nobody else changes the first administrator.
+        let jan = Some(("jan", true));
+        for change in [
             Change::Kind { admin: false },
-        )
-        .unwrap();
+            Change::Remove,
+            Change::Password { old: "", new: "x" },
+        ] {
+            assert_eq!(run(&mut file, jan, "ola", change), Err(Refusal::Head));
+        }
+        assert!(accounts::find(&file, "ola").unwrap().check("a"));
         assert_eq!(
             run(
                 &mut file,

@@ -18,7 +18,7 @@ hollow-star-os/
 │   ├── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
 │   ├── features_tba.md       # Planned features TBA-0..21, adapted from Deck to PCs (Polish)
 │   └── guides/               # For people and AI agents: apps.md, porting-linux.md, drivers.md
-├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context + arch/fpu.rs x87/SSE fxsave/fxrstor, PMM, IRQ, threads, SMP, processes, system calls, signals (signal.rs, sched/signal.rs, arch/*/signal.rs), Shm, drivers from disk (extensions.rs), boot self-test)
+├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context + arch/fpu.rs x87/SSE fxsave/fxrstor, PMM, IRQ, threads, SMP, processes, system calls, signals (signal.rs, sched/signal.rs, arch/*/signal.rs), Shm, drivers from disk (extensions.rs), kernel console (console.rs, arch/msr.rs), boot self-test)
 │   ├── elf-core/             # ELF32/ELF64 program parser with host tests
 │   ├── ipc-core/             # Ports, capabilities, calls, services and IRQ lines with host tests
 │   └── sched-core/           # Scheduling policy (priorities, quanta, wakeups) with host tests
@@ -56,7 +56,7 @@ hollow-star-os/
 │   ├── pipes/                # Pipe server (svc.pipe) for programs in C
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
-│   ├── shell/                # Interactive text shell (serial port and Terminal)
+│   ├── shell/                # Kernel console star> (serial port, and /system/bin/star in the Terminal; login.rs, hardware.rs)
 │   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), toast notifications (notify.rs) and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs

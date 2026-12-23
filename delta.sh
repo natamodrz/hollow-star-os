@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs pipes $(disk_apps | cut -d' ' -f1 | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs pipes $(disk_apps | cut -d' ' -f1 | grep -vx shell | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -623,7 +623,8 @@ cmd_smoke() {
     # On x86_64, a 32-bit x86 program (`Hello32.hsapp`) runs natively in IA-32 compatibility mode.
     # A program in C writes a file and reads it back (TBA-7).
     # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;OPENCL OK;C++ OK$extra_expect" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;OPENCL OK;C++ OK;\[star]   Process;cr0 0x;00:00.0  8086:1237;0x00000000fee00;There is nothing at this place$extra_expect" \
+      "regs" "pci" "mem 0xF0000 32" "msr 0x1b" "mem 0xFFFFFFFFFFF0" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "${extra_cmd[@]}" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \

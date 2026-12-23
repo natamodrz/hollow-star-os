@@ -69,7 +69,13 @@ pub struct TrapFrame32 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_exception_handler_x86(frame: &TrapFrame32) -> ! {
+extern "C" fn rust_exception_handler_x86(frame: &mut TrapFrame32) {
+    if frame.cs & 3 == 0
+        && let Some(ip) = crate::arch::msr::recover(frame.vector as usize, frame.eip as usize)
+    {
+        frame.eip = ip as _;
+        return;
+    }
     let address: usize;
     // SAFETY: reading CR2 in Ring 0 has no side effects.
     unsafe {

@@ -2,8 +2,8 @@
 #![no_main]
 
 //! Window with Bash (`/system/bin/bash`). All programs that the shell starts use this window as
-//! their console, because the terminal offers them its own `svc.uart`. The built-in `star>` shell
-//! is left only on the serial port, as a console for emergencies and tests.
+//! their console, because the terminal offers them its own `svc.uart`. The kernel console
+//! `star>` runs on the serial port, and here as the command `star`.
 
 mod input;
 mod screen;

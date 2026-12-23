@@ -244,6 +244,10 @@ pub fn problem(code: isize) -> &'static str {
             "The last administrator and everybody logged in must stay.",
             "Ostatni administrator i zalogowane konta muszą zostać.",
         ),
+        -95 => tr(
+            "Only the first administrator may change this account.",
+            "To konto może zmienić tylko pierwszy administrator.",
+        ),
         -28 => tr("There are too many accounts.", "Kont jest za dużo."),
         _ => tr(
             "This did not work. Is there a disk with /user?",

@@ -6,7 +6,7 @@
 
 use core::arch::asm;
 
-use libdelta::delta_abi::{IpcMessage, SyscallId, errno, vm_prot};
+use libdelta::delta_abi::{IpcMessage, SyscallId, errno, kernel_console, vm_prot};
 use libdelta::{
     port_call, port_create, port_recv, service_lookup, service_register, shm_map, shm_unmap,
     syscall, vm_allocate, vm_protect,
@@ -104,6 +104,11 @@ fn bad_pointers() {
     // SAFETY: takes no pointers.
     let unknown = unsafe { syscall(SyscallId::MapFbPhys, [0xB8000, 4096, 0, 0]) };
     assert_eq!(unknown, Err(errno::EPERM));
+    // Only the file server may let a program use the kernel console, and it has let nobody in.
+    for what in kernel_console::ALLOW..=kernel_console::CRASH {
+        let refused = libdelta::kernel_console(what, 1, 0x80, 0);
+        assert_eq!(refused, Err(errno::EPERM));
+    }
 }
 
 fn memory() {

@@ -48,6 +48,8 @@ unsafe impl Plain for delta_abi::ProcessInfo {}
 unsafe impl Plain for delta_abi::PciDeviceInfo {}
 // SAFETY: integers only, the padding is a field.
 unsafe impl Plain for delta_abi::signal::Frame {}
+// SAFETY: integers only, without gaps (24 bytes).
+unsafe impl Plain for delta_abi::KernelRequest {}
 // SAFETY: six addresses and lengths, every bit pattern is valid.
 unsafe impl Plain for delta_abi::SpawnRequest {}
 

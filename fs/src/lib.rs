@@ -606,6 +606,24 @@ impl<D: Disk> Vfs<D> {
         Ok(())
     }
 
+    /// Whether `name` and `password` open the kernel console (see [`accounts::opens_console`]), as
+    /// an error code if not.
+    pub fn check_console(
+        &mut self,
+        system: bool,
+        name: &str,
+        password: &str,
+    ) -> core::result::Result<(), isize> {
+        let mut text = [0; 4096];
+        let len = match self.read(accounts::FILE, 0, &mut text) {
+            Err(Error::NotFound) => 0,
+            other => other.map_err(Error::errno)?,
+        };
+        let text = str::from_utf8(&text[..len.min(text.len())]).map_err(|_| -13_isize)?;
+        accounts::opens_console(text, system, name, password)
+            .map_err(accounts::ConsoleRefusal::errno)
+    }
+
     pub fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }

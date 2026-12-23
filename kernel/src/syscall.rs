@@ -12,7 +12,7 @@ use hal_core::{Device, DeviceKind, PAGE_SIZE};
 use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
-use crate::{board, extensions, hardware, ipc, irq, log, power, sched, shm, signal, smp};
+use crate::{board, console, extensions, hardware, ipc, irq, log, power, sched, shm, signal, smp};
 
 /// Runs system call `id` and returns its result or a negative error code.
 #[allow(dead_code)]
@@ -200,6 +200,7 @@ fn run(
         }
 
         SyscallId::ShmPages => shm_pages(me, a, b, c, d),
+        SyscallId::KernelConsole => console::run(me, a).map(done),
         SyscallId::GetFbMmioInfo => {
             let info = screen(me)?;
             user::write_value(me.space, a, &info).map(done)

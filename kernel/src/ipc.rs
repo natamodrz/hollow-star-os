@@ -98,6 +98,11 @@ pub fn lookup(me: Current, name: &[u8]) -> Result<usize, isize> {
     IPC.lock().lookup(me.pid, &ancestors, name)
 }
 
+/// Whether the process offers the public service `name`.
+pub fn offers(pid: u64, name: &[u8]) -> bool {
+    IPC.lock().offers(pid, name)
+}
+
 /// Whether the process offers services to its children, or did until it ended.
 pub fn has_private_services(pid: u64) -> bool {
     IPC.lock().has_private_services(pid)

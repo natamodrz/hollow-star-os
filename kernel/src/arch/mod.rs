@@ -6,6 +6,7 @@ use crate::mem::KernelLayout;
 
 pub mod ap_boot;
 pub mod fpu;
+pub mod msr;
 pub mod paging;
 pub mod tss;
 

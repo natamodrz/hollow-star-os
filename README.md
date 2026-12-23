@@ -73,6 +73,22 @@ A system that runs from a USB stick or disc is not updated; write the new image 
 
 Each account has its own folder, `/user/<name>`, with its desktop, documents, music and settings. `/user` shows these folders next to the shared ones (`apps`, `Fonts`, `sounds`, ...). Plain accounts cannot open the folders of others; administrators can. Programs may write `/user/desktop`, which means the desktop of the account that runs them.
 
+### Kernel console `star>`
+
+Type `star` in the Terminal, or use the serial port (115200 baud). It asks for the name and password of the **head administrator**: the account that was made first. That account needs a password (*Settings → Accounts*). `help` lists the commands. Besides files, disks, programs and the network there are commands close to the hardware:
+
+| Command | What it does |
+| --- | --- |
+| `mem`, `poke` | Read and write physical memory and registers of devices |
+| `in`, `out` | Read and write ports |
+| `pci` | List PCI devices, read and write their settings |
+| `msr`, `regs`, `cpuid` | Registers of the processor |
+| `sector` | Show a sector of a disk |
+| `ps`, `kill`, `log`, `hw` | Processes (also drivers), kernel messages, found hardware |
+| `crash` | Stop the system with the crash screen |
+
+**Writing with these commands can stop the computer or damage data.** `exit` closes the console. Other administrators cannot change or remove the head administrator. Before the first account is made, the console on the serial port opens without a password.
+
 ---
 
 ## Hollow Star VM (macOS)
@@ -126,7 +142,7 @@ ARCH=x86_64 ./delta.sh smoke
 # Run host unit tests (scheduler, IPC, ELF loader, file systems, ABI and others)
 ./delta.sh unit
 
-# Interactive QEMU session with the serial star> shell (the Terminal window runs Bash); type 'help' (Ctrl+A then X to exit in terminal mode, or QEMU_DISPLAY=default for VGA window)
+# Interactive QEMU session with the kernel console star> on the serial port (the Terminal window runs Bash); type 'help' (Ctrl+A then X to exit in terminal mode, or QEMU_DISPLAY=default for VGA window)
 # Files are kept in target/disk-<arch>.img; delete it to start with an empty disk
 ARCH=x86 ./delta.sh run
 ARCH=x86_64 ./delta.sh run

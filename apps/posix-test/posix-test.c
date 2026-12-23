@@ -246,6 +246,8 @@ static long ms_since(const struct timespec *start) {
     return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
 }
 
+int console_refused(void); /* src/main.rs */
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
@@ -254,6 +256,7 @@ int main(int argc, char **argv) {
     printf("POSIX test, %d argument(s):", argc);
     for (int i = 0; i < argc; i++) printf(" [%s]", argv[i]);
     printf("\n");
+    check(console_refused(), "no right of the kernel console");
 
     /* A program on the other ends of two pipes. */
     setenv("TEST_VAR", "inherited", 1);

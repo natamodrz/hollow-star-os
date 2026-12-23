@@ -383,6 +383,15 @@ impl Ipc {
         }
     }
 
+    /// Whether the process offers the service `name` to everybody.
+    pub fn offers(&self, pid: u64, name: &[u8]) -> bool {
+        let port = self
+            .service(name, 0)
+            .and_then(|slot| self.services[slot].port);
+        let owner = port.and_then(|port| self.ports[port].owner);
+        owner.is_some_and(|(owner, _)| owner == pid)
+    }
+
     /// Whether the process offers services to its children, or did until it ended.
     pub fn has_private_services(&self, pid: u64) -> bool {
         pid != 0 && self.services.iter().any(|s| s.scope == pid)

@@ -74,6 +74,24 @@ pub fn init_memory_types() {
     }
 }
 
+/// End of the physical addresses that the processor and the page tables know.
+pub fn physical_end() -> u64 {
+    #[cfg(target_arch = "x86")]
+    {
+        1 << 32
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::__cpuid;
+        const SIZES: u32 = 0x8000_0008;
+        let bits = match __cpuid(0x8000_0000).eax >= SIZES {
+            true => __cpuid(SIZES).eax & 0xFF,
+            false => 36,
+        };
+        1 << bits.clamp(32, 52)
+    }
+}
+
 /// Root page table of an address space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Space(usize);

@@ -52,6 +52,15 @@ const HDA_BYTES: usize = 0x4000;
 /// Registers of all 32 ports an AHCI controller can have.
 const AHCI_BYTES: usize = 0x1100;
 
+/// 32 bits at `place`: `bus << 16 | device << 11 | function << 8 | offset`.
+pub fn read_settings(place: u32) -> u32 {
+    Function(1 << 31 | place & 0xFF_FF00).read(place as u8 & 0xFC)
+}
+
+pub fn write_settings(place: u32, value: u32) {
+    Function(1 << 31 | place & 0xFF_FF00).write(place as u8 & 0xFC, value);
+}
+
 struct Function(u32);
 
 impl Function {

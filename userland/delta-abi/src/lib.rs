@@ -163,6 +163,12 @@ pub const MSG_VFS_LABEL: u64 = 0x387;
 /// the folder itself if there were too many to remember, and in `offset` the number to ask for next.
 /// Only for drivers and other programs of the system. Standard edition.
 pub const MSG_VFS_CHANGES: u64 = 0x388;
+/// Lets the calling program use [`SyscallId::KernelConsole`]: `path` is the name of the first
+/// account (the head administrator), the `Shm` has its password (`size` bytes). `EACCES` for a wrong
+/// name or password, `EAGAIN` too soon after wrong ones (`offset` in the reply: ms to wait), `EPERM`
+/// if that account has no password. An empty `path` only works for programs of the system while
+/// there are no accounts, else `ENOENT`. Standard edition.
+pub const MSG_VFS_CONSOLE: u64 = 0x389;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -783,6 +789,10 @@ pub enum SyscallId {
     /// u32, arg2 = first page, arg3 = how many fit`. Returns how many were written. Only for
     /// drivers of PCI devices, which can reach all memory anyway.
     ShmPages = 119,
+    /// Work close to the hardware for the kernel console `star>` (Standard edition): `arg0` points
+    /// to a [`KernelRequest`]. Only for processes that the file server has let in after checking
+    /// the password (`MSG_VFS_CONSOLE`), else `EPERM`.
+    KernelConsole = 120,
 }
 
 impl SyscallId {
@@ -849,6 +859,7 @@ impl SyscallId {
             117 => Some(Self::GetTid),
             118 => Some(Self::ThreadSleep),
             119 => Some(Self::ShmPages),
+            120 => Some(Self::KernelConsole),
             _ => None,
         }
     }
@@ -949,6 +960,46 @@ pub struct PciDeviceInfo {
     pub irq: u8,
     pub _pad: [u8; 3],
 }
+
+/// Request of [`SyscallId::KernelConsole`]. What is read comes back in `value`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KernelRequest {
+    /// One of [`kernel_console`].
+    pub what: u32,
+    /// Bytes to read or write: 1, 2 or 4.
+    pub size: u32,
+    pub place: u64,
+    pub value: u64,
+}
+
+/// What a [`KernelRequest`] asks for.
+pub mod kernel_console {
+    /// Lets process `place` in. Only the file server may ask for it. The programs that the process
+    /// starts do not get the right, and it loses it when it becomes another program.
+    pub const ALLOW: u32 = 1;
+    /// Reads or writes physical memory or registers of devices at `place`.
+    pub const READ_MEMORY: u32 = 2;
+    pub const WRITE_MEMORY: u32 = 3;
+    /// Port `place`.
+    pub const READ_PORT: u32 = 4;
+    pub const WRITE_PORT: u32 = 5;
+    /// 32 bits of the settings of a PCI device: `place` is `bus << 16 | device << 11 |
+    /// function << 8 | offset`.
+    pub const READ_PCI: u32 = 6;
+    pub const WRITE_PCI: u32 = 7;
+    /// Model-specific register `place` of the processor that happens to run the request. `EFAULT`
+    /// if it has none with this number.
+    pub const READ_MSR: u32 = 8;
+    pub const WRITE_MSR: u32 = 9;
+    /// Control register `place` (0, 2, 3 or 4).
+    pub const READ_CONTROL: u32 = 10;
+    /// Ends any process but `init`, also parts of the system.
+    pub const END_PROCESS: u32 = 11;
+    /// Stops the system with the crash screen.
+    pub const CRASH: u32 = 12;
+}
+
 /// Exit code of a process ended with [`SyscallId::ProcessKill`].
 pub const KILLED_EXIT_CODE: usize = 137;
 

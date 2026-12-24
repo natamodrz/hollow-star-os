@@ -35,11 +35,31 @@ const PART_BYTES: u16 = 0xF800;
 /// Commands for 28-bit and 48-bit sector numbers.
 const READ: [u8; 2] = [0x20, 0x24];
 const WRITE: [u8; 2] = [0x30, 0x34];
+/// The same with several sectors for each wait, after [`SET_MULTIPLE`].
+const READ_MULTIPLE: [u8; 2] = [0xC4, 0x29];
+const WRITE_MULTIPLE: [u8; 2] = [0xC5, 0x39];
+const SET_MULTIPLE: u8 = 0xC6;
+/// Most sectors for each wait.
+const MAX_BLOCK: u8 = 16;
 const FLUSH: [u8; 2] = [0xE7, 0xEA];
 
 const PROBE_MS: u64 = 2_000;
 /// A sleeping disk needs several seconds to spin up.
 const COMMAND_MS: u64 = 30_000;
+
+/// The register from which `outsw` reads.
+#[cfg(target_arch = "x86")]
+macro_rules! source {
+    () => {
+        "esi"
+    };
+}
+#[cfg(target_arch = "x86_64")]
+macro_rules! source {
+    () => {
+        "rsi"
+    };
+}
 
 #[derive(Clone, Copy)]
 struct Channel {
@@ -102,39 +122,49 @@ impl Channel {
 
     /// Receives `bytes` bytes; those that do not fit into `data` are dropped.
     fn receive_part(&self, bytes: usize, data: &mut [u8]) {
-        for i in 0..bytes.div_ceil(2) {
-            let value: u16;
-            // SAFETY: as in `read`.
-            unsafe {
-                asm!("in ax, dx", in("dx") self.command + DATA, out("ax") value, options(nostack))
-            };
-            for (j, byte) in value.to_le_bytes().into_iter().enumerate() {
-                if let Some(place) = data.get_mut(i * 2 + j) {
-                    *place = byte;
-                }
+        let bytes = bytes.next_multiple_of(2);
+        let fits = bytes.min(data.len()) & !1;
+        self.receive(&mut data[..fits]);
+        for at in (fits..bytes).step_by(2) {
+            let mut word = [0; 2];
+            self.receive(&mut word);
+            // The half of a word may still fit.
+            if let Some(place) = data.get_mut(at) {
+                *place = word[0];
             }
         }
     }
 
-    fn receive(&self, sector: &mut [u8]) {
-        for word in sector.as_chunks_mut::<2>().0 {
-            let value: u16;
-            // SAFETY: as in `read`.
-            unsafe {
-                asm!("in ax, dx", in("dx") self.command + DATA, out("ax") value, options(nostack))
-            };
-            *word = value.to_le_bytes();
-        }
+    /// Fills `data`, whose length is even. One instruction moves all of it: a virtual machine
+    /// stops for each instruction with a port, so one for each word took seconds for a megabyte.
+    fn receive(&self, data: &mut [u8]) {
+        // SAFETY: as in `read`; the instruction writes `data.len() / 2` words, all inside `data`.
+        unsafe {
+            asm!(
+                "rep insw",
+                in("dx") self.command + DATA,
+                inout("ecx") data.len() / 2 => _,
+                inout("edi") data.as_mut_ptr() => _,
+                options(nostack, preserves_flags)
+            )
+        };
     }
 
-    fn send(&self, sector: &[u8]) {
-        for word in sector.as_chunks::<2>().0 {
-            let value = u16::from_le_bytes(*word);
-            // SAFETY: as in `read`.
-            unsafe {
-                asm!("out dx, ax", in("dx") self.command + DATA, in("ax") value, options(nostack))
-            };
-        }
+    /// Sends `data`, whose length is even, like [`Self::receive`].
+    fn send(&self, data: &[u8]) {
+        // SAFETY: as in `read`; the instruction reads `data.len() / 2` words, all inside `data`.
+        // The compiler keeps `esi` for itself on `x86`, so it gets its value back.
+        unsafe {
+            asm!(
+                concat!("xchg {data}, ", source!()),
+                "rep outsw",
+                concat!("mov ", source!(), ", {data}"),
+                data = inout(reg) data.as_ptr() => _,
+                in("dx") self.command + DATA,
+                inout("ecx") data.len() / 2 => _,
+                options(nostack, preserves_flags, readonly)
+            )
+        };
     }
 }
 
@@ -142,6 +172,8 @@ pub struct Disk {
     channel: Channel,
     second: bool,
     long: bool,
+    /// Sectors for each wait with [`READ_MULTIPLE`], or 1 without it.
+    block: u8,
     pub sectors: u64,
     pub name: Name,
     /// A CD or DVD drive; `sectors` belongs to the disc in it.
@@ -174,19 +206,43 @@ impl Disk {
     }
 
     pub fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
-        self.start(READ, lba, data.len() / SECTOR)?;
-        for sector in data.as_chunks_mut::<SECTOR>().0 {
+        // A disk that forgot its block, or with a damaged sector, gets a second try sector by
+        // sector.
+        if self.block > 1
+            && self
+                .read_blocks(READ_MULTIPLE, self.block, lba, data)
+                .is_ok()
+        {
+            return Ok(());
+        }
+        self.read_blocks(READ, 1, lba, data)
+    }
+
+    fn read_blocks(&self, commands: [u8; 2], block: u8, lba: u64, data: &mut [u8]) -> Result<()> {
+        self.start(commands, lba, data.len() / SECTOR)?;
+        for part in data.chunks_mut(usize::from(block) * SECTOR) {
             self.channel.wait(COMMAND_MS, DATA_READY)?;
-            self.channel.receive(sector);
+            self.channel.receive(part);
         }
         Ok(())
     }
 
     pub fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
-        self.start(WRITE, lba, data.len() / SECTOR)?;
-        for sector in data.as_chunks::<SECTOR>().0 {
+        if self.block > 1
+            && self
+                .write_blocks(WRITE_MULTIPLE, self.block, lba, data)
+                .is_ok()
+        {
+            return Ok(());
+        }
+        self.write_blocks(WRITE, 1, lba, data)
+    }
+
+    fn write_blocks(&self, commands: [u8; 2], block: u8, lba: u64, data: &[u8]) -> Result<()> {
+        self.start(commands, lba, data.len() / SECTOR)?;
+        for part in data.chunks(usize::from(block) * SECTOR) {
             self.channel.wait(COMMAND_MS, DATA_READY)?;
-            self.channel.send(sector);
+            self.channel.send(part);
         }
         self.channel.wait(COMMAND_MS, 0)
     }
@@ -239,11 +295,12 @@ pub fn probe(ports: usize, irq: Irq, found: &mut dyn FnMut(Disk)) {
     };
     channel.write_port(channel.control, 0); // interrupts on
     for second in [false, true] {
-        if let Some((sectors, long, name)) = identify(&channel, second) {
+        if let Some((sectors, long, most, name)) = identify(&channel, second) {
             found(Disk {
                 channel,
                 second,
                 long,
+                block: set_block(&channel, second, most),
                 sectors,
                 name,
                 cd: false,
@@ -253,6 +310,7 @@ pub fn probe(ports: usize, irq: Irq, found: &mut dyn FnMut(Disk)) {
                 channel,
                 second,
                 long: false,
+                block: 1,
                 sectors: 0,
                 name,
                 cd: true,
@@ -263,7 +321,25 @@ pub fn probe(ports: usize, irq: Irq, found: &mut dyn FnMut(Disk)) {
     }
 }
 
-fn identify(channel: &Channel, second: bool) -> Option<(u64, bool, Name)> {
+/// Sets how many sectors the disk hands over for each wait: at most `most`, which it reported.
+/// Returns 1 if it cannot do more.
+fn set_block(channel: &Channel, second: bool, most: u8) -> u8 {
+    if most < 2 {
+        return 1;
+    }
+    // Powers of two are always allowed.
+    let block = 1 << most.min(MAX_BLOCK).ilog2();
+    channel.select(0xA0 | u8::from(second) << 4);
+    channel.write(COUNT, block);
+    channel.write(COMMAND, SET_MULTIPLE);
+    match channel.wait(PROBE_MS, 0) {
+        Ok(()) => block,
+        Err(_) => 1,
+    }
+}
+
+/// Sectors, whether their numbers have 48 bits, most sectors for each wait, and name.
+fn identify(channel: &Channel, second: bool) -> Option<(u64, bool, u8, Name)> {
     const NO_CHANNEL: u8 = 0xFF;
     channel.select(0xA0 | u8::from(second) << 4);
     if matches!(channel.read(STATUS), 0 | NO_CHANNEL) {
@@ -284,7 +360,8 @@ fn identify(channel: &Channel, second: bool) -> Option<(u64, bool, Name)> {
     let mut data = [0; SECTOR];
     channel.receive(&mut data);
     let (sectors, long) = capacity(&data);
-    (sectors > 0).then(|| (sectors, long, name(&data)))
+    // The low byte of word 47.
+    (sectors > 0).then(|| (sectors, long, data[94], name(&data)))
 }
 
 /// Name of a CD drive. IDENTIFY, rejected by such drives, ran just before.

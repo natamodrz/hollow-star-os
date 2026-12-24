@@ -82,7 +82,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - `fs/examples/mkdisk.rs` creates disk images. `./delta.sh run` keeps one per architecture in `target/`.
 - **Acceptance:** `./delta.sh ci` boots both architectures with 4 CPUs and 1 CPU (`Milestone M5 OK`). It writes a file on an IDE disk, starts a program from that disk, then boots the same disk on an AHCI controller and reads the file.
 - **Limits:**
-  - IDE disks use PIO, which keeps the CPU busy during transfers.
+  - IDE disks use PIO, which keeps the CPU busy during transfers. Since 0.7.151 one instruction moves up to 16 sectors, so programs of 1 MB start in about 0.12 s in a virtual machine (KVM) instead of about 5 s. DMA is not used yet.
   - Only primary MBR partitions are found, no GPT or logical ones.
   - Paths are limited to 64 bytes and files to 16 MiB per request. `ext2` is read-only.
   - Any program can use `svc.blk` and `svc.vfs` until the sandbox (TBA-5) exists.

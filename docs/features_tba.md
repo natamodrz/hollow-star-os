@@ -176,9 +176,9 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - Warstwa podobna do SDL dla prostych gier i programów graficznych w oknie.
 - **Wayland:** serwer w Ring 3, który zamienia każde okno programu na zwykłe okno w `svc.desktop`, z naszym paskiem tytułu, dockiem i `Alt+Tab`. Obsługuje klawiaturę, mysz, schowek i zmianę rozmiaru. Na początku obraz rysuje procesor.
 - **X11:** Xwayland działa jako klient tego serwera, dzięki czemu starsze programy też dostają osobne okna. Startuje dopiero, gdy jakiś program go potrzebuje.
-- **Etapy Wayland i X11 (plan z 2026-12-24, nic z tego jeszcze nie działa):**
-  1. **Gniazda uniksowe:** `socket(AF_UNIX)`, `bind`, `listen`, `accept`, `connect` i przekazywanie deskryptorów (`SCM_RIGHTS`). Dziś jest tylko `socketpair` na dwóch potokach `svc.pipe`, a `sendmsg` pomija dane kontrolne.
-  2. **Pamięć i czekanie:** `memfd_create` i `mmap(MAP_SHARED)` na prawdziwym `Shm` (dziś mapa pliku jest prywatną kopią), `epoll`, `eventfd`, `timerfd`. `poll` musi naprawdę czekać na potoki i gniazda uniksowe, bo dziś zgłasza je zawsze jako gotowe. Więcej niż 32 deskryptory na program.
+- **Etapy Wayland i X11 (plan z 2026-12-24, gotowy etap 1):**
+  1. **Gniazda uniksowe:** `socket(AF_UNIX)`, `bind`, `listen`, `accept`, `connect` i przekazywanie deskryptorów (`SCM_RIGHTS`), a `poll` naprawdę czeka na potoki i te gniazda. **Gotowe w 0.7.146** (`SOCK_STREAM`; końce programu zabitego przez system jeszcze się nie zamykają, do zrobienia w etapie 3).
+  2. **Pamięć i czekanie:** `memfd_create` i `mmap(MAP_SHARED)` na prawdziwym `Shm` (dziś mapa pliku jest prywatną kopią), `epoll`, `eventfd`, `timerfd`. Więcej niż 32 deskryptory na program.
   3. **Serwer Wayland w Ring 3:** `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output`, `xdg_wm_base`; jedno okno programu to jedno okno `svc.desktop`. Test: mały własny klient w C.
   4. **Biblioteki i pierwszy program:** `libffi`, `libwayland`, `libxkbcommon` z układami klawiatury, `pixman`; potem SDL2 z Waylandem i jeden zwykły program z Linuksa. Wszystko linkowane statycznie, bo `dlopen` niczego nie ładuje.
   5. **X11:** Xwayland bez okna głównego, `libxcb`, `libX11`; test: `xeyes` albo `xterm`.

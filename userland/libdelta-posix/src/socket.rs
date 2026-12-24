@@ -13,7 +13,7 @@ use libdelta::{sleep, uptime_ms};
 
 use crate::files::{self, EBADF, Fd};
 use crate::memory::{free, malloc};
-use crate::{Global, fail};
+use crate::{Global, fail, local};
 
 const AF_INET: c_int = 2;
 const SOCK_STREAM: c_int = 1;
@@ -25,14 +25,18 @@ const IPPROTO_ICMP: c_int = 1;
 const IPPROTO_TCP: c_int = 6;
 const IPPROTO_UDP: c_int = 17;
 const SOL_SOCKET: c_int = 1;
+const SO_PEERCRED: c_int = 17;
+const SO_DOMAIN: c_int = 39;
 const SO_TYPE: c_int = 3;
 const SO_ERROR: c_int = 4;
 const MSG_PEEK: c_int = 2;
 const MSG_DONTWAIT: c_int = 0x40;
 const POLLIN: i16 = 0x001;
 const POLLOUT: i16 = 0x004;
+const POLLERR: i16 = 0x008;
+const POLLHUP: i16 = 0x010;
 const POLLNVAL: i16 = 0x020;
-const ENOTSOCK: isize = -88;
+pub const ENOTSOCK: isize = -88;
 
 /// `struct sockaddr_in`.
 #[repr(C)]
@@ -101,6 +105,24 @@ unsafe fn write_address(out: *mut c_void, length: *mut u32, address: Ip, port: u
     }
 }
 
+/// Writes the address of a socket of `AF_UNIX` without a name: only the family.
+///
+/// # Safety
+/// As [`write_address`].
+unsafe fn write_family(out: *mut c_void, length: *mut u32) {
+    if out.is_null() || length.is_null() {
+        return;
+    }
+    let family = (local::AF_UNIX as u16).to_ne_bytes();
+    // SAFETY: the caller passes `length`, and room for as many bytes.
+    unsafe {
+        let count = (length.read() as usize).min(family.len());
+        out.cast::<u8>()
+            .copy_from_nonoverlapping(family.as_ptr(), count);
+        length.write(family.len() as u32);
+    }
+}
+
 fn flags_for(nonblock: bool, flags: c_int) -> u32 {
     let mut net_flags = 0;
     if nonblock || flags & MSG_DONTWAIT != 0 {
@@ -114,6 +136,19 @@ fn flags_for(nonblock: bool, flags: c_int) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int {
+    if domain == local::AF_UNIX {
+        if kind & 0xF != SOCK_STREAM {
+            return fail(code::EPROTONOSUPPORT);
+        }
+        let nonblock = kind & SOCK_NONBLOCK != 0;
+        return match files::add(Fd::Local { nonblock }) {
+            Ok(fd) => {
+                files::set_private(fd, kind & SOCK_CLOEXEC != 0);
+                fd as c_int
+            }
+            Err(error) => fail(error),
+        };
+    }
     if domain != AF_INET {
         return fail(code::EAFNOSUPPORT);
     }
@@ -147,6 +182,10 @@ pub extern "C" fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int {
 /// `address` points to `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bind(fd: c_int, address: *const c_void, length: u32) -> c_int {
+    if local::is_local(fd) {
+        // SAFETY: the caller's promise.
+        return done(unsafe { local::bind(fd, address, length) });
+    }
     let result = socket_of(fd).and_then(|(id, _)| {
         // SAFETY: the caller's promise.
         let (ip, port) = unsafe { read_address(address, length) }?;
@@ -159,6 +198,10 @@ pub unsafe extern "C" fn bind(fd: c_int, address: *const c_void, length: u32) ->
 /// `address` points to `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn connect(fd: c_int, address: *const c_void, length: u32) -> c_int {
+    if local::is_local(fd) {
+        // SAFETY: the caller's promise.
+        return done(unsafe { local::connect(fd, address, length) });
+    }
     let result = socket_of(fd).and_then(|(id, nonblock)| {
         // SAFETY: the caller's promise.
         let (ip, port) = unsafe { read_address(address, length) }?;
@@ -170,6 +213,9 @@ pub unsafe extern "C" fn connect(fd: c_int, address: *const c_void, length: u32)
 
 #[unsafe(no_mangle)]
 pub extern "C" fn listen(fd: c_int, backlog: c_int) -> c_int {
+    if local::is_local(fd) {
+        return done(local::listen(fd, backlog));
+    }
     let result = socket_of(fd).and_then(|(id, _)| net::listen_raw(id, backlog.clamp(1, 8) as u32));
     done(result)
 }
@@ -191,6 +237,17 @@ pub unsafe extern "C" fn accept4(
     length: *mut u32,
     flags: c_int,
 ) -> c_int {
+    if local::is_local(fd) {
+        let accepted = local::accept(fd, flags & SOCK_NONBLOCK != 0, flags & SOCK_CLOEXEC != 0);
+        return match accepted {
+            Ok(new) => {
+                // SAFETY: the caller's promise.
+                unsafe { write_family(address, length) };
+                new
+            }
+            Err(error) => fail(error),
+        };
+    }
     let (id, nonblock) = match socket_of(fd) {
         Ok(found) => found,
         Err(error) => return fail(error),
@@ -219,6 +276,12 @@ pub unsafe extern "C" fn accept4(
 
 /// Sends from `data`; for TCP everything unless the socket does not wait.
 pub fn send_bytes(fd: c_int, data: &[u8], flags: c_int, to: Option<(Ip, u16)>) -> isize {
+    if local::is_local(fd) {
+        return match local::send(fd, data, &[], flags & MSG_DONTWAIT != 0) {
+            Ok(count) => count as isize,
+            Err(error) => fail(error) as isize,
+        };
+    }
     let (id, nonblock) = match socket_of(fd) {
         Ok(found) => found,
         Err(error) => return fail(error) as isize,
@@ -240,6 +303,11 @@ pub fn send_bytes(fd: c_int, data: &[u8], flags: c_int, to: Option<(Ip, u16)>) -
 
 /// Receives into `out`: the count, and the sender.
 pub fn receive_bytes(fd: c_int, out: &mut [u8], flags: c_int) -> Result<(usize, Ip, u16), isize> {
+    if local::is_local(fd) {
+        let (now, peek) = (flags & MSG_DONTWAIT != 0, flags & MSG_PEEK != 0);
+        let message = local::receive(fd, out, &mut [], now, peek, flags)?;
+        return Ok((message.len, [0; 4], 0));
+    }
     let (id, nonblock) = socket_of(fd)?;
     net::recv_raw(id, out, flags_for(nonblock, flags), 0)
 }
@@ -311,6 +379,11 @@ pub unsafe extern "C" fn recvfrom(
     // SAFETY: the caller passes room for `length` bytes.
     let out = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), length) };
     match receive_bytes(fd, out, flags) {
+        Ok((count, ..)) if local::is_local(fd) => {
+            // SAFETY: the caller's promise.
+            unsafe { write_family(from, from_length) };
+            count as isize
+        }
         Ok((count, ip, port)) => {
             // SAFETY: the caller's promise.
             unsafe { write_address(from, from_length, ip, port) };
@@ -335,6 +408,66 @@ pub struct Msghdr {
     control: *mut c_void,
     control_len: u32,
     flags: c_int,
+}
+
+/// The control data of a message.
+///
+/// # Safety
+/// `message` is valid, with `control_len` bytes at `control` that nothing else uses, or null.
+unsafe fn control_of<'a>(message: &Msghdr) -> &'a mut [u8] {
+    if message.control.is_null() {
+        return &mut [];
+    }
+    // SAFETY: the caller's promise.
+    unsafe { slice::from_raw_parts_mut(message.control.cast(), message.control_len as usize) }
+}
+
+/// Reads into several places.
+///
+/// # Safety
+/// `parts` holds `count` entries with writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn readv(fd: c_int, parts: *const Iovec, count: c_int) -> isize {
+    // SAFETY: the caller's promise.
+    unsafe { each_part(parts, count, |base, len| files::read(fd, base, len)) }
+}
+
+/// Writes from several places.
+///
+/// # Safety
+/// `parts` holds `count` entries with readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn writev(fd: c_int, parts: *const Iovec, count: c_int) -> isize {
+    // SAFETY: the caller's promise.
+    unsafe { each_part(parts, count, |base, len| files::write(fd, base, len)) }
+}
+
+/// Runs `what` for each part until one is not done whole.
+///
+/// # Safety
+/// `parts` holds `count` entries.
+unsafe fn each_part(
+    parts: *const Iovec,
+    count: c_int,
+    what: impl Fn(*mut c_void, usize) -> isize,
+) -> isize {
+    if parts.is_null() || count < 0 {
+        return fail(code::EINVAL) as isize;
+    }
+    let mut total = 0;
+    // SAFETY: the caller's promise.
+    let parts = unsafe { slice::from_raw_parts(parts, count as usize) };
+    for part in parts.iter().filter(|part| part.len > 0) {
+        let done = what(part.base, part.len);
+        if done < 0 {
+            return if total > 0 { total } else { done };
+        }
+        total += done;
+        if (done as usize) < part.len {
+            break;
+        }
+    }
+    total
 }
 
 /// The parts of a message as one block from `malloc` (to be freed), and its length.
@@ -382,8 +515,18 @@ pub unsafe extern "C" fn sendmsg(fd: c_int, message: *const Msghdr, flags: c_int
     };
     // SAFETY: as above.
     let (name, name_len) = unsafe { ((*message).name, (*message).name_len) };
-    // SAFETY: the block has `total` bytes.
-    let result = unsafe { sendto(fd, block.cast(), total, flags, name, name_len) };
+    let result = if local::is_local(fd) {
+        // SAFETY: the block has `total` bytes, and `message` is as the caller promised.
+        let (data, control) =
+            unsafe { (slice::from_raw_parts(block, total), control_of(&*message)) };
+        match local::send(fd, data, control, flags & MSG_DONTWAIT != 0) {
+            Ok(count) => count as isize,
+            Err(error) => fail(error) as isize,
+        }
+    } else {
+        // SAFETY: the block has `total` bytes.
+        unsafe { sendto(fd, block.cast(), total, flags, name, name_len) }
+    };
     free(block.cast());
     result
 }
@@ -410,8 +553,26 @@ pub unsafe extern "C" fn recvmsg(fd: c_int, message: *mut Msghdr, flags: c_int) 
     }
     // SAFETY: the block has `total` bytes.
     let out = unsafe { slice::from_raw_parts_mut(block, total) };
-    let result = match receive_bytes(fd, out, flags) {
-        Ok((count, ip, port)) => {
+    let is_local = local::is_local(fd);
+    let received = if is_local {
+        let (now, peek) = (flags & MSG_DONTWAIT != 0, flags & MSG_PEEK != 0);
+        // SAFETY: the caller's promise.
+        let control = unsafe { control_of(message) };
+        local::receive(fd, out, control, now, peek, flags)
+    } else {
+        receive_bytes(fd, out, flags).map(|(len, ip, port)| {
+            // SAFETY: `name` has `name_len` bytes, or is null.
+            unsafe { write_address(message.name, &raw mut message.name_len, ip, port) };
+            local::Message {
+                len,
+                control: 0,
+                flags: 0,
+            }
+        })
+    };
+    let result = match received {
+        Ok(received) => {
+            let count = received.len;
             let mut at = 0;
             for part in parts {
                 let take = part.len.min(count - at);
@@ -423,10 +584,11 @@ pub unsafe extern "C" fn recvmsg(fd: c_int, message: *mut Msghdr, flags: c_int) 
                 };
                 at += take;
             }
-            // SAFETY: `name` has `name_len` bytes, or is null.
-            unsafe { write_address(message.name, &raw mut message.name_len, ip, port) };
-            message.control_len = 0;
-            message.flags = 0;
+            if is_local {
+                message.name_len = 0;
+            }
+            message.control_len = received.control as u32;
+            message.flags = received.flags;
             count as isize
         }
         Err(error) => fail(error) as isize,
@@ -437,6 +599,9 @@ pub unsafe extern "C" fn recvmsg(fd: c_int, message: *mut Msghdr, flags: c_int) 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn shutdown(fd: c_int, how: c_int) -> c_int {
+    if local::is_local(fd) {
+        return done(local::shutdown(fd, how));
+    }
     let result = socket_of(fd).and_then(|(id, _)| net::shutdown_raw(id, how as u32));
     done(result)
 }
@@ -453,6 +618,9 @@ pub unsafe extern "C" fn setsockopt(
     _value: *const c_void,
     _length: u32,
 ) -> c_int {
+    if local::is_local(fd) {
+        return 0;
+    }
     done(socket_of(fd).map(drop))
 }
 
@@ -468,13 +636,36 @@ pub unsafe extern "C" fn getsockopt(
     value: *mut c_void,
     length: *mut u32,
 ) -> c_int {
+    if value.is_null() || length.is_null() {
+        return fail(code::EINVAL);
+    }
+    if local::is_local(fd) {
+        // `struct ucred`: process, user and group.
+        let mut words = [0u32; 3];
+        let mut count = 1;
+        match (level, name) {
+            (SOL_SOCKET, SO_PEERCRED) => match local::peer(fd) {
+                Ok((pid, user)) => (words, count) = ([pid, user, user], 3),
+                Err(error) => return fail(error),
+            },
+            (SOL_SOCKET, SO_TYPE) => words[0] = SOCK_STREAM as u32,
+            (SOL_SOCKET, SO_DOMAIN) => words[0] = local::AF_UNIX as u32,
+            _ => {}
+        }
+        // SAFETY: the caller passes `*length` bytes, and at most as many are written.
+        unsafe {
+            let bytes = (length.read() as usize).min(count * size_of::<u32>());
+            value
+                .cast::<u8>()
+                .copy_from_nonoverlapping(words.as_ptr().cast(), bytes);
+            length.write(bytes as u32);
+        }
+        return 0;
+    }
     let (id, _) = match socket_of(fd) {
         Ok(found) => found,
         Err(error) => return fail(error),
     };
-    if value.is_null() || length.is_null() {
-        return fail(code::EINVAL);
-    }
     let number: c_int = match (level, name) {
         (SOL_SOCKET, SO_ERROR) => match net::name(id, true) {
             Ok(reply) => reply.result as c_int,
@@ -504,6 +695,11 @@ pub unsafe extern "C" fn getsockopt(
 /// As [`write_address`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getsockname(fd: c_int, address: *mut c_void, length: *mut u32) -> c_int {
+    if local::is_local(fd) {
+        // SAFETY: the caller's promise.
+        unsafe { write_family(address, length) };
+        return 0;
+    }
     match socket_of(fd).and_then(|(id, _)| net::name(id, false)) {
         Ok(reply) => {
             // SAFETY: the caller's promise.
@@ -518,6 +714,14 @@ pub unsafe extern "C" fn getsockname(fd: c_int, address: *mut c_void, length: *m
 /// As [`write_address`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getpeername(fd: c_int, address: *mut c_void, length: *mut u32) -> c_int {
+    if local::is_local(fd) {
+        if let Err(error) = local::peer(fd) {
+            return fail(error);
+        }
+        // SAFETY: the caller's promise.
+        unsafe { write_family(address, length) };
+        return 0;
+    }
     match socket_of(fd).and_then(|(id, _)| net::name(id, false)) {
         Ok(reply) => {
             let inline = reply.inline;
@@ -545,10 +749,7 @@ pub unsafe extern "C" fn socketpair(
     _protocol: c_int,
     fds: *mut c_int,
 ) -> c_int {
-    const AF_UNIX: c_int = 1;
-    const SOCK_CLOEXEC: c_int = 0o2000000;
-    const SOCK_NONBLOCK: c_int = 0o4000;
-    if domain != AF_UNIX || fds.is_null() {
+    if domain != local::AF_UNIX || fds.is_null() {
         return fail(code::EOPNOTSUPP);
     }
     let base_kind = kind & !(SOCK_CLOEXEC | SOCK_NONBLOCK);
@@ -564,7 +765,7 @@ pub unsafe extern "C" fn socketpair(
         return fail(code::ENOMEM);
     };
     let private = kind & SOCK_CLOEXEC != 0;
-    match files::open_pair(p1, p0, p0, p1, private) {
+    match files::open_pair(p1, p0, p0, p1, private, kind & SOCK_NONBLOCK != 0) {
         Ok((a, b)) => {
             // SAFETY: caller provides space for 2 `c_int` descriptors.
             unsafe {
@@ -594,15 +795,15 @@ fn done(result: Result<(), isize>) -> c_int {
 
 #[repr(C)]
 pub struct Pollfd {
-    fd: c_int,
-    events: i16,
-    revents: i16,
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
 }
 
-/// Waits until a descriptor is ready, at most `timeout_ms` (negative: no limit). Files and pipes
-/// count as always ready; the terminal is asked whether something was typed (readline gathers
+/// Waits until a descriptor is ready, at most `timeout_ms` (negative: no limit). Files count as
+/// always ready; the terminal is asked whether something was typed (readline gathers
 /// keys while it believes that more are there, and shows nothing meanwhile); sockets are asked
-/// from `svc.net`.
+/// from `svc.net`, pipes and sockets of `AF_UNIX` from `svc.pipe`.
 ///
 /// # Safety
 /// `fds` holds `count` entries.
@@ -622,6 +823,7 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
     loop {
         let mut other = 0;
         let mut sockets = 0;
+        let mut locals = 0;
         // Whether the terminal is asked for input that has not come yet.
         let mut typing = false;
         for entry in fds.iter_mut() {
@@ -631,6 +833,12 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
             }
             match files::get(entry.fd) {
                 Some(Fd::Socket { .. }) => sockets += 1,
+                Some(Fd::Pipe { .. } | Fd::Pair { .. } | Fd::Listener { .. }) => locals += 1,
+                // As on Linux: neither connected nor listening.
+                Some(Fd::Local { .. }) => {
+                    entry.revents = entry.events & POLLOUT | POLLHUP;
+                    other += 1;
+                }
                 Some(Fd::Terminal) => {
                     let wanted = entry.events & POLLIN != 0;
                     let input = wanted && crate::terminal::input_ready();
@@ -652,42 +860,49 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
         if other == 0 && crate::signal::handled() != handled {
             return fail(code::EINTR);
         }
-        if sockets == 0 && typing && other == 0 && left.is_none() {
+        if sockets == 0 && locals == 0 && typing && other == 0 && left.is_none() {
             // Only the terminal to watch, without a time limit: no need to ask again and again.
             crate::terminal::wait_input();
             continue;
         }
-        if sockets == 0 && !typing {
+        if sockets == 0 && locals == 0 && !typing {
             if other == 0 && timeout_ms != 0 {
                 // Nothing to wait for but time.
                 sleep(left.unwrap_or(0) as usize);
             }
             return other;
         }
-        // With other descriptors ready, the terminal to watch, or more sockets than one request
-        // holds, only look.
-        let single = fds
-            .iter()
-            .filter(|e| matches!(files::get(e.fd), Some(Fd::Socket { .. })))
-            .count()
-            <= libdelta::delta_abi::NET_POLL_MOST;
-        let ready = if sockets == 0 {
-            0
-        } else {
-            let wait = if other > 0 || !single || typing {
-                Some(0)
-            } else {
-                left
-            };
-            match ask_sockets(fds, wait) {
-                Ok(ready) => ready,
+        // Only one server can be waited for, and only with one request. Otherwise only look.
+        let kinds = c_int::from(sockets > 0) + c_int::from(locals > 0) + c_int::from(typing);
+        let fits = sockets <= libdelta::delta_abi::NET_POLL_MOST
+            && locals <= libdelta::delta_abi::PIPE_POLL_MOST;
+        let waits = other == 0 && kinds == 1 && fits;
+        let mut ready = 0;
+        if sockets > 0 {
+            match ask_sockets(fds, if waits { left } else { Some(0) }) {
+                Ok(count) => ready += count,
                 Err(error) => return fail(error),
             }
-        };
+        }
+        // The server of pipes answers after a second at the latest.
+        let mut busy = false;
+        if locals > 0 {
+            let most = u64::from(libdelta::delta_abi::PIPE_POLL_MS);
+            let ms = if waits {
+                left.unwrap_or(most).min(most)
+            } else {
+                0
+            };
+            match local::ask(fds, ms as u32) {
+                Ok(count) => ready += count,
+                Err(code::EAGAIN) => busy = true,
+                Err(error) => return fail(error),
+            }
+        }
         if ready + other > 0 || left == Some(0) {
             return ready + other;
         }
-        if !single || typing {
+        if !waits || busy {
             sleep(10);
         }
     }
@@ -806,10 +1021,16 @@ pub unsafe extern "C" fn select(
             unsafe { (*set).bits[fd / WORD] |= 1 << (fd % WORD) };
             ready += 1;
         };
-        if !read.is_null() && entry.revents & (POLLIN | 0x018) != 0 && entry.events & POLLIN != 0 {
+        if !read.is_null()
+            && entry.revents & (POLLIN | POLLERR | POLLHUP) != 0
+            && entry.events & POLLIN != 0
+        {
             mark(read);
         }
-        if !write.is_null() && entry.revents & POLLOUT != 0 {
+        if !write.is_null()
+            && entry.revents & (POLLOUT | POLLERR) != 0
+            && entry.events & POLLOUT != 0
+        {
             mark(write);
         }
     }

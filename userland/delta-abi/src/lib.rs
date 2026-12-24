@@ -292,6 +292,80 @@ pub const MSG_PIPE_READ: u64 = 0x7A2;
 pub const MSG_PIPE_CLOSE: u64 = 0x7A3;
 /// Adds one end, for another program or descriptor: `data[0]` as in [`MSG_PIPE_CLOSE`].
 pub const MSG_PIPE_SHARE: u64 = 0x7A4;
+/// Sockets of `AF_UNIX` in `svc.pipe` (Standard edition). A connection is two pipes, one for each
+/// direction. A socket that listens has a number with this bit; `MSG_PIPE_SHARE` and
+/// `MSG_PIPE_CLOSE` count its users too.
+pub const PIPE_LISTENER: u32 = 0x8000;
+/// New socket that can listen, with the name in shared memory ([`PipeBlock`], `len` bytes). Names
+/// belong to an account; one that starts with 0 has no file. Reply: `flags` = its number.
+/// `EADDRINUSE` if the name is taken, unless `mode` has [`PIPE_REPLACE`].
+pub const MSG_PIPE_BIND: u64 = 0x7A5;
+/// Starts to listen, with `data[0]` connections waiting at most.
+pub const MSG_PIPE_LISTEN: u64 = 0x7A6;
+/// Connects to the name in shared memory ([`PipeBlock`]). Reply: `data` = the pipe to read and
+/// the pipe to write (`u32` each).
+pub const MSG_PIPE_CONNECT: u64 = 0x7A7;
+/// Takes a connection of the listening socket `flags`; `data[0]` = `mode`. Reply as for
+/// [`MSG_PIPE_CONNECT`].
+pub const MSG_PIPE_ACCEPT: u64 = 0x7A8;
+/// Writes what fits of the `len` bytes in shared memory ([`PipeBlock`]), at least one, and passes
+/// on the descriptors that the `extra` bytes after them describe. The pipe then has their uses.
+pub const MSG_PIPE_SEND: u64 = 0x7A9;
+/// Reads at most `len` bytes into shared memory ([`PipeBlock`]), and after them (at `len`) at most
+/// `extra` bytes about descriptors. Reply: `data` = length of that text (`u32`).
+pub const MSG_PIPE_RECEIVE: u64 = 0x7AA;
+/// Waits until one of several pipes is ready. `data` = milliseconds (`u32`, at most
+/// [`PIPE_POLL_MS`] count), then for each [`PIPE_POLL_ENTRY`] bytes: the pipe to read or a
+/// listening socket, the pipe to write (`u16` each, `0xFFFF` = none) and the events of `poll`.
+/// Reply: `flags` = how many are ready, `data` = one byte of events for each.
+pub const MSG_PIPE_POLL: u64 = 0x7AB;
+/// Ends the pipe `flags` for all its users: the rest can be read, and nothing more written.
+pub const MSG_PIPE_END: u64 = 0x7AC;
+/// Who writes to the pipe `flags`: `data` = process and user number (`u32` each) from the time
+/// when it was connected.
+pub const MSG_PIPE_PEER: u64 = 0x7AD;
+pub const PIPE_POLL_ENTRY: usize = 5;
+pub const PIPE_POLL_MOST: usize = (IPC_MAX_DATA - 4) / PIPE_POLL_ENTRY;
+pub const PIPE_POLL_MS: u32 = 1000;
+/// Longest text about descriptors in bytes.
+pub const PIPE_PASS_MAX: usize = 1024;
+/// `mode`: return `EAGAIN` instead of waiting.
+pub const PIPE_NOW: u32 = 1;
+/// `mode` of [`MSG_PIPE_RECEIVE`]: leave the bytes in the pipe.
+pub const PIPE_PEEK: u32 = 2;
+/// `mode` of [`MSG_PIPE_BIND`]: another socket with this name loses it.
+pub const PIPE_REPLACE: u32 = 4;
+
+/// The start of `data` in requests of `svc.pipe` with shared memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipeBlock {
+    pub shm: u64,
+    pub len: u32,
+    pub extra: u32,
+    pub mode: u32,
+}
+
+impl PipeBlock {
+    pub const SIZE: usize = 20;
+
+    pub fn write(&self, data: &mut [u8; IPC_MAX_DATA]) {
+        data[..8].copy_from_slice(&self.shm.to_le_bytes());
+        data[8..12].copy_from_slice(&self.len.to_le_bytes());
+        data[12..16].copy_from_slice(&self.extra.to_le_bytes());
+        data[16..20].copy_from_slice(&self.mode.to_le_bytes());
+    }
+
+    pub fn read(data: &[u8; IPC_MAX_DATA]) -> Self {
+        let word =
+            |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+        Self {
+            shm: u64::from(word(0)) | (u64::from(word(4)) << 32),
+            len: word(8),
+            extra: word(12),
+            mode: word(16),
+        }
+    }
+}
 /// Asks `svc.net` about the network: the answer has [`NetStatus`].
 pub const MSG_NET_STATUS: u64 = 0x5A0;
 /// Was: downloads a file over HTTP (0.7.15–0.7.43). Since 0.7.44 programs download over sockets

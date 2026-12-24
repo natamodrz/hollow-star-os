@@ -1,28 +1,56 @@
-//! Pipes between programs in C (`svc.pipe`). Each pipe keeps up to 4 KiB. Readers of an empty
-//! pipe and writers of a full one get their answer later, when there is something to do.
+//! Pipes and sockets of `AF_UNIX` between programs in C (`svc.pipe`). Each pipe keeps up to 4 KiB,
+//! and a connection of sockets is two pipes. Readers of an empty pipe, writers of a full one and
+//! those that wait for a connection get their answer later, when there is something to do.
 
 #![no_std]
 #![no_main]
 
-use libdelta::delta_abi::{
-    IPC_MAX_DATA, IpcMessage, MSG_PIPE_CLOSE, MSG_PIPE_CREATE, MSG_PIPE_READ, MSG_PIPE_SHARE,
-    MSG_PIPE_WRITE, SVC_PIPE, errno,
-};
-use libdelta::{port_create, port_recv, port_reply, println, service_register};
+use core::cell::UnsafeCell;
 
-const MOST: usize = 32;
+use libdelta::delta_abi::{
+    IPC_MAX_DATA, IpcMessage, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
+    MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL, MSG_PIPE_READ,
+    MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_LISTENER, PIPE_NOW,
+    PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE,
+    PipeBlock, SVC_PIPE, errno,
+};
+use libdelta::{
+    Shm, net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
+    uptime_ms,
+};
+
+const MOST: usize = 64;
 const SIZE: usize = 4096;
 const WAITING: usize = 8;
-const EPIPE: isize = -32;
-const EBADF: isize = -9;
+const LISTENERS: usize = 16;
+const BACKLOG: usize = 8;
+const POLLS: usize = 24;
+/// Messages with descriptors that nobody has read yet.
+const PASSED: usize = 32;
+/// Longest name of a socket.
+const NAME: usize = 256;
+const EMFILE: isize = -24;
+
+const POLLIN: u8 = 0x01;
+const POLLOUT: u8 = 0x04;
+const POLLERR: u8 = 0x08;
+const POLLHUP: u8 = 0x10;
+const POLLNVAL: u8 = 0x20;
+const NONE: u32 = 0xFFFF;
 
 struct Pipe {
     bytes: [u8; SIZE],
     start: usize,
     len: usize,
+    /// Bytes that were read since the pipe was made.
+    taken: u64,
     /// Open ends.
     readers: u32,
     writers: u32,
+    /// `shutdown`: nothing more is written.
+    ended: bool,
+    /// Process and user that write.
+    peer: (u32, u32),
     waiting: [Option<IpcMessage>; WAITING],
 }
 
@@ -31,8 +59,11 @@ impl Pipe {
         bytes: [0; SIZE],
         start: 0,
         len: 0,
+        taken: 0,
         readers: 0,
         writers: 0,
+        ended: false,
+        peer: (0, 0),
         waiting: [None; WAITING],
     };
 
@@ -40,83 +71,110 @@ impl Pipe {
         self.readers > 0 || self.writers > 0
     }
 
-    /// The answer to a request, or `None` if it must wait.
-    fn answer(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
-        let mut reply = IpcMessage::new(request.tag);
-        let status: isize = match request.tag {
-            MSG_PIPE_WRITE if self.readers == 0 => EPIPE,
-            MSG_PIPE_WRITE => {
-                let data = &request.data[..(request.len as usize).min(IPC_MAX_DATA)];
-                if SIZE - self.len < data.len() {
-                    return None;
-                }
-                for byte in data {
-                    self.bytes[(self.start + self.len) % SIZE] = *byte;
-                    self.len += 1;
-                }
-                data.len() as isize
-            }
-            MSG_PIPE_READ if self.len == 0 && self.writers > 0 => return None,
-            MSG_PIPE_READ => {
-                // The reader may want fewer bytes, in `data[0]`.
-                let most = match request.len {
-                    0 => IPC_MAX_DATA,
-                    _ => usize::from(request.data[0]).clamp(1, IPC_MAX_DATA),
-                };
-                let count = self.len.min(most);
-                for place in &mut reply.data[..count] {
-                    *place = self.bytes[self.start];
-                    self.start = (self.start + 1) % SIZE;
-                }
-                self.len -= count;
-                reply.len = count as u32;
-                count as isize
-            }
-            _ => errno::EINVAL,
-        };
-        reply.flags = status as i32 as u32;
-        Some(reply)
+    /// Whether nothing more will come.
+    fn at_end(&self) -> bool {
+        self.writers == 0 || self.ended
     }
 
-    /// Answers a request if that is possible now. A reader that is gone takes nothing out.
-    fn try_answer(&mut self, request: &IpcMessage) -> bool {
-        let before = (self.start, self.len);
-        let Some(reply) = self.answer(request) else {
-            return false;
-        };
-        if port_reply(request, &reply).is_err() && request.tag == MSG_PIPE_READ {
-            (self.start, self.len) = before;
+    fn broken(&self) -> bool {
+        self.readers == 0 || self.ended
+    }
+
+    fn put(&mut self, data: &[u8]) {
+        for byte in data {
+            self.bytes[(self.start + self.len) % SIZE] = *byte;
+            self.len += 1;
         }
-        true
     }
 
-    /// Answers those that waited, as far as possible now.
-    fn serve(&mut self) {
-        loop {
-            let mut served = false;
-            for place in 0..WAITING {
-                let Some(request) = self.waiting[place] else {
-                    continue;
-                };
-                if self.try_answer(&request) {
-                    self.waiting[place] = None;
-                    served = true;
-                }
-            }
-            if !served {
-                return;
-            }
+    /// Copies the first bytes and leaves them here.
+    fn copy(&self, out: &mut [u8]) {
+        for (i, place) in out.iter_mut().enumerate() {
+            *place = self.bytes[(self.start + i) % SIZE];
         }
     }
 }
 
-/// All pipes. Too large for the stack.
-struct Pipes(core::cell::UnsafeCell<[Pipe; MOST]>);
+struct Listener {
+    name: [u8; NAME],
+    /// 0: another socket has taken the name.
+    name_len: usize,
+    /// Process and account that made it.
+    owner: (u32, u32),
+    users: u32,
+    /// Connections that may wait; 0 before `listen`.
+    backlog: usize,
+    /// The ends for the one that accepts: the pipe to read and the pipe to write. The oldest first.
+    queue: [Option<(u32, u32)>; BACKLOG],
+    waiting: [Option<IpcMessage>; WAITING],
+}
+
+impl Listener {
+    const EMPTY: Self = Self {
+        name: [0; NAME],
+        name_len: 0,
+        owner: (0, 0),
+        users: 0,
+        backlog: 0,
+        queue: [None; BACKLOG],
+        waiting: [None; WAITING],
+    };
+
+    fn queued(&self) -> usize {
+        self.queue.iter().flatten().count()
+    }
+}
+
+/// Descriptors on their way through a pipe.
+struct Passed {
+    pipe: u32,
+    /// The first byte of their message, counted as [`Pipe::taken`], and its length.
+    at: u64,
+    size: usize,
+    /// As in `DELTA_FDS`, without numbers: `p3w;u4,5;`.
+    text: [u8; PIPE_PASS_MAX],
+    len: usize,
+}
+
+struct Poll {
+    request: IpcMessage,
+    until: u64,
+}
+
+struct State {
+    pipes: [Pipe; MOST],
+    listeners: [Listener; LISTENERS],
+    passed: [Option<Passed>; PASSED],
+    polls: [Option<Poll>; POLLS],
+}
+
+/// Too large for the stack.
+struct Shared(UnsafeCell<State>);
 
 // SAFETY: this program has one thread.
-unsafe impl Sync for Pipes {}
+unsafe impl Sync for Shared {}
 
-static PIPES: Pipes = Pipes(core::cell::UnsafeCell::new([const { Pipe::EMPTY }; MOST]));
+static STATE: Shared = Shared(UnsafeCell::new(State {
+    pipes: [const { Pipe::EMPTY }; MOST],
+    listeners: [const { Listener::EMPTY }; LISTENERS],
+    passed: [const { None }; PASSED],
+    polls: [const { None }; POLLS],
+}));
+
+fn status(request: &IpcMessage, status: isize) -> IpcMessage {
+    let mut reply = IpcMessage::new(request.tag);
+    reply.flags = status as i32 as u32;
+    reply
+}
+
+/// The answer that names the two pipes of a connection.
+fn ends(request: &IpcMessage, (read, write): (u32, u32)) -> IpcMessage {
+    let mut reply = status(request, 0);
+    reply.data[..4].copy_from_slice(&read.to_le_bytes());
+    reply.data[4..8].copy_from_slice(&write.to_le_bytes());
+    reply.len = 8;
+    reply
+}
 
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
@@ -128,70 +186,618 @@ fn delta_main() -> usize {
         return 1;
     }
     // SAFETY: this program has one thread, and this is the only reference.
-    let pipes = unsafe { &mut *PIPES.0.get() };
+    let state = unsafe { &mut *STATE.0.get() };
     loop {
-        let Ok(request) = port_recv(port) else {
-            continue;
-        };
-        let reply = handle(pipes, &request);
-        if let Some(status) = reply {
-            let mut reply = IpcMessage::new(request.tag);
-            reply.flags = status as i32 as u32;
+        let next = state.polls.iter().flatten().map(|poll| poll.until).min();
+        let wait = next.map_or(0, |until| until.saturating_sub(uptime_ms()).max(1));
+        if let Ok(request) = port_recv_timeout(port, wait as usize)
+            && let Some(reply) = state.handle(&request)
+        {
             let _ = port_reply(&request, &reply);
         }
+        state.check_polls();
     }
 }
 
-/// A status to answer with now, or `None` if the pipe answers itself.
-fn handle(pipes: &mut [Pipe; MOST], request: &IpcMessage) -> Option<isize> {
-    if request.tag == MSG_PIPE_CREATE {
-        let Some(id) = pipes.iter().position(|p| !p.used()) else {
-            return Some(-24);
-        };
-        pipes[id] = Pipe::EMPTY;
-        (pipes[id].readers, pipes[id].writers) = (1, 1);
-        return Some(id as isize);
+impl State {
+    fn pipe(&mut self, id: u32) -> Option<&mut Pipe> {
+        self.pipes.get_mut(id as usize).filter(|pipe| pipe.used())
     }
-    let Some(pipe) = pipes.get_mut(request.flags as usize).filter(|p| p.used()) else {
-        return Some(EBADF);
-    };
-    let writing = request.data[0] != 0;
-    match request.tag {
-        MSG_PIPE_SHARE | MSG_PIPE_CLOSE => {
-            let ends = if writing {
-                &mut pipe.writers
-            } else {
-                &mut pipe.readers
-            };
-            if request.tag == MSG_PIPE_SHARE {
-                *ends += 1;
-            } else {
-                *ends = ends.saturating_sub(1);
+
+    fn listener(&mut self, id: u32) -> Option<&mut Listener> {
+        let place = (id & !PIPE_LISTENER) as usize;
+        let found = self.listeners.get_mut(place).filter(|l| l.users > 0);
+        found.filter(|_| id & PIPE_LISTENER != 0)
+    }
+
+    /// An answer for now, or `None` if it was sent already or must wait.
+    fn handle(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
+        let id = request.flags;
+        let done = |code| Some(status(request, code));
+        match request.tag {
+            MSG_PIPE_CREATE => {
+                let peer = who(request);
+                done(self.create(peer).map_or(EMFILE, |id| id as isize))
             }
-            // Readers see the end, writers see that nobody reads.
-            pipe.serve();
-            if pipe.readers == 0 {
-                for waiting in pipe.waiting.iter_mut() {
-                    if let Some(request) = waiting.take() {
-                        let mut reply = IpcMessage::new(request.tag);
-                        reply.flags = EPIPE as i32 as u32;
-                        let _ = port_reply(&request, &reply);
-                    }
+            MSG_PIPE_BIND => done(self.bind(request).unwrap_or_else(|code| code)),
+            MSG_PIPE_LISTEN => {
+                let Some(listener) = self.listener(id) else {
+                    return done(errno::EBADF);
+                };
+                listener.backlog = usize::from(request.data[0]).clamp(1, BACKLOG);
+                done(0)
+            }
+            MSG_PIPE_CONNECT => match self.find(request) {
+                Err(code) => done(code),
+                Ok(place) => self.or_wait_listener(place, request),
+            },
+            MSG_PIPE_ACCEPT => {
+                if self.listener(id).is_none() {
+                    return done(errno::EBADF);
+                }
+                self.or_wait_listener((id & !PIPE_LISTENER) as usize, request)
+            }
+            MSG_PIPE_SHARE | MSG_PIPE_CLOSE => {
+                let writing = request.data[0] != 0;
+                let known = match request.tag {
+                    MSG_PIPE_SHARE => self.share(id, writing),
+                    _ => self.close(id, writing),
+                };
+                done(if known { 0 } else { errno::EBADF })
+            }
+            MSG_PIPE_END => {
+                let Some(pipe) = self.pipe(id) else {
+                    return done(errno::EBADF);
+                };
+                pipe.ended = true;
+                self.serve(id);
+                done(0)
+            }
+            MSG_PIPE_PEER => {
+                let Some(pipe) = self.pipe(id) else {
+                    return done(errno::EBADF);
+                };
+                Some(ends(request, pipe.peer))
+            }
+            MSG_PIPE_POLL => self.poll(request),
+            MSG_PIPE_READ | MSG_PIPE_WRITE | MSG_PIPE_SEND | MSG_PIPE_RECEIVE => {
+                if self.pipe(id).is_none() {
+                    return done(errno::EBADF);
+                }
+                if self.try_answer(id, request) {
+                    self.serve(id);
+                    return None;
+                }
+                let waiting = &mut self.pipes[id as usize].waiting;
+                match waiting.iter_mut().find(|w| w.is_none()) {
+                    Some(free) => *free = Some(*request),
+                    None => return done(errno::EAGAIN),
+                }
+                None
+            }
+            _ => done(errno::EINVAL),
+        }
+    }
+
+    fn create(&mut self, peer: (u32, u32)) -> Option<u32> {
+        let id = self.pipes.iter().position(|p| !p.used())?;
+        self.pipes[id] = Pipe {
+            readers: 1,
+            writers: 1,
+            peer,
+            ..Pipe::EMPTY
+        };
+        Some(id as u32)
+    }
+
+    // Reading and writing.
+
+    /// Answers a request if that is possible now. A reader that is gone takes nothing out.
+    fn try_answer(&mut self, id: u32, request: &IpcMessage) -> bool {
+        let mut taken = 0;
+        let reply = match request.tag {
+            MSG_PIPE_WRITE => self.write(id, request),
+            MSG_PIPE_READ => self.read(id, request, &mut taken),
+            MSG_PIPE_SEND => self.send(id, request),
+            _ => self.receive(id, request, &mut taken),
+        };
+        let Some(reply) = reply else {
+            return false;
+        };
+        if port_reply(request, &reply).is_ok() && taken > 0 {
+            // The reader has the descriptors at the start only if it asked for them.
+            let has_text = request.tag == MSG_PIPE_RECEIVE && reply.data[..4] != [0; 4];
+            self.take(id, taken, has_text);
+        }
+        true
+    }
+
+    fn write(&mut self, id: u32, request: &IpcMessage) -> Option<IpcMessage> {
+        let pipe = &mut self.pipes[id as usize];
+        if pipe.broken() {
+            return Some(status(request, errno::EPIPE));
+        }
+        let data = &request.data[..(request.len as usize).min(IPC_MAX_DATA)];
+        if SIZE - pipe.len < data.len() {
+            return None;
+        }
+        pipe.put(data);
+        Some(status(request, data.len() as isize))
+    }
+
+    /// How many bytes a reader may have at once: a message with descriptors is read alone.
+    fn readable(&self, id: u32, most: usize) -> usize {
+        let pipe = &self.pipes[id as usize];
+        let mut count = pipe.len.min(most);
+        for passed in self.passed.iter().flatten().filter(|p| p.pipe == id) {
+            let end = match passed.at.checked_sub(pipe.taken) {
+                Some(0) => passed.size,
+                Some(before) => before as usize,
+                None => continue,
+            };
+            count = count.min(end);
+        }
+        count
+    }
+
+    fn read(&mut self, id: u32, request: &IpcMessage, taken: &mut usize) -> Option<IpcMessage> {
+        // The reader may want fewer bytes, in `data[0]`.
+        let most = match request.len {
+            0 => IPC_MAX_DATA,
+            _ => usize::from(request.data[0]).clamp(1, IPC_MAX_DATA),
+        };
+        let count = self.readable(id, most);
+        let pipe = &self.pipes[id as usize];
+        if count == 0 && !pipe.at_end() {
+            return None;
+        }
+        let mut reply = status(request, count as isize);
+        pipe.copy(&mut reply.data[..count]);
+        reply.len = count as u32;
+        *taken = count;
+        Some(reply)
+    }
+
+    fn send(&mut self, id: u32, request: &IpcMessage) -> Option<IpcMessage> {
+        let block = PipeBlock::read(&request.data);
+        let pipe = &mut self.pipes[id as usize];
+        if pipe.broken() {
+            return Some(status(request, errno::EPIPE));
+        }
+        let (len, extra) = (block.len as usize, block.extra as usize);
+        if len == 0 || extra > PIPE_PASS_MAX {
+            return Some(status(request, errno::EINVAL));
+        }
+        let count = len.min(SIZE - pipe.len);
+        if count == 0 {
+            return (block.mode & PIPE_NOW != 0).then(|| status(request, errno::EAGAIN));
+        }
+        // A sender that no longer waits has taken its memory away.
+        let Ok(shm) = Shm::open(block.shm as usize) else {
+            return Some(status(request, errno::EINVAL));
+        };
+        let (Some(data), Some(about)) = (shm.get(..count), shm.get(len..len + extra)) else {
+            return Some(status(request, errno::EINVAL));
+        };
+        if extra > 0 {
+            let Some(free) = self.passed.iter_mut().find(|p| p.is_none()) else {
+                return Some(status(request, errno::ENOBUFS));
+            };
+            let mut text = [0; PIPE_PASS_MAX];
+            text[..extra].copy_from_slice(about);
+            *free = Some(Passed {
+                pipe: id,
+                at: pipe.taken + pipe.len as u64,
+                size: count,
+                text,
+                len: extra,
+            });
+        }
+        pipe.put(data);
+        Some(status(request, count as isize))
+    }
+
+    fn receive(&mut self, id: u32, request: &IpcMessage, taken: &mut usize) -> Option<IpcMessage> {
+        let block = PipeBlock::read(&request.data);
+        let count = self.readable(id, block.len as usize);
+        let pipe = &self.pipes[id as usize];
+        if count == 0 && !pipe.at_end() {
+            return (block.mode & PIPE_NOW != 0).then(|| status(request, errno::EAGAIN));
+        }
+        let Ok(mut shm) = Shm::open(block.shm as usize) else {
+            return Some(status(request, errno::EINVAL));
+        };
+        let start = block.len as usize;
+        if shm.len() < start.saturating_add(block.extra as usize) {
+            return Some(status(request, errno::EINVAL));
+        }
+        pipe.copy(&mut shm[..count]);
+        let mut reply = status(request, count as isize);
+        reply.len = 4;
+        if block.mode & PIPE_PEEK != 0 {
+            return Some(reply);
+        }
+        let mut passed = self.passed.iter().flatten();
+        if let Some(passed) = passed.find(|p| p.pipe == id && p.at == pipe.taken)
+            && passed.len <= block.extra as usize
+            && count > 0
+        {
+            shm[start..start + passed.len].copy_from_slice(&passed.text[..passed.len]);
+            reply.data[..4].copy_from_slice(&(passed.len as u32).to_le_bytes());
+        }
+        *taken = count;
+        Some(reply)
+    }
+
+    /// Takes `count` bytes out. Descriptors in front of them are gone; `kept` says that the reader
+    /// has those at the first byte.
+    fn take(&mut self, id: u32, count: usize, kept: bool) {
+        let pipe = &mut self.pipes[id as usize];
+        let first = pipe.taken;
+        pipe.start = (pipe.start + count) % SIZE;
+        pipe.len -= count;
+        pipe.taken += count as u64;
+        let now = pipe.taken;
+        for place in 0..PASSED {
+            let gone = |p: &Passed| p.pipe == id && p.at < now;
+            if self.passed[place].as_ref().is_some_and(gone)
+                && let Some(passed) = self.passed[place].take()
+                && !(kept && passed.at == first)
+            {
+                self.let_go(&passed);
+            }
+        }
+    }
+
+    /// Answers those that waited for a pipe, as far as possible now.
+    fn serve(&mut self, id: u32) {
+        loop {
+            let mut served = false;
+            for place in 0..WAITING {
+                let Some(request) = self.pipes[id as usize].waiting[place] else {
+                    continue;
+                };
+                if self.try_answer(id, &request) {
+                    self.pipes[id as usize].waiting[place] = None;
+                    served = true;
                 }
             }
-            Some(0)
-        }
-        MSG_PIPE_READ | MSG_PIPE_WRITE => {
-            if pipe.try_answer(request) {
-                pipe.serve();
-                return None;
+            if !served {
+                return;
             }
-            match pipe.waiting.iter_mut().find(|w| w.is_none()) {
-                Some(free) => *free = Some(*request),
-                None => return Some(errno::EAGAIN),
-            }
-            None
         }
-        _ => Some(errno::EINVAL),
     }
+
+    // Users of pipes.
+
+    fn share(&mut self, id: u32, writing: bool) -> bool {
+        if let Some(listener) = self.listener(id) {
+            listener.users += 1;
+            return true;
+        }
+        let Some(pipe) = self.pipe(id) else {
+            return false;
+        };
+        match writing {
+            true => pipe.writers += 1,
+            false => pipe.readers += 1,
+        }
+        true
+    }
+
+    fn close(&mut self, id: u32, writing: bool) -> bool {
+        if let Some(listener) = self.listener(id) {
+            listener.users -= 1;
+            if listener.users == 0 {
+                self.end_listener((id & !PIPE_LISTENER) as usize);
+            }
+            return true;
+        }
+        let Some(pipe) = self.pipe(id) else {
+            return false;
+        };
+        let count = match writing {
+            true => &mut pipe.writers,
+            false => &mut pipe.readers,
+        };
+        *count = count.saturating_sub(1);
+        // Readers see the end, writers see that nobody reads.
+        self.serve(id);
+        if self.pipes[id as usize].readers == 0 {
+            for waiting in self.pipes[id as usize].waiting.iter_mut() {
+                if let Some(request) = waiting.take() {
+                    let _ = port_reply(&request, &status(&request, errno::EPIPE));
+                }
+            }
+            for place in 0..PASSED {
+                if self.passed[place].as_ref().is_some_and(|p| p.pipe == id)
+                    && let Some(passed) = self.passed[place].take()
+                {
+                    self.let_go(&passed);
+                }
+            }
+        }
+        true
+    }
+
+    /// Closes descriptors that nobody got.
+    fn let_go(&mut self, passed: &Passed) {
+        let text = core::str::from_utf8(&passed.text[..passed.len]).unwrap_or("");
+        for what in text.split(';').filter(|what| !what.is_empty()) {
+            let (kind, rest) = what.split_at(1);
+            let number = |text: &str| {
+                text.trim_end_matches(|c: char| !c.is_ascii_digit())
+                    .parse::<u32>()
+                    .ok()
+            };
+            match kind {
+                "p" => {
+                    if let Some(id) = number(rest) {
+                        self.close(id, rest.contains('w'));
+                    }
+                }
+                "u" => {
+                    if let Some((read, write)) = rest.split_once(',')
+                        && let (Some(read), Some(write)) = (number(read), number(write))
+                    {
+                        self.close(read, false);
+                        self.close(write, true);
+                    }
+                }
+                "l" => {
+                    if let Some(id) = number(rest) {
+                        self.close(id, false);
+                    }
+                }
+                "s" => {
+                    if let Some(id) = number(rest) {
+                        let _ = net::close(id);
+                    }
+                }
+                "f" => {
+                    // `<flags>,<place>,<note>:<path>`
+                    let numbers = rest.split(':').next().unwrap_or("");
+                    if let Some(note) = numbers.split(',').nth(2).and_then(number) {
+                        self.close(note, false);
+                        self.close(note, true);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Sockets.
+
+    fn bind(&mut self, request: &IpcMessage) -> Result<isize, isize> {
+        let block = PipeBlock::read(&request.data);
+        let owner = who(request);
+        let len = block.len as usize;
+        let shm = Shm::open(block.shm as usize)?;
+        let name = shm.get(..len).ok_or(errno::EINVAL)?;
+        if name.is_empty() || len > NAME {
+            return Err(errno::EINVAL);
+        }
+        for listener in self.listeners.iter_mut().filter(|l| l.users > 0) {
+            if listener.owner.1 == owner.1 && &listener.name[..listener.name_len] == name {
+                if block.mode & PIPE_REPLACE == 0 {
+                    return Err(errno::EADDRINUSE);
+                }
+                listener.name_len = 0;
+            }
+        }
+        let place = self.listeners.iter().position(|l| l.users == 0);
+        let place = place.ok_or(EMFILE)?;
+        let listener = &mut self.listeners[place];
+        *listener = Listener::EMPTY;
+        listener.name[..len].copy_from_slice(name);
+        (listener.name_len, listener.owner, listener.users) = (len, owner, 1);
+        Ok((place as u32 | PIPE_LISTENER) as isize)
+    }
+
+    /// The listening socket with the name in the request.
+    fn find(&self, request: &IpcMessage) -> Result<usize, isize> {
+        let block = PipeBlock::read(&request.data);
+        let (_, user) = who(request);
+        let shm = Shm::open(block.shm as usize)?;
+        let name = shm.get(..block.len as usize).ok_or(errno::EINVAL)?;
+        let found = self.listeners.iter().position(|l| {
+            l.users > 0
+                && l.backlog > 0
+                && l.name_len > 0
+                && l.owner.1 == user
+                && &l.name[..l.name_len] == name
+        });
+        found.ok_or(errno::ECONNREFUSED)
+    }
+
+    /// Answers `connect` or `accept` now, or keeps it until that is possible.
+    fn or_wait_listener(&mut self, place: usize, request: &IpcMessage) -> Option<IpcMessage> {
+        if self.try_socket(place, request) {
+            self.serve_listener(place);
+            return None;
+        }
+        let mode = match request.tag {
+            MSG_PIPE_ACCEPT => u32::from(request.data[0]),
+            _ => PipeBlock::read(&request.data).mode,
+        };
+        let mut waiting = self.listeners[place].waiting.iter_mut();
+        match waiting.find(|w| w.is_none()) {
+            Some(free) if mode & PIPE_NOW == 0 => {
+                *free = Some(*request);
+                None
+            }
+            _ => Some(status(request, errno::EAGAIN)),
+        }
+    }
+
+    fn try_socket(&mut self, place: usize, request: &IpcMessage) -> bool {
+        if request.tag == MSG_PIPE_ACCEPT {
+            let listener = &mut self.listeners[place];
+            if listener.backlog == 0 {
+                let _ = port_reply(request, &status(request, errno::EINVAL));
+                return true;
+            }
+            let Some(connection) = listener.queue[0] else {
+                return false;
+            };
+            // It stays for others if this one no longer waits.
+            if port_reply(request, &ends(request, connection)).is_ok() {
+                listener.queue[0] = None;
+                listener.queue.rotate_left(1);
+            }
+            return true;
+        }
+        let listener = &self.listeners[place];
+        let (queued, owner) = (listener.queued(), listener.owner);
+        if queued >= listener.backlog {
+            return false;
+        }
+        let Some(there) = self.create(who(request)) else {
+            let _ = port_reply(request, &status(request, EMFILE));
+            return true;
+        };
+        let Some(back) = self.create(owner) else {
+            self.close(there, false);
+            self.close(there, true);
+            let _ = port_reply(request, &status(request, EMFILE));
+            return true;
+        };
+        if port_reply(request, &ends(request, (back, there))).is_ok() {
+            self.listeners[place].queue[queued] = Some((there, back));
+        } else {
+            for (id, writing) in [(there, false), (there, true), (back, false), (back, true)] {
+                self.close(id, writing);
+            }
+        }
+        true
+    }
+
+    fn serve_listener(&mut self, place: usize) {
+        loop {
+            let mut served = false;
+            for i in 0..WAITING {
+                if let Some(request) = self.listeners[place].waiting[i]
+                    && self.try_socket(place, &request)
+                {
+                    self.listeners[place].waiting[i] = None;
+                    served = true;
+                }
+            }
+            if !served {
+                return;
+            }
+        }
+    }
+
+    /// Nobody has the listening socket any more.
+    fn end_listener(&mut self, place: usize) {
+        let ended = core::mem::replace(&mut self.listeners[place], Listener::EMPTY);
+        for (read, write) in ended.queue.into_iter().flatten() {
+            self.close(read, false);
+            self.close(write, true);
+        }
+        for request in ended.waiting.iter().flatten() {
+            let _ = port_reply(request, &status(request, errno::ECONNREFUSED));
+        }
+    }
+
+    // Waiting for several.
+
+    fn poll(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
+        if let Some(reply) = self.look(request) {
+            return Some(reply);
+        }
+        let ms = u32::from_le_bytes([
+            request.data[0],
+            request.data[1],
+            request.data[2],
+            request.data[3],
+        ]);
+        let free = self.polls.iter_mut().find(|poll| poll.is_none());
+        match free {
+            _ if ms == 0 => Some(status(request, 0)),
+            None => Some(status(request, errno::EAGAIN)),
+            Some(free) => {
+                *free = Some(Poll {
+                    request: *request,
+                    until: uptime_ms() + u64::from(ms.min(PIPE_POLL_MS)),
+                });
+                None
+            }
+        }
+    }
+
+    fn check_polls(&mut self) {
+        let now = uptime_ms();
+        for place in 0..POLLS {
+            let Some(poll) = &self.polls[place] else {
+                continue;
+            };
+            let (request, over) = (poll.request, now >= poll.until);
+            let reply = self.look(&request);
+            if let Some(reply) = reply.or_else(|| over.then(|| status(&request, 0))) {
+                let _ = port_reply(&request, &reply);
+                self.polls[place] = None;
+            }
+        }
+    }
+
+    /// The answer to `poll`, if something is ready.
+    fn look(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
+        let mut reply = status(request, 0);
+        let len = (request.len as usize).clamp(4, IPC_MAX_DATA);
+        let entries = request.data[4..len].as_chunks::<PIPE_POLL_ENTRY>().0;
+        let mut ready = 0;
+        for (i, entry) in entries.iter().take(PIPE_POLL_MOST).enumerate() {
+            let read = u32::from(u16::from_le_bytes([entry[0], entry[1]]));
+            let write = u32::from(u16::from_le_bytes([entry[2], entry[3]]));
+            let events = self.events(read, write) & (entry[4] | POLLERR | POLLHUP | POLLNVAL);
+            reply.data[i] = events;
+            reply.len = i as u32 + 1;
+            ready += u32::from(events != 0);
+        }
+        reply.flags = ready;
+        (ready > 0).then_some(reply)
+    }
+
+    fn events(&mut self, read: u32, write: u32) -> u8 {
+        let mut events = 0;
+        if read != NONE && read & PIPE_LISTENER != 0 {
+            return match self.listener(read) {
+                Some(listener) if listener.queue[0].is_some() => POLLIN,
+                Some(_) => 0,
+                None => POLLNVAL,
+            };
+        }
+        if read != NONE {
+            let Some(pipe) = self.pipe(read) else {
+                return POLLNVAL;
+            };
+            if pipe.len > 0 {
+                events |= POLLIN;
+            }
+            if pipe.at_end() {
+                // A socket at its end can be read at once, a pipe only hangs up.
+                events |= POLLHUP | if write != NONE { POLLIN } else { 0 };
+            }
+        }
+        if write != NONE {
+            let Some(pipe) = self.pipe(write) else {
+                return POLLNVAL;
+            };
+            if pipe.broken() {
+                events |= if read != NONE { POLLOUT } else { POLLERR };
+            } else if pipe.len < SIZE {
+                events |= POLLOUT;
+            }
+        }
+        events
+    }
+}
+
+/// Process and account of a request.
+fn who(request: &IpcMessage) -> (u32, u32) {
+    let pid = request.sender_pid as u32;
+    (pid, process_user(pid as usize).unwrap_or(0))
 }

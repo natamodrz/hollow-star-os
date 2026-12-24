@@ -20,6 +20,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -32,6 +33,201 @@ static int failures;
 static void check(int ok, const char *what) {
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) failures++;
+}
+
+/* Sends `text` with `count` descriptors. */
+static ssize_t send_fds(int to, const char *text, const int *fds, int count) {
+    char control[CMSG_SPACE(4 * sizeof(int))] = {0};
+    struct iovec part = {(void *)text, strlen(text)};
+    struct msghdr message = {0};
+    message.msg_iov = &part;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = CMSG_SPACE(count * sizeof(int));
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(count * sizeof(int));
+    memcpy(CMSG_DATA(cmsg), fds, count * sizeof(int));
+    return sendmsg(to, &message, 0);
+}
+
+/* Receives at most `room` bytes and up to `most` descriptors; returns how many came. */
+static int receive_fds(int from, char *text, size_t room, int *fds, int most, int *flags) {
+    char control[CMSG_SPACE(4 * sizeof(int))] = {0};
+    struct iovec part = {text, room - 1};
+    struct msghdr message = {0};
+    message.msg_iov = &part;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = most ? CMSG_LEN(most * sizeof(int)) : 0;
+    ssize_t len = recvmsg(from, &message, 0);
+    if (len < 0) return -1;
+    text[len] = 0;
+    if (flags) *flags = message.msg_flags;
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+    if (!cmsg || cmsg->cmsg_type != SCM_RIGHTS) return 0;
+    int count = (int)((cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+    memcpy(fds, CMSG_DATA(cmsg), count * sizeof(int));
+    return count;
+}
+
+static long now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000L + now.tv_nsec / 1000000L;
+}
+
+#define SOCKET_PATH "/user/posix-socket"
+#define PASSED_PATH "/user/posix-passed.txt"
+
+/* The other program of `local_sockets`. Ends with 0 when everything works. */
+static int socket_client(const struct sockaddr_un *address) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(fd, (const struct sockaddr *)address, sizeof *address) != 0) return 1;
+    int ends[2];
+    if (pipe(ends) != 0) return 2;
+    int file = open(PASSED_PATH, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (write(file, "from the client", 15) != 15) return 3;
+    lseek(file, 5, SEEK_SET);
+    int fds[2] = {ends[1], file};
+    /* The message with descriptors is read alone, whatever is around it. */
+    if (write(fd, "before", 6) != 6 || send_fds(fd, "with", fds, 2) != 4 ||
+        write(fd, "after", 5) != 5)
+        return 4;
+    close(ends[1]);
+    close(file);
+    char text[32] = {0};
+    /* The other program writes to the pipe, and its end closes with the last copy. */
+    size_t got = 0;
+    ssize_t len;
+    while ((len = read(ends[0], text + got, sizeof text - 1 - got)) > 0) got += len;
+    if (strcmp(text, "through the passed pipe") != 0) return 5;
+    /* More than the pipe holds. */
+    char block[1000];
+    memset(block, 'x', sizeof block);
+    for (int i = 0; i < 20; i++)
+        if (send(fd, block, sizeof block, 0) != (ssize_t)sizeof block) return 6;
+    shutdown(fd, SHUT_WR);
+    if (read(fd, text, sizeof text) != 3 || memcmp(text, "bye", 3) != 0) return 7;
+    return 0;
+}
+
+static void local_sockets(void) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    strcpy(address.sun_path, SOCKET_PATH);
+    struct sockaddr *any = (struct sockaddr *)&address;
+    unlink(SOCKET_PATH);
+
+    int other = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(connect(other, any, sizeof address) == -1 && errno == ENOENT, "connect without a file");
+    int server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    check(server >= 0 && bind(server, any, sizeof address) == 0, "bind of AF_UNIX");
+    check(connect(other, any, sizeof address) == -1 && errno == ECONNREFUSED,
+          "connect before listen");
+    check(bind(other, any, sizeof address) == -1 && errno == EADDRINUSE, "bind to a used name");
+    check(listen(server, 4) == 0, "listen");
+
+    struct pollfd wait = {.fd = server, .events = POLLIN};
+    long start = now_ms();
+    int ready = poll(&wait, 1, 150);
+    long passed = now_ms() - start;
+    check(ready == 0 && passed >= 140 && passed < 1000, "poll waits for a connection");
+    fcntl(server, F_SETFL, O_NONBLOCK);
+    check(accept(server, NULL, NULL) == -1 && errno == EAGAIN, "accept with O_NONBLOCK");
+
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) _exit(socket_client(&address));
+    ready = poll(&wait, 1, 5000);
+    int peer = accept4(server, NULL, NULL, SOCK_CLOEXEC);
+    check(ready == 1 && wait.revents == POLLIN && peer >= 0, "poll and accept");
+    struct ucred who = {0};
+    socklen_t length = sizeof who;
+    check(getsockopt(peer, SOL_SOCKET, SO_PEERCRED, &who, &length) == 0 && who.pid == child,
+          "SO_PEERCRED");
+
+    char text[64];
+    int fds[4] = {-1, -1, -1, -1};
+    int count = receive_fds(peer, text, sizeof text, fds, 4, NULL);
+    check(count == 0 && strcmp(text, "before") == 0, "message before the descriptors");
+    count = receive_fds(peer, text, sizeof text, fds, 4, NULL);
+    check(count == 2 && strcmp(text, "with") == 0, "SCM_RIGHTS from another program");
+    if (count == 2) {
+        check(write(fds[0], "through the passed pipe", 23) == 23, "write to the passed pipe");
+        memset(text, 0, sizeof text);
+        check(read(fds[1], text, 63) == 10 && strcmp(text, "the client") == 0,
+              "read the passed file from its place");
+        close(fds[0]);
+        close(fds[1]);
+    }
+    memset(text, 0, sizeof text);
+    check(read(peer, text, 5) == 5 && strcmp(text, "after") == 0, "message after them");
+    long total = 0;
+    ssize_t len;
+    char block[700];
+    while ((len = recv(peer, block, sizeof block, 0)) > 0) total += len;
+    check(len == 0 && total == 20000, "a long stream until shutdown");
+    check(send(peer, "bye", 3, 0) == 3, "the other direction stays open");
+    int status = -1;
+    waitpid(child, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the program at the other end");
+    if (status) printf("     it ended with %d\n", WEXITSTATUS(status));
+    wait = (struct pollfd){.fd = peer, .events = POLLIN | POLLOUT};
+    check(poll(&wait, 1, 1000) == 1 && (wait.revents & POLLHUP), "POLLHUP after its end");
+    check(send(peer, "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE, "EPIPE after its end");
+    close(peer);
+
+    /* A full socket, descriptors without room, and descriptors that nobody reads. */
+    int pair[2], ends[2];
+    int made = socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair) == 0 && pipe(ends) == 0;
+    check(made, "socketpair with SOCK_NONBLOCK");
+    if (made) {
+        check(read(pair[0], text, 1) == -1 && errno == EAGAIN, "read with O_NONBLOCK");
+        memset(block, 'y', sizeof block);
+        for (total = 0; (len = write(pair[0], block, sizeof block)) > 0;) total += len;
+        wait = (struct pollfd){.fd = pair[0], .events = POLLOUT};
+        check(len == -1 && errno == EAGAIN && total > 0 && poll(&wait, 1, 0) == 0,
+              "a full socket is not ready");
+        while (total > 0 && (len = read(pair[1], block, sizeof block)) > 0) total -= len;
+        check(total == 0 && poll(&wait, 1, 0) == 1, "and is again when it was read");
+        int flags = 0;
+        send_fds(pair[0], "cut", &ends[1], 1);
+        count = receive_fds(pair[1], text, sizeof text, fds, 0, &flags);
+        check(count == 0 && strcmp(text, "cut") == 0 && (flags & MSG_CTRUNC), "MSG_CTRUNC");
+        send_fds(pair[0], "lost", &ends[1], 1);
+        close(pair[0]);
+        close(pair[1]);
+        close(ends[1]);
+        /* With a writer left somewhere this would wait for ever. */
+        wait = (struct pollfd){.fd = ends[0], .events = POLLIN};
+        check(poll(&wait, 1, 1000) == 1 && read(ends[0], text, 1) == 0,
+              "descriptors that nobody took are closed");
+        close(ends[0]);
+    }
+
+    close(server);
+    check(connect(other, any, sizeof address) == -1 && errno == ECONNREFUSED,
+          "connect after the end of the server");
+    unlink(SOCKET_PATH);
+    unlink(PASSED_PATH);
+
+    /* A name without a file. */
+    address.sun_path[0] = 0;
+    strcpy(address.sun_path + 1, "posix-test");
+    length = sizeof(sa_family_t) + 11;
+    server = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fine = bind(server, any, length) == 0 && listen(server, 1) == 0 &&
+               connect(other, any, length) == 0;
+    peer = fine ? accept(server, NULL, NULL) : -1;
+    struct iovec parts[2] = {{"two ", 4}, {"parts", 5}};
+    memset(text, 0, sizeof text);
+    check(peer >= 0 && writev(other, parts, 2) == 9 && read(peer, text, 63) > 0 &&
+              strncmp(text, "two ", 4) == 0,
+          "a name that starts with 0, and writev");
+    close(peer);
+    close(other);
+    close(server);
 }
 
 static void *fpu_worker(void *arg) {
@@ -523,6 +719,8 @@ int main(int argc, char **argv) {
         close(sp[1]);
     }
     check(sp_ok, "socketpair(AF_UNIX, SOCK_STREAM) bidirectional");
+
+    local_sockets();
 
     /* POSIX threads: create, mutex, once, TLS key, yield, join. */
     int pth_ok = 0;

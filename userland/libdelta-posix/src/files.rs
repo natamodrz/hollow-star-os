@@ -331,16 +331,27 @@ pub enum Fd {
     Pipe {
         id: u32,
         write: bool,
+        nonblock: bool,
     },
     /// A socket of `svc.net`, and whether calls on it return at once (`O_NONBLOCK`).
     Socket {
         id: u32,
         nonblock: bool,
     },
-    /// A bidirectional local `AF_UNIX` socket pair backed by two `svc.pipe` ends.
+    /// A connected socket of `AF_UNIX`: two pipes of `svc.pipe` (`local.rs`).
     Pair {
         read: u32,
         write: u32,
+        nonblock: bool,
+    },
+    /// A socket of `AF_UNIX` without a name or a connection.
+    Local {
+        nonblock: bool,
+    },
+    /// A socket of `AF_UNIX` with a name.
+    Listener {
+        id: u32,
+        nonblock: bool,
     },
     /// `/dev/urandom` and `/dev/random` backed by `libdelta::entropy`.
     Random,
@@ -684,8 +695,23 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
             count as isize
         }
         Some(Fd::Null) => count as isize,
-        Some(Fd::Pipe { id, write: true }) | Some(Fd::Pair { write: id, .. }) => {
-            match pipe::write(id, data) {
+        Some(
+            Fd::Pipe {
+                id,
+                write: true,
+                nonblock,
+            }
+            | Fd::Pair {
+                write: id,
+                nonblock,
+                ..
+            },
+        ) => {
+            let result = match nonblock {
+                true => pipe::send_all(id, data, &[], true),
+                false => pipe::write(id, data),
+            };
+            match result {
                 Ok(count) => count as isize,
                 Err(error) => fail(error) as isize,
             }
@@ -740,8 +766,26 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
             crate::random::fill_entropy(out);
             out.len() as isize
         }
-        Some(Fd::Pipe { id, write: false }) | Some(Fd::Pair { read: id, .. }) if count > 0 => {
-            match pipe::read(id, out) {
+        Some(
+            Fd::Pipe {
+                id,
+                write: false,
+                nonblock,
+            }
+            | Fd::Pair {
+                read: id, nonblock, ..
+            },
+        ) if count > 0 => {
+            let result = match nonblock {
+                true => pipe::receive(id, out, true, false).map(|got| {
+                    // Plain reading gives no descriptors.
+                    let passed = got.about().split(';').filter(|text| !text.is_empty());
+                    passed.filter_map(take_one).for_each(drop_taken);
+                    got.len
+                }),
+                false => pipe::read(id, out),
+            };
+            match result {
                 Ok(len) => len as isize,
                 Err(error) => fail(error) as isize,
             }
@@ -821,15 +865,19 @@ pub extern "C" fn close(fd: c_int) -> c_int {
     };
     table().fds[fd as usize] = None;
     match what {
-        Fd::Terminal | Fd::Random | Fd::Null => 0,
-        Fd::Pipe { id, write } => {
+        Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => 0,
+        Fd::Pipe { id, write, .. } => {
             if write {
                 flush_out();
             }
             pipe::close(id, write);
             0
         }
-        Fd::Pair { read, write } => {
+        Fd::Listener { id, .. } => {
+            pipe::close(id, false);
+            0
+        }
+        Fd::Pair { read, write, .. } => {
             flush_out();
             pipe::close(read, false);
             pipe::close(write, true);
@@ -862,9 +910,10 @@ pub extern "C" fn close(fd: c_int) -> c_int {
 /// Another descriptor for the same thing.
 fn share(what: Fd) {
     match what {
-        Fd::Terminal | Fd::Random | Fd::Null => {}
-        Fd::Pipe { id, write } => pipe::share(id, write),
-        Fd::Pair { read, write } => {
+        Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => {}
+        Fd::Pipe { id, write, .. } => pipe::share(id, write),
+        Fd::Listener { id, .. } => pipe::share(id, false),
+        Fd::Pair { read, write, .. } => {
             pipe::share(read, false);
             pipe::share(write, true);
         }
@@ -933,7 +982,11 @@ pub extern "C" fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int {
             0
         }
         F_GETFL => match what {
-            Fd::Socket { nonblock: true, .. } => O_RDWR | O_NONBLOCK,
+            Fd::Socket { nonblock: true, .. }
+            | Fd::Pipe { nonblock: true, .. }
+            | Fd::Pair { nonblock: true, .. }
+            | Fd::Listener { nonblock: true, .. }
+            | Fd::Local { nonblock: true } => O_RDWR | O_NONBLOCK,
             Fd::Terminal if crate::terminal::nonblocking(None) => O_RDWR | O_NONBLOCK,
             _ => O_RDWR,
         },
@@ -941,14 +994,12 @@ pub extern "C" fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int {
             if let Fd::Terminal = what {
                 crate::terminal::nonblocking(Some(arg & O_NONBLOCK != 0));
             }
-            if let Fd::Socket { id, .. } = what {
-                let nonblock = arg & O_NONBLOCK != 0;
-                // Every descriptor of this socket, as they share the open file.
-                for place in table().fds.iter_mut() {
-                    if let Some(Fd::Socket { id: other, .. }) = place
-                        && *other == id
-                    {
-                        *place = Some(Fd::Socket { id, nonblock });
+            if let Some(new) = with_nonblock(what, arg & O_NONBLOCK != 0) {
+                table().fds[fd as usize] = Some(new);
+                // Every descriptor of the same thing, as they share the open file.
+                for place in table().fds.iter_mut().flatten() {
+                    if !matches!(what, Fd::Local { .. }) && *place == what {
+                        *place = new;
                     }
                 }
             }
@@ -979,8 +1030,17 @@ pub extern "C" fn pipe2(fds: *mut c_int, flags: c_int) -> c_int {
         Ok(id) => id,
         Err(error) => return fail(error),
     };
-    install(read_end, Fd::Pipe { id, write: false });
-    install(write_end, Fd::Pipe { id, write: true });
+    let nonblock = flags & O_NONBLOCK != 0;
+    for (fd, write) in [(read_end, false), (write_end, true)] {
+        install(
+            fd,
+            Fd::Pipe {
+                id,
+                write,
+                nonblock,
+            },
+        );
+    }
     let private = flags & O_CLOEXEC != 0;
     (table().private[read_end], table().private[write_end]) = (private, private);
     // SAFETY: the caller passes room for two descriptors.
@@ -1008,6 +1068,7 @@ pub fn open_pair(
     r1: u32,
     w1: u32,
     private: bool,
+    nonblock: bool,
 ) -> Result<(c_int, c_int), isize> {
     let first = free_fd(0).ok_or(code::ENOMEM)?;
     install(
@@ -1015,6 +1076,7 @@ pub fn open_pair(
         Fd::Pair {
             read: r0,
             write: w0,
+            nonblock,
         },
     );
     let Some(second) = free_fd(0) else {
@@ -1026,6 +1088,7 @@ pub fn open_pair(
         Fd::Pair {
             read: r1,
             write: w1,
+            nonblock,
         },
     );
     table().private[first] = private;
@@ -1037,11 +1100,15 @@ pub fn open_pair(
 pub fn close_pipes() {
     for place in table().fds.iter_mut() {
         match *place {
-            Some(Fd::Pipe { id, write }) => {
+            Some(Fd::Pipe { id, write, .. }) => {
                 pipe::close(id, write);
                 *place = None;
             }
-            Some(Fd::Pair { read, write }) => {
+            Some(Fd::Listener { id, .. }) => {
+                pipe::close(id, false);
+                *place = None;
+            }
+            Some(Fd::Pair { read, write, .. }) => {
                 pipe::close(read, false);
                 pipe::close(write, true);
                 *place = None;
@@ -1064,8 +1131,9 @@ pub fn ends_of(fds: [Option<Fd>; MOST]) -> impl Iterator<Item = (u32, bool)> {
     });
     fds.into_iter()
         .flat_map(|what| match what {
-            Some(Fd::Pipe { id, write }) => [Some((id, write)), None],
-            Some(Fd::Pair { read, write }) => [Some((read, false)), Some((write, true))],
+            Some(Fd::Pipe { id, write, .. }) => [Some((id, write)), None],
+            Some(Fd::Listener { id, .. }) => [Some((id, false)), None],
+            Some(Fd::Pair { read, write, .. }) => [Some((read, false)), Some((write, true))],
             _ => [None, None],
         })
         .flatten()
@@ -1122,38 +1190,173 @@ fn path_from(name: &str) -> Option<Path> {
     path::current().join(core::str::from_utf8(&bytes[..len]).ok()?)
 }
 
-/// What a new program gets, as `DELTA_FDS`: `0=t;1=p3w;...`. A file is
-/// `f<flags>,<place>,<note or ->:<path>`, and `d<descriptor>` is the same file again.
+/// What a new program gets, as `DELTA_FDS`: `0=t;1=p3w;...`. `d<descriptor>` is the same file
+/// again; see [`describe_one`] for the others.
 pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
     for (fd, what) in plan.iter().enumerate() {
-        let _ = match what {
-            Some(Fd::Terminal) => write!(out, "{fd}=t;"),
-            Some(Fd::Null) => write!(out, "{fd}=n;"),
-            Some(Fd::Pipe { id, write }) => {
-                write!(out, "{fd}=p{id}{};", if *write { 'w' } else { 'r' })
+        let Some(what) = *what else {
+            continue;
+        };
+        let first = plan.iter().position(|other| *other == Some(what));
+        let _ = match first {
+            Some(first) if first < fd && matches!(what, Fd::File(_)) => {
+                write!(out, "{fd}=d{first};")
             }
-            Some(Fd::Socket { id, nonblock }) => {
-                write!(out, "{fd}=s{id}{};", if *nonblock { "n" } else { "" })
-            }
-            Some(Fd::Pair { read, write }) => write!(out, "{fd}=u{read},{write};"),
-            Some(Fd::File(slot)) => {
-                let first = plan.iter().position(|other| other == what).unwrap_or(fd);
-                match &table().files[*slot] {
-                    Some(_) if first < fd => write!(out, "{fd}=d{first};"),
-                    Some(file) => {
-                        let _ = write!(out, "{fd}=f{},{},", file.flags, file.place);
-                        let _ = match file.note {
-                            Some(id) => write!(out, "{id}"),
-                            None => out.write_str("-"),
-                        };
-                        write!(out, ":{};", Name(file.path.as_str()))
-                    }
-                    None => Ok(()),
-                }
-            }
-            Some(Fd::Random) | None => Ok(()),
+            _ => write!(out, "{fd}=").and_then(|()| describe_one(what, out)),
         };
     }
+}
+
+/// One descriptor and `;`. A file is `f<flags>,<place>,<note or ->:<path>`. An `n` after the
+/// numbers of a pipe or socket means that it does not wait.
+pub fn describe_one(what: Fd, out: &mut impl Write) -> fmt::Result {
+    let end = |nonblock: bool| if nonblock { "n;" } else { ";" };
+    match what {
+        Fd::Terminal => out.write_str("t;"),
+        Fd::Null => out.write_str("n;"),
+        Fd::Random => out.write_str("r;"),
+        Fd::Local { nonblock } => write!(out, "x{}", end(nonblock)),
+        Fd::Pipe {
+            id,
+            write,
+            nonblock,
+        } => write!(
+            out,
+            "p{id}{}{}",
+            if write { 'w' } else { 'r' },
+            end(nonblock)
+        ),
+        Fd::Socket { id, nonblock } => write!(out, "s{id}{}", end(nonblock)),
+        Fd::Listener { id, nonblock } => write!(out, "l{id}{}", end(nonblock)),
+        Fd::Pair {
+            read,
+            write,
+            nonblock,
+        } => write!(out, "u{read},{write}{}", end(nonblock)),
+        Fd::File(slot) => {
+            let Some(file) = &table().files[slot] else {
+                return Ok(());
+            };
+            write!(out, "f{},{},", file.flags, file.place)?;
+            match file.note {
+                Some(id) => write!(out, "{id}")?,
+                None => out.write_str("-")?,
+            }
+            write!(out, ":{};", Name(file.path.as_str()))
+        }
+    }
+}
+
+/// The descriptor that [`describe_one`] wrote, without the `;`. The uses that belong to the text
+/// are those of the new descriptor.
+pub fn take_one(text: &str) -> Option<Fd> {
+    let mut chars = text.chars();
+    let kind = chars.next()?;
+    let rest = chars.as_str();
+    let numbers = rest.trim_end_matches('n');
+    let nonblock = numbers.len() < rest.len();
+    match kind {
+        't' => Some(Fd::Terminal),
+        'n' => Some(Fd::Null),
+        'r' => Some(Fd::Random),
+        'x' => Some(Fd::Local { nonblock }),
+        'p' => Some(Fd::Pipe {
+            id: numbers.trim_end_matches(['r', 'w']).parse().ok()?,
+            write: numbers.ends_with('w'),
+            nonblock,
+        }),
+        's' => Some(Fd::Socket {
+            id: numbers.parse().ok()?,
+            nonblock,
+        }),
+        'l' => Some(Fd::Listener {
+            id: numbers.parse().ok()?,
+            nonblock,
+        }),
+        'u' => {
+            let (read, write) = numbers.split_once(',')?;
+            Some(Fd::Pair {
+                read: read.parse().ok()?,
+                write: write.parse().ok()?,
+                nonblock,
+            })
+        }
+        'f' => inherited_file(rest),
+        _ => None,
+    }
+}
+
+/// Makes a use of `what` for a message to another program.
+pub fn share_with_others(what: Fd) {
+    let Fd::File(slot) = what else {
+        return share(what);
+    };
+    if let Some(file) = table().files[slot].as_mut() {
+        file.share();
+        if let Some(note) = file.note {
+            pipe::share(note, false);
+            pipe::share(note, true);
+        }
+    }
+}
+
+/// Closes what [`take_one`] got and no descriptor has.
+pub fn drop_taken(what: Fd) {
+    match what {
+        Fd::File(slot) => {
+            if let Some(file) = table().files[slot].take() {
+                let _ = file.finish();
+            }
+        }
+        _ => let_go(what),
+    }
+}
+
+/// Gives back what [`share_with_others`] made.
+pub fn let_go(what: Fd) {
+    match what {
+        Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => {}
+        Fd::Pipe { id, write, .. } => pipe::close(id, write),
+        Fd::Listener { id, .. } => pipe::close(id, false),
+        Fd::Pair { read, write, .. } => {
+            pipe::close(read, false);
+            pipe::close(write, true);
+        }
+        Fd::Socket { id, .. } => {
+            let _ = libdelta::net::close(id);
+        }
+        Fd::File(slot) => {
+            if let Some(note) = table().files[slot].as_ref().and_then(|file| file.note) {
+                pipe::close(note, false);
+                pipe::close(note, true);
+            }
+        }
+    }
+}
+
+/// The same with or without `O_NONBLOCK`, for what knows it.
+fn with_nonblock(what: Fd, nonblock: bool) -> Option<Fd> {
+    Some(match what {
+        Fd::Pipe { id, write, .. } => Fd::Pipe {
+            id,
+            write,
+            nonblock,
+        },
+        Fd::Pair { read, write, .. } => Fd::Pair {
+            read,
+            write,
+            nonblock,
+        },
+        Fd::Socket { id, .. } => Fd::Socket { id, nonblock },
+        Fd::Listener { id, .. } => Fd::Listener { id, nonblock },
+        Fd::Local { .. } => Fd::Local { nonblock },
+        _ => return None,
+    })
+}
+
+/// Makes something else of an open descriptor.
+pub fn replace(fd: c_int, what: Fd) {
+    table().fds[fd as usize] = Some(what);
 }
 
 /// The descriptors that a new program could get, and which of them are private.
@@ -1184,34 +1387,6 @@ pub fn take_inherited(text: &str) {
         };
         let mut chars = what.chars();
         match chars.next() {
-            Some('t') => install(fd, Fd::Terminal),
-            Some('n') => install(fd, Fd::Null),
-            Some('p') => {
-                let rest = chars.as_str();
-                let write = rest.ends_with('w');
-                if let Ok(id) = rest.trim_end_matches(['r', 'w']).parse() {
-                    install(fd, Fd::Pipe { id, write });
-                }
-            }
-            Some('s') => {
-                let rest = chars.as_str();
-                let nonblock = rest.ends_with('n');
-                if let Ok(id) = rest.trim_end_matches('n').parse() {
-                    install(fd, Fd::Socket { id, nonblock });
-                }
-            }
-            Some('u') => {
-                if let Some((r, w)) = chars.as_str().split_once(',')
-                    && let (Ok(read), Ok(write)) = (r.parse(), w.parse())
-                {
-                    install(fd, Fd::Pair { read, write });
-                }
-            }
-            Some('f') => {
-                if let Some(what) = inherited_file(chars.as_str()) {
-                    install(fd, what);
-                }
-            }
             Some('d') => {
                 if let Some(what) = chars.as_str().parse().ok().and_then(get) {
                     share(what);
@@ -1226,7 +1401,11 @@ pub fn take_inherited(text: &str) {
                     open_into(fd, path, flags);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(what) = take_one(what) {
+                    install(fd, what);
+                }
+            }
         }
     }
 }

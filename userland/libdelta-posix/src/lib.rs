@@ -12,6 +12,7 @@ mod audio;
 mod files;
 mod gpu;
 mod info;
+mod local;
 mod memory;
 mod path;
 mod pipe;

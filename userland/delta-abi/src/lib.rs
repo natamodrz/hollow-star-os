@@ -1562,6 +1562,8 @@ pub enum KeyCode {
     PointerLeave = 82,
     /// The picture from [`DESKTOP_PRESENT_LATER`] is on the screen. Standard edition.
     Presented = 83,
+    /// Ctrl+Alt+Del. The desktop keeps it and shows a menu. Standard edition.
+    CtrlAltDel = 84,
 }
 
 /// `ch` of [`KeyCode::Volume`]. Standard edition.
@@ -1628,6 +1630,7 @@ impl KeyCode {
             81 => Self::Focus,
             82 => Self::PointerLeave,
             83 => Self::Presented,
+            84 => Self::CtrlAltDel,
             _ => Self::None,
         }
     }
@@ -2601,10 +2604,10 @@ mod tests {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
         assert_eq!(KeyCode::from_u8(28), KeyCode::None);
-        for raw in 64..=83 {
+        for raw in 64..=84 {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
-        assert_eq!(KeyCode::from_u8(84), KeyCode::None);
+        assert_eq!(KeyCode::from_u8(85), KeyCode::None);
     }
 
     #[test]

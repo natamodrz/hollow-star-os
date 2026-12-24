@@ -12,6 +12,7 @@ Right click|Prawy przycisk = Menu of a file or the desktop|Menu pliku lub pulpit
 icon = windows
 Alt + Tab = Next window|Następne okno
 Alt + F4, Ctrl + Q = Close the window|Zamknij okno
+Ctrl + Alt + Del = Lock, log out, Task Manager, switch off|Blokada, wylogowanie, Menedżer zadań, wyłączenie
 Mouse|Mysz = Drag windows and their edges|Przeciągaj okna i ich krawędzie
 Maximize, 2 clicks on a title|Maksymalizuj, 2 kliknięcia tytułu = Fill the screen|Okno na cały ekran
 Bottom edge|Dolny brzeg = Show the hidden dock|Pokaż schowany dock

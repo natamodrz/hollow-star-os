@@ -164,6 +164,8 @@ impl Keyboard {
 
     fn press(&mut self, code: u8, extended: bool) {
         let key = match (code, extended) {
+            // Also with the Del of the number pad.
+            (0x53, _) if self.ctrl && (self.alt || self.right_alt) => KeyCode::CtrlAltDel,
             (0x01, false) => KeyCode::Esc,
             (0x0E, false) => KeyCode::Backspace,
             (0x0F, false) if self.alt || self.right_alt => KeyCode::AltTab,

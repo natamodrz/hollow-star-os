@@ -132,7 +132,7 @@ struct Child {
     user: u32,
 }
 
-/// Entries of the ★ menu.
+/// Entries of the ★ menu and of the one of Ctrl+Alt+Del.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
     About,
@@ -141,8 +141,10 @@ enum Command {
     Lock,
     Switch,
     LogOut,
+    Tasks,
     Restart,
     Off,
+    Cancel,
 }
 
 /// What the power button does.
@@ -178,6 +180,8 @@ enum Menu {
     Tray(u64, usize),
     /// The one under the name of the program, and the item.
     App(usize),
+    /// The one of Ctrl+Alt+Del, in the middle of the darkened screen, and the item.
+    Security(usize),
     /// The panel with the notifications.
     Notices,
 }
@@ -2083,11 +2087,14 @@ impl Desktop {
     }
 
     /// Entries of the ★ menu. Without an account there is nothing to leave.
-    fn commands(&self) -> impl Iterator<Item = Command> + use<> {
+    fn commands(&self, menu: Menu) -> impl Iterator<Item = Command> + use<> {
         use Command::*;
         let (session, others) = (self.session.is_some(), self.others);
-        let all = [About, Settings, Help, Lock, Switch, LogOut, Restart, Off];
-        all.into_iter().filter(move |command| match command {
+        let all: &[Command] = match menu {
+            Menu::Security(_) => &[Lock, Switch, LogOut, Tasks, Restart, Off, Cancel],
+            _ => &[About, Settings, Help, Lock, Switch, LogOut, Restart, Off],
+        };
+        all.iter().copied().filter(move |command| match command {
             Lock | LogOut => session,
             Switch => session && others,
             _ => true,
@@ -2097,8 +2104,8 @@ impl Desktop {
     fn labels(&self, menu: Menu) -> Labels {
         let mut labels = Labels::default();
         match menu {
-            Menu::System(_) => {
-                for command in self.commands() {
+            Menu::System(_) | Menu::Security(_) => {
+                for command in self.commands(menu) {
                     match command {
                         Command::About => labels.add(tr("About this computer", "O tym komputerze")),
                         Command::Settings => labels.add(tr("Settings", "Ustawienia")),
@@ -2110,6 +2117,8 @@ impl Desktop {
                             text.push_str(self.session.as_ref().map_or("", |s| s.name()));
                             labels.add(&text);
                         }
+                        Command::Tasks => labels.add(tr("Task Manager", "Menedżer zadań")),
+                        Command::Cancel => labels.add(tr("Cancel", "Anuluj")),
                         Command::Restart => labels.add(tr("Restart", "Uruchom ponownie")),
                         Command::Off => labels.add(tr("Switch off", "Wyłącz komputer")),
                     }
@@ -2379,6 +2388,12 @@ impl Desktop {
                 let x = (right - wide).max(6);
                 menu::area(x, TOPBAR_HEIGHT + 4, labels, screen)
             }
+            Menu::Security(_) => {
+                let labels = self.labels(menu);
+                let labels = &labels.all()[..labels.1];
+                let Rect { w, h, .. } = menu::area(0, 0, labels, screen);
+                Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h)
+            }
             Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) | Menu::App(_) => {
                 let (x, y) = match menu {
                     Menu::Bar(bar, _) => (self.tab(bar).x, TOPBAR_HEIGHT + 4),
@@ -2400,6 +2415,10 @@ impl Desktop {
 
     /// The menu with its shadow.
     fn menu_cover(&self, menu: Menu) -> Rect {
+        if matches!(menu, Menu::Security(_)) {
+            // The rest of the screen is dark.
+            return self.screen.area;
+        }
         shadow::MENU.area(self.menu_area(menu))
     }
 
@@ -2413,13 +2432,19 @@ impl Desktop {
             self.menu = menu;
             return;
         }
+        if let (Menu::Security(_), Menu::Security(_)) = (self.menu, menu) {
+            // The dark screen around it stays.
+            self.menu = menu;
+            return self.screen.change_top(self.menu_area(menu));
+        }
         if matches!(menu, Menu::Start(_)) && !matches!(self.menu, Menu::Start(_)) {
             self.refresh_user_apps();
         }
         if menu == Menu::None {
             shell::open_folder(false);
         }
-        if matches!(menu, Menu::System(_)) && !matches!(self.menu, Menu::System(_)) {
+        let counts = |menu| matches!(menu, Menu::System(_) | Menu::Security(_));
+        if counts(menu) && !counts(self.menu) {
             self.others = count_accounts() > 1;
         }
         self.start_glass.forget();
@@ -2451,7 +2476,12 @@ impl Desktop {
                     .find(|i| shell::start_tile(screen, count, *i).contains(x, y))
                     .map(Menu::Start)
             }
-            Menu::System(_) | Menu::Bar(..) | Menu::Dock(..) | Menu::Tray(..) | Menu::App(_) => {
+            Menu::System(_)
+            | Menu::Bar(..)
+            | Menu::Dock(..)
+            | Menu::Tray(..)
+            | Menu::App(_)
+            | Menu::Security(_) => {
                 let count = self.labels(self.menu).1;
                 let item = menu::hit(self.menu_area(self.menu), count, x, y)?;
                 Some(match self.menu {
@@ -2459,6 +2489,7 @@ impl Desktop {
                     Menu::Dock(slot, _) => Menu::Dock(slot, item),
                     Menu::Tray(tray, _) => Menu::Tray(tray, item),
                     Menu::App(_) => Menu::App(item),
+                    Menu::Security(_) => Menu::Security(item),
                     _ => Menu::System(item),
                 })
             }
@@ -2504,16 +2535,17 @@ impl Desktop {
                     self.pin(app);
                 }
             }
-            Menu::System(item) => match self.commands().nth(item) {
+            Menu::System(item) | Menu::Security(item) => match self.commands(menu).nth(item) {
                 Some(Command::About) => self.open("System"),
                 Some(Command::Settings) => self.open("Settings"),
                 Some(Command::Help) => self.open("Help"),
                 Some(Command::Lock) => self.leave(Leaving::Lock),
                 Some(Command::Switch) => self.leave(Leaving::Switch),
                 Some(Command::LogOut) => self.leave(Leaving::LogOut),
+                Some(Command::Tasks) => self.open("Tasks"),
                 Some(Command::Restart) => self.end(End::Restart),
                 Some(Command::Off) => self.end(End::Off),
-                None => {}
+                Some(Command::Cancel) | None => {}
             },
             Menu::None | Menu::Notices => {}
         }
@@ -2726,6 +2758,14 @@ impl Desktop {
                 .tray
                 .broadcast(Some(self.user()), KeyCode::Volume, u32::from(ch), 0);
         }
+        if key == KeyCode::CtrlAltDel {
+            // Behind the lock screen there is nothing to choose.
+            if !self.locked() {
+                let open = matches!(self.menu, Menu::Security(_));
+                self.set_menu(if open { Menu::None } else { Menu::Security(0) });
+            }
+            return;
+        }
         if self.locked() {
             if let Some(window) = self.active() {
                 window.send(Event::key(key, ch));
@@ -2776,7 +2816,8 @@ impl Desktop {
             | Menu::Bar(_, selected)
             | Menu::Dock(_, selected)
             | Menu::Tray(_, selected)
-            | Menu::App(selected) => (selected, self.labels(self.menu).1),
+            | Menu::App(selected)
+            | Menu::Security(selected) => (selected, self.labels(self.menu).1),
         };
         if count > 0 {
             let columns = match self.menu {
@@ -2789,7 +2830,10 @@ impl Desktop {
                 KeyCode::Right => 1,
                 _ => 0,
             };
-            let alone = matches!(self.menu, Menu::Dock(..) | Menu::Tray(..) | Menu::App(_));
+            let alone = matches!(
+                self.menu,
+                Menu::Dock(..) | Menu::Tray(..) | Menu::App(_) | Menu::Security(_)
+            );
             if columns == 1 && step != 0 && !alone {
                 let current = match self.menu {
                     Menu::Bar(bar, _) => bar as isize + 1,
@@ -2827,6 +2871,7 @@ impl Desktop {
                 Menu::Dock(slot, _) => Menu::Dock(slot, selected),
                 Menu::Tray(tray, _) => Menu::Tray(tray, selected),
                 Menu::App(_) => Menu::App(selected),
+                Menu::Security(_) => Menu::Security(selected),
                 _ => Menu::Start(selected),
             });
         }
@@ -3871,6 +3916,9 @@ impl Desktop {
         if self.menu_start.is_some() {
             canvas.save(menu_area, flight);
         }
+        if matches!(self.menu, Menu::Security(_)) {
+            canvas.tint(screen, 0, 140);
+        }
         match self.menu {
             Menu::None => {}
             Menu::Notices => {
@@ -3892,7 +3940,8 @@ impl Desktop {
             | Menu::Bar(_, selected)
             | Menu::Dock(_, selected)
             | Menu::Tray(_, selected)
-            | Menu::App(selected) => {
+            | Menu::App(selected)
+            | Menu::Security(selected) => {
                 let labels = &labels.all()[..labels.1];
                 shell::popup(
                     &mut canvas,

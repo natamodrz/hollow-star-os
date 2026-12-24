@@ -44,6 +44,10 @@ unsafe impl Plain for [u32; 2] {}
 unsafe impl Plain for [u32; 6] {}
 // SAFETY: plain integers and bytes, with explicit padding.
 unsafe impl Plain for delta_abi::ProcessInfo {}
+// SAFETY: plain integers and bytes, with explicit padding (72 bytes, no gaps).
+unsafe impl Plain for delta_abi::ProcessStatus {}
+// SAFETY: an array of integers has no padding, and every bit pattern is valid.
+unsafe impl Plain for [u32; 4] {}
 // SAFETY: plain integers with explicit padding (40 bytes, no gaps).
 unsafe impl Plain for delta_abi::PciDeviceInfo {}
 // SAFETY: integers only, the padding is a field.

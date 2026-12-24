@@ -294,6 +294,18 @@ impl Scheduler {
         self.get(id).map(|slot| self.threads[slot].effective)
     }
 
+    /// Whether the thread runs or waits for a processor only.
+    pub fn is_active(&self, id: ThreadId) -> bool {
+        self.get(id)
+            .is_some_and(|slot| matches!(self.threads[slot].state, State::Ready | State::Running))
+    }
+
+    /// How many threads run or wait for a processor only, without the idle ones.
+    pub fn active(&self) -> usize {
+        let active = |t: &&Thread| matches!(t.state, State::Ready | State::Running) && !t.idle;
+        self.threads.iter().filter(active).count()
+    }
+
     /// Ends a priority boost.
     pub fn restore(&mut self, id: ThreadId) {
         if let Some(slot) = self.get(id)

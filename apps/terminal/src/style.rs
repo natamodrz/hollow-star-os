@@ -274,6 +274,20 @@ pub fn draw_line(canvas: &mut Canvas, area: Rect, character: char, color: u32) -
             }
             return true;
         }
+        '▲' | '△' | '▼' | '▽' => {
+            // A triangle as wide as the cell, in the middle of its height.
+            let rows = w / 2;
+            for row in 0..rows {
+                let half = if matches!(character, '▲' | '△') {
+                    row
+                } else {
+                    rows - 1 - row
+                };
+                let top = middle_y - rows / 2 + row;
+                canvas.fill(Rect::new(middle_x - half, top, 2 * half + 1, 1), color);
+            }
+            return true;
+        }
         _ => return false,
     };
     let parts = [

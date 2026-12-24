@@ -107,12 +107,19 @@ static struct lconv c_lconv = {
     127, 127, 127, 127, 127, 127
 };
 
+/* One locale for everything: English with UTF-8, which programs know by the names below. */
 char *setlocale(int category, const char *locale) {
+    static const char *now = "C";
     (void)category;
-    if (!locale || locale[0] == '\0' || strcmp(locale, "C") == 0 || strcmp(locale, "POSIX") == 0) {
-        return (char *)"C";
+    if (!locale) return (char *)now;
+    if (strcmp(locale, "C") == 0 || strcmp(locale, "POSIX") == 0) {
+        now = "C";
+    } else if (locale[0] == '\0' || strcmp(locale, "C.UTF-8") == 0) {
+        now = "C.UTF-8";
+    } else {
+        return 0;
     }
-    return 0;
+    return (char *)now;
 }
 
 struct lconv *localeconv(void) { return &c_lconv; }
@@ -183,148 +190,9 @@ wchar_t *wcsstr(const wchar_t *h, const wchar_t *n) {
     return 0;
 }
 
-int mbsinit(const mbstate_t *ps) { return !ps || ps->__count == 0; }
-
-size_t mbrlen(const char *s, size_t n, mbstate_t *ps) {
-    return mbrtowc(0, s, n, ps);
-}
-
-size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps) {
-    (void)ps;
-    if (!s) return 0;
-    if (n == 0) return (size_t)-2;
-    unsigned char c = (unsigned char)s[0];
-    if (pwc) *pwc = (wchar_t)c;
-    return c == 0 ? 0 : 1;
-}
-
-size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps) {
-    (void)ps;
-    if (!s) return 1;
-    if (wc < 0 || wc > 255) return (size_t)-1;
-    *s = (char)wc;
-    return 1;
-}
-
-size_t mbsrtowcs(wchar_t *dst, const char **src, size_t len, mbstate_t *ps) {
-    (void)ps;
-    const char *s = *src;
-    size_t n = 0;
-    while (!dst || n < len) {
-        unsigned char c = (unsigned char)*s;
-        if (dst) dst[n] = (wchar_t)c;
-        if (c == 0) { *src = 0; return n; }
-        s++;
-        n++;
-    }
-    *src = s;
-    return n;
-}
-
-size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps) {
-    (void)ps;
-    const wchar_t *s = *src;
-    size_t n = 0;
-    while (!dst || n < len) {
-        wchar_t wc = *s;
-        if (wc < 0 || wc > 255) return (size_t)-1;
-        if (dst) dst[n] = (char)wc;
-        if (wc == 0) { *src = 0; return n; }
-        s++;
-        n++;
-    }
-    *src = s;
-    return n;
-}
-
-wint_t btowc(int c) { return (c >= 0 && c <= 127) ? (wint_t)c : WEOF; }
-int wctob(wint_t c) { return c <= 127 ? (int)c : -1; }
-
 div_t div(int n, int d) { div_t r = { n / d, n % d }; return r; }
 ldiv_t ldiv(long n, long d) { ldiv_t r = { n / d, n % d }; return r; }
 lldiv_t lldiv(long long n, long long d) { lldiv_t r = { n / d, n % d }; return r; }
-
-size_t mbsnrtowcs(wchar_t *dst, const char **src, size_t nms, size_t len, mbstate_t *ps) {
-    (void)ps;
-    const char *s = *src;
-    size_t n = 0;
-    while (n < nms && (!dst || n < len)) {
-        unsigned char c = (unsigned char)*s;
-        if (dst) dst[n] = (wchar_t)c;
-        if (c == 0) { *src = 0; return n; }
-        s++;
-        n++;
-    }
-    *src = s;
-    return n;
-}
-
-size_t wcsnrtombs(char *dst, const wchar_t **src, size_t nwc, size_t len, mbstate_t *ps) {
-    (void)ps;
-    const wchar_t *s = *src;
-    size_t n = 0;
-    while (n < nwc && (!dst || n < len)) {
-        wchar_t wc = *s;
-        if (wc < 0 || wc > 255) return (size_t)-1;
-        if (dst) dst[n] = (char)wc;
-        if (wc == 0) { *src = 0; return n; }
-        s++;
-        n++;
-    }
-    *src = s;
-    return n;
-}
-
-int mbtowc(wchar_t *pwc, const char *s, size_t n) {
-    if (!s) return 0;
-    if (n == 0) return -1;
-    unsigned char c = (unsigned char)*s;
-    if (pwc) *pwc = (wchar_t)c;
-    return c == 0 ? 0 : 1;
-}
-
-int wctomb(char *s, wchar_t wc) {
-    if (!s) return 0;
-    if (wc < 0 || wc > 255) return -1;
-    *s = (char)wc;
-    return 1;
-}
-
-int mblen(const char *s, size_t n) {
-    if (!s) return 0;
-    if (n == 0) return -1;
-    return *s == 0 ? 0 : 1;
-}
-
-size_t mbstowcs(wchar_t *dst, const char *src, size_t len) {
-    const char *p = src;
-    return mbsrtowcs(dst, &p, len, 0);
-}
-
-size_t wcstombs(char *dst, const wchar_t *src, size_t len) {
-    const wchar_t *p = src;
-    return wcsrtombs(dst, &p, len, 0);
-}
-
-wint_t fgetwc(FILE *fp) {
-    int c = fgetc(fp);
-    return c == EOF ? WEOF : (wint_t)(unsigned char)c;
-}
-
-wint_t getwc(FILE *fp) { return fgetwc(fp); }
-
-wint_t ungetwc(wint_t c, FILE *fp) {
-    if (c == WEOF) return WEOF;
-    int r = ungetc((int)(unsigned char)c, fp);
-    return r == EOF ? WEOF : c;
-}
-
-wint_t fputwc(wchar_t c, FILE *fp) {
-    int r = fputc((int)(unsigned char)c, fp);
-    return r == EOF ? WEOF : (wint_t)c;
-}
-
-wint_t putwc(wchar_t c, FILE *fp) { return fputwc(c, fp); }
 
 int wcscmp(const wchar_t *a, const wchar_t *b) {
     while (*a && *a == *b) { a++; b++; }

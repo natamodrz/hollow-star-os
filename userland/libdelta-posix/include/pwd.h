@@ -1,4 +1,5 @@
-/* Users (libdelta-posix). Hollow Star OS has one user, root, with uid 0. */
+/* Users (libdelta-posix). Every program is root with uid 0; accounts that are
+ * logged in have numbers too, which are the owners of programs in /proc. */
 #ifndef _PWD_H
 #define _PWD_H
 #include <sys/types.h>

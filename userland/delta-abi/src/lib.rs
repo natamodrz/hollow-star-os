@@ -107,6 +107,8 @@ pub const MSG_SD_ACK: u64 = 0x2FF;
 pub const MSG_VFS_READ_FILE: u64 = 0x301;
 pub const MSG_VFS_WRITE_FILE: u64 = 0x302;
 pub const MSG_VFS_READDIR: u64 = 0x303;
+/// The reply has `size` and `is_dir`, and for `/proc/<pid>` the user number of the program in
+/// `offset`.
 pub const MSG_VFS_STAT: u64 = 0x304;
 pub const MSG_VFS_MKDIR: u64 = 0x305;
 pub const MSG_VFS_REMOVE: u64 = 0x306;
@@ -932,7 +934,8 @@ pub enum SyscallId {
     SetChildUser = 112,
     /// Timer ticks in which each processor ran something else than its idle thread, since the
     /// start (Standard edition): writes `[u64; 8]` to `arg0` and returns the number of
-    /// processors.
+    /// processors. If `arg1` is not 0, writes `[u32; 4]` there: how many threads wanted a processor
+    /// on average in the last 1, 5 and 15 minutes, times [`LOAD_ONE`], and how many want one now.
     CpuTimes = 113,
     /// Starts a new OS thread in the caller's address space (`args = [entry, stack_top, arg, 0]`,
     /// Standard edition). Returns the new thread ID (`tid > 0`).
@@ -966,6 +969,11 @@ pub enum SyscallId {
     ShmMapAt = 123,
     /// Takes back one mapping at `arg1` of shared memory `arg0` (Standard edition).
     ShmUnmapAt = 124,
+    /// More about process `arg0` (Standard edition): writes a [`ProcessStatus`] to `arg1` unless it
+    /// is 0, and what the program found at [`START_INFO`] (arguments and variables) to `arg2`, at
+    /// most `arg3` bytes. Returns the length of that. The arguments and variables are only for the
+    /// system and programs of the same user, others get `EPERM` when `arg3` is not 0.
+    ProcessStatus = 125,
 }
 
 impl SyscallId {
@@ -1037,6 +1045,7 @@ impl SyscallId {
             122 => Some(Self::ShmGrow),
             123 => Some(Self::ShmMapAt),
             124 => Some(Self::ShmUnmapAt),
+            125 => Some(Self::ProcessStatus),
             _ => None,
         }
     }
@@ -1117,6 +1126,36 @@ pub struct ProcessInfo {
 }
 
 pub const PROCESS_NAME: usize = 24;
+
+/// More about one running program (Standard edition), see [`SyscallId::ProcessStatus`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessStatus {
+    /// Timer ticks (1/100 s) in which it ran.
+    pub ticks: u64,
+    /// Timer ticks from the start of the system to its own.
+    pub started: u64,
+    pub parent: u32,
+    pub group: u32,
+    pub user: u32,
+    pub threads: u32,
+    /// From 1 to 120, see `docs/architecture.md`.
+    pub priority: u32,
+    /// The processor it ran on last.
+    pub cpu: u32,
+    /// Its own memory and the shared memory that it has made, in KiB.
+    pub memory_kib: u32,
+    /// `R` runs or wants to, `S` waits, `T` is stopped by a signal.
+    pub state: u8,
+    pub name_len: u8,
+    pub _pad: [u8; 2],
+    pub name: [u8; PROCESS_NAME],
+}
+
+const _: () = assert!(core::mem::size_of::<ProcessStatus>() == 72);
+
+/// One thread in the load averages of [`SyscallId::CpuTimes`].
+pub const LOAD_ONE: u32 = 1 << 11;
 
 /// A PCI device without a built-in driver (Standard edition), see [`SyscallId::PciDevices`].
 #[repr(C)]

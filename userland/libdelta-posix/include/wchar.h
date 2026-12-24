@@ -26,6 +26,8 @@ typedef struct FILE FILE;
 #endif
 
 size_t wcslen(const wchar_t *s);
+int wcwidth(wchar_t c);
+int wcswidth(const wchar_t *s, size_t n);
 int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n);
 wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t n);

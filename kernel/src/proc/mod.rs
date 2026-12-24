@@ -8,8 +8,8 @@ use core::ops::Range;
 use delta_abi::elf_machine::EM_386;
 use delta_abi::elf_machine::EM_AARCH64;
 use delta_abi::{
-    ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, START_INFO, START_INFO_MAX,
-    SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig, vm_prot,
+    ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, ProcessStatus, START_INFO,
+    START_INFO_MAX, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig, vm_prot,
 };
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr};
@@ -20,7 +20,7 @@ use crate::sched::{self, Priority, ThreadId};
 use crate::sync::IrqSpinLock;
 use crate::{arch, ipc, shm};
 
-const MAX_PROCESSES: usize = 64;
+pub const MAX_PROCESSES: usize = 64;
 const MAX_USER_THREADS: usize = 128;
 const FIRST_SECONDARY_TID: usize = 1 << 20;
 pub use delta_abi::KILLED_EXIT_CODE;
@@ -54,6 +54,10 @@ struct Process {
     /// Process group, which gets the signals of the terminal together.
     group: u64,
     thread: Option<ThreadId>,
+    /// Its memory. Changed under the lock of the table before the old one is given back.
+    space: Option<Space>,
+    /// Timer ticks from the start of the system to its own.
+    started: u64,
     exit_code: Option<usize>,
     devices: DeviceList,
     name: [u8; PROCESS_NAME],
@@ -77,6 +81,8 @@ impl Process {
         home: 0,
         group: 0,
         thread: None,
+        space: None,
+        started: 0,
         exit_code: None,
         devices: DeviceList::NONE,
         name: [0; PROCESS_NAME],
@@ -291,6 +297,8 @@ fn start_process(
         home: 0,
         group,
         thread: Some(thread),
+        space: Some(space),
+        started: crate::irq::timer_ticks(),
         exit_code: None,
         devices,
         name: short,
@@ -634,6 +642,10 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
     shm::release(me);
     sched::signal::forget_handlers();
     sched::switch_space(space);
+    // [`status`] may read the old space until here.
+    if let Some(process) = TABLE.lock().get(me.pid) {
+        process.space = Some(space);
+    }
     // SAFETY: the only thread of this process just moved to the new space.
     unsafe { me.space.destroy() };
     arch::fpu::reset_current();
@@ -1063,6 +1075,73 @@ fn look_for_child(me: Current, pid: u64, flags: usize) -> Result<(u64, usize), i
         }
         sched::block();
     }
+}
+
+/// More about process `pid`, and what it found at [`START_INFO`] if `start` has room for that.
+pub fn status(
+    me: Current,
+    pid: u64,
+    start: Option<&mut [u8; START_INFO_MAX]>,
+) -> Result<(ProcessStatus, &[u8]), isize> {
+    let mut table = TABLE.lock();
+    let mine = table.get(me.pid).map_or(u32::MAX, |p| p.user);
+    let process = table
+        .get(pid)
+        .filter(|p| pid != 0 && p.exit_code.is_none())
+        .ok_or(errno::ESRCH)?;
+    let main = process.thread;
+    let mut status = ProcessStatus {
+        ticks: main.map_or(0, sched::ticks),
+        started: process.started,
+        parent: process.parent as u32,
+        group: process.group as u32,
+        user: process.user,
+        threads: 1,
+        memory_kib: (process.pages * PAGE_SIZE / 1024) as u32,
+        name: process.name,
+        name_len: process
+            .name
+            .iter()
+            .position(|b| *b == 0)
+            .unwrap_or(PROCESS_NAME) as u8,
+        ..Default::default()
+    };
+    let (mut active, priority) = main.map_or((false, None), sched::activity);
+    status.priority = priority.map_or(0, |priority| priority.get().into());
+    status.cpu = main.map_or(0, sched::last_cpu);
+    for slot in &THREADS.lock().slots {
+        if slot.tid != 0
+            && slot.pid == pid
+            && let Some(thread) = slot.thread
+        {
+            status.ticks += sched::ticks(thread);
+            status.threads += 1;
+            active |= sched::activity(thread).0;
+        }
+    }
+    status.state = match active {
+        _ if main.is_some_and(sched::signal::is_stopped) => b'T',
+        true => b'R',
+        false => b'S',
+    };
+    let Some(start) = start else {
+        return Ok((status, &[]));
+    };
+    if mine != 0 && mine != process.user {
+        return Err(errno::EPERM);
+    }
+    // While it ends, its memory may be gone already. The lock keeps it until then.
+    let space = process.space.filter(|_| !process.exiting);
+    let mut head = [0; 8];
+    let found = space.is_some_and(|space| user::read(space, START_INFO, &mut head).is_ok());
+    let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+    if !found || &head[..4] != b"ARGS" || len > START_INFO_MAX {
+        return Ok((status, &[]));
+    }
+    if let Some(space) = space {
+        user::read(space, START_INFO + 8, &mut start[..len])?;
+    }
+    Ok((status, &start[..len]))
 }
 
 /// Running programs, for the task manager. Returns how many were written.

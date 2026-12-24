@@ -4,6 +4,10 @@
 #define _DELTA_LIMITS_H
 #include_next <limits.h>
 
+/* Text is UTF-8; the compiler says 1. */
+#undef MB_LEN_MAX
+#define MB_LEN_MAX 4
+
 /* Paths of the file servers are short (64 bytes); buffers of this size always fit them. */
 #ifndef PATH_MAX
 #define PATH_MAX 256

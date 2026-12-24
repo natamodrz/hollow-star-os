@@ -50,6 +50,8 @@ struct Extra {
     ports: [AtomicU32; NO_PORTS.len()],
     /// Timer ticks in which the thread ran.
     ticks: AtomicU64,
+    /// The CPU of the last tick.
+    cpu: AtomicU32,
     /// Another program has ended it; it exits at its next chance.
     doomed: AtomicBool,
     signals: signal::State,
@@ -62,6 +64,7 @@ static EXTRA: [Extra; MAX_THREADS] = [const {
         pid: AtomicU64::new(0),
         ports: [const { AtomicU32::new(0) }; NO_PORTS.len()],
         ticks: AtomicU64::new(0),
+        cpu: AtomicU32::new(0),
         doomed: AtomicBool::new(false),
         signals: signal::State::new(),
     }
@@ -180,6 +183,17 @@ pub fn current() -> ThreadId {
 /// Timer ticks in which a thread ran.
 pub fn ticks(id: ThreadId) -> u64 {
     EXTRA[id.slot()].ticks.load(Ordering::Relaxed)
+}
+
+/// The CPU that a thread ran on last.
+pub fn last_cpu(id: ThreadId) -> u32 {
+    EXTRA[id.slot()].cpu.load(Ordering::Relaxed)
+}
+
+/// Whether a thread runs or waits for a CPU only, and its priority.
+pub fn activity(id: ThreadId) -> (bool, Option<Priority>) {
+    let sched = SCHED.lock();
+    (sched.is_active(id), sched.priority(id))
 }
 
 /// Asks a thread to exit, and wakes it if it waits.
@@ -347,12 +361,45 @@ pub fn busy_ticks(cpu: usize) -> u64 {
         .map_or(0, |ticks| ticks.load(Ordering::Relaxed))
 }
 
+/// Threads that wanted a CPU on average in the last 1, 5 and 15 minutes, times
+/// [`delta_abi::LOAD_ONE`].
+static LOAD: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// Ticks of CPU 0 until the next look for [`LOAD`].
+static LOAD_WAIT: AtomicU32 = AtomicU32::new(LOAD_TICKS);
+const LOAD_TICKS: u32 = 5 * irq::TIMER_HZ;
+
+/// Counts the active threads for [`LOAD`] every 5 seconds, as Unix systems do.
+fn measure_load(sched: &Scheduler) {
+    if LOAD_WAIT.fetch_sub(1, Ordering::Relaxed) > 1 {
+        return;
+    }
+    LOAD_WAIT.store(LOAD_TICKS, Ordering::Relaxed);
+    let active = sched.active() as u32 * delta_abi::LOAD_ONE;
+    // e^(-5/60), e^(-5/300) and e^(-5/900), times `LOAD_ONE`.
+    for (load, keeps) in LOAD.iter().zip([1884, 2014, 2037]) {
+        let old = load.load(Ordering::Relaxed);
+        let new = old * keeps + active * (delta_abi::LOAD_ONE - keeps);
+        load.store(new.div_ceil(delta_abi::LOAD_ONE), Ordering::Relaxed);
+    }
+}
+
+/// The load averages, and how many threads want a CPU now.
+pub fn load() -> [u32; 4] {
+    let [one, five, fifteen] = LOAD.each_ref().map(|load| load.load(Ordering::Relaxed));
+    [one, five, fifteen, SCHED.lock().active() as u32]
+}
+
 /// Timer tick of the calling CPU, from interrupt context.
 pub fn on_tick() {
     reschedule(
         |sched, cpu| {
             if let Some(running) = sched.current(cpu) {
-                EXTRA[running.slot()].ticks.fetch_add(1, Ordering::Relaxed);
+                let extra = &EXTRA[running.slot()];
+                extra.ticks.fetch_add(1, Ordering::Relaxed);
+                extra.cpu.store(cpu as u32, Ordering::Relaxed);
+            }
+            if cpu == 0 {
+                measure_load(sched);
             }
             if !sched.is_idle(cpu)
                 && let Some(busy) = BUSY.get(cpu)

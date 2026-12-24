@@ -50,7 +50,7 @@ fn number(path: &str) -> i64 {
     (hash >> 1) as i64 | 1
 }
 
-fn fill(out: *mut Stat, mode: u32, size: usize, number: i64) -> c_int {
+fn fill(out: *mut Stat, mode: u32, size: usize, number: i64, owner: u32) -> c_int {
     if out.is_null() {
         return fail(code::EINVAL);
     }
@@ -61,10 +61,10 @@ fn fill(out: *mut Stat, mode: u32, size: usize, number: i64) -> c_int {
     let stat = Stat {
         st_dev: 1,
         st_ino: number,
-        // Everybody may read and write; there are no owners yet.
+        // Everybody may read and write; only programs in `/proc` have owners yet.
         st_mode: mode | if mode == S_IFDIR { 0o755 } else { 0o644 },
         st_nlink: 1,
-        st_uid: 0,
+        st_uid: owner,
         st_gid: 0,
         st_rdev: 0,
         st_size: size as i64,
@@ -87,11 +87,11 @@ pub unsafe extern "C" fn stat(name: *const c_char, out: *mut Stat) -> c_int {
         return fail(code::ENOENT);
     };
     if files::device(path.as_str()).is_some() {
-        return fill(out, S_IFCHR, 0, number(path.as_str()));
+        return fill(out, S_IFCHR, 0, number(path.as_str()), 0);
     }
     match fs::stat(path.as_str()) {
-        Ok(found) if found.is_dir => fill(out, S_IFDIR, 0, number(path.as_str())),
-        Ok(found) => fill(out, S_IFREG, found.size, number(path.as_str())),
+        Ok(found) if found.is_dir => fill(out, S_IFDIR, 0, number(path.as_str()), found.owner),
+        Ok(found) => fill(out, S_IFREG, found.size, number(path.as_str()), found.owner),
         Err(error) => fail(error),
     }
 }
@@ -111,15 +111,15 @@ pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
     // Things without a name have the number of their descriptor.
     let other = i64::from(fd) + 2;
     match files::get(fd) {
-        Some(Fd::Terminal | Fd::Random | Fd::Null | Fd::Zero) => fill(out, S_IFCHR, 0, other),
-        Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0, other),
+        Some(Fd::Terminal | Fd::Random | Fd::Null | Fd::Zero) => fill(out, S_IFCHR, 0, other, 0),
+        Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0, other, 0),
         Some(Fd::Socket { .. } | Fd::Pair { .. } | Fd::Local { .. } | Fd::Listener { .. }) => {
-            fill(out, S_IFSOCK, 0, other)
+            fill(out, S_IFSOCK, 0, other, 0)
         }
-        Some(Fd::Counter { .. } | Fd::Epoll(_)) => fill(out, 0, 0, other),
+        Some(Fd::Counter { .. } | Fd::Epoll(_)) => fill(out, 0, 0, other, 0),
         Some(Fd::File(_) | Fd::Memory { .. }) => {
             let number = files::path_of(fd).map_or(other, |path| number(path.as_str()));
-            fill(out, S_IFREG, files::size(fd), number)
+            fill(out, S_IFREG, files::size(fd), number, 0)
         }
         None => fail(files::EBADF),
     }

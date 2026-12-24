@@ -269,6 +269,34 @@ pub fn cpu_times() -> Result<([u64; 8], usize)> {
     Ok((times, count))
 }
 
+/// How many threads wanted a processor on average in the last 1, 5 and 15 minutes, times
+/// [`delta_abi::LOAD_ONE`], and how many want one now.
+pub fn load() -> Result<[u32; 4]> {
+    let (mut times, mut load) = ([0u64; 8], [0u32; 4]);
+    let args = [
+        times.as_mut_ptr() as usize,
+        load.as_mut_ptr() as usize,
+        0,
+        0,
+    ];
+    call(SyscallId::CpuTimes, args)?;
+    Ok(load)
+}
+
+/// More about process `pid`. With room in `start`, also its arguments and variables (as at
+/// [`delta_abi::START_INFO`]), of which it returns the length; `EPERM` for those of other users.
+pub fn process_status(pid: usize, start: &mut [u8]) -> Result<(delta_abi::ProcessStatus, usize)> {
+    let mut status = delta_abi::ProcessStatus::default();
+    let args = [
+        pid,
+        &raw mut status as usize,
+        start.as_mut_ptr() as usize,
+        start.len(),
+    ];
+    let len = call(SyscallId::ProcessStatus, args)?;
+    Ok((status, len.min(start.len())))
+}
+
 /// Waits for a child process and returns its exit code.
 pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])
@@ -800,6 +828,15 @@ pub fn print(args: fmt::Arguments) {
         };
         let _ = fmt::Write::write_fmt(&mut output, args);
         output.flush();
+    }
+}
+
+/// Writes bytes to the terminal as they are. A character may be split between two calls.
+pub fn print_bytes(bytes: &[u8]) {
+    if let Ok(port) = service_lookup(SVC_UART) {
+        for part in bytes.chunks(IPC_MAX_DATA) {
+            let _ = port_call(port, &IpcMessage::from_bytes(MSG_UART_WRITE, part));
+        }
     }
 }
 

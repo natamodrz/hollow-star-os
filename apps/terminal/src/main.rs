@@ -24,7 +24,7 @@ use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
 use line_input::{ERASE, Input};
-use screen::{CHARACTER_WIDTH, LINE_HEIGHT, Screen};
+use screen::{CHARACTER_WIDTH, Follow, LINE_HEIGHT, Screen};
 
 impl line_input::Screen for Screen {
     fn write(&mut self, bytes: &[u8]) {
@@ -54,6 +54,9 @@ struct Terminal {
     foreground: i64,
     /// `0` = Bash could not start.
     shell: usize,
+    /// Where the mouse is, and the button that is held, for programs that use it.
+    pointer: (i32, i32),
+    held: Option<u8>,
 }
 
 fn run() -> Result<()> {
@@ -87,6 +90,8 @@ fn run() -> Result<()> {
         input: Input::new(),
         foreground: 0,
         shell,
+        pointer: (0, 0),
+        held: None,
     };
     if let Err(code) = started {
         let text = tr(
@@ -367,8 +372,92 @@ fn send_foreground(terminal: &Terminal, number: u32, or_children: bool) {
     }
 }
 
+/// Bit in the number of a button: the mouse moved.
+const MOVED: u8 = 32;
+const NO_BUTTON: u8 = 3;
+const WHEEL_UP: u8 = 64;
+
+/// Tells the program about the mouse as xterm does, if it wants that: `None` if not, else whether
+/// the picture changed.
+fn mouse(event: &Event, screen: &mut Screen, terminal: &mut Terminal) -> Option<bool> {
+    let number = |buttons: u8| match buttons {
+        _ if buttons & 1 != 0 => 0,
+        _ if buttons & 2 != 0 => 2,
+        _ => 1,
+    };
+    let (Event::Click { x, y, .. }
+    | Event::Drag { x, y, .. }
+    | Event::Hover { x, y }
+    | Event::Release { x, y, .. }) = *event
+    else {
+        let Event::Scroll(steps) = *event else {
+            return None;
+        };
+        if screen.mouse.follow == Follow::Nothing {
+            return None;
+        }
+        let button = WHEEL_UP + u8::from(steps < 0);
+        let mut changed = false;
+        for _ in 0..steps.unsigned_abs() {
+            changed |= report(button, true, screen, terminal);
+        }
+        return Some(changed);
+    };
+    let cell = |(x, y): (i32, i32)| {
+        let [columns, rows] = screen.size().map(|n| n as i32);
+        (
+            ((x - MARGIN as i32).div_euclid(CHARACTER_WIDTH as i32)).clamp(0, columns - 1),
+            ((y - MARGIN as i32).div_euclid(LINE_HEIGHT as i32)).clamp(0, rows - 1),
+        )
+    };
+    let place = cell((x, y));
+    let moved = place != core::mem::replace(&mut terminal.pointer, place);
+    let follow = screen.mouse.follow;
+    if follow == Follow::Nothing {
+        terminal.held = None;
+        return None;
+    }
+    let (button, down) = match *event {
+        Event::Click { buttons, .. } => {
+            terminal.held = Some(number(buttons));
+            (number(buttons), true)
+        }
+        Event::Release { .. } => (terminal.held.take()?, false),
+        _ => {
+            let wanted = match terminal.held {
+                Some(_) => Follow::Drags,
+                None => Follow::Moves,
+            };
+            if !moved || follow < wanted {
+                return Some(false);
+            }
+            (MOVED + terminal.held.unwrap_or(NO_BUTTON), true)
+        }
+    };
+    Some(report(button, down, screen, terminal))
+}
+
+/// Types what `button` did, for programs.
+fn report(button: u8, down: bool, screen: &mut Screen, terminal: &mut Terminal) -> bool {
+    let (column, row) = terminal.pointer;
+    let mut text = Text::<32>::default();
+    if screen.mouse.decimal {
+        let end = if down { 'M' } else { 'm' };
+        let _ = write!(text, "\x1b[<{button};{};{}{end}", column + 1, row + 1);
+        return terminal.input.type_bytes(text.as_bytes(), screen);
+    }
+    // One byte each, from the space on; which button went up is not told.
+    let button = if down { button } else { NO_BUTTON };
+    let byte = |n: i32| (n + 33).min(255) as u8;
+    let bytes = [0x1b, b'[', b'M', button + 32, byte(column), byte(row)];
+    terminal.input.type_bytes(&bytes, screen)
+}
+
 /// Returns whether the picture changed.
 fn react(event: Event, screen: &mut Screen, terminal: &mut Terminal) -> bool {
+    if let Some(changed) = mouse(&event, screen, terminal) {
+        return changed;
+    }
     match event {
         Event::Key(KeyCode::Char, ch) => {
             let mut bytes = [0; 4];

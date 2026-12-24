@@ -10,7 +10,9 @@
 #include <poll.h>
 #include <pthread.h>
 #include <pty.h>
+#include <pwd.h>
 #include <sched.h>
+#include <search.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -26,10 +28,13 @@
 #include <sys/time.h>
 #include <sys/timerfd.h>
 #include <sys/un.h>
+#include <sys/utsname.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
+#include <wctype.h>
 
 #define SELF "/system/apps/PosixTest.hsapp"
 
@@ -913,6 +918,93 @@ static void for_commands(void) {
     check(fsync(fd) == -1 && errno == EBADF, "fsync of a closed file");
 }
 
+static int compare_numbers(const void *a, const void *b) {
+    return (*(const int *)a > *(const int *)b) - (*(const int *)a < *(const int *)b);
+}
+
+static int walked, in_order;
+static void visit_number(const void *node, VISIT order, int depth) {
+    (void)depth;
+    if (order != postorder && order != leaf) return;
+    in_order &= **(const int *const *)node == walked;
+    walked += 2;
+}
+
+/* What `htop` and other programs that look at programs use. */
+static void processes(void) {
+    char name[32] = "", state = 0, text[128] = "";
+    int pid = 0, parent = 0;
+    FILE *file = fopen("/proc/self/stat", "r");
+    int found = file ? fscanf(file, "%d (%31[^)]) %c %d", &pid, name, &state, &parent) : 0;
+    if (file) fclose(file);
+    check(found == 4 && pid == getpid() && parent == getppid() && state == 'R', "/proc/self/stat");
+    pid_t sleeper = fork();
+    if (sleeper == 0) {
+        sleep(20);
+        _exit(0);
+    }
+    usleep(100000);
+    snprintf(text, sizeof text, "/proc/%d/stat", sleeper);
+    file = fopen(text, "r");
+    found = file ? fscanf(file, "%d (%*[^)]) %c %d", &pid, &state, &parent) : 0;
+    if (file) fclose(file);
+    check(found == 3 && pid == sleeper && parent == getpid() && state == 'S', "stat of a sleeping program");
+    kill(sleeper, SIGSTOP);
+    usleep(50000);
+    file = fopen(text, "r");
+    found = file ? fscanf(file, "%*d (%*[^)]) %c", &state) : 0;
+    if (file) fclose(file);
+    check(found == 1 && state == 'T', "stat of a stopped program");
+    kill(sleeper, SIGKILL);
+    waitpid(sleeper, NULL, 0);
+    struct stat info;
+    check(stat(text, &info) == -1 && errno == ENOENT, "no folder of a program that ended");
+    struct passwd *owner = !stat("/proc/self", &info) && S_ISDIR(info.st_mode) ? getpwuid(info.st_uid) : NULL;
+    check(owner && owner->pw_uid == info.st_uid && owner->pw_name[0], "owner of a program");
+    int fd = open("/proc/self/cmdline", O_RDONLY);
+    ssize_t len = read(fd, text, sizeof text);
+    close(fd);
+    check(len > 0 && !text[len - 1] && strstr(text, "PosixTest"), "/proc/self/cmdline");
+    /* 1 is init, a program of the system. */
+    fd = open("/proc/1/environ", O_RDONLY);
+    check(info.st_uid == 0 || (fd == -1 && errno == EACCES), "variables of others are secret");
+    if (fd >= 0) close(fd);
+    unsigned long total = 0, left = 0;
+    double load[3] = {-1, -1, -1};
+    file = fopen("/proc/meminfo", "r");
+    found = file ? fscanf(file, "MemTotal: %lu kB MemFree: %lu kB", &total, &left) : 0;
+    if (file) fclose(file);
+    file = fopen("/proc/loadavg", "r");
+    found += file ? fscanf(file, "%lf %lf %lf", &load[0], &load[1], &load[2]) : 0;
+    if (file) fclose(file);
+    check(found == 5 && left > 1000 && left < total && load[0] >= 0 && load[2] >= 0 && load[2] < 64, "/proc about the computer");
+    struct utsname about;
+    check(!uname(&about) && strchr(about.release, '.') && !strchr(about.release, '\n'), "uname gives the version");
+    static int numbers[200];
+    void *root = NULL;
+    for (int i = 0; i < 200; i++) numbers[i] = i, tsearch(&numbers[i], &root, compare_numbers);
+    for (int i = 0; i < 200; i += 2) tdelete(&numbers[i], &root, compare_numbers);
+    walked = 1, in_order = 1;
+    twalk(root, visit_number);
+    check(in_order && walked == 201 && tfind(&numbers[7], &root, compare_numbers) &&
+              !tfind(&numbers[8], &root, compare_numbers), "tsearch, tfind, tdelete, twalk");
+    while (root) tdelete(*(int **)root, &root, compare_numbers);
+    check(wcwidth(L'a') == 1 && wcwidth(0x4E2D) == 2 && wcwidth(0x301) == 0 && wcwidth(7) == -1 &&
+              wcswidth(L"za\x017C\x00F3\x0142\x0107", 9) == 6, "wcwidth");
+    wchar_t wide[16];
+    char narrow[16];
+    mbstate_t part = {0};
+    size_t count = mbstowcs(wide, "\u017C\u251C\U0001F600a", 16);
+    check(count == 4 && wide[0] == 0x17C && wide[1] == 0x251C && wide[2] == 0x1F600 && wide[3] == 'a' &&
+              wcstombs(narrow, wide, 16) == 10 && !strcmp(narrow, "\u017C\u251C\U0001F600a") &&
+              wcstombs(narrow, wide, 4) == 2 && mblen("\xC0\x80", 2) == -1 && mblen("\xED\xA0\x80", 3) == -1 &&
+              mbrtowc(wide, "\xE2", 1, &part) == (size_t)-2 &&
+              mbrtowc(wide, "\x94\x9C", 2, &part) == 2 && wide[0] == 0x251C && mbsinit(&part), "UTF-8");
+    check(iswprint(0x251C) && !iswalpha(0x251C) && iswalpha(0x142) && towupper(0x142) == 0x141 &&
+              towlower(0x17B) == 0x17C && towupper(0x436) == 0x416 && iswupper(0x104) && !iswprint(0x85) &&
+              towupper(0xDF) == 0xDF && towupper(0x101) == 0x100, "wctype");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
@@ -927,6 +1019,7 @@ int main(int argc, char **argv) {
         events();
         killed_programs();
         pseudoterminals();
+        processes();
         printf(failures ? "POSIX FAILED (%d)\n" : "SERVER PARTS OK\n", failures);
         return failures != 0;
     }
@@ -1208,6 +1301,7 @@ int main(int argc, char **argv) {
     killed_programs();
     pseudoterminals();
     for_commands();
+    processes();
 
     /* POSIX threads: create, mutex, once, TLS key, yield, join. */
     int pth_ok = 0;

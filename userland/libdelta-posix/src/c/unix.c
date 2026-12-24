@@ -340,7 +340,29 @@ static struct passwd *root(void) {
 }
 
 struct passwd *getpwnam(const char *name) { return strcmp(name, "root") ? NULL : root(); }
-struct passwd *getpwuid(uid_t uid) { return uid ? NULL : root(); }
+
+/* Accounts have user numbers while they are logged in: `/proc/users` has them in the order of the
+ * names in `/proc/logins`. Programs see them as the owners of folders in `/proc`; for themselves
+ * they are root. */
+static struct passwd *logged_in(uid_t uid) {
+    static char name[33], home[sizeof name + 6];
+    static struct passwd user = {name, "x", 0, 0, name, home, "/system/bin/sh"};
+    char number[16];
+    int found = 0;
+    FILE *names = fopen("/proc/logins", "r"), *numbers = fopen("/proc/users", "r");
+    while (!found && names && numbers && fgets(name, sizeof name, names) &&
+           fgets(number, sizeof number, numbers)) {
+        found = strtoul(number, NULL, 10) == uid;
+    }
+    if (names) fclose(names);
+    if (numbers) fclose(numbers);
+    if (!found) return NULL;
+    name[strcspn(name, "\n")] = '\0';
+    snprintf(home, sizeof home, "/user/%s", name);
+    user.pw_uid = uid;
+    return &user;
+}
+struct passwd *getpwuid(uid_t uid) { return uid ? logged_in(uid) : root(); }
 void setpwent(void) { user_listed = 0; }
 void endpwent(void) { user_listed = 0; }
 struct passwd *getpwent(void) { return user_listed++ ? NULL : root(); }
@@ -460,7 +482,11 @@ int uname(struct utsname *out) {
     memset(out, 0, sizeof *out);
     strcpy(out->sysname, "HollowStar");
     if (gethostname(out->nodename, sizeof out->nodename) != 0) strcpy(out->nodename, "hollow-star");
-    strcpy(out->release, "1.0");
+    /* The version of the system, without the line's end. */
+    FILE *release = fopen("/proc/sys/kernel/osrelease", "r");
+    if (!release || !fgets(out->release, sizeof out->release, release)) strcpy(out->release, "0");
+    if (release) fclose(release);
+    out->release[strcspn(out->release, "\n")] = '\0';
     strcpy(out->version, "Delta Kernel");
 #if defined(__x86_64__)
     strcpy(out->machine, "x86_64");
@@ -658,6 +684,8 @@ size_t strlcat(char *to, const char *from, size_t size) {
     return have + strlcpy(to + have, from, size - have);
 }
 int ffs(int value) { return __builtin_ffs(value); }
+int ffsl(long value) { return __builtin_ffsl(value); }
+int ffsll(long long value) { return __builtin_ffsll(value); }
 
 static const char *const signal_names[32] = {
     "Unknown signal", "Hangup", "Interrupt", "Quit", "Illegal instruction", "Trace trap",

@@ -291,6 +291,11 @@ pub fn stopped() -> bool {
     mine().stopped.load(Relaxed) != 0
 }
 
+/// Whether a signal has stopped thread `id`.
+pub fn is_stopped(id: ThreadId) -> bool {
+    state(id).stopped.load(Relaxed) != 0
+}
+
 /// The signal that stopped thread `id`, once per stop.
 pub fn report_stop(id: ThreadId) -> Option<u32> {
     let s = state(id);

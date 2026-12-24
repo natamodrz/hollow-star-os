@@ -6,6 +6,7 @@
 
 mod changes;
 mod disk;
+mod programs;
 mod usb;
 
 use core::cell::RefCell;
@@ -27,6 +28,7 @@ use libdelta::{
 use usb::Usb;
 use vfs_core::accounts::{self, Access, Caller, Change, Guard};
 use vfs_core::disk::{CACHE_BYTES, Cached, Error};
+use vfs_core::proc::Reader;
 use vfs_core::table::Table;
 use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs};
 
@@ -60,6 +62,7 @@ fn serve() -> Result<()> {
     }
     let mut files = Vfs::mount(disks);
     files.read_accounts();
+    files.set_kernel(&programs::System);
     let mut usb = Usb::new(&buffer)?;
     let mut changes = Changes::new();
     let mut guard = Guard::default();
@@ -79,6 +82,10 @@ fn serve() -> Result<()> {
                 let user = libdelta::process_user(msg.sender_pid as usize).unwrap_or(u32::MAX);
                 let caller = files.caller(user);
                 files.select(user);
+                files.set_reader(Reader {
+                    pid: msg.sender_pid as u32,
+                    user,
+                });
                 let result = match permitted(&files, &caller, msg.tag, &packet) {
                     Err(code) => Err(code),
                     Ok(()) if msg.tag == MSG_VFS_EJECT => {
@@ -268,6 +275,7 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) 
             let entry = files.stat(path).map_err(Error::errno)?;
             packet.size = u32::try_from(entry.size).unwrap_or(u32::MAX);
             packet.is_dir = entry.is_dir.into();
+            packet.offset = files.owner(path).into();
         }
         MSG_VFS_READ_FILE | MSG_VFS_READDIR => {
             let mut memory = memory()?;

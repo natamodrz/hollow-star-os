@@ -20,6 +20,11 @@ impl Priority {
     /// Audio driver.
     pub const AUDIO: Self = Self(110);
 
+    /// From 1 to 120.
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
     pub const fn is_realtime(self) -> bool {
         self.0 >= Self::REALTIME_MIN.0
     }

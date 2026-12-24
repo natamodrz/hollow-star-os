@@ -1,6 +1,6 @@
-/* sscanf and vsscanf (libdelta-posix, LGPL-2.1-or-later): integers (%d %i %u %o %x %X %p), floating
- * point (%f %e %g %a, with l and L), strings (%s %c %[...]), %n and %%, with field widths, the
- * assignment suppression `*` and the size letters hh h l ll j z t L. */
+/* scanf and its relatives (libdelta-posix, LGPL-2.1-or-later): integers (%d %i %u %o %x %X %p),
+ * floating point (%f %e %g %a, with l and L), strings (%s %c %[...]), %n and %%, with field widths,
+ * the assignment suppression `*` and the size letters hh h l ll j z t L. */
 #include <ctype.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -10,6 +10,35 @@
 #include <string.h>
 
 enum size { SIZE_HH, SIZE_H, SIZE_INT, SIZE_L, SIZE_LL, SIZE_J, SIZE_Z, SIZE_T, SIZE_LD };
+
+/* Where the characters come from: a string, or a file, of which only the next one is known. */
+struct source {
+    const char *text;
+    FILE *file;
+    int next;
+    unsigned long long read;
+};
+
+static int fetch(struct source *in)
+{
+    if (in->file) {
+        return in->file == stdin ? getchar() : fgetc(in->file);
+    }
+    return *in->text ? (unsigned char)*in->text++ : EOF;
+}
+
+static void advance(struct source *in)
+{
+    in->read++;
+    in->next = fetch(in);
+}
+
+static void skip_spaces(struct source *in)
+{
+    while (in->next != EOF && isspace(in->next)) {
+        advance(in);
+    }
+}
 
 static void store_integer(va_list *args, enum size size, unsigned long long value)
 {
@@ -25,40 +54,113 @@ static void store_integer(va_list *args, enum size size, unsigned long long valu
     }
 }
 
-/* Copies at most `width` characters of `text` (0 = no limit) for strto* to read. */
-static const char *field(const char *text, int width, char *buffer, size_t size)
+/* The text of a number, as far as it may belong to one. */
+struct number {
+    char text[128];
+    int len, most;
+};
+
+/* Takes the next character if it is one of `wanted`. */
+static int take(struct source *in, struct number *number, const char *wanted)
 {
-    size_t n;
-    if (width <= 0) {
-        return text;
+    if (number->len >= number->most || in->next == EOF || in->next == 0 ||
+        !strchr(wanted, in->next)) {
+        return 0;
     }
-    n = (size_t)width < size - 1 ? (size_t)width : size - 1;
-    memcpy(buffer, text, n);
-    buffer[n] = '\0';
-    return buffer;
+    number->text[number->len++] = (char)in->next;
+    advance(in);
+    return 1;
 }
 
-int vsscanf(const char *text, const char *format, va_list arguments)
+static const char DECIMAL[] = "0123456789", HEX[] = "0123456789abcdefABCDEF";
+
+/* Reads an integer to `base` (0 = as its beginning says) and returns the base. */
+static int take_integer(struct source *in, struct number *number, int base)
 {
-    const char *start = text;
-    int assigned = 0, any_input = 0;
-    va_list args;
-    va_copy(args, arguments);
+    const char *digits;
+    take(in, number, "+-");
+    if ((base == 0 || base == 16) && take(in, number, "0")) {
+        if (take(in, number, "xX")) {
+            base = 16;
+        } else if (base == 0) {
+            base = 8;
+        }
+    }
+    if (base == 0) {
+        base = 10;
+    }
+    digits = base == 16 ? HEX : base == 8 ? "01234567" : DECIMAL;
+    while (take(in, number, digits)) {
+    }
+    return base;
+}
+
+static void take_float(struct source *in, struct number *number)
+{
+    const char *digits = DECIMAL, *exponent = "eE";
+    take(in, number, "+-");
+    if (in->next != EOF && isalpha(in->next)) {
+        /* inf, infinity, nan */
+        while (take(in, number, "infatyINFATY")) {
+        }
+        return;
+    }
+    if (take(in, number, "0") && take(in, number, "xX")) {
+        digits = HEX;
+        exponent = "pP";
+    }
+    while (take(in, number, digits)) {
+    }
+    if (take(in, number, ".")) {
+        while (take(in, number, digits)) {
+        }
+    }
+    if (number->len > 0 && take(in, number, exponent)) {
+        take(in, number, "+-");
+        while (take(in, number, DECIMAL)) {
+        }
+    }
+}
+
+/* Whether `c` is in the `len` characters of a set such as `a-z_`. */
+static int in_set(int c, const char *set, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (i + 2 < len && set[i + 1] == '-') {
+            if (c >= (unsigned char)set[i] && c <= (unsigned char)set[i + 2]) {
+                return 1;
+            }
+            i += 2;
+        } else if ((unsigned char)set[i] == c) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int scan(struct source *in, const char *format, va_list *args)
+{
+    int assigned = 0;
 
     while (*format) {
         int suppress = 0, width = 0;
         enum size size = SIZE_INT;
-        char buffer[128];
+        struct number number;
+        char conversion;
 
         if (isspace((unsigned char)*format)) {
-            while (isspace((unsigned char)*format)) format++;
-            while (isspace((unsigned char)*text)) text++;
+            format++;
+            skip_spaces(in);
             continue;
         }
         if (*format != '%' || format[1] == '%') {
-            if (*format == '%') format++;
-            if (*text != *format) break;
-            text++;
+            if (*format == '%') {
+                format++;
+                skip_spaces(in);
+            }
+            if (in->next == EOF) goto end_of_input;
+            if (in->next != (unsigned char)*format) return assigned;
+            advance(in);
             format++;
             continue;
         }
@@ -77,127 +179,128 @@ int vsscanf(const char *text, const char *format, va_list arguments)
         case 't': size = SIZE_T; format++; break;
         default: break;
         }
-        const char conversion = *format++;
-        if (conversion == '\0') break;
+        conversion = *format;
+        if (conversion == '\0') return assigned;
+        format++;
         if (conversion == 'n') {
-            if (!suppress) store_integer(&args, size, (unsigned long long)(text - start));
+            if (!suppress) store_integer(args, size, in->read);
             continue;
         }
-        if (conversion != 'c' && conversion != '[') {
-            while (isspace((unsigned char)*text)) text++;
-        }
-        if (*text == '\0') {
-            va_end(args);
-            return any_input || assigned ? assigned : EOF;
-        }
+        if (conversion != 'c' && conversion != '[') skip_spaces(in);
+        if (in->next == EOF) goto end_of_input;
+
+        number.len = 0;
+        number.most = (int)sizeof number.text - 1;
+        if (width > 0 && width < number.most) number.most = width;
 
         switch (conversion) {
         case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': case 'p': {
             int base = conversion == 'd' || conversion == 'u' ? 10
                      : conversion == 'o' ? 8
                      : conversion == 'i' ? 0 : 16;
-            const char *from = field(text, width, buffer, sizeof buffer);
+            unsigned long long value;
             char *end;
-            unsigned long long value = conversion == 'd' || conversion == 'i'
-                ? (unsigned long long)strtoll(from, &end, base)
-                : strtoull(from, &end, base);
-            if (end == from) goto done;
-            text += end - from;
-            any_input = 1;
+            base = take_integer(in, &number, base);
+            number.text[number.len] = '\0';
+            value = conversion == 'd' || conversion == 'i'
+                ? (unsigned long long)strtoll(number.text, &end, base)
+                : strtoull(number.text, &end, base);
+            if (end == number.text) return assigned;
             if (!suppress) {
-                if (conversion == 'p') *va_arg(args, void **) = (void *)(uintptr_t)value;
-                else store_integer(&args, size, value);
+                if (conversion == 'p') *va_arg(*args, void **) = (void *)(uintptr_t)value;
+                else store_integer(args, size, value);
                 assigned++;
             }
             break;
         }
         case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
-            const char *from = field(text, width, buffer, sizeof buffer);
+            double value;
             char *end;
-            double value = strtod(from, &end);
-            if (end == from) goto done;
-            text += end - from;
-            any_input = 1;
+            take_float(in, &number);
+            number.text[number.len] = '\0';
+            value = strtod(number.text, &end);
+            if (end == number.text) return assigned;
             if (!suppress) {
-                if (size == SIZE_LD) *va_arg(args, long double *) = (long double)value;
-                else if (size == SIZE_L) *va_arg(args, double *) = value;
-                else *va_arg(args, float *) = (float)value;
+                if (size == SIZE_LD) *va_arg(*args, long double *) = (long double)value;
+                else if (size == SIZE_L) *va_arg(*args, double *) = value;
+                else *va_arg(*args, float *) = (float)value;
                 assigned++;
             }
             break;
         }
-        case 's': {
-            char *out = suppress ? NULL : va_arg(args, char *);
-            int n = 0;
-            while (*text && !isspace((unsigned char)*text) && (width == 0 || n < width)) {
-                if (out) out[n] = *text;
-                n++;
-                text++;
-            }
-            if (out) {
-                out[n] = '\0';
-                assigned++;
-            }
-            any_input = 1;
-            break;
-        }
-        case 'c': {
-            char *out = suppress ? NULL : va_arg(args, char *);
-            int n = width ? width : 1, i;
-            for (i = 0; i < n; i++) {
-                if (!*text) goto done;
-                if (out) out[i] = *text;
-                text++;
-            }
-            if (out) assigned++;
-            any_input = 1;
-            break;
-        }
-        case '[': {
-            char *out = suppress ? NULL : va_arg(args, char *);
+        case 's': case 'c': case '[': {
+            char *out = suppress ? NULL : va_arg(*args, char *);
+            const char *set = format;
+            size_t set_len = 0;
             int negate = 0, n = 0;
-            const char *set;
-            if (*format == '^') {
-                negate = 1;
-                format++;
-            }
-            set = format;
-            if (*format == ']') format++;
-            while (*format && *format != ']') format++;
-            size_t set_len = (size_t)(format - set);
-            if (*format == ']') format++;
-            while (*text && (width == 0 || n < width)) {
-                int in_set = 0;
-                size_t i;
-                for (i = 0; i < set_len; i++) {
-                    if (i + 2 < set_len && set[i + 1] == '-') {
-                        if ((unsigned char)*text >= (unsigned char)set[i] &&
-                            (unsigned char)*text <= (unsigned char)set[i + 2]) in_set = 1;
-                        i += 2;
-                    } else if (set[i] == *text) {
-                        in_set = 1;
-                    }
+            if (conversion == 'c' && width == 0) width = 1;
+            if (conversion == '[') {
+                if (*format == '^') {
+                    negate = 1;
+                    format++;
                 }
-                if (in_set == negate) break;
-                if (out) out[n] = *text;
-                n++;
-                text++;
+                set = format;
+                if (*format == ']') format++;
+                while (*format && *format != ']') format++;
+                set_len = (size_t)(format - set);
+                if (*format == ']') format++;
             }
-            if (n == 0) goto done;
+            while (in->next != EOF && (width == 0 || n < width)) {
+                if (conversion == 's' && isspace(in->next)) break;
+                if (conversion == '[' && in_set(in->next, set, set_len) == negate) break;
+                if (out) out[n] = (char)in->next;
+                n++;
+                advance(in);
+            }
+            if (n == 0) return assigned;
             if (out) {
-                out[n] = '\0';
+                if (conversion != 'c') out[n] = '\0';
                 assigned++;
             }
-            any_input = 1;
             break;
         }
         default:
-            goto done;
+            return assigned;
         }
     }
-done:
-    va_end(args);
     return assigned;
+
+end_of_input:
+    /* As other systems do, also after conversions that were not stored. */
+    return assigned ? assigned : EOF;
+}
+
+int vsscanf(const char *text, const char *format, va_list arguments)
+{
+    struct source in = {text, NULL, EOF, 0};
+    va_list args;
+    int result;
+    in.next = fetch(&in);
+    va_copy(args, arguments);
+    result = scan(&in, format, &args);
+    va_end(args);
+    return result;
+}
+
+int vfscanf(FILE *file, const char *format, va_list arguments)
+{
+    struct source in = {NULL, file, EOF, 0};
+    va_list args;
+    int result;
+    in.next = fetch(&in);
+    va_copy(args, arguments);
+    result = scan(&in, format, &args);
+    va_end(args);
+    /* The character that did not fit is for the next reader. */
+    if (in.next != EOF) {
+        ungetc(in.next, file);
+    }
+    return result;
+}
+
+int vscanf(const char *format, va_list args)
+{
+    return vfscanf(stdin, format, args);
 }
 
 int sscanf(const char *text, const char *format, ...)
@@ -206,6 +309,26 @@ int sscanf(const char *text, const char *format, ...)
     int result;
     va_start(args, format);
     result = vsscanf(text, format, args);
+    va_end(args);
+    return result;
+}
+
+int fscanf(FILE *file, const char *format, ...)
+{
+    va_list args;
+    int result;
+    va_start(args, format);
+    result = vfscanf(file, format, args);
+    va_end(args);
+    return result;
+}
+
+int scanf(const char *format, ...)
+{
+    va_list args;
+    int result;
+    va_start(args, format);
+    result = vfscanf(stdin, format, args);
     va_end(args);
     return result;
 }

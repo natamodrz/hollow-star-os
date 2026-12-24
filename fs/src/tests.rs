@@ -5,7 +5,7 @@ use crate::disk::{CACHE_BYTES, Cached, Disk, Error, Partition, Result, SECTOR, p
 use crate::ext2::Ext2;
 use crate::fat32::Fat32;
 use crate::iso9660::Iso9660;
-use crate::{Entry, FileSystem, PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions};
+use crate::{Entry, FileSystem, PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions, proc};
 
 /// Disk in memory. Sectors never written are zero.
 #[derive(Clone, Default)]
@@ -1719,4 +1719,148 @@ fn special_characters_in_filenames() {
     assert_eq!(names(&mut delta, &mut delta_disk, "/"), [name]);
     let n = delta.read(&mut delta_disk, path, 0, &mut buf).unwrap();
     assert_eq!(&buf[..n], payload);
+}
+
+/// Two programs: `init` of the system, and `bash` of a user with arguments.
+struct MadeUp;
+
+const START: &[u8] = b"bash\0-c\0ls -l\0\0HOME=/user/ola\0TERM=xterm\0\0";
+
+impl proc::Kernel for MadeUp {
+    fn programs(&self, visit: &mut dyn FnMut(u32)) {
+        visit(1);
+        visit(40);
+    }
+
+    fn program(&self, pid: u32, start: &mut [u8]) -> Option<(delta_abi::ProcessStatus, usize)> {
+        let mut status = delta_abi::ProcessStatus {
+            threads: 1,
+            priority: 10,
+            state: b'S',
+            name_len: 4,
+            ..Default::default()
+        };
+        match pid {
+            1 => {
+                status.name[..4].copy_from_slice(b"init");
+                status.priority = 110;
+                Some((status, 0))
+            }
+            40 => {
+                status.name[..4].copy_from_slice(b"bash");
+                (status.parent, status.group, status.user) = (1, 40, 1000);
+                (status.ticks, status.started, status.memory_kib) = (250, 1234, 512);
+                (status.threads, status.cpu, status.state) = (3, 1, b'R');
+                let len = START.len().min(start.len());
+                start[..len].copy_from_slice(&START[..len]);
+                Some((status, len))
+            }
+            _ => None,
+        }
+    }
+
+    fn machine(&self) -> proc::Machine {
+        proc::Machine {
+            ram_total: 256 << 20,
+            ram_free: 200 << 20,
+            uptime_ms: 100_000,
+            started: 1_700_000_000,
+            cpus: 2,
+            busy: [2_500, 1_000, 0, 0, 0, 0, 0, 0],
+            load: [2048, 1024, 20, 2],
+        }
+    }
+
+    fn processor(&self) -> proc::Processor {
+        let mut processor = proc::Processor {
+            maker: *b"GenuineIntel",
+            family: 6,
+            model: 28,
+            stepping: 2,
+            ..Default::default()
+        };
+        processor.name[..9].copy_from_slice(b"Atom N270");
+        processor
+    }
+}
+
+#[test]
+fn proc_looks_as_on_linux() {
+    let mut vfs = Vfs::mount([const { None::<Ram> }; 4]);
+    vfs.set_kernel(&MadeUp);
+    vfs.set_reader(proc::Reader {
+        pid: 40,
+        user: 1000,
+    });
+    let read = |vfs: &mut Vfs<Ram>, path: &str| {
+        let mut out = [0; 4096];
+        let size = vfs.stat(path)?.size as usize;
+        let len = vfs.read(path, 0, &mut out)?;
+        assert_eq!(len, size, "{path}");
+        Ok::<_, Error>(String::from_utf8(out[..len].to_vec()).unwrap())
+    };
+    let stat = read(&mut vfs, "/proc/40/stat").unwrap();
+    assert!(
+        stat.starts_with("40 (bash) R 1 40 40 0 -1 0 0 0 0 0 250 0 0 0 20 0 3 0 1234 524288 128 ")
+    );
+    let fields: Vec<_> = stat.split_whitespace().collect();
+    assert_eq!(fields.len(), 52);
+    // The processor is number 39 of proc(5).
+    assert_eq!(fields[38], "1");
+    let init = read(&mut vfs, "/proc/1/stat").unwrap();
+    let init: Vec<_> = init.split_whitespace().collect();
+    // Priority, then the real-time one and its kind.
+    assert_eq!((init[17], init[39], init[40]), ("-12", "11", "1"));
+
+    assert_eq!(
+        read(&mut vfs, "/proc/self/cmdline").unwrap(),
+        "bash\0-c\0ls -l\0"
+    );
+    let variables = "HOME=/user/ola\0TERM=xterm\0";
+    assert_eq!(read(&mut vfs, "/proc/40/environ").unwrap(), variables);
+    assert_eq!(read(&mut vfs, "/proc/1/environ"), Err(Error::Denied));
+    assert_eq!(read(&mut vfs, "/proc/1/cmdline").unwrap(), "init\0");
+    assert_eq!(read(&mut vfs, "/proc/40/comm").unwrap(), "bash\n");
+    assert_eq!(
+        read(&mut vfs, "/proc/40/statm").unwrap(),
+        "128 128 0 0 0 128 0\n"
+    );
+    assert_eq!(read(&mut vfs, "/proc/40/other"), Err(Error::NotFound));
+    assert_eq!(read(&mut vfs, "/proc/41/stat"), Err(Error::NotFound));
+    assert_eq!(read(&mut vfs, "/proc/040/stat"), Err(Error::NotFound));
+
+    assert_eq!(read(&mut vfs, "/proc/uptime").unwrap(), "100.00 165.00\n");
+    assert_eq!(
+        read(&mut vfs, "/proc/loadavg").unwrap(),
+        "1.00 0.50 0.01 2/4 40\n"
+    );
+    let stat = read(&mut vfs, "/proc/stat").unwrap();
+    assert!(stat.starts_with("cpu  3500 0 0 16500 0 0 0 0 0 0\ncpu0 2500 0 0 7500 "));
+    assert!(stat.contains("\nbtime 1700000000\nprocesses 40\nprocs_running 2\n"));
+    let memory = read(&mut vfs, "/proc/meminfo").unwrap();
+    assert!(memory.starts_with("MemTotal:         262144 kB\nMemFree:          204800 kB\n"));
+    let processors = read(&mut vfs, "/proc/cpuinfo").unwrap();
+    assert_eq!(processors.matches("model name\t: Atom N270\n").count(), 2);
+    let system = read(&mut vfs, "/proc/sys/kernel/ostype").unwrap();
+    assert_eq!(system, "HollowStar\n");
+
+    let mut out = [0; 1024];
+    let len = vfs.list("/proc", &mut out).unwrap();
+    let list = str::from_utf8(&out[..len]).unwrap();
+    assert!(list.contains("[DIR]  1/\n[DIR]  40/\n[DIR]  self/\n"));
+    assert_eq!(vfs.stat("/proc/40"), Ok(Entry::DIR));
+    assert_eq!(vfs.read("/proc/40/", 0, &mut out), Err(Error::IsDir));
+    assert_eq!(
+        (vfs.owner("/proc/self"), vfs.owner("/proc/1/stat")),
+        (1000, 0)
+    );
+    let len = vfs.list("/proc/self", &mut out).unwrap();
+    assert_eq!(str::from_utf8(&out[..len]).unwrap().lines().count(), 7);
+    let len = vfs.list("/proc/40/task", &mut out).unwrap();
+    assert_eq!(&out[..len], b"[DIR]  40/\n");
+    assert_eq!(vfs.stat("/proc/40/task/40"), Ok(Entry::DIR));
+    assert_eq!(read(&mut vfs, "/proc/self/task/40/comm").unwrap(), "bash\n");
+    assert_eq!(read(&mut vfs, "/proc/40/task/1/comm"), Err(Error::NotFound));
+    assert_eq!(vfs.list("/proc/41/task", &mut out), Err(Error::NotFound));
+    assert_eq!(vfs.list("/proc/uptime", &mut out), Err(Error::NotDir));
 }

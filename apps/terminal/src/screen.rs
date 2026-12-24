@@ -69,8 +69,28 @@ pub struct Screen {
     pub application_keys: bool,
     /// The program wants to know what was pasted.
     pub marks_paste: bool,
+    /// What the program wants to know about the mouse.
+    pub mouse: Mouse,
     /// Answers for the program, as if they were typed.
     answer: libdelta_ui::Text<32>,
+}
+
+/// Which moves of the mouse a program wants to know.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd)]
+pub enum Follow {
+    #[default]
+    Nothing,
+    Buttons,
+    /// Also moves with a button held.
+    Drags,
+    Moves,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Mouse {
+    pub follow: Follow,
+    /// The program reads positions as decimal numbers (`ESC [ <`), not as single bytes.
+    pub decimal: bool,
 }
 
 /// Most numbers in a control sequence.
@@ -327,6 +347,15 @@ impl Screen {
             1 => self.application_keys = on,
             25 => self.hidden_cursor = !on,
             47 | 1047 | 1049 => self.use_other(on),
+            1000 | 1002 | 1003 => {
+                self.mouse.follow = match mode {
+                    _ if !on => Follow::Nothing,
+                    1000 => Follow::Buttons,
+                    1002 => Follow::Drags,
+                    _ => Follow::Moves,
+                };
+            }
+            1006 => self.mouse.decimal = on,
             2004 => self.marks_paste = on,
             _ => {}
         }

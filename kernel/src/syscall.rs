@@ -4,8 +4,9 @@ use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
     NET_RTL8169, PCI_DEVICE, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo,
-    ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, ScreenInfo, SdMmioInfo, SysCaps,
-    SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
+    ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX, ScreenInfo,
+    SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo,
+    errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -158,6 +159,7 @@ fn run(
         SyscallId::GetHardwareText => hardware::read(me, a, b, c),
         SyscallId::KernelLog => log::read(me, a, b, c),
         SyscallId::ProcessList => process_list(me, a, b),
+        SyscallId::ProcessStatus => process_status(me, a, b, c, d),
         SyscallId::ProcessKill => proc::kill(me, a as u64).map(done),
         SyscallId::PciDevices => pci_devices(me, a, b),
         SyscallId::SignalSetup => {
@@ -179,7 +181,11 @@ fn run(
         SyscallId::SetChildUser => proc::set_child_user(me, a as u32).map(done),
         SyscallId::CpuTimes => {
             let times: [u64; 8] = core::array::from_fn(sched::busy_ticks);
-            user::write_value(me.space, a, &times).map(|()| smp::online())
+            user::write_value(me.space, a, &times)?;
+            if b != 0 {
+                user::write_value(me.space, b, &sched::load())?;
+            }
+            Ok(smp::online())
         }
         SyscallId::ThreadCreate => proc::thread_create(me, a, b, c, compat32),
         SyscallId::ThreadExit => proc::thread_exit(a),
@@ -254,13 +260,33 @@ fn map_firmware(me: Current, phys: usize, bytes: usize) -> Result<usize, isize> 
 
 #[inline(never)]
 fn process_list(me: Current, to: usize, most: usize) -> Result<usize, isize> {
-    let mut all = [ProcessInfo::default(); 32];
+    let mut all = [ProcessInfo::default(); proc::MAX_PROCESSES];
     let count = proc::list(&mut all).min(most);
     for (i, info) in all[..count].iter_mut().enumerate() {
         info.memory_kib += (shm::made_by(info.pid.into()) / 1024) as u32;
         user::write_value(me.space, to + i * size_of::<ProcessInfo>(), info)?;
     }
     Ok(count)
+}
+
+/// See [`SyscallId::ProcessStatus`].
+#[inline(never)]
+fn process_status(
+    me: Current,
+    pid: usize,
+    to: usize,
+    start_to: usize,
+    most: usize,
+) -> Result<usize, isize> {
+    let pid = pid as u64;
+    let mut start = [0; START_INFO_MAX];
+    let (mut status, start) = proc::status(me, pid, (most > 0).then_some(&mut start))?;
+    status.memory_kib += (shm::made_by(pid) / 1024) as u32;
+    if to != 0 {
+        user::write_value(me.space, to, &status)?;
+    }
+    user::write(me.space, start_to, &start[..start.len().min(most)])?;
+    Ok(start.len())
 }
 
 #[inline(never)]

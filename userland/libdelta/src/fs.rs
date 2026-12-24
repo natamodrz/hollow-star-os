@@ -18,6 +18,8 @@ const MAX_LIST: usize = 64 * 1024;
 pub struct Stat {
     pub size: usize,
     pub is_dir: bool,
+    /// User number of the program that a path in `/proc` is about.
+    pub owner: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -123,6 +125,7 @@ pub fn stat(path: &str) -> Result<Stat> {
     Ok(Stat {
         size: reply.size as usize,
         is_dir: reply.is_dir != 0,
+        owner: reply.offset as u32,
     })
 }
 
@@ -132,7 +135,12 @@ pub fn read(path: &str) -> Result<Shm> {
     if size > MAX_FILE {
         return Err(errno::ENOMEM);
     }
-    let mut data = Shm::new(size)?;
+    // What the system writes there may have become longer since then.
+    let more = match path.starts_with("/proc/") {
+        true => 1024,
+        false => 0,
+    };
+    let mut data = Shm::new(size + more)?;
     let reply = request(MSG_VFS_READ_FILE, path, Some(&data))?;
     data.truncate(reply.size as usize);
     Ok(data)

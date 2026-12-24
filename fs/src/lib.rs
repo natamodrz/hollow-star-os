@@ -13,6 +13,7 @@ pub mod fat32;
 pub mod install;
 pub mod iso9660;
 pub mod package;
+pub mod proc;
 pub mod releases;
 pub mod sha256;
 pub mod table;
@@ -208,6 +209,9 @@ pub struct Vfs<D> {
     session: Option<Session>,
     user: u32,
     names: Names,
+    /// Knows what is in `/proc` about programs and the computer.
+    kernel: Option<&'static dyn proc::Kernel>,
+    reader: proc::Reader,
 }
 
 impl<D: Disk> Vfs<D> {
@@ -229,6 +233,8 @@ impl<D: Disk> Vfs<D> {
             session: None,
             user: 0,
             names: Names::default(),
+            kernel: None,
+            reader: proc::Reader::default(),
         };
         let mut other_names = OTHER_NAMES.iter();
         let mut count = 0;
@@ -527,6 +533,32 @@ impl<D: Disk> Vfs<D> {
         action(mount.fs.get(), &mut partition, rest)
     }
 
+    /// Where `/proc` learns about programs and the computer.
+    pub fn set_kernel(&mut self, kernel: &'static dyn proc::Kernel) {
+        self.kernel = Some(kernel);
+    }
+
+    /// Who makes the next requests, for `/proc/self`.
+    pub fn set_reader(&mut self, reader: proc::Reader) {
+        self.reader = reader;
+    }
+
+    /// User number of the program that `path` is about, or 0.
+    pub fn owner(&self, path: &str) -> u32 {
+        let inside = path.trim_matches('/').strip_prefix("proc/");
+        let program = self
+            .kernel
+            .zip(inside)
+            .and_then(|(kernel, path)| proc::program(kernel, path, self.reader));
+        program.map_or(0, |(_, status)| status.user)
+    }
+
+    /// Whether `path` without slashes around it is a folder inside `/proc`.
+    fn is_proc_folder(&self, path: &str) -> bool {
+        let inside = self.kernel.zip(path.strip_prefix("proc/"));
+        inside.is_some_and(|(kernel, path)| proc::is_folder(kernel, path, self.reader))
+    }
+
     /// Reads the accounts again, after `/user/accounts` may have changed.
     pub fn read_accounts(&mut self) {
         let mut text = [0; 4096];
@@ -664,6 +696,7 @@ impl<D: Disk> Vfs<D> {
     pub fn stat(&mut self, path: &str) -> Result<Entry> {
         match virtual_path(path) {
             Some("" | "dev" | "proc") => Ok(Entry::DIR),
+            Some(folder) if self.is_proc_folder(folder) => Ok(Entry::DIR),
             Some(file) => Ok(Entry {
                 size: self.virtual_file(file, 0, &mut Text::new(&mut []))? as u64,
                 is_dir: false,
@@ -690,9 +723,20 @@ impl<D: Disk> Vfs<D> {
             }
             Some("proc") => {
                 let _ = write!(text, "[PROC] version\n[PROC] mounts\n[PROC] disks\n");
-                let _ = write!(text, "[PROC] session\n[PROC] logins\n");
+                let _ = write!(text, "[PROC] session\n[PROC] logins\n[PROC] users\n");
+                if let Some(kernel) = self.kernel {
+                    proc::list(kernel, "", self.reader, &mut text)?;
+                }
             }
-            Some(_) => return Err(Error::NotDir),
+            Some(folder) if self.is_proc_folder(folder) => {
+                if let Some((kernel, path)) = self.kernel.zip(folder.strip_prefix("proc/")) {
+                    proc::list(kernel, path, self.reader, &mut text)?;
+                }
+            }
+            Some(file) => {
+                self.virtual_file(file, 0, &mut Text::new(&mut []))?;
+                return Err(Error::NotDir);
+            }
             None => {
                 let session = self.session.filter(|_| path.trim_matches('/') == "user");
                 let Some(session) = session else {
@@ -724,6 +768,7 @@ impl<D: Disk> Vfs<D> {
     pub fn read(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize> {
         match virtual_path(path) {
             Some("" | "dev" | "proc") => Err(Error::IsDir),
+            Some(folder) if self.is_proc_folder(folder) => Err(Error::IsDir),
             Some(file) => {
                 let mut text = Text::new(out);
                 self.virtual_file(file, offset as usize, &mut text)?;
@@ -970,7 +1015,11 @@ impl<D: Disk> Vfs<D> {
                     }
                 }
             }
-            _ => return Err(Error::NotFound),
+            _ => {
+                let inside = self.kernel.zip(name.strip_prefix("proc/"));
+                let (kernel, path) = inside.ok_or(Error::NotFound)?;
+                proc::file(kernel, path, self.reader, text)?;
+            }
         }
         Ok(text.total)
     }
@@ -1074,15 +1123,21 @@ impl<'a> Text<'a> {
     }
 }
 
-impl Write for Text<'_> {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        for byte in text.bytes() {
+impl Text<'_> {
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
             if self.total >= self.skip && self.len < self.out.len() {
                 self.out[self.len] = byte;
                 self.len += 1;
             }
             self.total += 1;
         }
+    }
+}
+
+impl Write for Text<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.bytes(text.as_bytes());
         Ok(())
     }
 }

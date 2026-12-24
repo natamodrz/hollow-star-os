@@ -15,6 +15,9 @@ struct dirent {
 typedef struct __dir DIR;
 DIR *opendir(const char *path);
 struct dirent *readdir(DIR *dir);
+/* Folders have no descriptors here: these fail with ENOTSUP. */
+int dirfd(DIR *dir);
+DIR *fdopendir(int fd);
 int closedir(DIR *dir);
 void rewinddir(DIR *dir);
 int alphasort(const struct dirent **a, const struct dirent **b);

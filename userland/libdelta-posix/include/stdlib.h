@@ -58,7 +58,7 @@ long random(void);
 void srandom(unsigned int seed);
 int atexit(void (*handler)(void));
 /* Every character is one byte. */
-#define MB_CUR_MAX 1
+#define MB_CUR_MAX 4
 int mbtowc(wchar_t *pwc, const char *s, size_t n);
 int wctomb(char *s, wchar_t wc);
 int mblen(const char *s, size_t n);

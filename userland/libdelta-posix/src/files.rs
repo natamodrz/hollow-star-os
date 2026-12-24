@@ -520,15 +520,6 @@ pub fn get(fd: c_int) -> Option<Fd> {
     *table().fds.get(usize::try_from(fd).ok()?)?
 }
 
-fn show(bytes: &[u8]) {
-    for chunk in bytes.utf8_chunks() {
-        libdelta::print(format_args!("{}", chunk.valid()));
-        if !chunk.invalid().is_empty() {
-            libdelta::print(format_args!("?"));
-        }
-    }
-}
-
 /// The thread that is showing text it took out of `OUT`, plus one. The next one takes its text only
 /// afterwards, so that the text of several threads keeps its order.
 static SHOWING: AtomicUsize = AtomicUsize::new(0);
@@ -551,7 +542,7 @@ pub fn flush_out() {
         rounds += 1;
     };
     let (bytes, len) = with_out(Out::take);
-    show(&bytes[..len]);
+    libdelta::print_bytes(&bytes[..len]);
     if mine {
         SHOWING.store(0, Ordering::Release);
     }

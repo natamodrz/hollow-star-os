@@ -2,6 +2,7 @@
  * truncate, statfs/statvfs (libdelta-posix, LGPL-2.1-or-later). The file systems have no links,
  * owners or modes, and descriptors do not remember folders, so the *at() functions work for
  * AT_FDCWD and for absolute paths. */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -43,6 +44,18 @@ static int plain(int dirfd, const char *path)
     }
     errno = dirfd < 0 ? EBADF : ENOTSUP;
     return 0;
+}
+
+int dirfd(DIR *dir)
+{
+    errno = dir ? ENOTSUP : EINVAL;
+    return -1;
+}
+
+DIR *fdopendir(int fd)
+{
+    errno = fcntl(fd, F_GETFD) < 0 ? EBADF : ENOTSUP;
+    return NULL;
 }
 
 int openat(int dirfd, const char *path, int flags, ...)

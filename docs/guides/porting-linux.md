@@ -77,7 +77,10 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Pseudoterminals (0.7.152) | `<pty.h>`: `openpty`, `login_tty`, `forkpty`, with `TIOCSWINSZ`, `SIGWINCH`, `SIGHUP`, line editing and raw mode. The slave becomes a terminal only with `login_tty` or `forkpty`; before that it is a plain socket. It has no name (`/dev/pts`, `ptsname`, `posix_openpt` do not exist), and the settings given to `openpty` are ignored. |
 | Wayland (0.7.148) | A server at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, both set for every program in C; it starts with the first `connect`. `wl_compositor`, `wl_shm`, `wl_seat` (keyboard and pointer), `wl_output`, `xdg_wm_base`, `zxdg_decoration_manager_v1` (title bars are ours). `ports/wayland/build.sh <arch>` builds `libwayland-client`, `libwayland-cursor`, `libxkbcommon`, `pixman` and `libffi` (0.7.150) with a `pkg-config` for them; `apps/wayland-test` shows the protocol without libraries. Not there yet: `xdg_popup` (closed at once), `wl_subcompositor`, clipboard, pointers of programs, buffer scales. |
 | Commands (0.7.153) | `system`, `popen` and `pclose` run `/system/bin/bash -c`. `wait3`, `wait4` (the usage is zero), `scandir`, `strptime`, `strftime`, `fsync`, `/dev/zero`, `/dev/tty`. |
-| Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and since 0.7.153 `TERM=xterm-256color`: 256 colors, second screen, scroll regions, line drawing, bracketed paste. Mouse reports are missing. |
+| Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and since 0.7.153 `TERM=xterm-256color`: 256 colors, second screen, scroll regions, line drawing, bracketed paste. Since 0.7.154 also mouse reports (`?1000`, `?1002`, `?1003`, `?1006`). |
+| `/proc` (0.7.154) | Laid out as on Linux: `/proc/<pid>/stat`, `statm`, `status`, `cmdline`, `comm`, `environ`, `/proc/self`, and `stat`, `cpuinfo`, `meminfo`, `loadavg`, `uptime`, `sys/kernel/*`. Missing: `fd`, `maps`, `io`, other threads than the first in `task`, `exe` (except `readlink("/proc/self/exe")`), `net`. Folders have the user number of the program as `st_uid`. |
+| `scanf`, `<search.h>`, `wcwidth` (0.7.154) | `fscanf` puts back one character, as the standard allows. |
+| UTF-8: `mbrtowc`, `wcstombs`, `fgetwc`, `iswalpha`, `towupper` ... (0.7.154) | Text is UTF-8 in every locale (`MB_CUR_MAX` is 4); `setlocale(LC_ALL, "")` gives `C.UTF-8`. Case of Latin, Greek and Cyrillic letters only. |
 
 `posix_spawnp` looks in `PATH`, by default `/system/apps:/system/bin:/user/apps`, and also tries
 `<name>.hsapp`.
@@ -98,8 +101,8 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 `ports/busybox/build.sh x86_64 --pack` downloads BusyBox 1.37.0 (checked by SHA-256), turns on
 the applets in `ports/busybox/applets.txt` and builds `target/ports/BusyBox-x86_64.hspkg`, which
 installs `/system/bin/busybox`. Every disk of the system has it, and Bash runs its applets as
-commands (`ls`, `grep`, ...); `busybox sh` is ash. Applets that read Linux's `/proc` (`ps`,
-`top`, `free`, `df`) are off: `apps/utilities/systools` has its own.
+commands (`ls`, `grep`, ...); `busybox sh` is ash. The applets `ps`,
+`top`, `free` and `df` are off: `apps/utilities/systools` has its own.
 
 ### 4b1. C++ programs: `tools/delta-cxx`
 
@@ -140,6 +143,17 @@ Take the usual build for games: it has 3D and talks to the desktop directly.
 
 `ports/havoc/build.sh x86_64` builds the terminal havoc, an ordinary Wayland program: its sources are
 as on Linux except for the shell and `TERMCAP` (`ports/havoc/havoc.patch`).
+
+### 4b3. Example: htop (a program with ncurses)
+
+`ports/ncurses/build.sh x86_64` builds ncurses 6.6 into `target/ports/ncurses-x86_64/prefix`: compile
+with `-I<prefix>/include -I<prefix>/include/ncursesw` and link with `-L<prefix>/lib -lncursesw`. It
+needs no terminfo files, because `xterm-256color`, `xterm`, `linux` and `vt100` are in the library
+(add others to `TERMINALS` in the script).
+
+`ports/htop/build.sh x86_64` uses it. htop is configured for Linux and reads our `/proc`; two headers
+in `ports/htop/include` stand for those of Linux and answer `ENOSYS`. The sources are not changed.
+`openat` and relatives are off (`ac_cv_func_openat=no`), because folders have no descriptors here.
 
 ### 4c. Example: Bash (a program with `configure`)
 

@@ -63,6 +63,10 @@ int rename(const char *from, const char *to);
 #define clearerr_unlocked clearerr
 int sscanf(const char *text, const char *format, ...);
 int vsscanf(const char *text, const char *format, va_list args);
+int scanf(const char *format, ...);
+int vscanf(const char *format, va_list args);
+int fscanf(FILE *file, const char *format, ...);
+int vfscanf(FILE *file, const char *format, va_list args);
 int dprintf(int fd, const char *format, ...);
 int vdprintf(int fd, const char *format, va_list args);
 int asprintf(char **out, const char *format, ...);

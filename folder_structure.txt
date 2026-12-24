@@ -41,6 +41,7 @@ hollow-star-os/
 │   ├── src/accounts.rs       # Accounts in /user/accounts, passwords, /user of the account
 │   ├── src/audio.rs          # Audio CDs: tracks as WAV files, names from CD-Text
 │   ├── src/install.rs        # Installs the system on a disk next to other systems
+│   ├── src/proc.rs           # /proc: programs and the computer as Linux shows them
 │   ├── src/releases.rs       # Versions, and the newest release in the answer of GitHub
 │   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
@@ -85,6 +86,8 @@ hollow-star-os/
 │   ├── busybox/              # BusyBox 1.37: build.sh (download, check, build, --pack) and applets.txt
 │   ├── cc-hello/             # The smallest one, run by the smoke test
 │   ├── cxx-test/             # CxxTest.hsapp: exceptions, RTTI, thread_local, threads, stdio, std::filesystem (smoke test)
+│   ├── ncurses/              # ncurses 6.6 (like MIT) for programs that fill the terminal: build.sh
+│   ├── htop/                 # htop 3.5 (GPL-2.0-or-later) over ncurses and /proc: build.sh, include (two headers of Linux)
 │   ├── neverball/            # The game Neverball 1.6 (GPL): build.sh with its libraries, pack.py and fs_hollowstar.c (data in one file)
 │   ├── wayland/              # libffi, libwayland, libxkbcommon and pixman: build.sh, closures.c, test/libs.c
 │   ├── havoc/                # The terminal havoc for Wayland: build.sh, havoc.patch

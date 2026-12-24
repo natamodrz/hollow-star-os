@@ -48,6 +48,10 @@ grep -v '^#' ports/busybox/applets.txt | grep . | while read -r option; do
   sed -i.bak "s/^# CONFIG_$option is not set/CONFIG_$option=y/" "$work/.config"
 done
 sed -i.bak "s|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH=\"$INSTALL\"|" "$work/.config"
+# Without an answer `less` shows one line only.
+sed -i.bak 's/^CONFIG_FEATURE_LESS_MAXLINES=.*/CONFIG_FEATURE_LESS_MAXLINES=9999999/' "$work/.config"
+# Clang keeps the old value of `ptr_to_globals` when that is const.
+sed -i.bak 's|^CONFIG_EXTRA_CFLAGS=.*|CONFIG_EXTRA_CFLAGS="-DBB_GLOBAL_CONST="|' "$work/.config"
 # `yes` ends with SIGPIPE once oldconfig has its answers.
 (set +o pipefail; yes "" | make_busybox oldconfig > /dev/null)
 make_busybox -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" busybox > "$work/build.log" 2>&1 ||

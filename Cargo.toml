@@ -49,6 +49,7 @@ members = [
     "apps/hello",
     "apps/hello-c",
     "apps/utilities/nettools",
+    "apps/utilities/systools",
     "apps/hello-window",
     "apps/demo3d",
     "apps/bounce",
@@ -89,7 +90,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.152"
+version = "0.7.153"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

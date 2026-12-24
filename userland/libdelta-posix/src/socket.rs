@@ -898,7 +898,8 @@ pub fn wait(fds: &mut [Pollfd], arrived: &mut [u32], end: Option<u64>) -> Result
         let kinds = c_int::from(sockets > 0) + c_int::from(locals > 0) + c_int::from(typing);
         let fits = sockets <= libdelta::delta_abi::NET_POLL_MOST
             && locals <= libdelta::delta_abi::PIPE_POLL_MOST;
-        let waits = other == 0 && kinds == 1 && fits && !nested;
+        // The terminal has no request with a time limit.
+        let waits = other == 0 && kinds == 1 && fits && !nested && !typing;
         let mut ready = 0;
         if sockets > 0 {
             ready += ask_sockets(fds, if waits { left } else { Some(0) })?;

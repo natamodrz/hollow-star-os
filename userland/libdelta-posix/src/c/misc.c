@@ -15,7 +15,6 @@ int sigdelset(sigset_t *set, int n) { *set &= ~(1UL << n); return 0; }
 int sigismember(const sigset_t *set, int n) { return (*set >> n) & 1; }
 gid_t getgid(void) { return 0; }
 gid_t getegid(void) { return 0; }
-pid_t getppid(void) { return 1; }
 mode_t umask(mode_t mask) { (void)mask; return 022; }
 
 int gethostname(char *name, size_t size) {
@@ -41,12 +40,6 @@ long sysconf(int name) {
     case _SC_PHYS_PAGES: return __delta_memory_pages();
     default: errno = EINVAL; return -1;
     }
-}
-
-int system(const char *command) {
-    (void)command;
-    errno = ENOSYS;
-    return -1;
 }
 
 /* The terminal edits whole lines and shows what is typed; programs may only ask. */
@@ -132,11 +125,21 @@ int ioctl(int fd, unsigned long request, ...) {
         memcpy(out, &size, sizeof size);
         return 0;
     }
+    /* It is the terminal of this program already. */
+    if (request == TIOCSCTTY) return 0;
     errno = EINVAL;
     return -1;
 }
 
 char *ttyname(int fd) { return isatty(fd) ? "/dev/terminal" : NULL; }
+
+int ttyname_r(int fd, char *out, size_t size) {
+    const char *name = ttyname(fd);
+    if (!name) return errno;
+    if (strlen(name) >= size) return ERANGE;
+    strcpy(out, name);
+    return 0;
+}
 
 /* Days in months, for the dates below. */
 static const int months[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
@@ -182,56 +185,17 @@ struct tm *gmtime(const time_t *when) {
 
 struct tm *localtime(const time_t *when) { return gmtime(when); }
 
+/* Also puts values that are too large or too small in order, such as the 32nd day of a month. */
 time_t mktime(struct tm *tm) {
-    long year = tm->tm_year + 1900;
-    long long days = 0;
-    for (long y = 1970; y < year; y++) days += 365 + leap(y);
-    for (long y = year; y < 1970; y++) days -= 365 + leap(y);
-    for (int m = 0; m < tm->tm_mon && m < 12; m++) days += months[m] + (m == 1 && leap(year));
+    long long month = tm->tm_mon % 12, year = tm->tm_year + 1900LL + tm->tm_mon / 12, days = 0;
+    if (month < 0) month += 12, year--;
+    for (long long y = 1970; y < year; y++) days += 365 + leap((long)y);
+    for (long long y = year; y < 1970; y++) days -= 365 + leap((long)y);
+    for (int m = 0; m < month; m++) days += months[m] + (m == 1 && leap((long)year));
     days += tm->tm_mday - 1;
-    return (time_t)(days * 86400 + tm->tm_hour * 3600 + tm->tm_min * 60 + tm->tm_sec);
-}
-
-static const char *const day_names[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-static const char *const month_names[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-
-size_t strftime(char *out, size_t size, const char *f, const struct tm *tm) {
-    size_t len = 0;
-    char part[32];
-    for (; *f; f++) {
-        if (*f != '%' || !f[1]) {
-            part[0] = *f;
-            part[1] = 0;
-        } else {
-            switch (*++f) {
-            case 'Y': snprintf(part, sizeof part, "%d", tm->tm_year + 1900); break;
-            case 'm': snprintf(part, sizeof part, "%02d", tm->tm_mon + 1); break;
-            case 'd': snprintf(part, sizeof part, "%02d", tm->tm_mday); break;
-            case 'e': snprintf(part, sizeof part, "%2d", tm->tm_mday); break;
-            case 'H': snprintf(part, sizeof part, "%02d", tm->tm_hour); break;
-            case 'M': snprintf(part, sizeof part, "%02d", tm->tm_min); break;
-            case 'S': snprintf(part, sizeof part, "%02d", tm->tm_sec); break;
-            case 'a': snprintf(part, sizeof part, "%s", day_names[tm->tm_wday % 7]); break;
-            case 'b': snprintf(part, sizeof part, "%s", month_names[tm->tm_mon % 12]); break;
-            case 'F':
-                snprintf(part, sizeof part, "%d-%02d-%02d", tm->tm_year + 1900, tm->tm_mon + 1,
-                         tm->tm_mday);
-                break;
-            case 'T':
-                snprintf(part, sizeof part, "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
-                break;
-            case '%': strcpy(part, "%"); break;
-            default: snprintf(part, sizeof part, "%%%c", *f); break;
-            }
-        }
-        size_t n = strlen(part);
-        if (len + n >= size) return 0;
-        memcpy(out + len, part, n);
-        len += n;
-    }
-    if (size) out[len] = 0;
-    return len;
+    time_t when = (time_t)(days * 86400 + tm->tm_hour * 3600LL + tm->tm_min * 60LL + tm->tm_sec);
+    gmtime_r(&when, tm);
+    return when;
 }
 
 clock_t clock(void) {

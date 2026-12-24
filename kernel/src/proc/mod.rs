@@ -20,8 +20,8 @@ use crate::sched::{self, Priority, ThreadId};
 use crate::sync::IrqSpinLock;
 use crate::{arch, ipc, shm};
 
-const MAX_PROCESSES: usize = 32;
-const MAX_USER_THREADS: usize = 64;
+const MAX_PROCESSES: usize = 64;
+const MAX_USER_THREADS: usize = 128;
 const FIRST_SECONDARY_TID: usize = 1 << 20;
 pub use delta_abi::KILLED_EXIT_CODE;
 
@@ -1168,8 +1168,8 @@ fn end(table: &mut Table, pid: u64) -> Result<(), isize> {
     Ok(())
 }
 
-/// Whether `me` may send signals to `target`: itself, its descendants and its ancestors, but not
-/// parts of the system.
+/// Whether `me` may send signals to `target`: itself, its descendants and ancestors, and other
+/// programs of the same user, but not parts of the system.
 fn may_signal(table: &mut Table, me: u64, target: u64) -> bool {
     if target == me {
         return true;
@@ -1190,7 +1190,8 @@ fn may_signal(table: &mut Table, me: u64, target: u64) -> bool {
         }
         false
     };
-    line(table, target, me) || line(table, me, target)
+    let user = |table: &mut Table, pid: u64| table.get(pid).map(|p| p.user);
+    user(table, target) == user(table, me) || line(table, target, me) || line(table, me, target)
 }
 
 /// Sends signal `n` (0 only checks) to process `target`, or to group `-target`.

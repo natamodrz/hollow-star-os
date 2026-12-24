@@ -49,7 +49,7 @@ export DELTA_ARCH="$ARCH"
 (
   cd "$work"
   # Answers that configure cannot find out by running programs.
-  ac_cv_func_strtod=yes bash_cv_job_control_missing=present bash_cv_sys_named_pipes=missing \
+  ac_cv_func_strtod=yes ac_cv_func_working_mktime=yes bash_cv_job_control_missing=present bash_cv_sys_named_pipes=missing \
   bash_cv_getcwd_malloc=yes bash_cv_func_sigsetjmp=present bash_cv_printf_a_format=no \
   bash_cv_wcwidth_broken=no bash_cv_func_strcoll_broken=no bash_cv_must_reinstall_sighandlers=no \
   bash_cv_func_ctype_nonascii=no bash_cv_dup2_broken=no bash_cv_opendir_not_robust=no \

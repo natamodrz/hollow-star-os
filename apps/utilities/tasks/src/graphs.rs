@@ -16,7 +16,7 @@ use crate::{MARGIN, TABS, TICKS};
 
 /// Seconds that a graph shows.
 pub const SECONDS: usize = 60;
-const MOST: usize = 32;
+const MOST: usize = 64;
 /// Programs that draw the screen. Without a driver for the graphics chip they do its work.
 const DRAWING: [&str; 2] = ["display driver", "desktop"];
 

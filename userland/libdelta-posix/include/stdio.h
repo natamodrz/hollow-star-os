@@ -68,6 +68,9 @@ int vdprintf(int fd, const char *format, va_list args);
 int asprintf(char **out, const char *format, ...);
 int vasprintf(char **out, const char *format, va_list args);
 FILE *fdopen(int fd, const char *mode);
+/* Bash runs the command. */
+FILE *popen(const char *command, const char *mode);
+int pclose(FILE *file);
 FILE *freopen(const char *path, const char *mode, FILE *file);
 int fseeko(FILE *file, off_t offset, int whence);
 off_t ftello(FILE *file);

@@ -11,6 +11,10 @@ extern "C" {
 #define WIFSIGNALED(s) (WTERMSIG(s) != 0 && WTERMSIG(s) != 0x7f)
 pid_t waitpid(pid_t pid, int *status, int options);
 pid_t wait(int *status);
+struct rusage;
+/* `usage` gets zeros. */
+pid_t wait3(int *status, int options, struct rusage *usage);
+pid_t wait4(pid_t pid, int *status, int options, struct rusage *usage);
 #ifndef WCOREDUMP
 #define WCOREDUMP(status) (((status) & 0x80) != 0)
 #endif

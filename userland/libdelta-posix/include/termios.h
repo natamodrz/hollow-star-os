@@ -81,6 +81,7 @@ int cfsetospeed(struct termios *settings, speed_t speed);
 #define ECHOCTL 0001000
 #define ECHOPRT 0002000
 #define ECHOKE 0004000
+#define FLUSHO 0010000
 #define B0 0
 #define B50 1
 #define B75 2

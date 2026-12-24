@@ -158,6 +158,19 @@ impl File {
         Ok(())
     }
 
+    /// Makes the file shorter, or longer with zeros.
+    fn resize(&mut self, length: usize) -> Result<(), isize> {
+        self.load()?;
+        let old = self.content.len();
+        if length > old {
+            put(&mut self.content, length - 1, &[0]).ok_or(code::ENOMEM)?;
+        } else if let Content::Write(_, len) = &mut self.content {
+            *len = length;
+        }
+        self.dirty |= length != old;
+        Ok(())
+    }
+
     fn save(&mut self) -> Result<(), isize> {
         if self.dirty {
             fs::write(self.path.as_str(), self.content.bytes())?;
@@ -290,6 +303,58 @@ pub fn settle_all() {
     });
 }
 
+/// `ftruncate` for files (`src/c/files_at.c`): 1 if `fd` is something else.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_resize_file(fd: c_int, length: i64) -> c_int {
+    let Some(file) = file(fd) else {
+        return if get(fd).is_some() { 1 } else { fail(EBADF) };
+    };
+    if file.flags & O_ACCMODE == O_RDONLY {
+        return fail(code::EINVAL);
+    }
+    let result = usize::try_from(length)
+        .map_err(|_| code::EINVAL)
+        .and_then(|length| {
+            file.settle()?;
+            file.alone(|file| {
+                file.resize(length)?;
+                match file.note {
+                    // The others only see what is on the disk.
+                    Some(_) => file.save(),
+                    None => Ok(()),
+                }
+            })
+        });
+    match result {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+/// Brings what was written to the disk. `vfsd` has no writes that wait.
+#[unsafe(no_mangle)]
+pub extern "C" fn fsync(fd: c_int) -> c_int {
+    match (file(fd), get(fd)) {
+        (Some(file), _) => match file.settle() {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        // As on Linux, there is nothing to bring from pipes and terminals.
+        (None, Some(_)) => fail(code::EINVAL),
+        (None, None) => fail(EBADF),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fdatasync(fd: c_int) -> c_int {
+    fsync(fd)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sync() {
+    settle_all();
+}
+
 /// The same for files that other programs have too, before waiting for them.
 pub fn settle_shared() {
     open_files()
@@ -371,6 +436,8 @@ pub enum Fd {
     Random,
     /// `/dev/null`: empty to read, and what is written is gone.
     Null,
+    /// `/dev/zero`: zeros without end, and what is written is gone.
+    Zero,
 }
 
 /// The devices that this library has itself.
@@ -378,6 +445,8 @@ pub fn device(name: &str) -> Option<Fd> {
     match name {
         "/dev/urandom" | "/dev/random" => Some(Fd::Random),
         "/dev/null" => Some(Fd::Null),
+        "/dev/zero" => Some(Fd::Zero),
+        "/dev/tty" | "/dev/terminal" => Some(Fd::Terminal),
         _ => None,
     }
 }
@@ -723,7 +792,7 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
             to_screen(data);
             count as isize
         }
-        Some(Fd::Null) => count as isize,
+        Some(Fd::Null | Fd::Zero) => count as isize,
         Some(
             Fd::Pipe {
                 id,
@@ -801,6 +870,10 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
     match get(fd) {
         Some(Fd::Terminal) => crate::terminal::read(out),
         Some(Fd::Null) => 0,
+        Some(Fd::Zero) => {
+            out.fill(0);
+            out.len() as isize
+        }
         Some(Fd::Random) => {
             crate::random::fill_entropy(out);
             out.len() as isize
@@ -873,7 +946,7 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
-    if get(fd) == Some(Fd::Null) {
+    if matches!(get(fd), Some(Fd::Null | Fd::Zero)) {
         return 0;
     }
     if let Some(Fd::Memory { id }) = get(fd) {
@@ -907,6 +980,11 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
     }
 }
 
+/// Path of an open file.
+pub fn path_of(fd: c_int) -> Option<Path> {
+    file(fd).map(|file| file.path)
+}
+
 /// Size, for `fstat`.
 pub fn size(fd: c_int) -> usize {
     if let Some(Fd::Memory { id }) = get(fd) {
@@ -923,7 +1001,7 @@ pub extern "C" fn close(fd: c_int) -> c_int {
     table().fds[fd as usize] = None;
     events::forget(fd);
     match what {
-        Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => 0,
+        Fd::Terminal | Fd::Random | Fd::Null | Fd::Zero | Fd::Local { .. } => 0,
         Fd::Pipe { id, write, .. } => {
             if write {
                 flush_out();
@@ -982,7 +1060,7 @@ pub fn use_terminal() {
 /// Another descriptor for the same thing.
 fn share(what: Fd) {
     match what {
-        Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => {}
+        Fd::Terminal | Fd::Random | Fd::Null | Fd::Zero | Fd::Local { .. } => {}
         Fd::Pipe { id, write, .. } => pipe::share(id, write),
         Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. } => {
             pipe::share(id, false)
@@ -1307,6 +1385,7 @@ pub fn describe_one(what: Fd, out: &mut impl Write) -> fmt::Result {
     match what {
         Fd::Terminal => out.write_str("t;"),
         Fd::Null => out.write_str("n;"),
+        Fd::Zero => out.write_str("z;"),
         Fd::Random => out.write_str("r;"),
         Fd::Local { nonblock } => write!(out, "x{}", end(nonblock)),
         Fd::Pipe {
@@ -1354,6 +1433,7 @@ pub fn take_one(text: &str) -> Option<Fd> {
     match kind {
         't' => Some(Fd::Terminal),
         'n' => Some(Fd::Null),
+        'z' => Some(Fd::Zero),
         'r' => Some(Fd::Random),
         'x' => Some(Fd::Local { nonblock }),
         'p' => Some(Fd::Pipe {
@@ -1418,7 +1498,7 @@ pub fn drop_taken(what: Fd) {
 /// Gives back what [`share_with_others`] made.
 pub fn let_go(what: Fd) {
     match what {
-        Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => {}
+        Fd::Terminal | Fd::Random | Fd::Null | Fd::Zero | Fd::Local { .. } => {}
         Fd::Pipe { id, write, .. } => pipe::close(id, write),
         Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. } => {
             pipe::close(id, false)
@@ -1545,8 +1625,52 @@ pub extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int {
     let (Some(from), Some(to)) = (path::from_c(from), path::from_c(to)) else {
         return fail(code::ENOENT);
     };
-    match fs::rename(from.as_str(), to.as_str()) {
+    let (from, to) = (from.as_str(), to.as_str());
+    // What was written under the old name belongs to the file.
+    for file in open_files().filter(|file| file.path.as_str() == from) {
+        if let Err(error) = file.settle() {
+            return fail(error);
+        }
+    }
+    let result = match fs::stat(to) {
+        Ok(_) if from == to => Ok(()),
+        Ok(old) => rename_over(from, to, old.is_dir),
+        Err(_) => fs::rename(from, to),
+    };
+    match result {
         Ok(()) => 0,
         Err(error) => fail(error),
     }
+}
+
+/// `rename` over a file that is there. The old file gets another name first and comes back if
+/// something fails, so there is always a whole one.
+fn rename_over(from: &str, to: &str, folder: bool) -> Result<(), isize> {
+    match fs::stat(from)?.is_dir {
+        // Only an empty folder gives way to another one.
+        true if folder => {
+            fs::remove(to)?;
+            return fs::rename(from, to);
+        }
+        true => return Err(-20),
+        false if folder => return Err(-21),
+        false => {}
+    }
+    // In the same folder, and short, as paths have a limit.
+    let mut name = [0; path::MOST];
+    let start = to.rfind('/').map_or(0, |slash| slash + 1);
+    name[..start].copy_from_slice(&to.as_bytes()[..start]);
+    name[start..][..8].copy_from_slice(b".000000~");
+    let mut number = libdelta::getpid();
+    for digit in name[start + 1..start + 7].iter_mut().rev() {
+        *digit = b'0' + (number % 10) as u8;
+        number /= 10;
+    }
+    let aside = core::str::from_utf8(&name[..start + 8]).map_err(|_| code::EINVAL)?;
+    fs::rename(to, aside)?;
+    if let Err(error) = fs::rename(from, to) {
+        let _ = fs::rename(aside, to);
+        return Err(error);
+    }
+    fs::remove(aside)
 }

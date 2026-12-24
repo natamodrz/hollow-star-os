@@ -848,6 +848,71 @@ static void pseudoterminals(void) {
     close(master);
 }
 
+/* What the commands of BusyBox use. */
+static void for_commands(void) {
+    char text[64] = "";
+    FILE *file = popen("echo from the shell; exit 3", "r");
+    check(file && fgets(text, sizeof text, file) && !strcmp(text, "from the shell\n"), "popen reads");
+    int status = file ? pclose(file) : -1;
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 3, "pclose gives the exit code");
+    status = system("exit 4");
+    check(system(NULL) && WIFEXITED(status) && WEXITSTATUS(status) == 4, "system");
+    struct tm when;
+    memset(&when, 0, sizeof when);
+    const char *end = strptime("Fri, 1 January 2027 09:05 PM!", "%a, %d %B %Y %I:%M %p", &when);
+    check(end && *end == '!' && when.tm_year == 127 && when.tm_mon == 0 && when.tm_mday == 1 && when.tm_hour == 21,
+          "strptime");
+    time_t seconds = mktime(&when);
+    gmtime_r(&seconds, &when);
+    check(strftime(text, sizeof text, "%V %G %j %A %y %l%p", &when) && !strcmp(text, "53 2026 001 Friday 27  9PM"),
+          "strftime");
+    snprintf(text, sizeof text, "%.2f|%5.1f|%g|%g|%e|%.0f", 3.14159, -2.25, 0.0001, 1e20, 12345.678, 2.5);
+    check(!strcmp(text, "3.14| -2.2|0.0001|1e+20|1.234568e+04|2"), "printf of floating point");
+    snprintf(text, sizeof text, "%.20f|%08.3f|%a|%Lg", 0.1, -1.5, 0.75, (long double)0.5);
+    check(!strcmp(text, "0.10000000000000000555|-001.500|0x1.8p-1|0.5"), "printf of all digits");
+    memset(&when, 0, sizeof when);
+    when.tm_year = 126, when.tm_mon = 13, when.tm_mday = 30;
+    mktime(&when);
+    check(when.tm_year == 127 && when.tm_mon == 2 && when.tm_mday == 2 && when.tm_wday == 2, "mktime in order");
+    int sized = open("/user/size.tmp", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    struct stat info;
+    check(write(sized, "abcdef", 6) == 6 && !ftruncate(sized, 3) && !ftruncate(sized, 5) && !close(sized) &&
+              !stat("/user/size.tmp", &info) && info.st_size == 5 && !truncate("/user/size.tmp", 2) &&
+              !stat("/user/size.tmp", &info) && info.st_size == 2, "ftruncate and truncate");
+    unlink("/user/size.tmp");
+    FILE *one = fopen("/user/one.tmp", "w"), *two = fopen("/user/two.tmp", "w");
+    check(one && two && fputs("new", one) >= 0 && fputs("old text", two) >= 0 && !fclose(one) && !fclose(two) &&
+              !rename("/user/one.tmp", "/user/two.tmp") && access("/user/one.tmp", 0) &&
+              !stat("/user/two.tmp", &info) && info.st_size == 3, "rename over a file");
+    unlink("/user/two.tmp");
+    struct stat other;
+    int same = open("/system/etc/../bin/bash", O_RDONLY);
+    check(!fstat(same, &info) && !stat("/system/bin/bash", &other) && info.st_ino == other.st_ino &&
+              !stat("/system/bin/busybox", &other) && info.st_ino != other.st_ino, "numbers of files");
+    close(same);
+    pid_t me = getpid(), child = fork();
+    if (child == 0) _exit(getppid() == me ? 7 : 8);
+    check(waitpid(child, &status, 0) == child && WEXITSTATUS(status) == 7, "getppid");
+    /* Nothing comes from the terminal, so this takes its time instead of looking again and again. */
+    clock_t busy = clock();
+    struct pollfd key = {0, POLLIN, 0};
+    int early = isatty(0) && poll(&key, 1, 200) == 0 && clock() - busy < 190000;
+    check(!early, "poll of the terminal waits");
+    struct dirent **list = NULL;
+    int count = scandir("/system", &list, NULL, alphasort), sorted = count > 2;
+    for (int i = 0; i < count; i++) {
+        if (i + 1 < count && strcmp(list[i]->d_name, list[i + 1]->d_name) > 0) sorted = 0;
+        free(list[i]);
+    }
+    free(list);
+    check(sorted, "scandir in order");
+    memset(text, 1, sizeof text);
+    int fd = open("/dev/zero", O_RDWR);
+    check(read(fd, text, sizeof text) == sizeof text && !text[0] && !text[63] && write(fd, text, 9) == 9, "/dev/zero");
+    close(fd);
+    check(fsync(fd) == -1 && errno == EBADF, "fsync of a closed file");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
@@ -1142,6 +1207,7 @@ int main(int argc, char **argv) {
     events();
     killed_programs();
     pseudoterminals();
+    for_commands();
 
     /* POSIX threads: create, mutex, once, TLS key, yield, join. */
     int pth_ok = 0;

@@ -76,7 +76,8 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Waiting (0.7.147) | `epoll` (also `EPOLLET` and `EPOLLONESHOT`; at most 8 lists in a program, and a program started with `exec` does not get them), `eventfd`, `timerfd` (whole milliseconds). Pipes, Unix sockets, `eventfd` and `timerfd` wait in one request for up to 18 of them; more of them, or a mix with network sockets, the terminal or a list inside a list, is looked at every 10 ms. A program can have 256 descriptors. |
 | Pseudoterminals (0.7.152) | `<pty.h>`: `openpty`, `login_tty`, `forkpty`, with `TIOCSWINSZ`, `SIGWINCH`, `SIGHUP`, line editing and raw mode. The slave becomes a terminal only with `login_tty` or `forkpty`; before that it is a plain socket. It has no name (`/dev/pts`, `ptsname`, `posix_openpt` do not exist), and the settings given to `openpty` are ignored. |
 | Wayland (0.7.148) | A server at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, both set for every program in C; it starts with the first `connect`. `wl_compositor`, `wl_shm`, `wl_seat` (keyboard and pointer), `wl_output`, `xdg_wm_base`, `zxdg_decoration_manager_v1` (title bars are ours). `ports/wayland/build.sh <arch>` builds `libwayland-client`, `libwayland-cursor`, `libxkbcommon`, `pixman` and `libffi` (0.7.150) with a `pkg-config` for them; `apps/wayland-test` shows the protocol without libraries. Not there yet: `xdg_popup` (closed at once), `wl_subcompositor`, clipboard, pointers of programs, buffer scales. |
-| Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and the escape sequences of `TERMCAP` |
+| Commands (0.7.153) | `system`, `popen` and `pclose` run `/system/bin/bash -c`. `wait3`, `wait4` (the usage is zero), `scandir`, `strptime`, `strftime`, `fsync`, `/dev/zero`, `/dev/tty`. |
+| Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and since 0.7.153 `TERM=xterm-256color`: 256 colors, second screen, scroll regions, line drawing, bracketed paste. Mouse reports are missing. |
 
 `posix_spawnp` looks in `PATH`, by default `/system/apps:/system/bin:/user/apps`, and also tries
 `<name>.hsapp`.
@@ -89,7 +90,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Reverse DNS (`gethostbyaddr`, names in `getnameinfo`) | Returns no name; show the numbers. |
 | `siginfo_t`, `SA_SIGINFO`, `ITIMER_VIRTUAL`/`ITIMER_PROF` | Not available yet (`alarm` and `setitimer(ITIMER_REAL)` work). |
 | `waitpid` for one group (`0`, `-group`) | Waits for any child. |
-| `system()` | Returns `ENOSYS`; use `posix_spawn`. |
+| Whole disks (`/dev/sda`) | Programs in C cannot open them, so `dd` copies only files. |
 | Users and permissions | `getuid` and friends return 0. |
 
 ### 4b. Example: BusyBox
@@ -97,8 +98,8 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 `ports/busybox/build.sh x86_64 --pack` downloads BusyBox 1.37.0 (checked by SHA-256), turns on
 the applets in `ports/busybox/applets.txt` and builds `target/ports/BusyBox-x86_64.hspkg`, which
 installs `/system/bin/busybox`. Every disk of the system has it, and Bash runs its applets as
-commands (`ls`, `grep`, ...); `busybox sh` is ash. Applets that need floating point (`seq`,
-`awk`, `dc`) are off.
+commands (`ls`, `grep`, ...); `busybox sh` is ash. Applets that read Linux's `/proc` (`ps`,
+`top`, `free`, `df`) are off: `apps/utilities/systools` has its own.
 
 ### 4b1. C++ programs: `tools/delta-cxx`
 

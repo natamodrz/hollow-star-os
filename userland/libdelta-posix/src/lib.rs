@@ -210,6 +210,16 @@ pub extern "C" fn getpid() -> c_int {
     libdelta::getpid() as c_int
 }
 
+/// The program that started this one, or 1 when that has ended.
+#[unsafe(no_mangle)]
+pub extern "C" fn getppid() -> c_int {
+    let mut list = [libdelta::delta_abi::ProcessInfo::default(); 64];
+    let count = libdelta::processes(&mut list).unwrap_or(0);
+    let me = libdelta::getpid();
+    let mine = list[..count].iter().find(|p| p.pid as usize == me);
+    mine.map_or(1, |p| (p.parent as c_int).max(1))
+}
+
 /// Error of the last call that failed.
 #[unsafe(no_mangle)]
 pub static mut errno: c_int = 0;

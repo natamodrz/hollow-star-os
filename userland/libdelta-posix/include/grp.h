@@ -18,6 +18,7 @@ void endgrent(void);
 struct group *getgrent(void);
 int getgroups(int size, gid_t list[]);
 int setgroups(size_t size, const gid_t *list);
+int getgrouplist(const char *user, gid_t group, gid_t *list, int *count);
 int initgroups(const char *user, gid_t group);
 #ifdef __cplusplus
 }

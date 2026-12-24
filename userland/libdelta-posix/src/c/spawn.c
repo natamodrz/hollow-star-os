@@ -1,6 +1,7 @@
 /* posix_spawn and the exec family, for C programs (libdelta-posix). The new program is started
  * from its file, and the steps of the file actions are done when it starts. */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -91,11 +92,36 @@ static int find_program(const char *name, char *path, size_t size) {
     return ENOENT;
 }
 
+/* Commands without a file of their own: `ls` is /system/bin/busybox with the name "ls". The names
+ * are in lists next to the programs, one in each line. */
+static int find_applet(const char *name, char *path) {
+    static const char *const programs[] = {"/system/bin/busybox", "/system/bin/nettools", "/system/bin/systools"};
+    size_t len = strlen(name);
+    if (!len || len > 30 || strchr(name, '/')) return ENOENT;
+    char wanted[34] = "\n", list[4096] = "\n";
+    strcat(strcpy(wanted + 1, name), "\n");
+    int error = errno, result = ENOENT;
+    for (int i = 0; i < 3 && result; i++) {
+        int fd = open(strcat(strcpy(path, programs[i]), ".applets"), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t got = read(fd, list + 1, sizeof list - 2);
+        close(fd);
+        list[got > 0 ? got + 1 : 1] = 0;
+        if (strstr(list, wanted)) {
+            strcpy(path, programs[i]);
+            result = 0;
+        }
+    }
+    errno = error;
+    return result;
+}
+
 int execv(const char *path, char *const argv[]) { return execve(path, argv, environ); }
 
 int execvpe(const char *name, char *const argv[], char *const envp[]) {
     char path[256];
     int result = find_program(name, path, sizeof path);
+    if (result == ENOENT) result = find_applet(name, path);
     if (result) {
         errno = result;
         return -1;
@@ -139,6 +165,7 @@ int posix_spawnp(pid_t *pid, const char *name, const posix_spawn_file_actions_t 
                  const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
     char path[256];
     int result = find_program(name, path, sizeof path);
+    if (result == ENOENT) result = find_applet(name, path);
     if (result) return result;
     return posix_spawn(pid, path, actions, attr, argv, envp);
 }

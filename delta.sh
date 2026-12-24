@@ -242,6 +242,7 @@ system_files() {
   # Names of the network commands, which Bash runs like those of BusyBox.
   echo "drivers/drv-host/Info=/system/Library/Extensions/Host.dkex/Info"
   echo "apps/utilities/nettools/nettools.applets=/system/bin/nettools.applets"
+  echo "apps/utilities/systools/systools.applets=/system/bin/systools.applets"
   # Default values of settings, which Settings shows and goes back to.
   echo "userland/libdelta-ui/defaults.cfg=/system/config/defaults.cfg"
   root_files

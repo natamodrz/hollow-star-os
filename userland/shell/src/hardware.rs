@@ -269,7 +269,7 @@ fn sector(disk: u64, number: u64) -> Result<()> {
 }
 
 fn processes() -> Result<()> {
-    let mut all = [ProcessInfo::default(); 32];
+    let mut all = [ProcessInfo::default(); 64];
     let count = libdelta::processes(&mut all)?;
     println!("  pid parent  user     cpu s   KiB  name");
     for process in &all[..count] {

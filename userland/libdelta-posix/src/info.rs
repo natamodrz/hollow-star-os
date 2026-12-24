@@ -40,7 +40,17 @@ pub struct Stat {
     st_ctim: Timespec,
 }
 
-fn fill(out: *mut Stat, mode: u32, size: usize) -> c_int {
+/// Number of a file, from its path: file systems have none here, but programs such as `tar` and `cp`
+/// see by it whether two names are the same file.
+fn number(path: &str) -> i64 {
+    // FNV-1a.
+    let hash = path.bytes().fold(0xCBF2_9CE4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+    });
+    (hash >> 1) as i64 | 1
+}
+
+fn fill(out: *mut Stat, mode: u32, size: usize, number: i64) -> c_int {
     if out.is_null() {
         return fail(code::EINVAL);
     }
@@ -50,7 +60,7 @@ fn fill(out: *mut Stat, mode: u32, size: usize) -> c_int {
     };
     let stat = Stat {
         st_dev: 1,
-        st_ino: 1,
+        st_ino: number,
         // Everybody may read and write; there are no owners yet.
         st_mode: mode | if mode == S_IFDIR { 0o755 } else { 0o644 },
         st_nlink: 1,
@@ -77,11 +87,11 @@ pub unsafe extern "C" fn stat(name: *const c_char, out: *mut Stat) -> c_int {
         return fail(code::ENOENT);
     };
     if files::device(path.as_str()).is_some() {
-        return fill(out, S_IFCHR, 0);
+        return fill(out, S_IFCHR, 0, number(path.as_str()));
     }
     match fs::stat(path.as_str()) {
-        Ok(found) if found.is_dir => fill(out, S_IFDIR, 0),
-        Ok(found) => fill(out, S_IFREG, found.size),
+        Ok(found) if found.is_dir => fill(out, S_IFDIR, 0, number(path.as_str())),
+        Ok(found) => fill(out, S_IFREG, found.size, number(path.as_str())),
         Err(error) => fail(error),
     }
 }
@@ -98,14 +108,19 @@ pub unsafe extern "C" fn lstat(name: *const c_char, out: *mut Stat) -> c_int {
 /// `out` has room for a `struct stat`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
+    // Things without a name have the number of their descriptor.
+    let other = i64::from(fd) + 2;
     match files::get(fd) {
-        Some(Fd::Terminal | Fd::Random | Fd::Null) => fill(out, S_IFCHR, 0),
-        Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0),
+        Some(Fd::Terminal | Fd::Random | Fd::Null | Fd::Zero) => fill(out, S_IFCHR, 0, other),
+        Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0, other),
         Some(Fd::Socket { .. } | Fd::Pair { .. } | Fd::Local { .. } | Fd::Listener { .. }) => {
-            fill(out, S_IFSOCK, 0)
+            fill(out, S_IFSOCK, 0, other)
         }
-        Some(Fd::Counter { .. } | Fd::Epoll(_)) => fill(out, 0, 0),
-        Some(Fd::File(_) | Fd::Memory { .. }) => fill(out, S_IFREG, files::size(fd)),
+        Some(Fd::Counter { .. } | Fd::Epoll(_)) => fill(out, 0, 0, other),
+        Some(Fd::File(_) | Fd::Memory { .. }) => {
+            let number = files::path_of(fd).map_or(other, |path| number(path.as_str()));
+            fill(out, S_IFREG, files::size(fd), number)
+        }
         None => fail(files::EBADF),
     }
 }

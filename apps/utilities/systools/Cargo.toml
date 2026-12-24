@@ -1,0 +1,15 @@
+[package]
+name = "systools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Commands about programs, memory and disks for the terminal: ps, top, free, df, uptime, pidof, killall"
+
+[[bin]]
+name = "systools"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-posix = { path = "../../../userland/libdelta-posix" }

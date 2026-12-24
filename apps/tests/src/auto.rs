@@ -216,7 +216,7 @@ fn computer(report: &mut Report) -> bool {
 }
 
 fn programs(report: &mut Report) -> bool {
-    let mut list = [ProcessInfo::default(); 32];
+    let mut list = [ProcessInfo::default(); 64];
     let Ok(count) = processes(&mut list) else {
         return false;
     };

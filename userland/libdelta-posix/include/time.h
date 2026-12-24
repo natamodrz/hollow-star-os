@@ -18,6 +18,8 @@ typedef int clockid_t;
 /* Seconds since 1970, from the clock of the PC (local time). */
 time_t time(time_t *out);
 int clock_gettime(clockid_t clock, struct timespec *out);
+/* Always fails: only the settings set the clock. */
+int clock_settime(clockid_t clock, const struct timespec *now);
 struct itimerspec {
     struct timespec it_interval, it_value;
 };
@@ -29,6 +31,9 @@ struct tm *localtime(const time_t *when);
 struct tm *localtime_r(const time_t *when, struct tm *out);
 time_t mktime(struct tm *tm);
 size_t strftime(char *out, size_t size, const char *format, const struct tm *tm);
+char *strptime(const char *text, const char *format, struct tm *tm);
+/* The clock has local time, and there are no time zones. */
+void tzset(void);
 char *asctime(const struct tm *time);
 char *asctime_r(const struct tm *time, char *out);
 char *ctime(const time_t *when);

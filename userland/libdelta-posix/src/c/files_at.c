@@ -77,41 +77,36 @@ int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
     return plain(dirfd, path) ? chmod(path, mode) : -1;
 }
 
-int truncate(const char *path, off_t length)
-{
-    int fd, result;
-    if (length != 0) {
-        /* Files are written whole; only emptying one is possible here. */
-        struct stat info;
-        if (stat(path, &info) == 0 && info.st_size == length) {
-            return 0;
-        }
-        errno = ENOTSUP;
-        return -1;
-    }
-    fd = open(path, O_WRONLY | O_TRUNC);
-    if (fd < 0) {
-        return -1;
-    }
-    result = close(fd);
-    return result;
-}
-
-/* Shared memory (src/memory.rs): 1 if `fd` is something else. */
+/* Shared memory (src/memory.rs) and files (src/files.rs): 1 if `fd` is something else. */
 int __delta_resize_memory(int fd, int64_t length);
+int __delta_resize_file(int fd, int64_t length);
 
 int ftruncate(int fd, off_t length)
 {
-    struct stat info;
     int result = __delta_resize_memory(fd, length);
-    if (result <= 0) {
-        return result;
+    if (result > 0) {
+        result = __delta_resize_file(fd, length);
     }
-    if (fstat(fd, &info) == 0 && info.st_size == length) {
-        return 0;
+    if (result > 0) {
+        errno = EINVAL;
+        return -1;
     }
-    errno = ENOTSUP;
-    return -1;
+    return result;
+}
+
+int truncate(const char *path, off_t length)
+{
+    int result, error, fd = open(path, O_WRONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    result = ftruncate(fd, length);
+    error = errno;
+    if (close(fd) != 0) {
+        return -1;
+    }
+    errno = error;
+    return result;
 }
 
 /* Returns the error instead of setting errno. */

@@ -30,7 +30,7 @@ const TOP: i32 = 98;
 /// Height of the page tabs.
 const TABS: i32 = 40;
 const ROW: i32 = 22;
-const MOST: usize = 32;
+const MOST: usize = 64;
 /// Timer ticks per second.
 const TICKS: u64 = 100;
 

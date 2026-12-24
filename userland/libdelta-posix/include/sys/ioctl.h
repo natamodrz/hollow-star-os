@@ -6,6 +6,7 @@ extern "C" {
 struct winsize {
     unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel;
 };
+#define TIOCSCTTY 0x540E
 #define TIOCGWINSZ 0x5413
 /* For pseudoterminals (<pty.h>). Other terminals keep their own size. */
 #define TIOCSWINSZ 0x5414

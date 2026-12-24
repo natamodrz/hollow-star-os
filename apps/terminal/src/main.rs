@@ -6,6 +6,7 @@
 //! `star>` runs on the serial port, and here as the command `star`.
 
 mod screen;
+mod style;
 
 use core::fmt::Write;
 
@@ -35,6 +36,10 @@ const MARGIN: usize = 8;
 const COLUMNS: usize = 80;
 const ROWS: usize = 25;
 
+/// Items of the menu, with characters that no key has.
+const SELECT_ALL: char = '\u{F001}';
+const CLEAR: char = '\u{F002}';
+
 /// The shell of every Terminal.
 const BASH: &str = "/system/bin/bash";
 
@@ -60,7 +65,13 @@ fn run() -> Result<()> {
     window.set_menus(|bar| {
         bar.menu(tr("Edit", "Edycja"))
             .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
-            .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0');
+            .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0')
+            .item(
+                tr("Select all", "Zaznacz wszystko"),
+                KeyCode::Function,
+                SELECT_ALL,
+            )
+            .item(tr("Clear", "Wyczyść"), KeyCode::Function, CLEAR);
     });
     let program = Window::argument()?;
     let started = start_bash(&program);
@@ -90,11 +101,15 @@ fn run() -> Result<()> {
     let mut changed = true;
     let mut last_look = 0;
     loop {
+        let mut quiet = true;
         if let Ok(msg) = port_recv_timeout(port, 1) {
             changed |= serve(&msg, screen, &mut terminal);
+            quiet = false;
         }
         let now = uptime_ms();
-        if now == last_look {
+        // Programs wait for each answer, and showing the window takes longer than writing: while
+        // they write without a break, only some of the pictures are shown.
+        if now == last_look || (!quiet && now - last_look < BUSY_LOOK_MS) {
             continue;
         }
         last_look = now;
@@ -131,13 +146,20 @@ fn run() -> Result<()> {
     }
 }
 
+/// Time between two looks at the window while a program writes without a break.
+const BUSY_LOOK_MS: u64 = 30;
+
 /// Variables of shells started from disk. `TERMCAP` describes what [`Screen`] understands.
 const ENVIRONMENT: [&str; 4] = [
     "PATH=/system/bin:/user/bin",
-    "TERM=hollow",
-    "TERMCAP=hollow|Hollow Star terminal:am:bs:co#80:li#25:le=^H:nd=\\E[C:up=\\E[A:\
-     do=^J:ce=\\E[K:cd=\\E[J:cl=\\E[H\\E[J:cm=\\E[%i%d;%dH:ho=\\E[H:\
-     ku=\\E[A:kd=\\E[B:kr=\\E[C:kl=\\E[D:kh=\\E[H:@7=\\E[F:kD=\\E[3~:kP=\\E[5~:kN=\\E[6~:\
+    "TERM=xterm-256color",
+    "TERMCAP=xterm-256color|Hollow Star terminal:am:bs:km:mi:ms:co#80:li#25:Co#256:\
+     le=^H:nd=\\E[C:up=\\E[A:do=^J:cr=^M:ce=\\E[K:cb=\\E[1K:cd=\\E[J:cl=\\E[H\\E[2J:\
+     cm=\\E[%i%d;%dH:ho=\\E[H:cs=\\E[%i%d;%dr:sr=\\EM:al=\\E[L:dl=\\E[M:AL=\\E[%dL:DL=\\E[%dM:\
+     im=\\E[4h:ei=\\E[4l:IC=\\E[%d@:dc=\\E[P:DC=\\E[%dP:ec=\\E[%dX:\
+     so=\\E[7m:se=\\E[27m:us=\\E[4m:ue=\\E[24m:md=\\E[1m:mh=\\E[2m:mr=\\E[7m:me=\\E[m:\
+     vi=\\E[?25l:ve=\\E[?25h:ti=\\E[?1049h:te=\\E[?1049l:ks=\\E[?1h:ke=\\E[?1l:kb=\\177:\
+     ku=\\EOA:kd=\\EOB:kr=\\EOC:kl=\\EOD:kh=\\EOH:@7=\\EOF:kD=\\E[3~:kP=\\E[5~:kN=\\E[6~:\
      k1=\\EOP:k2=\\EOQ:k3=\\EOR:k4=\\EOS:k5=\\E[15~:k6=\\E[17~:k7=\\E[18~:k8=\\E[19~:\
      k9=\\E[20~:k;=\\E[21~:F1=\\E[23~:F2=\\E[24~:",
     "LANG=C",
@@ -192,6 +214,10 @@ fn serve(msg: &IpcMessage, screen: &mut Screen, terminal: &mut Terminal) -> bool
             let mut reply = IpcMessage::new(MSG_UART_ACK);
             reply.len = msg.payload().len() as u32;
             let _ = port_reply(msg, &reply);
+            let answer = screen.take_answer();
+            if !answer.is_empty() {
+                terminal.input.type_bytes(answer.as_bytes(), screen);
+            }
             true
         }
         MSG_UART_READ => terminal.input.request(msg, screen),
@@ -368,12 +394,16 @@ fn react(event: Event, screen: &mut Screen, terminal: &mut Terminal) -> bool {
         }
         Event::Key(KeyCode::CtrlV, _) => {
             if let Ok(text) = client::paste(&mut [0; CLIPBOARD_SIZE]) {
-                let mut changed = false;
+                let marks = match screen.marks_paste {
+                    true => ["\x1b[200~", "\x1b[201~"],
+                    false => [""; 2],
+                };
+                let mut changed = terminal.input.type_bytes(marks[0].as_bytes(), screen);
                 for byte in text.bytes() {
                     let byte = if byte == b'\n' { b'\r' } else { byte };
                     changed |= terminal.input.type_bytes(&[byte], screen);
                 }
-                return changed;
+                return terminal.input.type_bytes(marks[1].as_bytes(), screen) || changed;
             }
         }
         Event::Resize { width, height } => {
@@ -382,11 +412,38 @@ fn react(event: Event, screen: &mut Screen, terminal: &mut Terminal) -> bool {
             return true;
         }
         Event::Settings => return true,
+        Event::Key(KeyCode::Function, SELECT_ALL) => {
+            screen.select_all();
+            return true;
+        }
+        // Forgets the older lines, and Bash clears the rest.
+        Event::Key(KeyCode::Function, CLEAR) => {
+            screen.write(b"\x1b[3J");
+            terminal.input.type_bytes(b"\x0c", screen);
+            return true;
+        }
         Event::Key(key, ch) if key_bytes(key, ch).is_some() => {
-            let bytes = key_bytes(key, ch).unwrap_or_default();
+            let bytes = match key_bytes(key, ch).unwrap_or_default() {
+                [0x1b, b'[', key @ (b'A'..=b'D' | b'F' | b'H')] if screen.application_keys => {
+                    &[0x1b, b'O', *key]
+                }
+                bytes => bytes,
+            };
             return terminal.input.type_bytes(bytes, screen);
         }
         Event::Drop { path, .. } => return terminal.input.type_bytes(path.as_bytes(), screen),
+        // Editors and similar move their own text.
+        Event::Scroll(steps) if screen.is_full() => {
+            let key = if steps > 0 {
+                KeyCode::Up
+            } else {
+                KeyCode::Down
+            };
+            for _ in 0..3 * steps.unsigned_abs() {
+                react(Event::Key(key, '\0'), screen, terminal);
+            }
+            return true;
+        }
         Event::Scroll(steps) => {
             screen.scroll(i32::from(steps) * 3);
             return true;

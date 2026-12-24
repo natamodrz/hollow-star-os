@@ -1,5 +1,5 @@
 /* printf and FILE, for C programs (libdelta-posix). The bytes go through read and write, so the
- * Rust part decides where they end up. No floating point: programs are built without it. */
+ * Rust part decides where they end up. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include "float-text.h"
 
 struct FILE {
     int fd;
@@ -108,11 +110,13 @@ static int format(struct sink *sink, const char *f, va_list args) {
                 while (*f >= '0' && *f <= '9') precision = precision * 10 + *f++ - '0';
             }
         }
-        int size = 0; /* 1 long, 2 long long, -1 short, -2 char, 3 size_t/intmax/ptrdiff */
+        int size = 0; /* 1 long, 2 long long and intmax, -1 short, -2 char, 3 size_t/ptrdiff, 4 long double */
         for (;; f++) {
             if (*f == 'l') size = size == 1 ? 2 : 1;
             else if (*f == 'h') size = size == -1 ? -2 : -1;
-            else if (*f == 'z' || *f == 'j' || *f == 't') size = 3;
+            else if (*f == 'z' || *f == 't') size = 3;
+            else if (*f == 'j' || *f == 'q') size = 2;
+            else if (*f == 'L') size = 4;
             else break;
         }
         char c = *f;
@@ -140,6 +144,28 @@ static int format(struct sink *sink, const char *f, va_list args) {
             *va_arg(args, int *) = (int)sink->len;
             continue;
         }
+        if ((c | 32) == 'a' || ((c | 32) >= 'e' && (c | 32) <= 'g')) {
+            double number = size == 4 ? (double)va_arg(args, long double) : va_arg(args, double);
+            char text[FLOAT_TEXT];
+            size_t zeros_at;
+            int zeros, minus = __builtin_signbit(number) != 0;
+            size_t len = __delta_float_text(text, minus ? -number : number, c, precision, alternate, &zeros_at, &zeros);
+            int real = text[0] >= '0' && text[0] <= '9';
+            /* The sign and 0x are before zeros that fill the width. */
+            char prefix[4] = {0};
+            if (minus || plus || space) prefix[0] = minus ? '-' : plus ? '+' : ' ';
+            if ((c | 32) == 'a' && real) strcat(prefix, c == 'a' ? "0x" : "0X");
+            int rest = width - (int)(strlen(prefix) + len) - zeros;
+            if (!left && !(zero && real)) pad(sink, ' ', rest);
+            for (const char *p = prefix; *p; p++) emit(sink, *p);
+            if (!left && zero && real) pad(sink, '0', rest);
+            for (size_t i = 0; i <= len; i++) {
+                if (i == zeros_at) pad(sink, '0', zeros);
+                if (i < len) emit(sink, text[i]);
+            }
+            if (left) pad(sink, ' ', rest);
+            continue;
+        }
         unsigned long long value;
         int negative = 0, base = 10, upper = 0;
         if (c == 'd' || c == 'i') {
@@ -164,7 +190,7 @@ static int format(struct sink *sink, const char *f, va_list args) {
             base = c == 'o' ? 8 : c == 'u' ? 10 : 16;
             upper = c == 'X';
         } else {
-            /* Not known, or floating point: shown as it is. */
+            /* Not known: shown as it is. */
             emit(sink, '%');
             emit(sink, c);
             continue;

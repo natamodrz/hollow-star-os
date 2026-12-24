@@ -42,6 +42,7 @@ long strtol(const char *s, char **end, int base) {
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
 long atol(const char *s) { return strtol(s, NULL, 10); }
 int abs(int x) { return x < 0 ? -x : x; }
+long long llabs(long long x) { return x < 0 ? -x : x; }
 long labs(long x) { return x < 0 ? -x : x; }
 
 static unsigned long long seed = 1;

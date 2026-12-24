@@ -365,6 +365,34 @@ static void *late_write(void *arg) {
     return NULL;
 }
 
+/* Ends of programs that were killed close by themselves. */
+static void killed_programs(void) {
+    int fds[2], pair[2];
+    char byte;
+    check(pipe(fds) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "a pipe and a pair");
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        close(pair[0]);
+        write(fds[1], "x", 1);
+        for (;;) pause();
+    }
+    close(fds[1]);
+    close(pair[1]);
+    check(read(fds[0], &byte, 1) == 1 && byte == 'x', "the other program runs");
+    struct pollfd wait = {.fd = pair[0], .events = POLLIN};
+    check(poll(&wait, 1, 1500) == 0, "its ends stay open");
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    long start = now_ms();
+    check(read(fds[0], &byte, 1) == 0, "the end of a pipe of a killed program");
+    check(poll(&wait, 1, 3000) == 1 && read(pair[0], &byte, 1) == 0,
+          "and of its socket");
+    check(now_ms() - start < 2500, "soon");
+    close(fds[0]);
+    close(pair[0]);
+}
+
 static void events(void) {
     eventfd_t value = 0;
     int event = eventfd(3, EFD_NONBLOCK);
@@ -700,6 +728,7 @@ int main(int argc, char **argv) {
         local_sockets();
         shared_memory();
         events();
+        killed_programs();
         printf(failures ? "POSIX FAILED (%d)\n" : "SERVER PARTS OK\n", failures);
         return failures != 0;
     }
@@ -977,6 +1006,7 @@ int main(int argc, char **argv) {
     local_sockets();
     shared_memory();
     events();
+    killed_programs();
 
     /* POSIX threads: create, mutex, once, TLS key, yield, join. */
     int pth_ok = 0;

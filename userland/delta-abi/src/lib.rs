@@ -371,6 +371,10 @@ pub const MSG_COUNTER_TIMER: u64 = 0x7B6;
 pub const MSG_COUNTER_TAKE: u64 = 0x7B7;
 /// Adds to a counter: `data` = `u64`, then `mode` as above for when it is full.
 pub const MSG_COUNTER_ADD: u64 = 0x7B8;
+/// The process `data[1..5]` (`u32`) has one end of the caller from now on: `flags` and `data[0]` as
+/// in [`MSG_PIPE_CLOSE`]. After starting a program with it, so that its ends close when it is
+/// killed.
+pub const MSG_PIPE_GIVE: u64 = 0x7B9;
 /// [`MSG_MEMORY_OPEN`]: make the memory if the name is new.
 pub const MEMORY_CREATE: u32 = 1;
 /// [`MSG_MEMORY_OPEN`]: `EEXIST` if the name is there.
@@ -680,6 +684,12 @@ pub const DESKTOP_POLL_LOCK: u32 = 16;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: also deliver [`KeyCode::KeyDown`] and
 /// [`KeyCode::KeyUp`] for every key, as games need (Standard edition).
 pub const DESKTOP_POLL_RAW: u32 = 32;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: events of all numbered windows of the program (see
+/// [`DESKTOP_ASKS_CLOSE`]), with the number of the window in `width` (Standard edition).
+pub const DESKTOP_POLL_ALL: u32 = 64;
+/// `flags` value for [`MSG_DESKTOP_PRESENT`]: answer at once. The window gets
+/// [`KeyCode::Presented`] when its picture is on the screen (Standard edition).
+pub const DESKTOP_PRESENT_LATER: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the picture behind all windows (Standard edition).
 pub const DESKTOP_BACKGROUND: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the program understands [`KeyCode::Resize`]
@@ -692,6 +702,15 @@ pub const DESKTOP_BORDERLESS: u32 = 8;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: automatically activate Game Mode while this window
 /// is open (disables blur/wallpaper motion and shows the monochrome controller icon in the tray).
 pub const DESKTOP_GAME_MODE: u32 = 16;
+/// `flags` value for [`MSG_DESKTOP_CONNECT`]: the close button does not end the program, which gets
+/// [`KeyCode::CloseWindow`] instead (Standard edition).
+///
+/// A program can have several windows: `key_ch` of the [`DesktopPacket`] in its requests is the
+/// number of the window that it means, from 1 on; 0 is the only window of other programs.
+/// [`MSG_DESKTOP_EXIT_TO_SHELL`] with a number closes one window. Numbered windows also get
+/// movements without a button, [`KeyCode::KeyDown`], [`KeyCode::KeyUp`], [`KeyCode::Focus`] and
+/// [`KeyCode::PointerLeave`], and connecting again with `shm_id` 0 changes their title.
+pub const DESKTOP_ASKS_CLOSE: u32 = 32;
 /// Bits of `flags` for [`MSG_DESKTOP_CONNECT`] from here on: the width in pixels of a panel at the
 /// left edge of the window that the desktop may show as glass in a theme of glass, where its
 /// pixels have the color of panels (Standard edition).
@@ -1535,6 +1554,14 @@ pub enum KeyCode {
     /// A key went up (`ch` = its USB HID usage). `ch` 0: the window lost the keyboard, so every key
     /// counts as up. Only with [`DESKTOP_POLL_RAW`]. Standard edition.
     KeyUp = 79,
+    /// The user wants to close a window with [`DESKTOP_ASKS_CLOSE`]. Standard edition.
+    CloseWindow = 80,
+    /// A numbered window has got the keyboard (`ch` = 1) or lost it (0). Standard edition.
+    Focus = 81,
+    /// The pointer is no longer over the content of a numbered window. Standard edition.
+    PointerLeave = 82,
+    /// The picture from [`DESKTOP_PRESENT_LATER`] is on the screen. Standard edition.
+    Presented = 83,
 }
 
 /// `ch` of [`KeyCode::Volume`]. Standard edition.
@@ -1597,6 +1624,10 @@ impl KeyCode {
             77 => Self::SuperLetter,
             78 => Self::KeyDown,
             79 => Self::KeyUp,
+            80 => Self::CloseWindow,
+            81 => Self::Focus,
+            82 => Self::PointerLeave,
+            83 => Self::Presented,
             _ => Self::None,
         }
     }
@@ -2570,10 +2601,10 @@ mod tests {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
         assert_eq!(KeyCode::from_u8(28), KeyCode::None);
-        for raw in 64..=79 {
+        for raw in 64..=83 {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
-        assert_eq!(KeyCode::from_u8(80), KeyCode::None);
+        assert_eq!(KeyCode::from_u8(84), KeyCode::None);
     }
 
     #[test]

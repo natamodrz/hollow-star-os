@@ -54,6 +54,7 @@ hollow-star-os/
 │   ├── libdelta-posix/       # C/C++ library (stdio, stdlib, math.h/libm, cxxabi, GLES/gl.h + libGLESv1_CM.a, GLES2/gl2.h + libGLESv2.a in src/gles2, CL/cl.h + libOpenCL.a in src/cl, files, pipes, fork/exec, posix_spawn, folders, time, pthread 1:1 SMP, signal.rs, terminal.rs, socket.rs, local.rs (AF_UNIX), events.rs (epoll, eventfd, timerfd), audio.rs, window.rs with raw keys, random.rs) and C headers (delta/window.h, delta/audio.h, delta/program.h)
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc
 │   ├── pipes/                # Pipes, AF_UNIX sockets, shared memory and timers (svc.pipe) for programs in C
+│   ├── wayland/              # Wayland server: windows of programs from Linux on the desktop (client.rs, requests.rs, surface.rs, screen.rs, input.rs, keymap.xkb)
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Kernel console star> (serial port, and /system/bin/star in the Terminal; login.rs, hardware.rs)
@@ -94,6 +95,7 @@ hollow-star-os/
 │   ├── vk-cube/              # Turning cube drawn with libvulkan (example of TBA-23)
 │   ├── disk-apps.txt         # Programs put on every system disk as /system/apps/<Name>.hsapp/exec
 │   ├── posix-test/           # Checks the POSIX layer in the smoke test (pipes, posix_spawn, folders)
+│   ├── wayland-test/         # Small Wayland client in C without libwayland; "check" tests the server
 │   ├── net-test/             # Checks BSD sockets in C in the smoke test (TCP, UDP, select, ping)
 │   ├── help/                 # Pages about the system and its programs
 │   ├── install/              # Installs the system on a hard disk or SSD (icon of the live system)

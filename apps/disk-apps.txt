@@ -5,11 +5,13 @@ drv-host /system/Library/Extensions/Host.dkex/exec
 hello-app /system/apps/Hello.hsapp/exec
 hello-c /system/apps/HelloC.hsapp/exec
 posix-test /system/apps/PosixTest.hsapp/exec
+wayland-test /system/apps/WaylandTest.hsapp/exec
 hello-window /system/apps/HelloWindow.hsapp/exec
 vk-cube /system/apps/VkCube.hsapp/exec
 net-test /system/apps/NetTest.hsapp/exec
 nettools /system/bin/nettools
 shell /system/bin/star
+wayland /system/bin/wayland
 snake /system/apps/Snake.hsapp/exec
 bounce /system/apps/Bounce.hsapp/exec
 demo3d /system/apps/Demo3D.hsapp/exec

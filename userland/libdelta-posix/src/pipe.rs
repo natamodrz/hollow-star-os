@@ -2,9 +2,9 @@
 
 use libdelta::delta_abi::{
     IPC_MAX_DATA, IpcMessage, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
-    MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL, MSG_PIPE_READ,
-    MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_NOW, PIPE_PASS_MAX,
-    PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
+    MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
+    MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_NOW,
+    PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
 
@@ -26,6 +26,12 @@ pub fn create() -> Result<u32> {
 
 pub fn share(id: u32, write: bool) {
     let _ = call(MSG_PIPE_SHARE, id, &[u8::from(write)]);
+}
+
+/// One end of this program belongs to the process `pid`, which it has started.
+pub fn give(id: u32, write: bool, pid: usize) {
+    let [a, b, c, d] = (pid as u32).to_le_bytes();
+    let _ = call(MSG_PIPE_GIVE, id, &[u8::from(write), a, b, c, d]);
 }
 
 pub fn close(id: u32, write: bool) {

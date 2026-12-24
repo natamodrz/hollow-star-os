@@ -15,22 +15,23 @@ use core::fmt::Write as _;
 
 use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
-    AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
-    DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND,
-    DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT,
-    DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode,
-    LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE,
-    LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER,
-    LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE,
-    MSG_DESKTOP_GRAPHICS, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL,
-    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, NOTIFY_ACTION, NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT, POINTER_ABS_MAX,
-    POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
-    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS,
-    errno, pack_msg, pointer_btn, unpack_msg,
+    AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
+    DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_HIDDEN, DESKTOP_ON_TOP,
+    DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW,
+    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket,
+    IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE,
+    LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE,
+    LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS,
+    MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
+    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE, MSG_DESKTOP_GRAPHICS,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE,
+    MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, NOTIFY_ACTION,
+    NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT, POINTER_ABS_MAX, POINTER_FLAG_ABSOLUTE,
+    POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS, errno, pack_msg,
+    pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -59,6 +60,8 @@ const GAME_FRAME_MS: u64 = 50;
 /// How long the last step of the start is shown at most.
 const BOOT_MAX_MS: u64 = 10_000;
 const MAX_CHILDREN: usize = 48;
+/// [`Child::argument`] of the Wayland server.
+const WAYLAND: &str = "wayland";
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
 /// The sound has started after the first time, and is cut off after the second one.
@@ -257,7 +260,14 @@ struct Desktop {
     /// Recently launched program that has not opened a window yet: `(pid, name, started_ms)`.
     launching: Option<(usize, Text<32>, u64)>,
     /// Program of the window that got the last [`KeyCode::KeyDown`] or [`KeyCode::KeyUp`].
-    raw_keys_owner: Option<u64>,
+    raw_keys_owner: Option<u32>,
+    /// Programs with several windows that wait for an event, and until when.
+    readers: [Option<(IpcMessage, u64)>; 4],
+    /// Numbered windows that were told that they have the keyboard, or have seen the pointer.
+    told_focus: Option<u32>,
+    told_pointer: Option<u32>,
+    /// The window that was told last that its picture is on the screen.
+    told_shown: u32,
     /// The program that changed the settings, which are read before the next picture.
     reload_for: Option<u64>,
     /// The warning about memory was shown.
@@ -349,10 +359,10 @@ struct Desktop {
     held: [u8; 3],
     grab: Grab,
     /// Title button under the pointer.
-    hovered: Option<(u64, Part)>,
+    hovered: Option<(u32, Part)>,
     /// What the pointer looks like.
     /// Window whose title was clicked last, and when.
-    title_click: (u64, u64),
+    title_click: (u32, u64),
     /// The clipboard, and the paths that are being dragged.
     clips: [(Shm, usize); 2],
     /// Dock slot under the pointer.
@@ -402,6 +412,10 @@ fn serve() -> Result<()> {
         start_glass_pref: true,
         launching: None,
         raw_keys_owner: None,
+        readers: [None; 4],
+        told_focus: None,
+        told_pointer: None,
+        told_shown: 0,
         last_button: 0,
         reload_for: None,
         memory_warned: false,
@@ -530,7 +544,9 @@ fn serve() -> Result<()> {
             if let Some(request) = window.presenter.take() {
                 answer(&request, Ok(DesktopPacket::empty()));
             }
+            window.shown |= core::mem::take(&mut window.tells);
         }
+        desktop.serve_readers(now);
         desktop.tray.wake_expired(now);
     }
 }
@@ -644,16 +660,38 @@ impl Desktop {
                 }
                 Ok(DesktopPacket::empty())
             }
+            MSG_DESKTOP_CONNECT
+                if packet.key_ch > 0 && packet.shm_id == 0 && {
+                    let mut windows = self.windows.iter().flatten();
+                    windows.any(|w| w.is((sender, packet.key_ch)))
+                } =>
+            {
+                self.rename((sender, packet.key_ch), &packet);
+                self.connect(sender, msg.flags, &packet)
+            }
             MSG_DESKTOP_CONNECT => self.connect(sender, msg.flags, &packet),
             MSG_DESKTOP_PRESENT if self.hidden(sender, &packet) => {
                 let mut reply = DesktopPacket::empty();
                 reply.arg = DESKTOP_HIDDEN;
                 Ok(reply)
             }
+            MSG_DESKTOP_POLL_KEY if msg.flags & DESKTOP_POLL_ALL != 0 => {
+                let until = uptime_ms() + packet.arg;
+                let same = |r: &Option<(IpcMessage, u64)>| {
+                    r.is_none_or(|(old, _)| old.sender_pid == sender)
+                };
+                match self.readers.iter_mut().find(|r| same(r)) {
+                    Some(place) => {
+                        *place = Some((*msg, until));
+                        return;
+                    }
+                    None => Err(errno::EAGAIN),
+                }
+            }
             MSG_DESKTOP_PRESENT | MSG_DESKTOP_POLL_KEY => {
                 let screen = &mut self.screen;
                 let mut windows = self.windows.iter_mut().chain([&mut self.home]).flatten();
-                match windows.find(|w| w.pid == sender) {
+                match windows.find(|w| w.is((sender, packet.key_ch))) {
                     Some(window) if msg.tag == MSG_DESKTOP_PRESENT => {
                         let old = window.covered();
                         if window.take_next() {
@@ -680,8 +718,12 @@ impl Desktop {
                         } else if window.visible() {
                             screen.change(changed);
                         }
-                        window.presenter = Some(*msg);
-                        return;
+                        if msg.flags & DESKTOP_PRESENT_LATER == 0 {
+                            window.presenter = Some(*msg);
+                            return;
+                        }
+                        window.tells = true;
+                        Ok(DesktopPacket::empty())
                     }
                     Some(window) => {
                         let wait = if msg.flags & DESKTOP_POLL_WAIT != 0 {
@@ -705,7 +747,7 @@ impl Desktop {
             }
             MSG_DESKTOP_SET_MENU => {
                 let mut windows = self.windows.iter_mut().chain([&mut self.home]).flatten();
-                let window = windows.find(|w| w.pid == sender);
+                let window = windows.find(|w| w.is((sender, packet.key_ch)));
                 let bar = shell::topbar_area(self.screen.area);
                 self.screen.change(bar);
                 window.ok_or(errno::ENOENT).map(|window| {
@@ -723,9 +765,12 @@ impl Desktop {
                 Ok(reply)
             }
             MSG_DESKTOP_DRAG => self.drag_file(sender, &packet),
-            MSG_DESKTOP_MOVE => self.hold(sender),
+            MSG_DESKTOP_MOVE => self.hold((sender, packet.key_ch)),
             MSG_DESKTOP_EXIT_TO_SHELL => {
-                self.remove(sender);
+                match packet.key_ch {
+                    0 => self.remove(sender),
+                    sub => self.close_one((sender, sub)),
+                }
                 Ok(DesktopPacket::empty())
             }
             MSG_DESKTOP_LAUNCH => {
@@ -1092,6 +1137,7 @@ impl Desktop {
 
     /// The first request tells the size of a window, and the second one brings its picture.
     fn connect(&mut self, pid: u64, flags: u32, request: &DesktopPacket) -> Result<DesktopPacket> {
+        let owner = (pid, request.key_ch);
         let screen = self.screen.area;
         let child = self.child(pid);
         let argument = child.map_or(Text::default(), |c| c.argument);
@@ -1101,7 +1147,7 @@ impl Desktop {
             return Err(errno::EPERM);
         }
         // The user may have changed what the program has asked for.
-        let known = self.windows.iter().flatten().find(|w| w.pid == pid);
+        let known = self.windows.iter().flatten().find(|w| w.is(owner));
         let changed = flags ^ known.map_or(0, |w| w.flags);
         let wanted = flags & DESKTOP_BORDERLESS != 0;
         let borderless = match known {
@@ -1137,12 +1183,15 @@ impl Desktop {
         } else {
             self.room(borderless)
         };
-        let find = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.pid == pid);
+        let find = |w: &Option<Window>| w.as_ref().is_some_and(|w| w.is(owner));
         if let Some(index) = self.windows.iter().position(find).filter(|_| !background)
             && let Some(window) = &mut self.windows[index]
         {
             window.set_next(frame, (w, h), room, borderless);
             window.flags = flags;
+            if owner.1 > 0 {
+                window.resizable = flags & DESKTOP_RESIZABLE != 0;
+            }
             if changed & DESKTOP_ON_TOP != 0 {
                 window.on_top = flags & DESKTOP_ON_TOP != 0;
                 self.arrange(index);
@@ -1158,7 +1207,9 @@ impl Desktop {
             home.flags = flags;
             return Ok(reply);
         }
-        self.remove(pid);
+        if owner.1 == 0 {
+            self.remove(pid);
+        }
         if background {
             // The icons of an account that is logged out give way to the farewell.
             if let Some(home) = self.home.as_ref().filter(|home| home.closing) {
@@ -1245,6 +1296,7 @@ impl Desktop {
 
     fn start(&mut self, name: &str, argument: &str, kind: u64) -> Result<()> {
         let program = match name {
+            "Wayland" => return self.start_wayland(),
             "Terminal" => TERMINAL,
             "Notes" => NOTES,
             "Files" => FILES,
@@ -1412,6 +1464,25 @@ impl Desktop {
         }
     }
 
+    /// Starts the server for programs that use Wayland, unless the account has one.
+    fn start_wayland(&mut self) -> Result<()> {
+        let user = self.user();
+        let mut children = self.children.iter().flatten();
+        if children.any(|c| &*c.argument == WAYLAND && c.user == user) {
+            return Ok(());
+        }
+        let elf = fs::read("/system/bin/wayland")?;
+        let free = self.children.iter_mut().find(|c| c.is_none());
+        *free.ok_or(errno::ENOMEM)? = Some(Child {
+            pid: spawn_elf("wayland", &elf)?,
+            app: None,
+            argument: Text::from(WAYLAND),
+            kind: 0,
+            user,
+        });
+        Ok(())
+    }
+
     /// Whether the program with this argument is behind all windows, with a picture.
     fn home_is(&self, argument: &str) -> bool {
         let home = self.home.as_ref().filter(|home| home.ready);
@@ -1459,19 +1530,112 @@ impl Desktop {
         }
     }
 
+    fn remove_window(&mut self, index: usize) {
+        let number = self.windows[index].take().map(|window| window.number);
+        self.windows[index..].rotate_left(1);
+        if number.is_some() && number == self.grabbed() {
+            (self.grab, self.snap) = (Grab::None, None);
+        }
+        self.screen.change(self.screen.area);
+    }
+
+    /// A program has closed one of its windows, which now vanishes.
+    fn close_one(&mut self, owner: (u64, u8)) {
+        let mut windows = self.windows.iter_mut().flatten();
+        if let Some(window) = windows.find(|w| w.is(owner)) {
+            (window.gone, window.closing) = (true, true);
+            if window.ready && !window.away {
+                window.motion = Some(window::Motion::new(uptime_ms(), true, None));
+                sound::play(Sound::Close);
+            }
+            self.screen.change(self.screen.area);
+        }
+    }
+
+    /// Another title for a window of a program that has several.
+    fn rename(&mut self, owner: (u64, u8), request: &DesktopPacket) {
+        let bar = shell::topbar_area(self.screen.area);
+        let mut windows = self.windows.iter_mut().flatten();
+        if let Some(window) = windows.find(|w| w.is(owner))
+            && request.text_len > 0
+        {
+            window.set_title(request);
+            if window.visible() {
+                self.screen.change(window.outer());
+                self.screen.change(bar);
+            }
+        }
+    }
+
+    /// Tells windows about the keyboard and the pointer, and gives programs with several windows
+    /// their next events.
+    fn serve_readers(&mut self, now: u64) {
+        let free = !self.locked() && self.menu == Menu::None;
+        let focus = self.focus().and_then(|i| self.windows[i].as_ref());
+        let focus = focus.filter(|w| free && w.sub > 0).map(|w| w.number);
+        let old = core::mem::replace(&mut self.told_focus, focus);
+        if old != focus {
+            self.tell(old, KeyCode::Focus, 0);
+            self.tell(focus, KeyCode::Focus, 1);
+        }
+        let under = self.pointer.filter(|_| free).and_then(|(x, y)| {
+            let window = self.windows[self.window_at(x, y)?].as_ref()?;
+            let inside = window.part(x, y) == Some(Part::Content);
+            (inside && Some(window.number) == focus).then_some(window.number)
+        });
+        // While a button is held, the movements go to the window where it was pressed.
+        let under = match self.grab {
+            Grab::Content(number) => Some(number),
+            _ => under,
+        };
+        let old = core::mem::replace(&mut self.told_pointer, under);
+        if old != under {
+            self.tell(old, KeyCode::PointerLeave, 0);
+        }
+        for place in 0..self.readers.len() {
+            let Some((request, until)) = self.readers[place] else {
+                continue;
+            };
+            let its = |w: &&mut Window| w.pid == request.sender_pid && w.sub > 0 && !w.gone;
+            // Keys and the pointer do not wait behind pictures, and windows that always draw take
+            // turns.
+            let mut windows = self.windows.iter_mut().flatten().filter(its);
+            let mut next = windows.find_map(|w| w.next_event(false));
+            if next.is_none() {
+                let last = self.told_shown;
+                let windows = self.windows.iter_mut().flatten().filter(its);
+                let turn = windows
+                    .filter(|w| w.shown)
+                    .min_by_key(|w| (w.number <= last, w.number));
+                if let Some(window) = turn {
+                    self.told_shown = window.number;
+                    next = window.next_event(true);
+                }
+            }
+            if next.is_some() || now >= until {
+                self.readers[place] = None;
+                answer(&request, Ok(next.unwrap_or(DesktopPacket::empty())));
+            }
+        }
+    }
+
+    fn tell(&mut self, number: Option<u32>, kind: KeyCode, ch: u8) {
+        // Also minimized windows and those behind the lock screen, which have just lost the keyboard.
+        let mut windows = self.windows.iter_mut().flatten();
+        if let Some(window) = windows.find(|w| w.sub > 0 && Some(w.number) == number) {
+            window.send(Event::key(kind, ch));
+        }
+    }
+
     fn remove(&mut self, pid: u64) {
         if self.home.as_ref().is_some_and(|home| home.pid == pid) {
             self.home = None;
             self.screen.change(self.screen.area);
         }
-        let found = self.windows.iter().flatten().position(|w| w.pid == pid);
-        if let Some(i) = found {
-            let number = self.windows[i].take().map(|window| window.number);
-            self.windows[i..].rotate_left(1);
-            if number.is_some() && number == self.grabbed() {
-                (self.grab, self.snap) = (Grab::None, None);
+        for index in (0..MAX_WINDOWS).rev() {
+            if self.windows[index].as_ref().is_some_and(|w| w.pid == pid) {
+                self.remove_window(index);
             }
-            self.screen.change(self.screen.area);
         }
         self.change_notices(|n| n.forget_questions(pid));
         if self.tray.remove(pid) {
@@ -1559,6 +1723,12 @@ impl Desktop {
                 if motion.ended(now) || !self.effects {
                     window.motion = None;
                 }
+            }
+        }
+        for index in (0..MAX_WINDOWS).rev() {
+            let over = |w: &Window| w.gone && w.motion.is_none();
+            if self.windows[index].as_ref().is_some_and(over) {
+                self.remove_window(index);
             }
         }
         if self.running
@@ -2399,7 +2569,8 @@ impl Desktop {
             return;
         };
         let windows = self.windows.iter().chain([&self.home]).flatten();
-        let pids = windows.filter(|w| w.closing).map(|w| w.pid as usize);
+        let pids = windows.filter(|w| w.closing && !w.gone);
+        let pids = pids.map(|w| w.pid as usize);
         let mut remaining = [0; MAX_WINDOWS + 1];
         let mut count = 0;
         for pid in pids {
@@ -2416,6 +2587,15 @@ impl Desktop {
         for pid in &remaining[..count] {
             let _ = libdelta::end_process(*pid);
             self.remove(*pid as u64);
+        }
+        if how == Leaving::LogOut {
+            // It can run without a window.
+            for child in self.children.iter().flatten() {
+                if &*child.argument == WAYLAND && (self.ends.is_some() || child.user == self.user())
+                {
+                    let _ = libdelta::end_process(child.pid);
+                }
+            }
         }
         let left = match how {
             _ if self.ends.is_some() => fs::log_out_all(),
@@ -2519,14 +2699,14 @@ impl Desktop {
     /// a menu is open. A window that loses them hears that every key is up.
     fn raw_key(&mut self, key: KeyCode, ch: u8) {
         let target = match self.menu {
-            Menu::None if !self.locked() => self.focused().filter(|w| w.raw_keys).map(|w| w.pid),
+            Menu::None if !self.locked() => self.focused().filter(|w| w.raw_keys).map(|w| w.number),
             _ => None,
         };
         if let Some(owner) = self.raw_keys_owner
             && Some(owner) != target
         {
             let mut windows = self.windows.iter_mut().flatten();
-            if let Some(window) = windows.find(|w| w.pid == owner) {
+            if let Some(window) = windows.find(|w| w.number == owner) {
                 window.send(Event::key(KeyCode::KeyUp, 0));
             }
             self.raw_keys_owner = None;
@@ -2686,6 +2866,9 @@ impl Desktop {
 
     fn close(&mut self, index: usize) {
         if let Some(window) = &mut self.windows[index] {
+            if window.flags & DESKTOP_ASKS_CLOSE != 0 {
+                return window.send(Event::key(KeyCode::CloseWindow, 0));
+            }
             window.close();
             window.motion = Some(window::Motion::new(uptime_ms(), true, None));
             sound::play(Sound::Close);
@@ -2902,9 +3085,9 @@ impl Desktop {
     }
 
     /// The window of this program follows the pointer.
-    fn hold(&mut self, sender: u64) -> Result<DesktopPacket> {
+    fn hold(&mut self, sender: (u64, u8)) -> Result<DesktopPacket> {
         let (x, y) = self.pointer.ok_or(errno::EPERM)?;
-        let window = self.focused().filter(|window| window.pid == sender);
+        let window = self.focused().filter(|window| window.is(sender));
         let window = window.ok_or(errno::EPERM)?;
         let (number, outer) = (window.number, window.outer());
         if self.buttons & pointer_btn::LEFT != 0 {
@@ -3141,9 +3324,9 @@ impl Desktop {
             }
             Some(Part::Title) => {
                 let now = uptime_ms();
-                let (pid, time) = self.title_click;
-                self.title_click = (window.pid, now);
-                if window.resizable && pid == window.pid && now - time < DOUBLE_CLICK_MS {
+                let (number, time) = self.title_click;
+                self.title_click = (window.number, now);
+                if window.resizable && number == window.number && now - time < DOUBLE_CLICK_MS {
                     self.title_click.1 = 0;
                     return self.fill(index);
                 }
@@ -3231,13 +3414,13 @@ impl Desktop {
         }
         let window = self.window_at(x, y).and_then(|i| self.windows[i].as_ref());
         let hovered = window.and_then(|w| match w.part(x, y)? {
-            part @ (Part::Close | Part::Maximize | Part::Minimize) => Some((w.pid, part)),
+            part @ (Part::Close | Part::Maximize | Part::Minimize) => Some((w.number, part)),
             _ => None,
         });
         if hovered != self.hovered {
-            for pid in [hovered, self.hovered].into_iter().flatten().map(|h| h.0) {
+            for number in [hovered, self.hovered].into_iter().flatten().map(|h| h.0) {
                 let mut windows = self.windows.iter().flatten();
-                if let Some(window) = windows.find(|w| w.pid == pid) {
+                if let Some(window) = windows.find(|w| w.number == number) {
                     let outer = window.outer();
                     let title = Rect::new(outer.x, outer.y, outer.w, TITLE_HEIGHT);
                     self.screen.change(title);
@@ -3588,7 +3771,7 @@ impl Desktop {
             let Some(window) = window.as_mut().filter(|w| w.drawn()) else {
                 continue;
             };
-            let hovered = self.hovered.filter(|h| h.0 == window.pid).map(|h| h.1);
+            let hovered = self.hovered.filter(|h| h.0 == window.number).map(|h| h.1);
             let frost = window::Frost {
                 pixels: &mut *bar,
                 scratch: &mut *bar_scratch,

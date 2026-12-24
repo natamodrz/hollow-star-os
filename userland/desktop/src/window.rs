@@ -166,6 +166,8 @@ const MAX_MENUS: usize = 4;
 
 pub struct Window {
     pub pid: u64,
+    /// Which window of the program it is, or 0 if it has only one.
+    pub sub: u8,
     /// Newer windows have higher numbers.
     pub number: u32,
     /// Windows that were active later have higher numbers.
@@ -187,6 +189,11 @@ pub struct Window {
     reader: Option<(IpcMessage, u64)>,
     /// Program that waits until its picture is on the screen.
     pub presenter: Option<IpcMessage>,
+    /// The program hears when its picture is on the screen, and it is now.
+    pub tells: bool,
+    pub shown: bool,
+    /// The program has closed it, and it only vanishes.
+    pub gone: bool,
     /// Also gets movements without a button.
     pub hovers: bool,
     /// Pointer is locked to the center of this window (hidden cursor, relative deltas).
@@ -226,6 +233,7 @@ impl Window {
     pub fn new(pid: u64, number: u32, request: &DesktopPacket, frame: Shm, content: Rect) -> Self {
         Self {
             pid,
+            sub: request.key_ch,
             number,
             used: 0,
             title: request.text,
@@ -239,9 +247,12 @@ impl Window {
             events: Queue::new(),
             reader: None,
             presenter: None,
-            hovers: false,
+            tells: false,
+            shown: false,
+            gone: false,
+            hovers: request.key_ch > 0,
             pointer_locked: false,
-            raw_keys: false,
+            raw_keys: request.key_ch > 0,
             game_mode: false,
             pointer: Pointer::Arrow,
             resizable: false,
@@ -258,6 +269,16 @@ impl Window {
             dropped: Text::default(),
             menus: Default::default(),
         }
+    }
+
+    /// Whether requests of a program mean this window.
+    pub fn is(&self, (pid, sub): (u64, u8)) -> bool {
+        self.pid == pid && self.sub == sub && !self.gone
+    }
+
+    pub fn set_title(&mut self, request: &DesktopPacket) {
+        self.title = request.text;
+        self.title_len = usize::from(request.text_len).min(request.text.len());
     }
 
     /// Changes the menus as Deck does: removes all, starts one, or adds an item.
@@ -820,6 +841,19 @@ impl Window {
             }
             let _ = port_reply(&request, &pack_msg(MSG_DESKTOP_ACK, &packet));
         }
+    }
+
+    /// The next event for a program that asks for those of all its windows: what the user does, or
+    /// that a picture is on the screen.
+    pub fn next_event(&mut self, pictures: bool) -> Option<DesktopPacket> {
+        let event = match pictures {
+            false => self.events.pop()?,
+            true if core::mem::take(&mut self.shown) => Event::key(KeyCode::Presented, 0),
+            true => return None,
+        };
+        let mut packet = event.packet();
+        packet.width = self.sub.into();
+        Some(packet)
     }
 
     pub fn close(&mut self) {

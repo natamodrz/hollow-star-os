@@ -141,6 +141,14 @@ fn delta_main() -> usize {
         let text = core::str::from_utf8(rest).ok()?;
         text.split('\0').find_map(|v| v.strip_prefix(key))
     };
+    // Where programs look for the Wayland server.
+    for (name, value) in [
+        (c"XDG_RUNTIME_DIR", c"/run/user"),
+        (c"WAYLAND_DISPLAY", c"wayland-0"),
+    ] {
+        // SAFETY: both are C strings; this program has one thread now.
+        unsafe { setenv(name.as_ptr(), value.as_ptr(), 0) };
+    }
     if let Some(fds) = variable("DELTA_FDS=") {
         files::take_inherited(fds);
     }
@@ -155,6 +163,8 @@ fn delta_main() -> usize {
 }
 
 unsafe extern "C" {
+    /// `src/c/environ.c`.
+    fn setenv(name: *const c_char, value: *const c_char, replace: c_int) -> c_int;
     /// `src/c/cxxabi.c`: runs static constructors in `.init_array`.
     fn __delta_run_init_array();
     /// `src/c/cxxabi.c`: runs C++ static destructors registered via `__cxa_atexit`.

@@ -77,7 +77,7 @@ target_flags() {
   else
     printf '%s\n' --target "$TARGET_X64"
   fi
-  printf '%s\n' -Z build-std=core -Z build-std-features=compiler-builtins-mem
+  printf '%s\n' -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem
 }
 
 # Where the Ring-3 programs of one architecture are built.

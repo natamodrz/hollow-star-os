@@ -9,8 +9,11 @@ use core::ffi::{c_int, c_void};
 use core::fmt::{self, Write};
 use core::slice;
 
-use libdelta::delta_abi::{PIPE_PASS_MAX, PIPE_POLL_MOST, errno as code};
-use libdelta::fs;
+use libdelta::delta_abi::{
+    DesktopPacket, MSG_DESKTOP_LAUNCH, PIPE_PASS_MAX, PIPE_POLL_MOST, SVC_DESKTOP, errno as code,
+    pack_msg,
+};
+use libdelta::{fs, port_call, service_lookup, sleep, uptime_ms};
 
 use crate::events;
 use crate::files::{self, EBADF, Fd};
@@ -25,6 +28,13 @@ const MSG_CTRUNC: c_int = 0x08;
 const MSG_CMSG_CLOEXEC: c_int = 0x4000_0000;
 /// Most descriptors in one message.
 const PASS_MOST: usize = 28;
+/// Sockets below this folder have no file, as nothing writes there on a disk.
+const WITHOUT_FILE: &str = "/run/";
+/// The Wayland server of the account. The desktop starts it for the first program.
+const WAYLAND: &[u8] = b"/run/user/wayland-0";
+/// How long it may take to start, and how often a program tries.
+const START_MS: u64 = 5000;
+const TRY_MS: usize = 50;
 /// Longest path in `sockaddr_un`.
 const SUN_PATH: usize = 108;
 
@@ -81,7 +91,7 @@ impl Name {
     /// The path of its file, if it has one.
     fn path(&self) -> Option<&str> {
         let text = core::str::from_utf8(self.bytes()).ok()?;
-        text.starts_with('/').then_some(text)
+        (text.starts_with('/') && !text.starts_with(WITHOUT_FILE)).then_some(text)
     }
 }
 
@@ -130,7 +140,10 @@ pub unsafe fn connect(fd: c_int, address: *const c_void, length: u32) -> Result<
     if let Some(path) = name.path() {
         fs::stat(path)?;
     }
-    let (read, write) = pipe::connect(name.bytes(), nonblock)?;
+    let (read, write) = match pipe::connect(name.bytes(), nonblock) {
+        Err(code::ECONNREFUSED) if name.bytes() == WAYLAND => start_wayland(nonblock)?,
+        result => result?,
+    };
     files::replace(
         fd,
         Fd::Pair {
@@ -140,6 +153,27 @@ pub unsafe fn connect(fd: c_int, address: *const c_void, length: u32) -> Result<
         },
     );
     Ok(())
+}
+
+/// Asks the desktop for the Wayland server, and connects as soon as it listens.
+fn start_wayland(nonblock: bool) -> Result<(u32, u32), isize> {
+    let end = uptime_ms() + START_MS;
+    let request = DesktopPacket::with_text(b"Wayland");
+    loop {
+        // Again, as an old server may be about to end.
+        let port = service_lookup(SVC_DESKTOP).map_err(|_| code::ECONNREFUSED)?;
+        port_call(port, &pack_msg(MSG_DESKTOP_LAUNCH, &request))?;
+        for _ in 0..10 {
+            match pipe::connect(WAYLAND, nonblock) {
+                Err(code::ECONNREFUSED) => {}
+                result => return result,
+            }
+            sleep(TRY_MS);
+        }
+        if uptime_ms() >= end {
+            return Err(code::ECONNREFUSED);
+        }
+    }
 }
 
 /// The other end of a connection to the listening socket `fd`.

@@ -140,6 +140,30 @@ char *strerror(int code) {
     case ENOSPC: return "No space left on device";
     case EROFS: return "Read-only file system";
     case ENOSYS: return "Function not implemented";
+    case EPIPE: return "Broken pipe";
+    case EAGAIN: return "Resource temporarily unavailable";
+    case EINTR: return "Interrupted system call";
+    case ESRCH: return "No such process";
+    case ECHILD: return "No child processes";
+    case ERANGE: return "Numerical result out of range";
+    case EDOM: return "Numerical argument out of domain";
+    case ENAMETOOLONG: return "File name too long";
+    case EFBIG: return "File too large";
+    case ESPIPE: return "Illegal seek";
+    case ENOTTY: return "Inappropriate ioctl for device";
+    case ENOTSOCK: return "Socket operation on non-socket";
+    case EADDRINUSE: return "Address already in use";
+    case ECONNREFUSED: return "Connection refused";
+    case ECONNRESET: return "Connection reset by peer";
+    case ENOTCONN: return "Transport endpoint is not connected";
+    case ETIMEDOUT: return "Connection timed out";
+    case EHOSTUNREACH: return "No route to host";
+    case ENETUNREACH: return "Network is unreachable";
+    case EINPROGRESS: return "Operation now in progress";
+    case EAFNOSUPPORT: return "Address family not supported by protocol";
+    case EPROTONOSUPPORT: return "Protocol not supported";
+    case ENOBUFS: return "No buffer space available";
+    case ENOTSUP: return "Operation not supported";
     default: return "Unknown error";
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "wayland-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Small Wayland client in C that checks the server"
+
+[[bin]]
+name = "wayland-test"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-posix = { path = "../../userland/libdelta-posix" }

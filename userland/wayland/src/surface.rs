@@ -1,0 +1,183 @@
+//! A surface: the picture of a program, and its window once it has one.
+
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::screen::{Style, Window};
+use crate::sys::Map;
+
+/// A rectangle, whose right and lower edge may lie anywhere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Area {
+    pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// The part of both, which may be empty.
+    pub fn within(self, other: Self) -> Self {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = self.x.saturating_add(self.w);
+        let bottom = self.y.saturating_add(self.h);
+        let right = right.min(other.x.saturating_add(other.w));
+        let bottom = bottom.min(other.y.saturating_add(other.h));
+        Self::new(
+            x,
+            y,
+            right.saturating_sub(x).max(0),
+            bottom.saturating_sub(y).max(0),
+        )
+    }
+
+    /// The smallest rectangle around both.
+    pub fn with(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        let right = self.x.saturating_add(self.w);
+        let bottom = self.y.saturating_add(self.h);
+        let right = right.max(other.x.saturating_add(other.w));
+        let bottom = bottom.max(other.y.saturating_add(other.h));
+        Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+}
+
+/// A picture in the memory of a program, with 4 bytes for a pixel.
+pub struct Buffer {
+    pub map: Rc<Map>,
+    pub offset: usize,
+    pub width: i32,
+    pub height: i32,
+    pub stride: usize,
+}
+
+impl Buffer {
+    /// `None` if the picture does not lie in the memory.
+    pub fn new(map: &Rc<Map>, [offset, width, height, stride]: [i32; 4]) -> Option<Self> {
+        const MOST: i32 = 16_384;
+        if offset < 0 || !(1..=MOST).contains(&width) || !(1..=MOST).contains(&height) {
+            return None;
+        }
+        if stride < width * 4 {
+            return None;
+        }
+        let end = i64::from(stride) * i64::from(height) + i64::from(offset);
+        (end <= map.len() as i64).then(|| Self {
+            map: map.clone(),
+            offset: offset as usize,
+            width,
+            height,
+            stride: stride as usize,
+        })
+    }
+}
+
+/// What an `attach` asked for: the number of the buffer for its release, and the picture.
+pub type Attached = Option<(u32, Rc<Buffer>)>;
+
+/// Requests that count from the next `commit` on.
+#[derive(Default)]
+pub struct Pending {
+    pub buffer: Option<Attached>,
+    pub damage: Option<Area>,
+    pub frames: Vec<u32>,
+    pub geometry: Option<Area>,
+}
+
+/// What a surface is for.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Role {
+    #[default]
+    None,
+    /// `xdg_toplevel` with this number: a window.
+    Window(u32),
+    /// `xdg_popup` with this number. Those are not shown yet.
+    Popup(u32),
+}
+
+#[derive(Default)]
+pub struct Surface {
+    pub pending: Pending,
+    pub role: Role,
+    /// Its `xdg_surface`, and the program has heard about its size.
+    pub xdg: Option<u32>,
+    pub configured: bool,
+    pub acknowledged: bool,
+    pub geometry: Option<Area>,
+    pub title: String,
+    pub least: (i32, i32),
+    pub most: (i32, i32),
+    pub maximized: bool,
+    pub fullscreen: bool,
+    /// Size before the window has filled the screen.
+    pub before: Option<(i32, i32)>,
+    pub window: Option<Window>,
+    /// `wl_callback`s that wait until the picture is on the screen.
+    pub frames: Vec<u32>,
+    /// The picture is on the screen, or there is none.
+    pub shown: bool,
+    /// When the last ones were answered.
+    pub answered: u64,
+}
+
+impl Surface {
+    pub fn style(&self) -> Style {
+        let fixed = self.least == self.most && self.least.0 > 0;
+        Style {
+            resizable: !fixed,
+            fullscreen: self.fullscreen,
+        }
+    }
+
+    /// Where the window lies in the picture: programs may draw a shadow around it.
+    pub fn frame_of(&self, buffer: &Buffer) -> Area {
+        let all = Area::new(0, 0, buffer.width, buffer.height);
+        let part = self.geometry.map_or(all, |area| area.within(all));
+        if part.is_empty() { all } else { part }
+    }
+
+    /// Copies the changed part of the picture to the window and shows it.
+    pub fn paint(&mut self, buffer: &Buffer, damage: Area) {
+        let frame = self.frame_of(buffer);
+        let Some(window) = &mut self.window else {
+            return;
+        };
+        let room = Area::new(frame.x, frame.y, window.width, window.height);
+        let part = damage.within(frame).within(room);
+        if part.is_empty() {
+            // Nothing new, but the program may wait for its turn.
+            self.shown = true;
+            return;
+        }
+        let (x, y) = (part.x - frame.x, part.y - frame.y);
+        for row in 0..part.h {
+            let from = (part.y + row) as usize * buffer.stride + part.x as usize * 4;
+            let to = window.row(x, y + row, part.w);
+            buffer.map.copy(buffer.offset + from, to);
+        }
+        window.present(x, y, part.w, part.h);
+    }
+
+    pub fn close_window(&mut self) {
+        if let Some(window) = self.window.take() {
+            window.close();
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        self.close_window();
+    }
+}

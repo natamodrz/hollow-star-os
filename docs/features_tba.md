@@ -29,7 +29,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-4** | Użytkownicy i ekran logowania | M5, M6 | Konta, hasła i oddzielne katalogi domowe | 🟡 Etap 1 + konta + nowy ekran logowania + uprawnienia + blokada `Win+L` i przełączanie kont (0.7.58–0.7.100) |
 | **TBA-5** | Sandbox aplikacji | M4, TBA-4 | Aplikacja ma dostęp tylko do tego, co zadeklarowała | ⬜ Nierozpoczęty |
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
-| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (POSIX + `fork`/`exec` + Bash/BusyBox + `mmap`/`socketpair` + 1:1 SMP `pthread` 0.7.100 + API C audio/okna/entropia 0.7.98 + 32-bit na `x86_64` 0.7.103; brakuje Wayland/X11) |
+| **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (POSIX + `fork`/`exec` + Bash/BusyBox + `mmap`/`socketpair` + 1:1 SMP `pthread` 0.7.100 + API C audio/okna/entropia 0.7.98 + 32-bit na `x86_64` 0.7.103; serwer Wayland 0.7.148; brakuje `libwayland` i X11) |
 | **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` | ⬜ Nierozpoczęty |
 | **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall i skaner integralności | ⬜ Nierozpoczęty |
 | **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet | ⬜ Nierozpoczęty |
@@ -176,10 +176,10 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - Warstwa podobna do SDL dla prostych gier i programów graficznych w oknie.
 - **Wayland:** serwer w Ring 3, który zamienia każde okno programu na zwykłe okno w `svc.desktop`, z naszym paskiem tytułu, dockiem i `Alt+Tab`. Obsługuje klawiaturę, mysz, schowek i zmianę rozmiaru. Na początku obraz rysuje procesor.
 - **X11:** Xwayland działa jako klient tego serwera, dzięki czemu starsze programy też dostają osobne okna. Startuje dopiero, gdy jakiś program go potrzebuje.
-- **Etapy Wayland i X11 (plan z 2026-12-24, gotowe etapy 1 i 2):**
-  1. **Gniazda uniksowe:** `socket(AF_UNIX)`, `bind`, `listen`, `accept`, `connect` i przekazywanie deskryptorów (`SCM_RIGHTS`), a `poll` naprawdę czeka na potoki i te gniazda. **Gotowe w 0.7.146** (`SOCK_STREAM`; końce programu zabitego przez system jeszcze się nie zamykają, do zrobienia w etapie 3).
+- **Etapy Wayland i X11 (plan z 2026-12-24, gotowe etapy 1–3):**
+  1. **Gniazda uniksowe:** `socket(AF_UNIX)`, `bind`, `listen`, `accept`, `connect` i przekazywanie deskryptorów (`SCM_RIGHTS`), a `poll` naprawdę czeka na potoki i te gniazda. **Gotowe w 0.7.146** (`SOCK_STREAM`; od 0.7.148 końce programu zabitego przez system też się zamykają).
   2. **Pamięć i czekanie:** `memfd_create`, `shm_open` i `mmap(MAP_SHARED)` na prawdziwym `Shm` (także po `fork` i z powiększaniem zmapowanego bufora), `mremap`, `epoll`, `eventfd`, `timerfd`, 256 deskryptorów na program. **Gotowe w 0.7.147.** Mapa zwykłego pliku nadal jest kopią, którą zapisuje `msync`.
-  3. **Serwer Wayland w Ring 3:** `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output`, `xdg_wm_base`; jedno okno programu to jedno okno `svc.desktop`. Test: mały własny klient w C.
+  3. **Serwer Wayland w Ring 3:** `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output`, `xdg_wm_base`; jedno okno programu to jedno okno `svc.desktop`. Test: mały własny klient w C (`apps/wayland-test`). **Gotowe w 0.7.148** (`userland/wayland`; startuje, gdy jakiś program się łączy). Bez wyskakujących menu, `wl_subcompositor`, schowka i własnych kursorów programów (etap 6; GTK potrzebuje `wl_subcompositor` i `wl_data_device_manager` już w etapie 4).
   4. **Biblioteki i pierwszy program:** `libffi`, `libwayland`, `libxkbcommon` z układami klawiatury, `pixman`; potem SDL2 z Waylandem i jeden zwykły program z Linuksa. Wszystko linkowane statycznie, bo `dlopen` niczego nie ładuje.
   5. **X11:** Xwayland bez okna głównego, `libxcb`, `libX11`; test: `xeyes` albo `xterm`.
   6. **Schowek, kursory, zmiana rozmiaru, wyskakujące menu, paczki `.hspkg`.**

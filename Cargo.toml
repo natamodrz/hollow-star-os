@@ -56,9 +56,11 @@ members = [
     "apps/net-test",
     "apps/vk-cube",
     "apps/posix-test",
+    "apps/wayland-test",
     "userland/libdelta-posix",
     "userland/libc-delta",
     "userland/pipes",
+    "userland/wayland",
     "apps/help",
     "apps/notes",
     "apps/settings",
@@ -85,7 +87,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.147"
+version = "0.7.148"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

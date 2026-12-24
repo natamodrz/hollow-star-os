@@ -46,6 +46,7 @@ flowchart TB
         vfs["Files<br/>svc.vfs<br/>DeltaFS, FAT32, ext2, ISO 9660"]
         net["Network<br/>svc.net"]
         pipes["Pipes<br/>svc.pipe"]
+        wayland["Wayland server"]
     end
     subgraph Drivers["Drivers (Ring 3)"]
         fb["Screen"]
@@ -61,7 +62,8 @@ flowchart TB
 
     native & c & arm --> desktop & vfs
     native & c --> net
-    c --> pipes
+    c --> pipes & wayland
+    wayland --> desktop
     desktop --> fb & input & audio
     vfs --> disk
     Drivers -- "system calls and ports" --> kernel

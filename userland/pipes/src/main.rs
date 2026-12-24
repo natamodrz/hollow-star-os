@@ -13,10 +13,10 @@ use libdelta::delta_abi::{
     MEMORY_SEALABLE, MSG_COUNTER_ADD, MSG_COUNTER_NEW, MSG_COUNTER_TIMER, MSG_MEMORY_MAP,
     MSG_MEMORY_OPEN, MSG_MEMORY_SEAL, MSG_MEMORY_SEEK, MSG_MEMORY_SIZE, MSG_MEMORY_UNLINK,
     MSG_MEMORY_UNMAP, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
-    MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL, MSG_PIPE_READ,
-    MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_COUNTER, PIPE_LISTENER,
-    PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS,
-    PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
+    MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
+    MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_COUNTER,
+    PIPE_LISTENER, PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY,
+    PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{
     Shm, net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
@@ -25,9 +25,11 @@ use libdelta::{
 
 use counter::Counter;
 use memory::Memory;
+use uses::Uses;
 
 mod counter;
 mod memory;
+mod uses;
 
 const MOST: usize = 64;
 const SIZE: usize = 4096;
@@ -41,8 +43,8 @@ const PASSED: usize = 32;
 const NAME: usize = 256;
 const MEMORIES: usize = 64;
 const COUNTERS: usize = 64;
-/// How often memory of ended programs is looked for.
-const SWEEP_MS: u64 = 5000;
+/// How often ended programs are looked for.
+const SWEEP_MS: u64 = 1000;
 const EMFILE: isize = -24;
 const EEXIST: isize = -17;
 
@@ -154,6 +156,12 @@ struct Passed {
     len: usize,
 }
 
+impl Passed {
+    fn text(&self) -> &str {
+        core::str::from_utf8(&self.text[..self.len]).unwrap_or("")
+    }
+}
+
 struct Poll {
     request: IpcMessage,
     until: u64,
@@ -166,7 +174,8 @@ struct State {
     polls: [Option<Poll>; POLLS],
     memories: [Memory; MEMORIES],
     counters: [Counter; COUNTERS],
-    /// When to look for memory of ended programs.
+    uses: Uses,
+    /// When to look for what ended programs had.
     sweep: u64,
 }
 
@@ -183,6 +192,7 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     polls: [const { None }; POLLS],
     memories: [const { Memory::EMPTY }; MEMORIES],
     counters: [const { Counter::EMPTY }; COUNTERS],
+    uses: Uses::EMPTY,
     sweep: 0,
 }));
 
@@ -261,7 +271,7 @@ fn delta_main() -> usize {
         }
         state.check_timers();
         state.check_polls();
-        state.check_memories();
+        state.check_lost();
     }
 }
 
@@ -283,7 +293,12 @@ impl State {
         match request.tag {
             MSG_PIPE_CREATE => {
                 let peer = who(request);
-                done(self.create(peer).map_or(EMFILE, |id| id as isize))
+                let Some(id) = self.create(peer) else {
+                    return done(EMFILE);
+                };
+                self.uses.change(peer.0, (id, false), 1);
+                self.uses.change(peer.0, (id, true), 1);
+                done(id as isize)
             }
             MSG_PIPE_BIND => done(self.bind(request).unwrap_or_else(|code| code)),
             MSG_PIPE_LISTEN => {
@@ -305,11 +320,26 @@ impl State {
             }
             MSG_PIPE_SHARE | MSG_PIPE_CLOSE => {
                 let writing = request.data[0] != 0;
-                let known = match request.tag {
-                    MSG_PIPE_SHARE => self.share(id, writing),
-                    _ => self.close(id, writing),
+                let (known, by) = match request.tag {
+                    MSG_PIPE_SHARE => (self.share(id, writing), 1),
+                    _ => (self.close(id, writing), -1),
                 };
-                done(if known { 0 } else { errno::EBADF })
+                if !known {
+                    return done(errno::EBADF);
+                }
+                let end = one_end(id, writing);
+                self.uses.change(request.sender_pid as u32, end, by);
+                done(0)
+            }
+            MSG_PIPE_GIVE => {
+                let [writing, pid @ ..] = &request.data[..5] else {
+                    return done(errno::EINVAL);
+                };
+                let pid = pid.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b));
+                let end = one_end(id, *writing != 0);
+                self.uses.change(request.sender_pid as u32, end, -1);
+                self.uses.change(pid, end, 1);
+                done(0)
             }
             MSG_PIPE_END => {
                 let Some(pipe) = self.pipe(id) else {
@@ -355,6 +385,7 @@ impl State {
 
     fn create(&mut self, peer: (u32, u32)) -> Option<u32> {
         let id = self.pipes.iter().position(|p| !p.used())?;
+        self.uses.forget(id as u32);
         self.pipes[id] = Pipe {
             readers: 1,
             writers: 1,
@@ -381,6 +412,9 @@ impl State {
         if port_reply(request, &reply).is_ok() && taken > 0 {
             // The reader has the descriptors at the start only if it asked for them.
             let has_text = request.tag == MSG_PIPE_RECEIVE && reply.data[..4] != [0; 4];
+            if has_text {
+                self.now_with(id, request.sender_pid as u32);
+            }
             self.take(id, taken, has_text);
         }
         true
@@ -466,6 +500,11 @@ impl State {
                 text,
                 len: extra,
             });
+            // They are on their way, whatever happens to the sender.
+            let text = core::str::from_utf8(about).unwrap_or("");
+            for end in passed_ends(text) {
+                self.uses.change(request.sender_pid as u32, end, -1);
+            }
         }
         pipe.put(data);
         Some(status(request, count as isize))
@@ -501,6 +540,17 @@ impl State {
         }
         *taken = count;
         Some(reply)
+    }
+
+    /// The process gets the descriptors at the first byte of a pipe.
+    fn now_with(&mut self, id: u32, pid: u32) {
+        let taken = self.pipes[id as usize].taken;
+        let mut passed = self.passed.iter().flatten();
+        if let Some(passed) = passed.find(|p| p.pipe == id && p.at == taken) {
+            for end in passed_ends(passed.text()) {
+                self.uses.change(pid, end, 1);
+            }
+        }
     }
 
     /// Takes `count` bytes out. Descriptors in front of them are gone; `kept` says that the reader
@@ -619,48 +669,12 @@ impl State {
 
     /// Closes descriptors that nobody got.
     fn let_go(&mut self, passed: &Passed) {
-        let text = core::str::from_utf8(&passed.text[..passed.len]).unwrap_or("");
-        for what in text.split(';').filter(|what| !what.is_empty()) {
-            let (kind, rest) = what.split_at(1);
-            let number = |text: &str| {
-                text.trim_end_matches(|c: char| !c.is_ascii_digit())
-                    .parse::<u32>()
-                    .ok()
-            };
-            match kind {
-                "p" => {
-                    if let Some(id) = number(rest) {
-                        self.close(id, rest.contains('w'));
-                    }
-                }
-                "u" => {
-                    if let Some((read, write)) = rest.split_once(',')
-                        && let (Some(read), Some(write)) = (number(read), number(write))
-                    {
-                        self.close(read, false);
-                        self.close(write, true);
-                    }
-                }
-                "l" | "m" | "e" => {
-                    if let Some(id) = number(rest) {
-                        self.close(id, false);
-                    }
-                }
-                "s" => {
-                    if let Some(id) = number(rest) {
-                        let _ = net::close(id);
-                    }
-                }
-                "f" => {
-                    // `<flags>,<place>,<note>:<path>`
-                    let numbers = rest.split(':').next().unwrap_or("");
-                    if let Some(note) = numbers.split(',').nth(2).and_then(number) {
-                        self.close(note, false);
-                        self.close(note, true);
-                    }
-                }
-                _ => {}
-            }
+        for (id, writing) in passed_ends(passed.text()) {
+            self.close(id, writing);
+        }
+        let sockets = passed.text().split(';').filter_map(|w| w.strip_prefix('s'));
+        for id in sockets.filter_map(number) {
+            let _ = net::close(id);
         }
     }
 
@@ -689,7 +703,10 @@ impl State {
         *listener = Listener::EMPTY;
         listener.name[..len].copy_from_slice(name);
         (listener.name_len, listener.owner, listener.users) = (len, owner, 1);
-        Ok((place as u32 | PIPE_LISTENER) as isize)
+        let id = place as u32 | PIPE_LISTENER;
+        self.uses.forget(id);
+        self.uses.change(owner.0, (id, false), 1);
+        Ok(id as isize)
     }
 
     /// The listening socket with the name in the request.
@@ -698,13 +715,14 @@ impl State {
         let (_, user) = who(request);
         let shm = Shm::open(block.shm as usize)?;
         let name = shm.get(..block.len as usize).ok_or(errno::EINVAL)?;
-        let found = self.listeners.iter().position(|l| {
-            l.users > 0
-                && l.backlog > 0
-                && l.name_len > 0
-                && l.owner.1 == user
-                && &l.name[..l.name_len] == name
-        });
+        let named = |l: &Listener| {
+            l.users > 0 && l.backlog > 0 && l.name_len > 0 && &l.name[..l.name_len] == name
+        };
+        let mut listeners = self.listeners.iter();
+        let found = listeners.position(|l| named(l) && l.owner.1 == user);
+        // The system may use the sockets of the account in front of the computer.
+        let any = user == 0 && name.starts_with(b"/run/user/");
+        let found = found.or_else(|| self.listeners.iter().position(|l| any && named(l)));
         found.ok_or(errno::ECONNREFUSED)
     }
 
@@ -742,6 +760,7 @@ impl State {
             if port_reply(request, &ends(request, connection)).is_ok() {
                 listener.queue[0] = None;
                 listener.queue.rotate_left(1);
+                self.both_ends(request, connection);
             }
             return true;
         }
@@ -764,12 +783,20 @@ impl State {
             let listener = &mut self.listeners[place];
             listener.queue[queued] = Some((there, back));
             listener.arrived = listener.arrived.wrapping_add(1);
+            self.both_ends(request, (back, there));
         } else {
             for (id, writing) in [(there, false), (there, true), (back, false), (back, true)] {
                 self.close(id, writing);
             }
         }
         true
+    }
+
+    /// The sender of the request has this connection now.
+    fn both_ends(&mut self, request: &IpcMessage, (read, write): (u32, u32)) {
+        let pid = request.sender_pid as u32;
+        self.uses.change(pid, (read, false), 1);
+        self.uses.change(pid, (write, true), 1);
     }
 
     fn serve_listener(&mut self, place: usize) {
@@ -852,10 +879,12 @@ impl State {
                         let place = place.ok_or(EMFILE)?;
                         let sealable = word & MEMORY_SEALABLE != 0;
                         self.memories[place] = Memory::new(name, user, sealable);
+                        self.uses.forget(place as u32 | PIPE_MEMORY);
                         place
                     }
                 };
                 reply.flags = place as u32 | PIPE_MEMORY;
+                self.uses.change(pid, (reply.flags, false), 1);
                 return Ok(reply);
             }
             MSG_MEMORY_UNLINK => {
@@ -896,12 +925,18 @@ impl State {
         Ok(reply)
     }
 
-    /// Programs that were killed do not say that they no longer use their memory.
-    fn check_memories(&mut self) {
+    /// Programs that were killed do not say that they no longer use something.
+    fn check_lost(&mut self) {
         let now = uptime_ms();
-        if now >= self.sweep {
-            self.memories.iter_mut().for_each(Memory::sweep);
-            self.sweep = now + SWEEP_MS;
+        if now < self.sweep {
+            return;
+        }
+        self.sweep = now + SWEEP_MS;
+        self.memories.iter_mut().for_each(Memory::sweep);
+        while let Some(((id, writing), count)) = self.uses.take_lost() {
+            for _ in 0..count {
+                self.close(id, writing);
+            }
         }
     }
 
@@ -923,7 +958,10 @@ impl State {
                 return done(EMFILE);
             };
             self.counters[place] = Counter::new(u32::from(data[0]), long(data, 4));
-            return done((place as u32 | PIPE_COUNTER) as isize);
+            let id = place as u32 | PIPE_COUNTER;
+            self.uses.forget(id);
+            self.uses.change(request.sender_pid as u32, (id, false), 1);
+            return done(id as isize);
         }
         let Some(counter) = self.counter(request.flags) else {
             return done(errno::EBADF);
@@ -979,10 +1017,15 @@ impl State {
             .counters
             .iter()
             .filter(move |counter| waits || counter.waiting.iter().any(Option::is_some));
+        // Somebody may wait for a program that is gone.
+        let reads = self
+            .pipes
+            .iter()
+            .any(|p| p.waiting.iter().any(Option::is_some));
         let mapped = self.memories.iter().any(Memory::mapped);
         polls
             .chain(timers.filter_map(Counter::next))
-            .chain(mapped.then_some(self.sweep))
+            .chain((mapped || waits || reads).then_some(self.sweep))
             .min()
     }
 
@@ -1115,4 +1158,44 @@ fn long(data: &[u8; IPC_MAX_DATA], at: usize) -> u64 {
 fn who(request: &IpcMessage) -> (u32, u32) {
     let pid = request.sender_pid as u32;
     (pid, process_user(pid as usize).unwrap_or(0))
+}
+
+/// An end as [`Uses`] knows it: only pipes have one to write.
+fn one_end(id: u32, writing: bool) -> (u32, bool) {
+    let pipe = id & (PIPE_LISTENER | PIPE_MEMORY | PIPE_COUNTER) == 0;
+    (id, writing && pipe)
+}
+
+/// The number at the start of `text`, before letters.
+fn number(text: &str) -> Option<u32> {
+    text.trim_end_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .ok()
+}
+
+/// The ends that a text about descriptors names.
+fn passed_ends(text: &str) -> impl Iterator<Item = (u32, bool)> {
+    let one = |what: &str| {
+        let kind = what.chars().next()?;
+        let rest = &what[kind.len_utf8()..];
+        Some(match kind {
+            'p' => [number(rest).map(|id| (id, rest.contains('w'))), None],
+            'u' => {
+                let (read, write) = rest.split_once(',')?;
+                [
+                    number(read).map(|id| (id, false)),
+                    number(write).map(|id| (id, true)),
+                ]
+            }
+            'l' | 'm' | 'e' => [number(rest).map(|id| (id, false)), None],
+            'f' => {
+                // `<flags>,<place>,<note>:<path>`
+                let numbers = rest.split(':').next()?;
+                let note = numbers.split(',').nth(2).and_then(number)?;
+                [Some((note, false)), Some((note, true))]
+            }
+            _ => return None,
+        })
+    };
+    text.split(';').filter_map(one).flatten().flatten()
 }

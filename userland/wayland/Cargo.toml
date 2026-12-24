@@ -1,0 +1,15 @@
+[package]
+name = "wayland"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wayland server: windows of programs from Linux on the desktop"
+
+[[bin]]
+name = "wayland"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../libdelta" }
+libdelta-posix = { path = "../libdelta-posix" }

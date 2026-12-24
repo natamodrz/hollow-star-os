@@ -244,6 +244,9 @@ pub unsafe extern "C" fn __delta_spawn(
     let info = &start.info.bytes[..start.info.len];
     match spawn_elf_with(start.name(), &start.program, info) {
         Ok(pid) => {
+            start
+                .pipes()
+                .for_each(|(id, write)| pipe::give(id, write, pid));
             remember(pid);
             pid as c_int
         }
@@ -343,6 +346,7 @@ pub extern "C" fn fork() -> c_int {
             0
         }
         Ok(pid) => {
+            files::pipe_ends().for_each(|(id, write)| pipe::give(id, write, pid));
             remember(pid);
             pid as c_int
         }

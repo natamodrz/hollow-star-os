@@ -100,3 +100,81 @@ diff -ruN a/src/render/SDL_render.c b/src/render/SDL_render.c
      &SW_RenderDriver
  #endif
  };
+diff -ruN a/src/video/wayland/SDL_waylandvideo.c b/src/video/wayland/SDL_waylandvideo.c
+--- a/src/video/wayland/SDL_waylandvideo.c	2025-05-19 23:24:41
++++ b/src/video/wayland/SDL_waylandvideo.c	2026-12-24 20:00:00
+@@ -255,6 +255,15 @@
+     device->GL_DeleteContext = Wayland_GLES_DeleteContext;
+ #endif
+ 
++    {
++        /* Pictures without EGL (SDL_hsframebuffer.c). */
++        extern int Wayland_CreateWindowFramebuffer(_THIS, SDL_Window *, Uint32 *, void **, int *);
++        extern int Wayland_UpdateWindowFramebuffer(_THIS, SDL_Window *, const SDL_Rect *, int);
++        extern void Wayland_DestroyWindowFramebuffer(_THIS, SDL_Window *);
++        device->CreateWindowFramebuffer = Wayland_CreateWindowFramebuffer;
++        device->UpdateWindowFramebuffer = Wayland_UpdateWindowFramebuffer;
++        device->DestroyWindowFramebuffer = Wayland_DestroyWindowFramebuffer;
++    }
+     device->CreateSDLWindow = Wayland_CreateWindow;
+     device->ShowWindow = Wayland_ShowWindow;
+     device->HideWindow = Wayland_HideWindow;
+diff -ruN a/src/video/wayland/SDL_waylanddatamanager.c b/src/video/wayland/SDL_waylanddatamanager.c
+--- a/src/video/wayland/SDL_waylanddatamanager.c	2026-12-24 20:38:10.130612517 +0100
++++ b/src/video/wayland/SDL_waylanddatamanager.c	2026-12-24 20:38:10.148612566 +0100
+@@ -43,7 +43,7 @@
+ /* sigtimedwait() is an optional part of POSIX.1-2001, and OpenBSD doesn't implement it.
+  * Based on https://comp.unix.programmer.narkive.com/rEDH0sPT/sigtimedwait-implementation
+  */
+-#ifndef HAVE_SIGTIMEDWAIT
++#if !defined(HAVE_SIGTIMEDWAIT) && !defined(__hollow_star__)
+ #include <errno.h>
+ #include <time.h>
+ static int sigtimedwait(const sigset_t *set, siginfo_t *info, const struct timespec *timeout)
+@@ -88,12 +88,20 @@
+     ssize_t bytes_written = 0;
+     ssize_t length = total_length - *pos;
+ 
++#ifdef __hollow_star__
++    /* No sigpending and sigwait here: the signal is ignored meanwhile. */
++    sighandler_t old_handler;
++#else
+     sigset_t sig_set;
+     sigset_t old_sig_set;
+     struct timespec zerotime = { 0 };
++#endif
+ 
+     ready = SDL_IOReady(fd, SDL_IOR_WRITE, PIPE_MS_TIMEOUT);
+ 
++#ifdef __hollow_star__
++    old_handler = signal(SIGPIPE, SIG_IGN);
++#else
+     sigemptyset(&sig_set);
+     sigaddset(&sig_set, SIGPIPE);
+ 
+@@ -102,6 +110,7 @@
+ #else
+     pthread_sigmask(SIG_BLOCK, &sig_set, &old_sig_set);
+ #endif
++#endif
+ 
+     if (ready == 0) {
+         bytes_written = SDL_SetError("Pipe timeout");
+@@ -117,6 +126,9 @@
+         }
+     }
+ 
++#ifdef __hollow_star__
++    signal(SIGPIPE, old_handler);
++#else
+     sigtimedwait(&sig_set, NULL, &zerotime);
+ 
+ #ifdef SDL_THREADS_DISABLED
+@@ -124,6 +136,7 @@
+ #else
+     pthread_sigmask(SIG_SETMASK, &old_sig_set, NULL);
+ #endif
++#endif
+ 
+     return bytes_written;
+ }

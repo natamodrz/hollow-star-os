@@ -176,11 +176,11 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 - Warstwa podobna do SDL dla prostych gier i programów graficznych w oknie.
 - **Wayland:** serwer w Ring 3, który zamienia każde okno programu na zwykłe okno w `svc.desktop`, z naszym paskiem tytułu, dockiem i `Alt+Tab`. Obsługuje klawiaturę, mysz, schowek i zmianę rozmiaru. Na początku obraz rysuje procesor.
 - **X11:** Xwayland działa jako klient tego serwera, dzięki czemu starsze programy też dostają osobne okna. Startuje dopiero, gdy jakiś program go potrzebuje.
-- **Etapy Wayland i X11 (plan z 2026-12-24, gotowe etapy 1–3):**
+- **Etapy Wayland i X11 (plan z 2026-12-24, gotowe etapy 1–3 i większość 4):**
   1. **Gniazda uniksowe:** `socket(AF_UNIX)`, `bind`, `listen`, `accept`, `connect` i przekazywanie deskryptorów (`SCM_RIGHTS`), a `poll` naprawdę czeka na potoki i te gniazda. **Gotowe w 0.7.146** (`SOCK_STREAM`; od 0.7.148 końce programu zabitego przez system też się zamykają).
   2. **Pamięć i czekanie:** `memfd_create`, `shm_open` i `mmap(MAP_SHARED)` na prawdziwym `Shm` (także po `fork` i z powiększaniem zmapowanego bufora), `mremap`, `epoll`, `eventfd`, `timerfd`, 256 deskryptorów na program. **Gotowe w 0.7.147.** Mapa zwykłego pliku nadal jest kopią, którą zapisuje `msync`.
   3. **Serwer Wayland w Ring 3:** `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output`, `xdg_wm_base`; jedno okno programu to jedno okno `svc.desktop`. Test: mały własny klient w C (`apps/wayland-test`). **Gotowe w 0.7.148** (`userland/wayland`; startuje, gdy jakiś program się łączy). Bez wyskakujących menu, `wl_subcompositor`, schowka i własnych kursorów programów (etap 6; GTK potrzebuje `wl_subcompositor` i `wl_data_device_manager` już w etapie 4).
-  4. **Biblioteki i pierwszy program:** `libffi`, `libwayland`, `libxkbcommon` z układami klawiatury, `pixman`; potem SDL2 z Waylandem i jeden zwykły program z Linuksa. Wszystko linkowane statycznie, bo `dlopen` niczego nie ładuje.
+  4. **Biblioteki i pierwszy program:** `libffi`, `libwayland`, `libxkbcommon` z układami klawiatury, `pixman`; potem SDL2 z Waylandem i jeden zwykły program z Linuksa. Wszystko linkowane statycznie, bo `dlopen` niczego nie ładuje. **Biblioteki i SDL2 gotowe w 0.7.150** (`ports/wayland`, `ports/sdl2/build.sh <arch> --wayland`); zostaje zwykły program z Linuksa.
   5. **X11:** Xwayland bez okna głównego, `libxcb`, `libX11`; test: `xeyes` albo `xterm`.
   6. **Schowek, kursory, zmiana rozmiaru, wyskakujące menu, paczki `.hspkg`.**
 - Wymaga to w `libdelta-posix` gniazd lokalnych i przekazywania pamięci współdzielonej między programami.

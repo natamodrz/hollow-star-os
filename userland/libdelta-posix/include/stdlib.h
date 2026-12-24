@@ -42,6 +42,7 @@ void qsort(void *items, size_t count, size_t size, int (*compare)(const void *, 
 #endif
 int clearenv(void);
 int mkstemp(char *pattern);
+int mkostemp(char *pattern, int flags);
 char *mkdtemp(char *pattern);
 char *realpath(const char *path, char *out);
 unsigned long strtoul(const char *s, char **end, int base);

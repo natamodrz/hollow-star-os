@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Builds SDL 2.32.10 for Hollow Star OS with tools/delta-cc, and the test program SdlTest.
 #
-#   ports/sdl2/build.sh [x86_64|x86] [--pack]
+#   ports/sdl2/build.sh [x86_64|x86] [--pack|--wayland]
+#
+# With --wayland the result is in target/ports/sdl2-wayland-<arch>/ and uses the Wayland server, as SDL
+# does on Linux: for programs that need Wayland themselves, and to test the server. It has no 3D there.
+# SDL_VIDEODRIVER=hollowstar chooses the driver of this system again.
 #
 # The sources are downloaded once to target/ports/downloads (checked with SHA-256), patched with
 # sdl2.patch and given the drivers in ports/sdl2/src (video and input through the desktop, sound
@@ -21,7 +25,7 @@ PACK="${2:-}"
 case "$ARCH" in
   x86_64) ;;
   x86|i686) ARCH=x86 ;;
-  *) echo "usage: ports/sdl2/build.sh [x86_64|x86] [--pack]" >&2; exit 2 ;;
+  *) echo "usage: ports/sdl2/build.sh [x86_64|x86] [--pack|--wayland]" >&2; exit 2 ;;
 esac
 VERSION=2.32.10
 SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
@@ -38,6 +42,7 @@ fi
 [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$SHA256" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }
 
 work="target/ports/sdl2-$ARCH"
+[ "$PACK" = "--wayland" ] && work="target/ports/sdl2-wayland-$ARCH"
 src="$work/src"
 prefix="$PWD/$work/prefix"
 rm -rf "$work"
@@ -69,7 +74,28 @@ for pattern in 'src/*.c' 'src/atomic/*.c' 'src/audio/*.c' 'src/cpuinfo/*.c' 'src
   done
 done
 
-flags=(-O2 -std=gnu11 -I "$src/include" -DNDEBUG -Wno-unused-parameter -Wno-deprecated-declarations)
+wayland_libs=()
+wayland_flags=()
+if [ "$PACK" = "--wayland" ]; then
+  wayland="$PWD/target/ports/wayland-$ARCH/prefix"
+  [ -f "$wayland/lib/libwayland-client.a" ] || ports/wayland/build.sh "$ARCH"
+  # The C files of all protocols that SDL knows.
+  mkdir -p "$src/src/video/wayland/protocols"
+  for xml in "$src"/wayland-protocols/*.xml; do
+    name="$(basename "$xml" .xml)"
+    [ "$name" = wayland ] && continue
+    tools/wayland-scanner.py client-header "$xml" "$src/src/video/wayland/protocols/$name-client-protocol.h"
+    tools/wayland-scanner.py private-code "$xml" "$src/src/video/wayland/protocols/$name-protocol.c"
+  done
+  sources+=("$src"/src/video/wayland/*.c "$src"/src/video/wayland/protocols/*.c "$src"/src/core/unix/SDL_poll.c)
+  wayland_flags=(-DSDL_VIDEO_DRIVER_WAYLAND=1 -DHAVE_MEMFD_CREATE=1 -DHAVE_POLL=1 -I "$wayland/include"
+    -I "$src/src/video/wayland/protocols"
+    -I "$src/src/video/wayland/without-egl")
+  wayland_libs=(-L "$wayland/lib" -lwayland-cursor -lwayland-client -lffi -lxkbcommon)
+fi
+
+flags=(-O2 -std=gnu11 -I "$src/include" -DNDEBUG -Wno-unused-parameter -Wno-deprecated-declarations
+  ${wayland_flags[@]+"${wayland_flags[@]}"})
 jobs="$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 log="$work/build.log"
 : > "$log"
@@ -93,13 +119,21 @@ for option in "\$@"; do
     --prefix) echo "\$prefix" ;;
     --version) echo "$VERSION" ;;
     --cflags) echo "-I\$prefix/include/SDL2 -D_REENTRANT" ;;
-    --libs|--static-libs) echo "-L\$prefix/lib -lSDL2 -lGLESv1_CM" ;;
+    --libs|--static-libs) echo "-L\$prefix/lib -lSDL2 -lGLESv1_CM ${wayland_libs[*]-}" ;;
     --gles2-libs) echo "-L\$prefix/lib -lSDL2 -lGLESv2 -lGLESv1_CM" ;;
   esac
 done
 EOF
 chmod +x "$prefix/bin/sdl2-config"
 echo "Built $prefix/lib/libSDL2.a ($(wc -c < "$prefix/lib/libSDL2.a" | tr -d ' ') bytes, ${#sources[@]} files)"
+
+if [ "$PACK" = "--wayland" ]; then
+  DELTA_ARCH="$ARCH" tools/delta-cc -O2 -std=gnu11 -I "$prefix/include/SDL2" -o "$work/sdltest" \
+    ports/sdl2/test/sdltest.c -L "$prefix/lib" -lSDL2 -lGLESv1_CM "${wayland_libs[@]}"
+  echo "$work/sdltest=/system/apps/SdlWayland.hsapp/exec" > "$work/install.txt"
+  echo "Built $work/sdltest ($(wc -c < "$work/sdltest" | tr -d ' ') bytes)"
+  exit 0
+fi
 
 # The test program: a window with drawing, keys, the mouse, a timer, a thread and a sound.
 DELTA_ARCH="$ARCH" tools/delta-cc -O2 -std=gnu11 -I "$prefix/include/SDL2" -o "$work/sdltest" \

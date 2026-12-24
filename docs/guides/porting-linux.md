@@ -60,7 +60,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Area | Functions |
 |------|-----------|
 | Memory | `malloc`, `calloc`, `realloc`, `free` |
-| Text | `string.h`, `ctype.h`, `strto*`, `qsort`, `rand`, `printf` family, `FILE` streams |
+| Text | `string.h`, `ctype.h`, `strto*`, `qsort`, `rand`, `printf` family, `FILE` streams, `open_memstream` |
 | Files | `open`, `read`, `write`, `lseek`, `close`, `dup`, `dup2`, `fcntl`, `pipe`, `pipe2`, `unlink`, `mkdir`, `rmdir`, `rename`, `stat`, `fstat`, `access`, `opendir`/`readdir` |
 | Folders | `chdir`, `getcwd`, relative paths |
 | Programs | `fork`, `vfork` (a full copy), `execve`, `execv`, `execvp`, `execl`, `execlp`, `execle`, `posix_spawn`, `posix_spawnp` (with file actions), `waitpid`, `wait`, `getpid`, `exit`, `_exit`, `abort` |
@@ -68,13 +68,13 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Devices | `/dev/null` (0.7.142), `/dev/urandom`, `/dev/random` |
 | Environment | `getenv`, `setenv`, `unsetenv`, `putenv`, `environ` |
 | Time | `time`, `clock_gettime`, `gettimeofday`, `sleep`, `usleep`, `nanosleep`, `gmtime`, `localtime`, `mktime`, `strftime` |
-| Signals | `signal`, `sigaction` (`SA_RESTART`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`), `sigprocmask`, `sigsuspend`, `pause`, `raise`, `kill`, `killpg` between programs; default actions end, stop or ignore as on Linux; `SIGCHLD` when a child ends or stops |
+| Signals | `signal`, `sigaction` (`SA_RESTART`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`), `sigprocmask`, `pthread_sigmask`, `sigsuspend`, `pause`, `raise`, `kill`, `killpg` between programs; default actions end, stop or ignore as on Linux; `SIGCHLD` when a child ends or stops |
 | Process groups and jobs | `setpgid`, `getpgid`, `getpgrp`, `setsid` (no separate sessions), `tcsetpgrp`, `waitpid` with `WUNTRACED`, `WIFSIGNALED`, `WIFSTOPPED`; Ctrl+C, Ctrl+Z and Ctrl+\\ in the Terminal send `SIGINT`, `SIGTSTP`, `SIGQUIT` to the foreground group |
 | Network (`svc.net`, IPv4) | `socket` (`AF_INET`: `SOCK_STREAM`, `SOCK_DGRAM`, `SOCK_DGRAM` + `IPPROTO_ICMP` for ping), `bind`, `connect` (also non-blocking: `EINPROGRESS`, then `poll` for `POLLOUT` and `getsockopt(SO_ERROR)`), `listen`, `accept`, `accept4`, `send`/`recv`, `sendto`/`recvfrom`, `sendmsg`/`recvmsg`, `read`/`write`/`close` on sockets, `shutdown`, `getsockname`, `getpeername`, `SOCK_NONBLOCK`, `fcntl(F_SETFL, O_NONBLOCK)`, `MSG_DONTWAIT`, `MSG_PEEK`, `poll` and `select` (sockets wait in the server; files, pipes and the terminal count as ready), `getaddrinfo`/`freeaddrinfo`/`gai_strerror`, `getnameinfo` (numbers), `gethostbyname`, `getservbyname`, `inet_addr`, `inet_aton`, `inet_ntoa`, `inet_pton`, `inet_ntop`. Sockets survive `fork`, `exec` and `posix_spawn`. `apps/net-test/net-test.c` shows them |
 | Unix sockets (0.7.146) | `AF_UNIX` with `SOCK_STREAM`: `socket`, `socketpair`, `bind` (makes an empty file; remove it with `unlink`), names that start with 0, `listen` (up to 8 waiting), `accept`, `connect`, `sendmsg`/`recvmsg` with `SCM_RIGHTS` (up to 28 descriptors in a message), `SO_PEERCRED`, `shutdown`, `O_NONBLOCK`. Only programs of one account see each other. `poll` and `select` really wait for pipes and these sockets; `readv`, `writev`. |
 | Shared memory (0.7.147) | `memfd_create` (with `F_ADD_SEALS`), `shm_open`, `ftruncate`, `posix_fallocate`, `mmap(MAP_SHARED)` and `mremap`: really the same memory in all programs, also after `fork` and for `MAP_ANONYMOUS`; at most 128 MiB each. The map of a file is a copy that `msync` and `munmap` write back. Shared maps are always readable and writable. |
 | Waiting (0.7.147) | `epoll` (also `EPOLLET` and `EPOLLONESHOT`; at most 8 lists in a program, and a program started with `exec` does not get them), `eventfd`, `timerfd` (whole milliseconds). Pipes, Unix sockets, `eventfd` and `timerfd` wait in one request for up to 18 of them; more of them, or a mix with network sockets, the terminal or a list inside a list, is looked at every 10 ms. A program can have 256 descriptors. |
-| Wayland (0.7.148) | A server at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, both set for every program in C; it starts with the first `connect`. `wl_compositor`, `wl_shm`, `wl_seat` (keyboard and pointer), `wl_output`, `xdg_wm_base`, `zxdg_decoration_manager_v1` (title bars are ours). There is no `libwayland` yet; `apps/wayland-test` shows the protocol without it. Not there yet: `xdg_popup` (closed at once), `wl_subcompositor`, clipboard, pointers of programs, buffer scales. |
+| Wayland (0.7.148) | A server at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, both set for every program in C; it starts with the first `connect`. `wl_compositor`, `wl_shm`, `wl_seat` (keyboard and pointer), `wl_output`, `xdg_wm_base`, `zxdg_decoration_manager_v1` (title bars are ours). `ports/wayland/build.sh <arch>` builds `libwayland-client`, `libwayland-cursor`, `libxkbcommon`, `pixman` and `libffi` (0.7.150) with a `pkg-config` for them; `apps/wayland-test` shows the protocol without libraries. Not there yet: `xdg_popup` (closed at once), `wl_subcompositor`, clipboard, pointers of programs, buffer scales. |
 | Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and the escape sequences of `TERMCAP` |
 
 `posix_spawnp` looks in `PATH`, by default `/system/apps:/system/bin:/user/apps`, and also tries
@@ -84,8 +84,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 
 | Missing | Do this |
 |---------|---------|
-| Shared memory after `fork` | The copy gets private memory only; `mmap(MAP_SHARED)` does not exist yet. |
-| IPv6, `SOCK_RAW`, `SOCK_DGRAM` and `SOCK_SEQPACKET` of `AF_UNIX`, socket options | `AF_INET6` fails with `EAFNOSUPPORT`, the two kinds of `AF_UNIX` with `EPROTONOSUPPORT`, `SOCK_RAW` with `EPERM` (ping programs then use `SOCK_DGRAM` + `IPPROTO_ICMP`); `setsockopt` is accepted and ignored. A program that is killed does not close its pipes and Unix sockets, so the other end does not see the end. |
+| IPv6, `SOCK_RAW`, `SOCK_DGRAM` and `SOCK_SEQPACKET` of `AF_UNIX`, socket options | `AF_INET6` fails with `EAFNOSUPPORT`, the two kinds of `AF_UNIX` with `EPROTONOSUPPORT`, `SOCK_RAW` with `EPERM` (ping programs then use `SOCK_DGRAM` + `IPPROTO_ICMP`); `setsockopt` is accepted and ignored. |
 | Reverse DNS (`gethostbyaddr`, names in `getnameinfo`) | Returns no name; show the numbers. |
 | `siginfo_t`, `SA_SIGINFO`, `ITIMER_VIRTUAL`/`ITIMER_PROF` | Not available yet (`alarm` and `setitimer(ITIMER_REAL)` work). |
 | `waitpid` for one group (`0`, `-group`) | Waits for any child. |
@@ -126,6 +125,16 @@ more than 1000 data files in one.
 OpenCL 1.2 programs link with `-lOpenCL` and include `<CL/cl.h>`. Kernels run on all processors, and in
 Hollow Star VM on the graphics processor of the Mac. There are no images, no `double`, and no `printf`
 or `#include` in kernels; `clBuildProgram` says so in its log. `ports/sdl2/test/compute.c` is an example.
+
+### 4b3. Example: a Wayland program
+
+`ports/wayland/build.sh x86_64` builds the libraries. `target/ports/wayland-x86_64/prefix/bin/pkg-config`
+answers for them (`PKG_CONFIG=` for `configure` and `make`), and `tools/wayland-scanner.py` makes the C files
+of a protocol with the arguments of `wayland-scanner`. `ports/wayland/test/libs.c` is a whole example, and
+`ports/wayland/README.md` says what the libraries cannot do here.
+
+`ports/sdl2/build.sh x86_64 --wayland` builds SDL 2 with its own Wayland driver, the one that Linux uses.
+Take the usual build for games: it has 3D and talks to the desktop directly.
 
 ### 4c. Example: Bash (a program with `configure`)
 

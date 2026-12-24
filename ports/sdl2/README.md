@@ -18,6 +18,7 @@ ports/sdl2/build.sh x86_64          # or x86; --pack also makes target/ports/Sdl
 | `sdl2.patch` | Registers the drivers below in SDL and turns off the dynamic API (programs are static), and tries the software renderer first |
 | `SDL_config.h` | What the C library has, and which drivers SDL uses |
 | `src/video/hollowstar` | Windows of the desktop, drawing, OpenGL ES, keys, mouse, pointer lock |
+| `src/video/wayland` | Added to the Wayland driver of SDL: pictures without EGL, for `build.sh <arch> --wayland` |
 | `src/audio/hollowstar` | Sound through the audio server |
 | `src/thread/hollowstar` | Threads (pthreads of `libdelta-posix`) |
 | `src/filesystem/hollowstar` | `SDL_GetBasePath` and `SDL_GetPrefPath` |
@@ -34,6 +35,9 @@ SDL's own sources are never committed: they are downloaded to `target/ports/`.
   picture (`SDL_PIXELFORMAT_RGB888`) and presents the changed rectangle. `SDL_Renderer` works
   through the software renderer, or through OpenGL ES. Windows cannot be resized yet; the desktop may make a window
   smaller than asked, and SDL then gets `SDL_WINDOWEVENT_RESIZED`.
+- **Wayland:** `ports/sdl2/build.sh <arch> --wayland` builds another SDL in `target/ports/sdl2-wayland-<arch>`
+  with the driver that SDL uses on Linux, over `ports/wayland`. Pictures go to the server in shared memory;
+  there is no OpenGL. `SDL_VIDEODRIVER=hollowstar` chooses the driver of this system again.
 - **Keys:** the desktop sends windows that ask for it (`delta_window_set_raw_keys`) a key-down and
   a key-up event for every key, with the USB HID usage, which is the number of `SDL_Scancode`.
   Typed characters (with Polish letters) come as `SDL_TEXTINPUT`. A window that loses the

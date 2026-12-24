@@ -13,10 +13,45 @@ struct FILE {
     int error;
     int eof;
     int unget;
+    /* Of open_memstream, or null. */
+    struct memory *memory;
 };
 
-static FILE files[3] = {{0, 0, 0, EOF}, {1, 0, 0, EOF}, {2, 0, 0, EOF}};
+/* Text that grows in memory, and where the program wants to find it. */
+struct memory {
+    char **out;
+    size_t *len;
+    char *data;
+    size_t used, room;
+};
+
+static FILE files[3] = {{0, 0, 0, EOF, NULL}, {1, 0, 0, EOF, NULL}, {2, 0, 0, EOF, NULL}};
 FILE *stdin = &files[0], *stdout = &files[1], *stderr = &files[2];
+
+static ssize_t put(FILE *file, const void *data, size_t len) {
+    struct memory *memory = file->memory;
+    if (!memory) return write(file->fd, data, len);
+    if (len >= memory->room - memory->used) {
+        size_t room = memory->room;
+        while (room - memory->used <= len) {
+            if (room > (size_t)-1 / 2) return errno = ENOMEM, -1;
+            room *= 2;
+        }
+        char *more = realloc(memory->data, room);
+        if (!more) return errno = ENOMEM, -1;
+        memory->data = more;
+        memory->room = room;
+    }
+    memcpy(memory->data + memory->used, data, len);
+    memory->used += len;
+    memory->data[memory->used] = 0;
+    return (ssize_t)len;
+}
+
+static void show(struct memory *memory) {
+    *memory->out = memory->data;
+    *memory->len = memory->used;
+}
 
 /* Where formatted text goes: into memory, or into a file. */
 struct sink {
@@ -201,11 +236,35 @@ FILE *fopen(const char *path, const char *mode) {
         errno = ENOMEM;
         return NULL;
     }
-    *file = (FILE){fd, 0, 0, EOF};
+    *file = (FILE){fd, 0, 0, EOF, NULL};
+    return file;
+}
+
+FILE *open_memstream(char **out, size_t *len) {
+    FILE *file = malloc(sizeof(FILE));
+    struct memory *memory = malloc(sizeof(struct memory));
+    char *data = calloc(1, 128);
+    if (!file || !memory || !data) {
+        free(file);
+        free(memory);
+        free(data);
+        errno = ENOMEM;
+        return NULL;
+    }
+    *memory = (struct memory){out, len, data, 0, 128};
+    *file = (FILE){-1, 0, 0, EOF, memory};
+    show(memory);
     return file;
 }
 
 int fclose(FILE *file) {
+    if (file->memory) {
+        /* The text now belongs to the program. */
+        show(file->memory);
+        free(file->memory);
+        free(file);
+        return 0;
+    }
     int result = close(file->fd);
     if (file < files || file >= files + 3) free(file);
     return result ? EOF : 0;
@@ -215,7 +274,10 @@ void __delta_flush_terminal(void);
 
 int fflush(FILE *file) {
     // Files are written at once; only the terminal keeps a short buffer.
-    (void)file;
+    if (file && file->memory) {
+        show(file->memory);
+        return 0;
+    }
     __delta_flush_terminal();
     return 0;
 }
@@ -278,7 +340,7 @@ char *fgets(char *out, int size, FILE *file) {
 
 int fputc(int c, FILE *file) {
     unsigned char byte = (unsigned char)c;
-    if (write(file->fd, &byte, 1) != 1) {
+    if (put(file, &byte, 1) != 1) {
         file->error = 1;
         return EOF;
     }
@@ -290,7 +352,7 @@ int putchar(int c) { return fputc(c, stdout); }
 
 int fputs(const char *s, FILE *file) {
     size_t len = strlen(s);
-    return write(file->fd, s, len) == (ssize_t)len ? 0 : EOF;
+    return put(file, s, len) == (ssize_t)len ? 0 : EOF;
 }
 
 int puts(const char *s) {
@@ -323,7 +385,7 @@ size_t fread(void *out, size_t size, size_t count, FILE *file) {
 
 size_t fwrite(const void *data, size_t size, size_t count, FILE *file) {
     if (!size || !count) return 0;
-    ssize_t written = write(file->fd, data, size * count);
+    ssize_t written = put(file, data, size * count);
     if (written < 0) {
         file->error = 1;
         return 0;
@@ -365,7 +427,7 @@ FILE *fdopen(int fd, const char *mode) {
         errno = ENOMEM;
         return NULL;
     }
-    *file = (FILE){fd, 0, 0, EOF};
+    *file = (FILE){fd, 0, 0, EOF, NULL};
     return file;
 }
 

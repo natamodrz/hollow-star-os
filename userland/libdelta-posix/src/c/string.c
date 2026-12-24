@@ -140,6 +140,7 @@ char *strerror(int code) {
     case ENOSPC: return "No space left on device";
     case EROFS: return "Read-only file system";
     case ENOSYS: return "Function not implemented";
+    case EPROTO: return "Protocol error";
     case EPIPE: return "Broken pipe";
     case EAGAIN: return "Resource temporarily unavailable";
     case EINTR: return "Interrupted system call";

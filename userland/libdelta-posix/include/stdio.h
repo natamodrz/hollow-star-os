@@ -78,6 +78,8 @@ int setvbuf(FILE *file, char *buffer, int mode, size_t size);
 void setbuf(FILE *file, char *buffer);
 void setlinebuf(FILE *file);
 FILE *tmpfile(void);
+/* A file for writing in memory. `*out` is valid after fflush or fclose and belongs to the caller. */
+FILE *open_memstream(char **out, size_t *len);
 #ifdef __cplusplus
 }
 #endif

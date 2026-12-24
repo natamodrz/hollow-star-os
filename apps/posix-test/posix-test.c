@@ -718,6 +718,36 @@ static long ms_since(const struct timespec *start) {
 
 int console_refused(void); /* src/main.rs */
 
+/* Files in memory and with a name of their own, as programs with Wayland use them. */
+static void memory_files(void) {
+    char *text = NULL;
+    size_t len = 99;
+    FILE *file = open_memstream(&text, &len);
+    check(file && fflush(file) == 0 && len == 0 && text && !*text, "open_memstream");
+    if (file) {
+        for (int i = 0; i < 1000; i++) fprintf(file, "%d,", i);
+        fputc('!', file);
+        check(fflush(file) == 0 && len == 3891 && !strncmp(text, "0,1,2,", 6), "text grows in memory");
+        fputs("end", file);
+        check(fwrite("s", 1, 1, file) == 1 && fclose(file) == 0 && len == 3895, "fclose of it");
+        check(!strcmp(text + len - 9, "999,!ends"), "all of the text");
+        free(text);
+    }
+    char name[] = "/user/posix-XXXXXX";
+    int fd = mkostemp(name, O_CLOEXEC);
+    check(fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC) && !strstr(name, "XXXXXX"), "mkostemp");
+    if (fd >= 0) {
+        close(fd);
+        unlink(name);
+    }
+    sigset_t block, before, now;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR2);
+    int set = pthread_sigmask(SIG_BLOCK, &block, &before);
+    pthread_sigmask(SIG_SETMASK, &before, &now);
+    check(set == 0 && sigismember(&now, SIGUSR2) && !sigismember(&before, SIGUSR2), "pthread_sigmask");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
@@ -725,6 +755,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "copy")) return copy();
     /* Only the parts for programs with a display server, for work on them. */
     if (argc > 1 && !strcmp(argv[1], "server")) {
+        memory_files();
         local_sockets();
         shared_memory();
         events();
@@ -1003,6 +1034,7 @@ int main(int argc, char **argv) {
     }
     check(sp_ok, "socketpair(AF_UNIX, SOCK_STREAM) bidirectional");
 
+    memory_files();
     local_sockets();
     shared_memory();
     events();

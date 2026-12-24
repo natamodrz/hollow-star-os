@@ -19,6 +19,7 @@ typedef unsigned short sa_family_t;
 #define AF_INET6 10
 #define PF_UNSPEC AF_UNSPEC
 #define PF_UNIX AF_UNIX
+#define PF_LOCAL AF_UNIX
 #define PF_INET AF_INET
 #define PF_INET6 AF_INET6
 #define SOCK_STREAM 1

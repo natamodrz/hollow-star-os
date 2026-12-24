@@ -716,8 +716,8 @@ void __delta_run_atexit(void) {
     while (exit_handler_count > 0) exit_handlers[--exit_handler_count]();
 }
 
-/* Replaces the XXXXXX at the end of `pattern` and creates the file. */
-int mkstemp(char *pattern) {
+/* Replaces the XXXXXX at the end of `pattern` and creates the file, with more `flags` of open. */
+int mkostemp(char *pattern, int flags) {
     size_t length = strlen(pattern);
     if (length < 6 || strcmp(pattern + length - 6, "XXXXXX") != 0) {
         errno = EINVAL;
@@ -732,11 +732,18 @@ int mkstemp(char *pattern) {
             seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
             pattern[length - 6 + i] = letters[(seed >> 33) % 36];
         }
-        int fd = open(pattern, O_RDWR | O_CREAT | O_EXCL, 0600);
+        int fd = open(pattern, flags | O_RDWR | O_CREAT | O_EXCL, 0600);
         if (fd >= 0 || errno != EEXIST) return fd;
     }
     errno = EEXIST;
     return -1;
+}
+
+int mkstemp(char *pattern) { return mkostemp(pattern, 0); }
+
+/* Threads share the blocked signals here. The error is the result, not errno. */
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *old) {
+    return sigprocmask(how, set, old) ? errno : 0;
 }
 
 char *mkdtemp(char *pattern) {

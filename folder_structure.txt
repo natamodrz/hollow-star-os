@@ -84,7 +84,8 @@ hollow-star-os/
 │   ├── cc-hello/             # The smallest one, run by the smoke test
 │   ├── cxx-test/             # CxxTest.hsapp: exceptions, RTTI, thread_local, threads, stdio, std::filesystem (smoke test)
 │   ├── neverball/            # The game Neverball 1.6 (GPL): build.sh with its libraries, pack.py and fs_hollowstar.c (data in one file)
-│   └── sdl2/                 # SDL 2.32 (zlib): build.sh, sdl2.patch, SDL_config.h, drivers in src/*/hollowstar
+│   ├── wayland/              # libffi, libwayland, libxkbcommon and pixman: build.sh, closures.c, test/libs.c
+│   └── sdl2/                 # SDL 2.32 (zlib): build.sh, sdl2.patch, SDL_config.h, drivers in src/*/hollowstar; --wayland builds it for the Wayland server (src/video/wayland)
 │       └── test/sdltest.c    # SdlTest.hsapp: window, keys, mouse, sound; --selftest for the smoke test
 ├── apps/
 │   ├── calculator/           # Calculator with exact decimals
@@ -132,6 +133,7 @@ hollow-star-os/
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
+    ├── wayland-scanner.py    # Makes C files of Wayland protocols (XML), like wayland-scanner
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c
     ├── remote.sh             # Builds and tests on another computer (git config delta.remote)

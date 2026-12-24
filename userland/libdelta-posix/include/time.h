@@ -18,6 +18,9 @@ typedef int clockid_t;
 /* Seconds since 1970, from the clock of the PC (local time). */
 time_t time(time_t *out);
 int clock_gettime(clockid_t clock, struct timespec *out);
+struct itimerspec {
+    struct timespec it_interval, it_value;
+};
 int nanosleep(const struct timespec *wanted, struct timespec *left);
 clock_t clock(void);
 struct tm *gmtime(const time_t *when);

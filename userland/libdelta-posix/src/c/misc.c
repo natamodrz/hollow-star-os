@@ -33,7 +33,7 @@ long __delta_memory_pages(void);
 long sysconf(int name) {
     switch (name) {
     case _SC_PAGESIZE: return 4096;
-    case _SC_OPEN_MAX: return 32;
+    case _SC_OPEN_MAX: return 256;
     case _SC_CLK_TCK: return 100;
     case _SC_ARG_MAX: return 4088;
     case _SC_NPROCESSORS_CONF:

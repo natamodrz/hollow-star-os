@@ -104,7 +104,8 @@ pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
         Some(Fd::Socket { .. } | Fd::Pair { .. } | Fd::Local { .. } | Fd::Listener { .. }) => {
             fill(out, S_IFSOCK, 0)
         }
-        Some(Fd::File(_)) => fill(out, S_IFREG, files::size(fd)),
+        Some(Fd::Counter { .. } | Fd::Epoll(_)) => fill(out, 0, 0),
+        Some(Fd::File(_) | Fd::Memory { .. }) => fill(out, S_IFREG, files::size(fd)),
         None => fail(files::EBADF),
     }
 }

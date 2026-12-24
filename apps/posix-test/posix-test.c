@@ -15,11 +15,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/timerfd.h>
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -228,6 +231,249 @@ static void local_sockets(void) {
     close(peer);
     close(other);
     close(server);
+}
+
+/* The other program of `shared_memory`: gets a memfd over a socket, as a Wayland server does. */
+static int memory_peer(int from) {
+    char text[16];
+    int fd = -1;
+    if (receive_fds(from, text, sizeof text, &fd, 1, NULL) != 1) return 1;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || info.st_size != 10000) return 2;
+    char *map = mmap(NULL, 10000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED || strcmp(map + 9000, "from the parent") != 0) return 3;
+    strcpy(map + 100, "from the child");
+    if (write(from, "1", 1) != 1 || read(from, text, 1) != 1) return 4;
+    /* Meanwhile the other one has made it larger. */
+    map = mremap(map, 10000, 50000, MREMAP_MAYMOVE);
+    if (map == MAP_FAILED || strcmp(map + 40000, "behind the old end") != 0 ||
+        strcmp(map + 100, "from the child") != 0)
+        return 5;
+    map[49999] = 'z';
+    return write(from, "2", 1) == 1 ? 0 : 6;
+}
+
+static void shared_memory(void) {
+    char text[32] = {0};
+    int fd = memfd_create("test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    struct stat info;
+    check(fd >= 0 && fstat(fd, &info) == 0 && info.st_size == 0, "memfd_create");
+    check(ftruncate(fd, 10000) == 0 && fstat(fd, &info) == 0 && info.st_size == 10000,
+          "ftruncate of a memfd");
+    char *map = mmap(NULL, 10000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(map != MAP_FAILED && map[0] == 0 && map[9999] == 0, "mmap of a memfd");
+    if (map == MAP_FAILED) return;
+    strcpy(map + 9000, "from the parent");
+    lseek(fd, 9000, SEEK_SET);
+    check(read(fd, text, 16) == 16 && strcmp(text, "from the parent") == 0 &&
+              write(fd, "here", 5) == 5 && strcmp(map + 9016, "here") == 0,
+          "read and write see the same bytes");
+    char *copy = mmap(NULL, 10000, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    copy[9000] = 'X';
+    check(strcmp(copy + 9001, "rom the parent") == 0 && map[9000] == 'f', "MAP_PRIVATE is a copy");
+    munmap(copy, 10000);
+    errno = 0;
+    check(mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 12288) == MAP_FAILED && errno == EINVAL,
+          "nothing behind the end");
+
+    int pair[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        close(fd);
+        close(pair[0]);
+        _exit(memory_peer(pair[1]));
+    }
+    close(pair[1]);
+    check(send_fds(pair[0], "fd", &fd, 1) == 2 && read(pair[0], text, 1) == 1 &&
+              strcmp(map + 100, "from the child") == 0,
+          "two programs share a memfd");
+    check(ftruncate(fd, 50000) == 0, "a mapped memfd grows");
+    char *larger = mmap(NULL, 50000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(larger != MAP_FAILED && larger != map && strcmp(larger + 9000, "from the parent") == 0,
+          "and is mapped whole again");
+    if (larger != MAP_FAILED) {
+        strcpy(larger + 40000, "behind the old end");
+        map[5] = 'q';
+        int same = larger[5] == 'q';
+        check(write(pair[0], "x", 1) == 1 && read(pair[0], text, 1) == 1 &&
+                  larger[49999] == 'z' && same,
+              "both maps are the same memory");
+    }
+    int status = -1;
+    waitpid(child, &status, 0);
+    check(status == 0, "mremap in the other program");
+    if (status) printf("     it ended with %d\n", WEXITSTATUS(status));
+    close(pair[0]);
+    check(munmap(map, 10000) == 0 && larger[49999] == 'z', "one map ends, the other stays");
+    check(fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) == 0 && ftruncate(fd, 10) == -1 &&
+              errno == EPERM && (fcntl(fd, F_GET_SEALS) & F_SEAL_SHRINK),
+          "F_SEAL_SHRINK");
+    close(fd);
+    check(larger[49999] == 'z', "a map stays after close");
+    munmap(larger, 50000);
+
+    int *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    check(shared != MAP_FAILED, "mmap MAP_SHARED | MAP_ANONYMOUS");
+    if (shared != MAP_FAILED) {
+        *shared = 1;
+        fflush(stdout);
+        child = fork();
+        if (child == 0) {
+            *shared += 41;
+            _exit(0);
+        }
+        waitpid(child, NULL, 0);
+        check(*shared == 42, "MAP_SHARED after fork");
+        munmap(shared, 4096);
+    }
+
+    /* A name: the other program opens it by itself. */
+    shm_unlink("/posix-test-name");
+    check(shm_open("/posix-test-name", O_RDWR, 0) == -1 && errno == ENOENT, "shm_open without it");
+    fd = shm_open("/posix-test-name", O_RDWR | O_CREAT | O_EXCL, 0600);
+    check(fd >= 0 && write(fd, "abc", 4) == 4, "shm_open");
+    fflush(stdout);
+    child = fork();
+    if (child == 0) {
+        int own = shm_open("/posix-test-name", O_RDWR, 0);
+        char *bytes = mmap(NULL, 4, PROT_READ | PROT_WRITE, MAP_SHARED, own, 0);
+        if (bytes == MAP_FAILED || strcmp(bytes, "abc") != 0) _exit(1);
+        bytes[1] = 'Q';
+        _exit(0);
+    }
+    status = -1;
+    waitpid(child, &status, 0);
+    lseek(fd, 0, SEEK_SET);
+    check(status == 0 && read(fd, text, 4) == 4 && strcmp(text, "aQc") == 0,
+          "two programs with one name");
+    close(fd);
+    check(shm_unlink("/posix-test-name") == 0 && shm_unlink("/posix-test-name") == -1,
+          "shm_unlink");
+}
+
+static void set_timer(int fd, long first, long every) {
+    struct itimerspec times = {{every / 1000, every % 1000 * 1000000},
+                               {first / 1000, first % 1000 * 1000000}};
+    timerfd_settime(fd, 0, &times, NULL);
+}
+
+static void *late_write(void *arg) {
+    usleep(100000);
+    eventfd_write(*(int *)arg, 5);
+    return NULL;
+}
+
+static void events(void) {
+    eventfd_t value = 0;
+    int event = eventfd(3, EFD_NONBLOCK);
+    check(event >= 0 && eventfd_write(event, 4) == 0 && eventfd_read(event, &value) == 0 &&
+              value == 7 && eventfd_read(event, &value) == -1 && errno == EAGAIN,
+          "eventfd");
+    int some = eventfd(2, EFD_NONBLOCK | EFD_SEMAPHORE);
+    check(eventfd_read(some, &value) == 0 && value == 1 && eventfd_read(some, &value) == 0 &&
+              eventfd_read(some, &value) == -1,
+          "EFD_SEMAPHORE");
+    close(some);
+
+    int timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    long start = now_ms();
+    set_timer(timer, 100, 50);
+    int read_ok = read(timer, &value, 8) == 8 && value == 1;
+    long passed = now_ms() - start;
+    check(read_ok && passed >= 95 && passed < 600, "timerfd");
+    usleep(230000);
+    check(read(timer, &value, 8) == 8 && value >= 4 && value < 20, "ends of a timer add up");
+    struct itimerspec left;
+    check(timerfd_gettime(timer, &left) == 0 && left.it_interval.tv_nsec == 50000000,
+          "timerfd_gettime");
+    set_timer(timer, 0, 0);
+    struct pollfd wait = {.fd = timer, .events = POLLIN};
+    check(poll(&wait, 1, 120) == 0, "a stopped timer");
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int clock = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK);
+    struct itimerspec at = {{0, 0}, {now.tv_sec + 1, now.tv_nsec}};
+    timerfd_settime(clock, TFD_TIMER_ABSTIME, &at, NULL);
+    wait.fd = clock;
+    check(poll(&wait, 1, 300) == 0 && poll(&wait, 1, 3000) == 1, "TFD_TIMER_ABSTIME");
+    close(clock);
+
+    int list = epoll_create1(EPOLL_CLOEXEC);
+    struct epoll_event got[4], one = {.events = EPOLLIN, .data.u64 = 0x1234567890abcdefULL};
+    check(epoll_ctl(list, EPOLL_CTL_ADD, event, &one) == 0 &&
+              epoll_ctl(list, EPOLL_CTL_ADD, event, &one) == -1 && errno == EEXIST,
+          "epoll_ctl");
+    start = now_ms();
+    check(epoll_wait(list, got, 4, 100) == 0 && now_ms() - start >= 95, "epoll_wait waits");
+    pthread_t thread;
+    pthread_create(&thread, NULL, late_write, &event);
+    start = now_ms();
+    int count = epoll_wait(list, got, 4, 3000);
+    passed = now_ms() - start;
+    check(count == 1 && got[0].data.u64 == 0x1234567890abcdefULL && got[0].events == EPOLLIN &&
+              passed < 1000,
+          "another thread wakes epoll_wait");
+    pthread_join(thread, NULL);
+    check(epoll_wait(list, got, 4, 0) == 1, "it is ready until it is read");
+    wait = (struct pollfd){.fd = list, .events = POLLIN};
+    check(poll(&wait, 1, 0) == 1, "poll of an epoll descriptor");
+    eventfd_read(event, &value);
+    check(poll(&wait, 1, 0) == 0 && epoll_wait(list, got, 4, 0) == 0, "and not after that");
+
+    one.events = EPOLLIN | EPOLLET;
+    epoll_ctl(list, EPOLL_CTL_MOD, event, &one);
+    eventfd_write(event, 1);
+    check(epoll_wait(list, got, 4, 1000) == 1 && epoll_wait(list, got, 4, 50) == 0,
+          "EPOLLET reports once");
+    eventfd_write(event, 1);
+    check(epoll_wait(list, got, 4, 1000) == 1, "EPOLLET reports what is new");
+    eventfd_read(event, &value);
+    one.events = EPOLLIN | EPOLLONESHOT;
+    epoll_ctl(list, EPOLL_CTL_MOD, event, &one);
+    eventfd_write(event, 1);
+    check(epoll_wait(list, got, 4, 1000) == 1 && epoll_wait(list, got, 4, 50) == 0,
+          "EPOLLONESHOT");
+    set_timer(timer, 80, 0);
+    one = (struct epoll_event){.events = EPOLLIN, .data.fd = timer};
+    epoll_ctl(list, EPOLL_CTL_ADD, timer, &one);
+    check(epoll_wait(list, got, 4, 2000) == 1 && got[0].data.fd == timer, "a timer in epoll");
+    close(timer);
+    check(epoll_wait(list, got, 4, 0) == 0 && epoll_ctl(list, EPOLL_CTL_DEL, event, NULL) == 0,
+          "close takes it out of epoll");
+    int file = open(SELF "/exec", O_RDONLY);
+    check(epoll_ctl(list, EPOLL_CTL_ADD, file, &one) == -1 && errno == EPERM, "no files in epoll");
+    close(file);
+    close(list);
+
+    /* More than 32 descriptors, all of them waited for. */
+    int many[60], made = 0;
+    list = epoll_create1(0);
+    while (made < 60 && (many[made] = eventfd(0, EFD_NONBLOCK)) >= 0) {
+        one = (struct epoll_event){.events = EPOLLIN, .data.fd = many[made]};
+        if (epoll_ctl(list, EPOLL_CTL_ADD, many[made], &one) != 0) break;
+        made++;
+    }
+    int right = made == 60;
+    for (int i = 0; right && i < made; i += 13) {
+        eventfd_write(many[i], 1);
+        right = epoll_wait(list, got, 4, 500) == 1 && got[0].data.fd == many[i];
+        eventfd_read(many[i], &value);
+    }
+    check(right, "60 descriptors in epoll");
+    fd_set set;
+    FD_ZERO(&set);
+    if (made == 60) {
+        eventfd_write(many[59], 1);
+        FD_SET(many[59], &set);
+        struct timeval none = {0, 0};
+        check(select(many[59] + 1, &set, NULL, NULL, &none) == 1 && FD_ISSET(many[59], &set),
+              "select of a high descriptor");
+    }
+    while (made > 0) close(many[--made]);
+    close(list);
+    close(event);
 }
 
 static void *fpu_worker(void *arg) {
@@ -449,6 +695,14 @@ int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
     if (argc > 2 && !strcmp(argv[1], "say")) return say(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "copy")) return copy();
+    /* Only the parts for programs with a display server, for work on them. */
+    if (argc > 1 && !strcmp(argv[1], "server")) {
+        local_sockets();
+        shared_memory();
+        events();
+        printf(failures ? "POSIX FAILED (%d)\n" : "SERVER PARTS OK\n", failures);
+        return failures != 0;
+    }
     printf("POSIX test, %d argument(s):", argc);
     for (int i = 0; i < argc; i++) printf(" [%s]", argv[i]);
     printf("\n");
@@ -721,6 +975,8 @@ int main(int argc, char **argv) {
     check(sp_ok, "socketpair(AF_UNIX, SOCK_STREAM) bidirectional");
 
     local_sockets();
+    shared_memory();
+    events();
 
     /* POSIX threads: create, mutex, once, TLS key, yield, join. */
     int pth_ok = 0;

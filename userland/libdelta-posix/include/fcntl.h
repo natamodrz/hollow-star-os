@@ -36,6 +36,15 @@ int fcntl(int fd, int command, ...);
 #define F_SETLK 6
 #define F_SETLKW 7
 int open(const char *path, int flags, ...);
+/* For memfd_create with MFD_ALLOW_SEALING. */
+#define F_ADD_SEALS 1033
+#define F_GET_SEALS 1034
+#define F_SEAL_SEAL 1
+#define F_SEAL_SHRINK 2
+#define F_SEAL_GROW 4
+#define F_SEAL_WRITE 8
+#define F_SEAL_FUTURE_WRITE 16
+int posix_fallocate(int fd, off_t offset, off_t length);
 int openat(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int command, ...);

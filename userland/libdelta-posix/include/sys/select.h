@@ -1,11 +1,11 @@
-/* select (libdelta-posix, src/socket.rs): over poll; sockets wait in svc.net, other descriptors count as ready. */
+/* select (libdelta-posix, src/socket.rs): over poll; sockets wait in svc.net, pipes and AF_UNIX in svc.pipe; files count as ready. */
 #ifndef _SYS_SELECT_H
 #define _SYS_SELECT_H
 #include <sys/time.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define FD_SETSIZE 64
+#define FD_SETSIZE 256
 typedef struct {
     unsigned long bits[FD_SETSIZE / (8 * sizeof(unsigned long))];
 } fd_set;

@@ -1,4 +1,5 @@
-/* Memory maps (libdelta-posix). Only private anonymous memory exists so far. */
+/* Memory maps (libdelta-posix, src/memory.rs). MAP_SHARED is really shared for memfd_create,
+ * shm_open and MAP_ANONYMOUS (after fork); a mapped file is a copy that msync writes back. */
 #ifndef _SYS_MMAN_H
 #define _SYS_MMAN_H
 #include <sys/types.h>
@@ -23,6 +24,11 @@ int mprotect(void *address, size_t length, int protection);
 int msync(void *address, size_t length, int flags);
 int mlock(const void *address, size_t length);
 int munlock(const void *address, size_t length);
+#define MREMAP_MAYMOVE 1
+#define MFD_CLOEXEC 1u
+#define MFD_ALLOW_SEALING 2u
+void *mremap(void *address, size_t old_length, size_t new_length, int flags, ...);
+int memfd_create(const char *name, unsigned int flags);
 int shm_open(const char *name, int oflag, mode_t mode);
 int shm_unlink(const char *name);
 #ifdef __cplusplus

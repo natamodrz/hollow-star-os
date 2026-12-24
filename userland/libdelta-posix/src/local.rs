@@ -12,10 +12,11 @@ use core::slice;
 use libdelta::delta_abi::{PIPE_PASS_MAX, PIPE_POLL_MOST, errno as code};
 use libdelta::fs;
 
+use crate::events;
 use crate::files::{self, EBADF, Fd};
 use crate::path;
 use crate::pipe::{self, Wanted};
-use crate::socket::{ENOTSOCK, Pollfd};
+use crate::socket::{ENOTSOCK, POLLIN, POLLOUT, Pollfd};
 
 pub const AF_UNIX: c_int = 1;
 const SOL_SOCKET: c_int = 1;
@@ -146,6 +147,7 @@ pub fn accept(fd: c_int, nonblock: bool, private: bool) -> Result<c_int, isize> 
     let Some(Fd::Listener { id, nonblock: now }) = files::get(fd) else {
         return Err(code::EINVAL);
     };
+    events::touched(fd, POLLIN);
     let (read, write) = pipe::accept(id, now)?;
     let what = Fd::Pair {
         read,
@@ -250,6 +252,7 @@ pub fn send(fd: c_int, data: &[u8], control: &[u8], now: bool) -> Result<usize, 
         Some(_) => return Err(ENOTSOCK),
         None => return Err(EBADF),
     };
+    events::touched(fd, POLLOUT);
     let (fds, count) = rights(control)?;
     let fds = &fds[..count];
     if data.is_empty() {
@@ -262,8 +265,13 @@ pub fn send(fd: c_int, data: &[u8], control: &[u8], now: bool) -> Result<usize, 
     if fds.is_empty() {
         return pipe::send_all(write, data, &[], nonblock);
     }
-    if fds.iter().any(|fd| files::get(*fd).is_none()) {
-        return Err(EBADF);
+    for fd in fds {
+        match files::get(*fd) {
+            None => return Err(EBADF),
+            // Its list is in this program.
+            Some(Fd::Epoll(_)) => return Err(code::EINVAL),
+            Some(_) => {}
+        }
     }
     let mut about = About {
         bytes: [0; PIPE_PASS_MAX],
@@ -312,6 +320,7 @@ pub fn receive(
     if out.is_empty() {
         return Ok(message);
     }
+    events::touched(fd, POLLIN);
     let received = pipe::receive(read, out, nonblock, peek)?;
     message.len = received.len;
     let mut count = 0;
@@ -363,7 +372,7 @@ pub fn wanted(entry: &Pollfd) -> Option<Wanted> {
         Fd::Pipe {
             id, write: true, ..
         } => (None, Some(id)),
-        Fd::Pipe { id, .. } | Fd::Listener { id, .. } => (Some(id), None),
+        Fd::Pipe { id, .. } | Fd::Listener { id, .. } | Fd::Counter { id, .. } => (Some(id), None),
         Fd::Pair { read, write, .. } => (Some(read), Some(write)),
         _ => return None,
     };
@@ -375,8 +384,8 @@ pub fn wanted(entry: &Pollfd) -> Option<Wanted> {
 }
 
 /// Asks `svc.pipe` about its descriptors among `fds`, and waits at most `ms` milliseconds if one
-/// request holds them all.
-pub fn ask(fds: &mut [Pollfd], ms: u32) -> Result<c_int, isize> {
+/// request holds them all. `arrived` gets the numbers of [`pipe::poll`], as far as it has room.
+pub fn ask(fds: &mut [Pollfd], arrived: &mut [u32], ms: u32) -> Result<c_int, isize> {
     let mut batch = [Wanted {
         read: None,
         write: None,
@@ -386,10 +395,13 @@ pub fn ask(fds: &mut [Pollfd], ms: u32) -> Result<c_int, isize> {
     let (mut used, mut ready) = (0, 0);
     for place in 0..=fds.len() {
         if used == batch.len() || (place == fds.len() && used > 0) {
-            let mut answers = [0; PIPE_POLL_MOST];
+            let mut answers = [(0, 0); PIPE_POLL_MOST];
             ready += pipe::poll(&batch[..used], &mut answers, ms)? as c_int;
-            for (place, events) in places[..used].iter().zip(answers) {
+            for (place, (events, new)) in places[..used].iter().zip(answers) {
                 fds[*place].revents = i16::from(events);
+                if let Some(arrived) = arrived.get_mut(*place) {
+                    *arrived = new;
+                }
             }
             used = 0;
         }

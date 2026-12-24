@@ -317,7 +317,8 @@ pub const MSG_PIPE_RECEIVE: u64 = 0x7AA;
 /// Waits until one of several pipes is ready. `data` = milliseconds (`u32`, at most
 /// [`PIPE_POLL_MS`] count), then for each [`PIPE_POLL_ENTRY`] bytes: the pipe to read or a
 /// listening socket, the pipe to write (`u16` each, `0xFFFF` = none) and the events of `poll`.
-/// Reply: `flags` = how many are ready, `data` = one byte of events for each.
+/// Reply: `flags` = how many are ready, `data` = [`PIPE_POLL_ENTRY`] bytes for each: the events
+/// and a number (`u32`) that changes whenever something new arrives.
 pub const MSG_PIPE_POLL: u64 = 0x7AB;
 /// Ends the pipe `flags` for all its users: the rest can be read, and nothing more written.
 pub const MSG_PIPE_END: u64 = 0x7AC;
@@ -335,6 +336,52 @@ pub const PIPE_NOW: u32 = 1;
 pub const PIPE_PEEK: u32 = 2;
 /// `mode` of [`MSG_PIPE_BIND`]: another socket with this name loses it.
 pub const PIPE_REPLACE: u32 = 4;
+
+/// Memory that programs share (`memfd_create`, `shm_open`): numbers with this bit.
+/// `MSG_PIPE_SHARE`, `MSG_PIPE_CLOSE`, `MSG_PIPE_SEND` and `MSG_PIPE_RECEIVE` work on it too, the
+/// last two at the common place in it.
+pub const PIPE_MEMORY: u32 = 0x4000;
+/// `eventfd` and `timerfd`: numbers with this bit.
+pub const PIPE_COUNTER: u32 = 0x2000;
+/// New memory without bytes, or that with a name: `data` = [`MEMORY_CREATE`] and the others
+/// (`u32`), then the name, which belongs to an account. Reply: `flags` = its number.
+pub const MSG_MEMORY_OPEN: u64 = 0x7AE;
+/// Takes the name in `data` from its memory.
+pub const MSG_MEMORY_UNLINK: u64 = 0x7AF;
+/// Lets the sender map the memory `flags`, until [`MSG_MEMORY_UNMAP`] or its end. Reply: `data` =
+/// number of the `Shm` (`u32`), size in bytes (`u64`) and how many pages it has (`u32`).
+pub const MSG_MEMORY_MAP: u64 = 0x7B0;
+pub const MSG_MEMORY_UNMAP: u64 = 0x7B1;
+/// Size of the memory `flags`, after changing it to the `u64` in `data` if there is one. Reply:
+/// `data` = size (`u64`).
+pub const MSG_MEMORY_SIZE: u64 = 0x7B2;
+/// Moves the place in the memory as `lseek`: `data` = whence (`u32`), offset (`i64`). Reply:
+/// `data` = place (`u64`).
+pub const MSG_MEMORY_SEEK: u64 = 0x7B3;
+/// Adds the seals in `data` (`u32`, `F_SEAL_*`). Reply: `data` = all seals.
+pub const MSG_MEMORY_SEAL: u64 = 0x7B4;
+/// New counter: `data` = kind (`u32`, `COUNTER_*`) and value, or the clock of a timer (`u64`). Reply: `flags` = its number.
+pub const MSG_COUNTER_NEW: u64 = 0x7B5;
+/// Sets the timer `flags`: `data` = when it ends in milliseconds since the start of the system, 0 =
+/// never, and the time between later ends, 0 = only once (`u64` each). Without `data` it only
+/// asks. Reply: `data` = both as they were, and the clock (`u8`).
+pub const MSG_COUNTER_TIMER: u64 = 0x7B6;
+/// Takes the value of the counter `flags`, or 1 from [`COUNTER_SEMAPHORE`]; waits while it is 0
+/// unless `data[0]` has [`PIPE_NOW`]. Reply: `data` = `u64`.
+pub const MSG_COUNTER_TAKE: u64 = 0x7B7;
+/// Adds to a counter: `data` = `u64`, then `mode` as above for when it is full.
+pub const MSG_COUNTER_ADD: u64 = 0x7B8;
+/// [`MSG_MEMORY_OPEN`]: make the memory if the name is new.
+pub const MEMORY_CREATE: u32 = 1;
+/// [`MSG_MEMORY_OPEN`]: `EEXIST` if the name is there.
+pub const MEMORY_NEW: u32 = 2;
+/// [`MSG_MEMORY_OPEN`]: without the bytes it had.
+pub const MEMORY_EMPTY: u32 = 4;
+/// [`MSG_MEMORY_OPEN`]: may be sealed later.
+pub const MEMORY_SEALABLE: u32 = 8;
+pub const COUNTER_EVENT: u32 = 0;
+pub const COUNTER_SEMAPHORE: u32 = 1;
+pub const COUNTER_TIMER: u32 = 2;
 
 /// The start of `data` in requests of `svc.pipe` with shared memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -876,6 +923,17 @@ pub enum SyscallId {
     /// to a [`KernelRequest`]. Only for processes that the file server has let in after checking
     /// the password (`MSG_VFS_CONSOLE`), else `EPERM`.
     KernelConsole = 120,
+    /// Lets a process map shared memory of the caller (Standard edition): `arg0 = shm_id,
+    /// arg1 = process`. For servers that know the process from its request.
+    ShmAllowProcess = 121,
+    /// Makes shared memory of the caller larger (Standard edition): `arg0 = shm_id, arg1 = bytes`.
+    /// What is mapped already stays as it is; who maps it again gets all of it.
+    ShmGrow = 122,
+    /// Maps shared memory at a wanted place (Standard edition): `arg0 = shm_id, arg1 = address or
+    /// 0, arg2 = pages or 0 for all`. Returns the address.
+    ShmMapAt = 123,
+    /// Takes back one mapping at `arg1` of shared memory `arg0` (Standard edition).
+    ShmUnmapAt = 124,
 }
 
 impl SyscallId {
@@ -943,6 +1001,10 @@ impl SyscallId {
             118 => Some(Self::ThreadSleep),
             119 => Some(Self::ShmPages),
             120 => Some(Self::KernelConsole),
+            121 => Some(Self::ShmAllowProcess),
+            122 => Some(Self::ShmGrow),
+            123 => Some(Self::ShmMapAt),
+            124 => Some(Self::ShmUnmapAt),
             _ => None,
         }
     }

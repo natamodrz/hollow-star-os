@@ -531,6 +531,30 @@ pub unsafe fn shm_unmap(id: usize) -> Result<()> {
     call(SyscallId::ShmUnmap, [id, 0, 0, 0]).map(drop)
 }
 
+/// Lets the process `pid` map shared memory of the caller.
+pub fn shm_allow_process(id: usize, pid: usize) -> Result<()> {
+    call(SyscallId::ShmAllowProcess, [id, pid, 0, 0]).map(drop)
+}
+
+/// Makes shared memory of the caller larger. What is mapped already stays as it is.
+pub fn shm_grow(id: usize, bytes: usize) -> Result<()> {
+    call(SyscallId::ShmGrow, [id, bytes, 0, 0]).map(drop)
+}
+
+/// Maps `pages` pages of shared memory, or all with 0, at `address`, or anywhere with 0.
+pub fn shm_map_at(id: usize, address: usize, pages: usize) -> Result<*mut u8> {
+    call(SyscallId::ShmMapAt, [id, address, pages, 0]).map(|address| address as *mut u8)
+}
+
+/// Takes back one mapping at `address`.
+///
+/// # Safety
+///
+/// The caller must not use the mapping any more.
+pub unsafe fn shm_unmap_at(id: usize, address: *mut u8) -> Result<()> {
+    call(SyscallId::ShmUnmapAt, [id, address as usize, 0, 0]).map(drop)
+}
+
 /// Allocates zeroed, writable pages.
 pub fn vm_allocate(pages: usize) -> Result<*mut u8> {
     call(SyscallId::VmAllocate, [pages, 0, 0, 0]).map(|address| address as *mut u8)

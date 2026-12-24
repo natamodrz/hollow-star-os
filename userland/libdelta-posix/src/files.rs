@@ -20,16 +20,17 @@ use libdelta::{Shm, fs};
 
 use crate::memory::{free, realloc};
 use crate::path::{self, Path};
-use crate::{Global, fail, pipe, signal, socket};
+use crate::socket::{POLLIN, POLLOUT};
+use crate::{Global, events, fail, memory, pipe, signal, socket};
 
-pub const MOST: usize = 32;
-const FILES: usize = 16;
+pub const MOST: usize = 256;
+const FILES: usize = 64;
 
 const O_ACCMODE: c_int = 3;
 const O_RDONLY: c_int = 0;
-const O_CREAT: c_int = 0o100;
-const O_EXCL: c_int = 0o200;
-const O_TRUNC: c_int = 0o1000;
+pub const O_CREAT: c_int = 0o100;
+pub const O_EXCL: c_int = 0o200;
+pub const O_TRUNC: c_int = 0o1000;
 const O_APPEND: c_int = 0o2000;
 const O_DIRECTORY: c_int = 0o200000;
 const O_CLOEXEC: c_int = 0o2000000;
@@ -37,6 +38,8 @@ const F_GETFD: c_int = 1;
 const F_SETFD: c_int = 2;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
+const F_ADD_SEALS: c_int = 1033;
+const F_GET_SEALS: c_int = 1034;
 const O_RDWR: c_int = 2;
 const O_NONBLOCK: c_int = 0o4000;
 const FD_CLOEXEC: c_int = 1;
@@ -353,6 +356,17 @@ pub enum Fd {
         id: u32,
         nonblock: bool,
     },
+    /// Memory of `svc.pipe` that programs share (`memory.rs`).
+    Memory {
+        id: u32,
+    },
+    /// `eventfd` or `timerfd` (`events.rs`).
+    Counter {
+        id: u32,
+        nonblock: bool,
+    },
+    /// A list of descriptors to wait for (`events.rs`).
+    Epoll(usize),
     /// `/dev/urandom` and `/dev/random` backed by `libdelta::entropy`.
     Random,
     /// `/dev/null`: empty to read, and what is written is gone.
@@ -520,6 +534,20 @@ pub fn add(what: Fd) -> Result<usize, isize> {
     Ok(fd)
 }
 
+/// As [`add`], for a function of C: closes `what` if there is no room.
+pub fn add_or_close(what: Fd, private: bool) -> c_int {
+    match add(what) {
+        Ok(fd) => {
+            set_private(fd, private);
+            fd as c_int
+        }
+        Err(error) => {
+            let_go(what);
+            fail(error)
+        }
+    }
+}
+
 /// Whether new programs do not get the descriptor (`FD_CLOEXEC`).
 pub fn set_private(fd: usize, private: bool) {
     table().private[fd] = private;
@@ -684,6 +712,7 @@ fn file(fd: c_int) -> Option<&'static mut File> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
+    events::touched(fd, POLLOUT);
     if data.is_null() && count > 0 {
         return fail(code::EINVAL) as isize;
     }
@@ -717,6 +746,15 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
             }
         }
         Some(Fd::Socket { .. }) => socket::send_bytes(fd, data, 0, None),
+        Some(Fd::Memory { id }) => match pipe::write_memory(id, data) {
+            Ok(count) => count as isize,
+            Err(error) => fail(error) as isize,
+        },
+        Some(Fd::Counter { id, nonblock }) => match events::add(id, nonblock, data) {
+            Ok(count) => count as isize,
+            Err(error) => fail(error) as isize,
+        },
+        Some(Fd::Epoll(_)) => fail(code::EINVAL) as isize,
         Some(Fd::File(_)) => {
             let Some(file) = file(fd) else {
                 return fail(EBADF) as isize;
@@ -754,6 +792,7 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
+    events::touched(fd, POLLIN);
     if out.is_null() && count > 0 {
         return fail(code::EINVAL) as isize;
     }
@@ -791,6 +830,15 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
             }
         }
         Some(Fd::Pipe { write: false, .. }) | Some(Fd::Pair { .. }) => 0,
+        Some(Fd::Memory { id }) => match pipe::read_memory(id, out) {
+            Ok(len) => len as isize,
+            Err(error) => fail(error) as isize,
+        },
+        Some(Fd::Counter { id, nonblock }) => match events::take(id, nonblock, out) {
+            Ok(len) => len as isize,
+            Err(error) => fail(error) as isize,
+        },
+        Some(Fd::Epoll(_)) => fail(code::EINVAL) as isize,
         Some(Fd::Socket { .. }) => match socket::receive_bytes(fd, out, 0) {
             Ok((len, ..)) => len as isize,
             Err(error) => fail(error) as isize,
@@ -828,6 +876,12 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
     if get(fd) == Some(Fd::Null) {
         return 0;
     }
+    if let Some(Fd::Memory { id }) = get(fd) {
+        return match memory::seek(id, offset, whence) {
+            Ok(place) => place,
+            Err(error) => fail(error).into(),
+        };
+    }
     let Some(file) = file(fd) else {
         return fail(if get(fd).is_some() { -29 } else { EBADF }).into();
     };
@@ -855,6 +909,9 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
 
 /// Size, for `fstat`.
 pub fn size(fd: c_int) -> usize {
+    if let Some(Fd::Memory { id }) = get(fd) {
+        return memory::size(id, None).unwrap_or(0) as usize;
+    }
     file(fd).map_or(0, |file| file.size().unwrap_or(0))
 }
 
@@ -864,6 +921,7 @@ pub extern "C" fn close(fd: c_int) -> c_int {
         return fail(EBADF);
     };
     table().fds[fd as usize] = None;
+    events::forget(fd);
     match what {
         Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => 0,
         Fd::Pipe { id, write, .. } => {
@@ -873,8 +931,12 @@ pub extern "C" fn close(fd: c_int) -> c_int {
             pipe::close(id, write);
             0
         }
-        Fd::Listener { id, .. } => {
+        Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. } => {
             pipe::close(id, false);
+            0
+        }
+        Fd::Epoll(slot) => {
+            events::close(slot);
             0
         }
         Fd::Pair { read, write, .. } => {
@@ -912,7 +974,10 @@ fn share(what: Fd) {
     match what {
         Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => {}
         Fd::Pipe { id, write, .. } => pipe::share(id, write),
-        Fd::Listener { id, .. } => pipe::share(id, false),
+        Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. } => {
+            pipe::share(id, false)
+        }
+        Fd::Epoll(slot) => events::share(slot),
         Fd::Pair { read, write, .. } => {
             pipe::share(read, false);
             pipe::share(write, true);
@@ -967,6 +1032,17 @@ pub extern "C" fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int {
         return fail(EBADF);
     };
     match command {
+        F_ADD_SEALS | F_GET_SEALS => {
+            let more = if command == F_ADD_SEALS { arg } else { 0 };
+            match what {
+                Fd::Memory { id } => match memory::seal(id, more as u32) {
+                    Ok(_) if command == F_ADD_SEALS => 0,
+                    Ok(seals) => seals as c_int,
+                    Err(error) => fail(error),
+                },
+                _ => fail(code::EINVAL),
+            }
+        }
         0 | 1030 => {
             let Some(new) = free_fd(arg.max(0) as usize) else {
                 return fail(-24);
@@ -986,6 +1062,7 @@ pub extern "C" fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int {
             | Fd::Pipe { nonblock: true, .. }
             | Fd::Pair { nonblock: true, .. }
             | Fd::Listener { nonblock: true, .. }
+            | Fd::Counter { nonblock: true, .. }
             | Fd::Local { nonblock: true } => O_RDWR | O_NONBLOCK,
             Fd::Terminal if crate::terminal::nonblocking(None) => O_RDWR | O_NONBLOCK,
             _ => O_RDWR,
@@ -1104,7 +1181,7 @@ pub fn close_pipes() {
                 pipe::close(id, write);
                 *place = None;
             }
-            Some(Fd::Listener { id, .. }) => {
+            Some(Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. }) => {
                 pipe::close(id, false);
                 *place = None;
             }
@@ -1132,7 +1209,9 @@ pub fn ends_of(fds: [Option<Fd>; MOST]) -> impl Iterator<Item = (u32, bool)> {
     fds.into_iter()
         .flat_map(|what| match what {
             Some(Fd::Pipe { id, write, .. }) => [Some((id, write)), None],
-            Some(Fd::Listener { id, .. }) => [Some((id, false)), None],
+            Some(Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. }) => {
+                [Some((id, false)), None]
+            }
             Some(Fd::Pair { read, write, .. }) => [Some((read, false)), Some((write, true))],
             _ => [None, None],
         })
@@ -1197,6 +1276,10 @@ pub fn describe(plan: &[Option<Fd>; MOST], out: &mut impl Write) {
         let Some(what) = *what else {
             continue;
         };
+        // The new program does not have its list.
+        if matches!(what, Fd::Epoll(_)) {
+            continue;
+        }
         let first = plan.iter().position(|other| *other == Some(what));
         let _ = match first {
             Some(first) if first < fd && matches!(what, Fd::File(_)) => {
@@ -1228,6 +1311,9 @@ pub fn describe_one(what: Fd, out: &mut impl Write) -> fmt::Result {
         ),
         Fd::Socket { id, nonblock } => write!(out, "s{id}{}", end(nonblock)),
         Fd::Listener { id, nonblock } => write!(out, "l{id}{}", end(nonblock)),
+        Fd::Memory { id } => write!(out, "m{id};"),
+        Fd::Counter { id, nonblock } => write!(out, "e{id}{}", end(nonblock)),
+        Fd::Epoll(_) => Err(fmt::Error),
         Fd::Pair {
             read,
             write,
@@ -1270,6 +1356,13 @@ pub fn take_one(text: &str) -> Option<Fd> {
             nonblock,
         }),
         'l' => Some(Fd::Listener {
+            id: numbers.parse().ok()?,
+            nonblock,
+        }),
+        'm' => Some(Fd::Memory {
+            id: numbers.parse().ok()?,
+        }),
+        'e' => Some(Fd::Counter {
             id: numbers.parse().ok()?,
             nonblock,
         }),
@@ -1317,7 +1410,10 @@ pub fn let_go(what: Fd) {
     match what {
         Fd::Terminal | Fd::Random | Fd::Null | Fd::Local { .. } => {}
         Fd::Pipe { id, write, .. } => pipe::close(id, write),
-        Fd::Listener { id, .. } => pipe::close(id, false),
+        Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. } => {
+            pipe::close(id, false)
+        }
+        Fd::Epoll(slot) => events::close(slot),
         Fd::Pair { read, write, .. } => {
             pipe::close(read, false);
             pipe::close(write, true);
@@ -1349,6 +1445,7 @@ fn with_nonblock(what: Fd, nonblock: bool) -> Option<Fd> {
         },
         Fd::Socket { id, .. } => Fd::Socket { id, nonblock },
         Fd::Listener { id, .. } => Fd::Listener { id, nonblock },
+        Fd::Counter { id, .. } => Fd::Counter { id, nonblock },
         Fd::Local { .. } => Fd::Local { nonblock },
         _ => return None,
     })

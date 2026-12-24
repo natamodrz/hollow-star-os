@@ -200,6 +200,10 @@ fn run(
         }
 
         SyscallId::ShmPages => shm_pages(me, a, b, c, d),
+        SyscallId::ShmAllowProcess => shm::allow(me, a, b as u64).map(done),
+        SyscallId::ShmGrow => shm::grow(me, a, b).map(done),
+        SyscallId::ShmMapAt => shm::map_at(me, a, b, c),
+        SyscallId::ShmUnmapAt => shm::unmap_at(me, a, b).map(done),
         SyscallId::KernelConsole => console::run(me, a).map(done),
         SyscallId::GetFbMmioInfo => {
             let info = screen(me)?;

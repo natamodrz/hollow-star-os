@@ -13,7 +13,7 @@ use libdelta::{sleep, uptime_ms};
 
 use crate::files::{self, EBADF, Fd};
 use crate::memory::{free, malloc};
-use crate::{Global, fail, local};
+use crate::{Global, events, fail, local};
 
 const AF_INET: c_int = 2;
 const SOCK_STREAM: c_int = 1;
@@ -31,10 +31,10 @@ const SO_TYPE: c_int = 3;
 const SO_ERROR: c_int = 4;
 const MSG_PEEK: c_int = 2;
 const MSG_DONTWAIT: c_int = 0x40;
-const POLLIN: i16 = 0x001;
-const POLLOUT: i16 = 0x004;
-const POLLERR: i16 = 0x008;
-const POLLHUP: i16 = 0x010;
+pub const POLLIN: i16 = 0x001;
+pub const POLLOUT: i16 = 0x004;
+pub const POLLERR: i16 = 0x008;
+pub const POLLHUP: i16 = 0x010;
 const POLLNVAL: i16 = 0x020;
 pub const ENOTSOCK: isize = -88;
 
@@ -286,6 +286,7 @@ pub fn send_bytes(fd: c_int, data: &[u8], flags: c_int, to: Option<(Ip, u16)>) -
         Ok(found) => found,
         Err(error) => return fail(error) as isize,
     };
+    events::touched(fd, POLLOUT);
     let net_flags = flags_for(nonblock, flags) & NET_NONBLOCK;
     let (ip, port) = to.unwrap_or(([0; 4], 0));
     let mut sent = 0;
@@ -308,6 +309,7 @@ pub fn receive_bytes(fd: c_int, out: &mut [u8], flags: c_int) -> Result<(usize, 
         let message = local::receive(fd, out, &mut [], now, peek, flags)?;
         return Ok((message.len, [0; 4], 0));
     }
+    events::touched(fd, POLLIN);
     let (id, nonblock) = socket_of(fd)?;
     net::recv_raw(id, out, flags_for(nonblock, flags), 0)
 }
@@ -815,17 +817,28 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
         // SAFETY: the caller passes `count` entries.
         unsafe { slice::from_raw_parts_mut(fds, count) }
     };
+    let end = (timeout_ms >= 0).then(|| uptime_ms() + timeout_ms as u64);
+    match wait(fds, &mut [], end) {
+        Ok(ready) => ready,
+        Err(error) => fail(error),
+    }
+}
+
+/// [`poll`] until the time `end` (`uptime_ms`), if there is one. `arrived` gets a number for each
+/// descriptor of `svc.pipe` that changes when something new arrives, as far as it has room.
+pub fn wait(fds: &mut [Pollfd], arrived: &mut [u32], end: Option<u64>) -> Result<c_int, isize> {
     // What waits for the screen goes there before waiting, as on a real terminal.
     files::flush_out();
     // A handler that runs meanwhile ends the wait (`EINTR`), as on other systems.
     let handled = crate::signal::handled();
-    let end = (timeout_ms >= 0).then(|| uptime_ms() + timeout_ms as u64);
     loop {
         let mut other = 0;
         let mut sockets = 0;
         let mut locals = 0;
         // Whether the terminal is asked for input that has not come yet.
         let mut typing = false;
+        // Whether a list of `epoll` has nothing ready yet.
+        let mut nested = false;
         for entry in fds.iter_mut() {
             entry.revents = 0;
             if entry.fd < 0 {
@@ -833,7 +846,15 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
             }
             match files::get(entry.fd) {
                 Some(Fd::Socket { .. }) => sockets += 1,
-                Some(Fd::Pipe { .. } | Fd::Pair { .. } | Fd::Listener { .. }) => locals += 1,
+                Some(
+                    Fd::Pipe { .. } | Fd::Pair { .. } | Fd::Listener { .. } | Fd::Counter { .. },
+                ) => locals += 1,
+                Some(Fd::Epoll(slot)) => {
+                    let ready = events::ready(slot);
+                    nested |= !ready;
+                    entry.revents = if ready { entry.events & POLLIN } else { 0 };
+                    other += c_int::from(entry.revents != 0);
+                }
                 // As on Linux: neither connected nor listening.
                 Some(Fd::Local { .. }) => {
                     entry.revents = entry.events & POLLOUT | POLLHUP;
@@ -858,31 +879,29 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
         }
         let left = end.map(|end| end.saturating_sub(uptime_ms()));
         if other == 0 && crate::signal::handled() != handled {
-            return fail(code::EINTR);
+            return Err(code::EINTR);
         }
-        if sockets == 0 && locals == 0 && typing && other == 0 && left.is_none() {
+        let servers = sockets + locals > 0;
+        if !servers && !nested && typing && other == 0 && left.is_none() {
             // Only the terminal to watch, without a time limit: no need to ask again and again.
             crate::terminal::wait_input();
             continue;
         }
-        if sockets == 0 && locals == 0 && !typing {
-            if other == 0 && timeout_ms != 0 {
+        if !servers && !nested && !typing {
+            if other == 0 && left != Some(0) {
                 // Nothing to wait for but time.
                 sleep(left.unwrap_or(0) as usize);
             }
-            return other;
+            return Ok(other);
         }
         // Only one server can be waited for, and only with one request. Otherwise only look.
         let kinds = c_int::from(sockets > 0) + c_int::from(locals > 0) + c_int::from(typing);
         let fits = sockets <= libdelta::delta_abi::NET_POLL_MOST
             && locals <= libdelta::delta_abi::PIPE_POLL_MOST;
-        let waits = other == 0 && kinds == 1 && fits;
+        let waits = other == 0 && kinds == 1 && fits && !nested;
         let mut ready = 0;
         if sockets > 0 {
-            match ask_sockets(fds, if waits { left } else { Some(0) }) {
-                Ok(count) => ready += count,
-                Err(error) => return fail(error),
-            }
+            ready += ask_sockets(fds, if waits { left } else { Some(0) })?;
         }
         // The server of pipes answers after a second at the latest.
         let mut busy = false;
@@ -893,14 +912,14 @@ pub unsafe extern "C" fn poll(fds: *mut Pollfd, count: usize, timeout_ms: c_int)
             } else {
                 0
             };
-            match local::ask(fds, ms as u32) {
+            match local::ask(fds, arrived, ms as u32) {
                 Ok(count) => ready += count,
                 Err(code::EAGAIN) => busy = true,
-                Err(error) => return fail(error),
+                Err(error) => return Err(error),
             }
         }
         if ready + other > 0 || left == Some(0) {
-            return ready + other;
+            return Ok(ready + other);
         }
         if !waits || busy {
             sleep(10);
@@ -940,7 +959,7 @@ fn ask_sockets(fds: &mut [Pollfd], wait: Option<u64>) -> Result<c_int, isize> {
     Ok(ready)
 }
 
-const FD_SETSIZE: usize = 64;
+const FD_SETSIZE: usize = 256;
 const WORD: usize = usize::BITS as usize;
 
 #[repr(C)]

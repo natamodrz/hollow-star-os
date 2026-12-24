@@ -9,6 +9,7 @@
 #![no_std]
 
 mod audio;
+mod events;
 mod files;
 mod gpu;
 mod info;

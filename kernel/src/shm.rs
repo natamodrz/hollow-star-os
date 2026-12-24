@@ -8,9 +8,11 @@ use crate::mem::{phys_to_virt, pmm};
 use crate::proc::{Current, SHM_AREA};
 use crate::sync::IrqSpinLock;
 
-const MAX_REGIONS: usize = 160;
+const MAX_REGIONS: usize = 224;
 /// Processes per region.
 const MAX_PEERS: usize = 8;
+/// Mappings per region. A process has more than one after the region has grown.
+const MAX_MAPPINGS: usize = 12;
 /// 128 MiB, enough to unpack photos of 24 million points.
 const MAX_PAGES: usize = 32_768;
 const FRAMES_PER_LIST_PAGE: usize = PAGE_SIZE / size_of::<u32>();
@@ -24,13 +26,15 @@ struct Region {
     frames: FrameList,
     /// Processes besides the owner that may map the region.
     allowed: [u64; MAX_PEERS],
-    mappings: [Option<Mapping>; MAX_PEERS],
+    mappings: [Option<Mapping>; MAX_MAPPINGS],
 }
 
 #[derive(Clone, Copy)]
 struct Mapping {
     pid: u64,
     address: usize,
+    /// Fewer than the region has if it has grown since.
+    pages: usize,
     /// How often the process has mapped it. It stays until it was unmapped as often, so that a server
     /// can use one region for two requests.
     count: u32,
@@ -57,7 +61,7 @@ static TABLE: IrqSpinLock<Table> = IrqSpinLock::new(Table {
         bytes: 0,
         frames: FrameList { list: 0, len: 0 },
         allowed: [0; MAX_PEERS],
-        mappings: [None; MAX_PEERS],
+        mappings: [None; MAX_MAPPINGS],
     }; MAX_REGIONS],
     last_id: 0,
 });
@@ -72,14 +76,20 @@ struct FrameList {
 
 impl FrameList {
     fn alloc(len: usize) -> Option<Self> {
+        Self::alloc_after(0, len)
+    }
+
+    /// A list for `len` frames, with new ones from number `first` on. The numbers before them are
+    /// not valid yet.
+    fn alloc_after(first: usize, len: usize) -> Option<Self> {
         let list = pmm::alloc_contiguous(len.div_ceil(FRAMES_PER_LIST_PAGE))?;
         let mut frames = Self {
             list: list.as_usize(),
-            len: 0,
+            len: first,
         };
         while frames.len < len {
             let Some(frame) = pmm::alloc_zeroed_frame() else {
-                frames.free(len);
+                frames.free_from(first, len);
                 return None;
             };
             // SAFETY: the list has room for `len` numbers and nobody else uses it yet.
@@ -100,7 +110,12 @@ impl FrameList {
 
     /// Frees the frames and the list, which was allocated for `capacity` numbers.
     fn free(self, capacity: usize) {
-        for frame in self.iter() {
+        self.free_from(0, capacity);
+    }
+
+    /// As [`Self::free`], but the frames before number `first` stay.
+    fn free_from(self, first: usize, capacity: usize) {
+        for frame in self.iter().skip(first) {
             pmm::free_frame(frame).expect("shared frame was allocated");
         }
         let list = PhysAddr(self.list as u64);
@@ -121,18 +136,19 @@ pub fn create(me: Current, bytes: usize) -> Result<(usize, usize), isize> {
         let id = table.last_id % i32::MAX as u32 + 1;
         let slot = table.regions.iter().position(|r| r.id == 0);
         slot.ok_or(errno::ENOMEM).and_then(|slot| {
-            let address = map_frames(me, frames)?;
+            let address = map_frames(me, frames, pages, 0)?;
             let mut region = Region {
                 id,
                 owner: me.pid,
                 bytes,
                 frames,
                 allowed: [0; MAX_PEERS],
-                mappings: [None; MAX_PEERS],
+                mappings: [None; MAX_MAPPINGS],
             };
             region.mappings[0] = Some(Mapping {
                 pid: me.pid,
                 address,
+                pages,
                 count: 1,
             });
             table.regions[slot] = region;
@@ -160,25 +176,87 @@ pub fn allow(me: Current, id: usize, peer: u64) -> Result<(), isize> {
     Ok(())
 }
 
+/// Makes a region of the caller larger. The mappings stay as they are.
+pub fn grow(me: Current, id: usize, bytes: usize) -> Result<(), isize> {
+    let pages = bytes.div_ceil(PAGE_SIZE);
+    if pages > MAX_PAGES {
+        return Err(errno::EINVAL);
+    }
+    let old = {
+        let mut table = TABLE.lock();
+        let region = table.get(id)?;
+        if region.owner != me.pid {
+            return Err(errno::EPERM);
+        }
+        if pages <= region.frames.len {
+            region.bytes = region.bytes.max(bytes);
+            return Ok(());
+        }
+        region.frames
+    };
+    // As in `create`, without the lock.
+    let new = FrameList::alloc_after(old.len, pages).ok_or(errno::ENOMEM)?;
+    let grown = {
+        let mut table = TABLE.lock();
+        match table.get(id) {
+            // Another thread of the caller may have changed it meanwhile.
+            Ok(region) if region.owner == me.pid && region.frames.list == old.list => {
+                for i in 0..old.len {
+                    // SAFETY: the old list has `old.len` numbers and the new one has room for more.
+                    unsafe { *new.entry(i) = *old.entry(i) };
+                }
+                region.frames = new;
+                region.bytes = bytes;
+                true
+            }
+            _ => false,
+        }
+    };
+    if !grown {
+        new.free_from(old.len, pages);
+        return Err(errno::EAGAIN);
+    }
+    // Only the list: its frames are in the new one.
+    old.free_from(old.len, old.len);
+    Ok(())
+}
+
 /// Maps a region into the caller and returns its address and size.
 pub fn map(me: Current, id: usize) -> Result<(usize, usize), isize> {
+    let (address, bytes) = map_part(me, id, 0, 0)?;
+    Ok((address, bytes))
+}
+
+/// Maps `pages` pages of a region, or all with 0, at the address `at`, or anywhere with 0.
+pub fn map_at(me: Current, id: usize, at: usize, pages: usize) -> Result<usize, isize> {
+    map_part(me, id, at, pages).map(|(address, _)| address)
+}
+
+fn map_part(me: Current, id: usize, at: usize, pages: usize) -> Result<(usize, usize), isize> {
     let mut table = TABLE.lock();
     let region = table.get(id)?;
     if region.owner != me.pid && !region.allowed.contains(&me.pid) {
         return Err(errno::EPERM);
     }
+    let frames = region.frames;
+    let pages = if pages == 0 { frames.len } else { pages };
+    if pages > frames.len {
+        return Err(errno::EINVAL);
+    }
     let mut mappings = region.mappings.iter_mut().flatten();
-    if let Some(known) = mappings.find(|m| m.pid == me.pid) {
+    let fits =
+        |m: &&mut Mapping| m.pid == me.pid && m.pages == pages && (at == 0 || m.address == at);
+    if let Some(known) = mappings.find(fits) {
         known.count = known.count.checked_add(1).ok_or(errno::ENOMEM)?;
         return Ok((known.address, region.bytes));
     }
-    let frames = region.frames;
     let free = region.mappings.iter_mut().find(|m| m.is_none());
     let free = free.ok_or(errno::ENOMEM)?;
-    let address = map_frames(me, frames)?;
+    let address = map_frames(me, frames, pages, at)?;
     *free = Some(Mapping {
         pid: me.pid,
         address,
+        pages,
         count: 1,
     });
     Ok((address, region.bytes))
@@ -186,16 +264,23 @@ pub fn map(me: Current, id: usize) -> Result<(usize, usize), isize> {
 
 /// Takes back one `create` or `map` of the caller. The last user frees the region.
 pub fn unmap(me: Current, id: usize) -> Result<(), isize> {
+    unmap_at(me, id, 0)
+}
+
+/// As [`unmap`], for the mapping at `address`, or any with 0.
+pub fn unmap_at(me: Current, id: usize, address: usize) -> Result<(), isize> {
     let frames = {
         let mut table = TABLE.lock();
         let region = table.get(id)?;
         let mut mappings = region.mappings.iter_mut().flatten();
-        let mapping = mappings.find(|m| m.pid == me.pid).ok_or(errno::ENOENT)?;
+        let mine = |m: &&mut Mapping| m.pid == me.pid && (address == 0 || m.address == address);
+        let mapping = mappings.find(mine).ok_or(errno::ENOENT)?;
+        let address = mapping.address;
         mapping.count -= 1;
         if mapping.count > 0 {
             return Ok(());
         }
-        unmap_region(me, region)
+        unmap_region(me, region, |m| m.address == address)
     };
     if let Some(frames) = frames {
         frames.free(frames.len);
@@ -236,7 +321,7 @@ pub fn release(me: Current) {
             if region.id == 0 {
                 None
             } else {
-                unmap_region(me, region)
+                unmap_region(me, region, |_| true)
             }
         };
         if let Some(frames) = frames {
@@ -245,12 +330,17 @@ pub fn release(me: Current) {
     }
 }
 
-/// Returns the frames to free if nobody uses the region any more.
-fn unmap_region(me: Current, region: &mut Region) -> Option<FrameList> {
-    let mine = |m: &mut Mapping| m.pid == me.pid;
+/// Removes the mappings of the caller that `which` chooses. Returns the frames to free if nobody
+/// uses the region any more.
+fn unmap_region(
+    me: Current,
+    region: &mut Region,
+    which: impl Fn(&Mapping) -> bool,
+) -> Option<FrameList> {
+    let mine = |m: &mut Mapping| m.pid == me.pid && which(m);
     for mapping in &mut region.mappings {
-        if let Some(Mapping { address, .. }) = mapping.take_if(mine) {
-            for page in 0..region.frames.len {
+        if let Some(Mapping { address, pages, .. }) = mapping.take_if(mine) {
+            for page in 0..pages {
                 me.space.unmap(address + page * PAGE_SIZE);
             }
         }
@@ -262,12 +352,23 @@ fn unmap_region(me: Current, region: &mut Region) -> Option<FrameList> {
     Some(region.frames)
 }
 
-fn map_frames(me: Current, frames: FrameList) -> Result<usize, isize> {
+/// Maps the first `pages` frames at `at`, or anywhere with 0.
+fn map_frames(me: Current, frames: FrameList, pages: usize, at: usize) -> Result<usize, isize> {
+    let area = if at == 0 {
+        SHM_AREA
+    } else {
+        // `find_free` wants one free page more.
+        let end = at.saturating_add((pages + 1) * PAGE_SIZE);
+        if !at.is_multiple_of(PAGE_SIZE) || at < SHM_AREA.start || end > SHM_AREA.end {
+            return Err(errno::EINVAL);
+        }
+        at..end
+    };
     let start = me
         .space
-        .find_free(SHM_AREA.start, SHM_AREA.end, frames.len)
+        .find_free(area.start, area.end, pages)
         .ok_or(errno::ENOMEM)?;
-    for (page, frame) in frames.iter().enumerate() {
+    for (page, frame) in frames.iter().take(pages).enumerate() {
         let address = start + page * PAGE_SIZE;
         if me
             .space

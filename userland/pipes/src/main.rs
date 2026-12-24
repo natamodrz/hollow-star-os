@@ -1,5 +1,6 @@
 //! Pipes and sockets of `AF_UNIX` between programs in C (`svc.pipe`). Each pipe keeps up to 4 KiB,
-//! and a connection of sockets is two pipes. Readers of an empty pipe, writers of a full one and
+//! and a connection of sockets is two pipes. It also has the memory that programs share
+//! (`memory.rs`) and the numbers of `eventfd` and `timerfd` (`counter.rs`). Readers of an empty pipe, writers of a full one and
 //! those that wait for a connection get their answer later, when there is something to do.
 
 #![no_std]
@@ -8,16 +9,25 @@
 use core::cell::UnsafeCell;
 
 use libdelta::delta_abi::{
-    IPC_MAX_DATA, IpcMessage, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
+    COUNTER_TIMER, IPC_MAX_DATA, IpcMessage, MEMORY_CREATE, MEMORY_EMPTY, MEMORY_NEW,
+    MEMORY_SEALABLE, MSG_COUNTER_ADD, MSG_COUNTER_NEW, MSG_COUNTER_TIMER, MSG_MEMORY_MAP,
+    MSG_MEMORY_OPEN, MSG_MEMORY_SEAL, MSG_MEMORY_SEEK, MSG_MEMORY_SIZE, MSG_MEMORY_UNLINK,
+    MSG_MEMORY_UNMAP, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
     MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL, MSG_PIPE_READ,
-    MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_LISTENER, PIPE_NOW,
-    PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE,
-    PipeBlock, SVC_PIPE, errno,
+    MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_COUNTER, PIPE_LISTENER,
+    PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS,
+    PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{
     Shm, net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
     uptime_ms,
 };
+
+use counter::Counter;
+use memory::Memory;
+
+mod counter;
+mod memory;
 
 const MOST: usize = 64;
 const SIZE: usize = 4096;
@@ -29,7 +39,12 @@ const POLLS: usize = 24;
 const PASSED: usize = 32;
 /// Longest name of a socket.
 const NAME: usize = 256;
+const MEMORIES: usize = 64;
+const COUNTERS: usize = 64;
+/// How often memory of ended programs is looked for.
+const SWEEP_MS: u64 = 5000;
 const EMFILE: isize = -24;
+const EEXIST: isize = -17;
 
 const POLLIN: u8 = 0x01;
 const POLLOUT: u8 = 0x04;
@@ -106,6 +121,8 @@ struct Listener {
     backlog: usize,
     /// The ends for the one that accepts: the pipe to read and the pipe to write. The oldest first.
     queue: [Option<(u32, u32)>; BACKLOG],
+    /// Connections so far.
+    arrived: u32,
     waiting: [Option<IpcMessage>; WAITING],
 }
 
@@ -117,6 +134,7 @@ impl Listener {
         users: 0,
         backlog: 0,
         queue: [None; BACKLOG],
+        arrived: 0,
         waiting: [None; WAITING],
     };
 
@@ -146,6 +164,10 @@ struct State {
     listeners: [Listener; LISTENERS],
     passed: [Option<Passed>; PASSED],
     polls: [Option<Poll>; POLLS],
+    memories: [Memory; MEMORIES],
+    counters: [Counter; COUNTERS],
+    /// When to look for memory of ended programs.
+    sweep: u64,
 }
 
 /// Too large for the stack.
@@ -159,7 +181,49 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     listeners: [const { Listener::EMPTY }; LISTENERS],
     passed: [const { None }; PASSED],
     polls: [const { None }; POLLS],
+    memories: [const { Memory::EMPTY }; MEMORIES],
+    counters: [const { Counter::EMPTY }; COUNTERS],
+    sweep: 0,
 }));
+
+/// Answers a request for a counter if that is possible now.
+fn count_now(counter: &mut Counter, request: &IpcMessage) -> bool {
+    let mut reply = status(request, 0);
+    if request.tag == MSG_COUNTER_ADD {
+        if counter.add(long(&request.data, 0)) {
+            let _ = port_reply(request, &reply);
+            return true;
+        }
+        return false;
+    }
+    let Some(taken) = counter.take() else {
+        return false;
+    };
+    reply.data[..8].copy_from_slice(&taken.to_le_bytes());
+    reply.len = 8;
+    if port_reply(request, &reply).is_err() {
+        counter.put_back(taken);
+    }
+    true
+}
+
+/// Answers those that waited, as far as possible.
+fn serve_counter(counter: &mut Counter) {
+    loop {
+        let mut served = false;
+        for place in 0..counter.waiting.len() {
+            if let Some(request) = counter.waiting[place]
+                && count_now(counter, &request)
+            {
+                counter.waiting[place] = None;
+                served = true;
+            }
+        }
+        if !served {
+            return;
+        }
+    }
+}
 
 fn status(request: &IpcMessage, status: isize) -> IpcMessage {
     let mut reply = IpcMessage::new(request.tag);
@@ -188,14 +252,16 @@ fn delta_main() -> usize {
     // SAFETY: this program has one thread, and this is the only reference.
     let state = unsafe { &mut *STATE.0.get() };
     loop {
-        let next = state.polls.iter().flatten().map(|poll| poll.until).min();
+        let next = state.next_time();
         let wait = next.map_or(0, |until| until.saturating_sub(uptime_ms()).max(1));
         if let Ok(request) = port_recv_timeout(port, wait as usize)
             && let Some(reply) = state.handle(&request)
         {
             let _ = port_reply(&request, &reply);
         }
+        state.check_timers();
         state.check_polls();
+        state.check_memories();
     }
 }
 
@@ -207,7 +273,7 @@ impl State {
     fn listener(&mut self, id: u32) -> Option<&mut Listener> {
         let place = (id & !PIPE_LISTENER) as usize;
         let found = self.listeners.get_mut(place).filter(|l| l.users > 0);
-        found.filter(|_| id & PIPE_LISTENER != 0)
+        found.filter(|_| id & PIPE_LISTENER != 0 && id != NONE)
     }
 
     /// An answer for now, or `None` if it was sent already or must wait.
@@ -260,6 +326,14 @@ impl State {
                 Some(ends(request, pipe.peer))
             }
             MSG_PIPE_POLL => self.poll(request),
+            MSG_PIPE_SEND | MSG_PIPE_RECEIVE if id & PIPE_MEMORY != 0 => {
+                done(self.move_memory(request).unwrap_or_else(|code| code))
+            }
+            MSG_MEMORY_OPEN..=MSG_MEMORY_SEAL => Some(
+                self.about_memory(request)
+                    .unwrap_or_else(|code| status(request, code)),
+            ),
+            MSG_COUNTER_NEW..=MSG_COUNTER_ADD => self.about_counter(request),
             MSG_PIPE_READ | MSG_PIPE_WRITE | MSG_PIPE_SEND | MSG_PIPE_RECEIVE => {
                 if self.pipe(id).is_none() {
                     return done(errno::EBADF);
@@ -475,6 +549,14 @@ impl State {
             listener.users += 1;
             return true;
         }
+        if let Some(memory) = self.memory(id) {
+            memory.users += 1;
+            return true;
+        }
+        if let Some(counter) = self.counter(id) {
+            counter.users += 1;
+            return true;
+        }
         let Some(pipe) = self.pipe(id) else {
             return false;
         };
@@ -490,6 +572,21 @@ impl State {
             listener.users -= 1;
             if listener.users == 0 {
                 self.end_listener((id & !PIPE_LISTENER) as usize);
+            }
+            return true;
+        }
+        if let Some(memory) = self.memory(id) {
+            memory.users = memory.users.saturating_sub(1);
+            memory.end_unless_used();
+            return true;
+        }
+        if let Some(counter) = self.counter(id) {
+            counter.users -= 1;
+            if counter.users == 0 {
+                for request in counter.waiting.iter_mut().filter_map(Option::take) {
+                    let _ = port_reply(&request, &status(&request, errno::EBADF));
+                }
+                *counter = Counter::EMPTY;
             }
             return true;
         }
@@ -544,7 +641,7 @@ impl State {
                         self.close(write, true);
                     }
                 }
-                "l" => {
+                "l" | "m" | "e" => {
                     if let Some(id) = number(rest) {
                         self.close(id, false);
                     }
@@ -664,7 +761,9 @@ impl State {
             return true;
         };
         if port_reply(request, &ends(request, (back, there))).is_ok() {
-            self.listeners[place].queue[queued] = Some((there, back));
+            let listener = &mut self.listeners[place];
+            listener.queue[queued] = Some((there, back));
+            listener.arrived = listener.arrived.wrapping_add(1);
         } else {
             for (id, writing) in [(there, false), (there, true), (back, false), (back, true)] {
                 self.close(id, writing);
@@ -700,6 +799,191 @@ impl State {
         for request in ended.waiting.iter().flatten() {
             let _ = port_reply(request, &status(request, errno::ECONNREFUSED));
         }
+    }
+
+    // Shared memory.
+
+    fn memory(&mut self, id: u32) -> Option<&mut Memory> {
+        let place = (id & !PIPE_MEMORY) as usize;
+        let found = self.memories.get_mut(place).filter(|m| m.used());
+        found.filter(|_| id & PIPE_MEMORY != 0 && id & PIPE_LISTENER == 0)
+    }
+
+    /// Reads or writes at the common place.
+    fn move_memory(&mut self, request: &IpcMessage) -> Result<isize, isize> {
+        let block = PipeBlock::read(&request.data);
+        let memory = self.memory(request.flags).ok_or(errno::EBADF)?;
+        let mut shm = Shm::open(block.shm as usize)?;
+        let bytes = shm.get_mut(..block.len as usize).ok_or(errno::EINVAL)?;
+        match request.tag {
+            MSG_PIPE_SEND if block.extra == 0 => memory.write(bytes).map(|count| count as isize),
+            MSG_PIPE_RECEIVE => Ok(memory.read(bytes) as isize),
+            _ => Err(errno::EINVAL),
+        }
+    }
+
+    fn about_memory(&mut self, request: &IpcMessage) -> Result<IpcMessage, isize> {
+        let (pid, user) = who(request);
+        let data = &request.data;
+        let len = (request.len as usize).min(IPC_MAX_DATA);
+        let word = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        let mut reply = status(request, 0);
+        let named = |name: &[u8], m: &Memory| {
+            !name.is_empty() && m.name_len > 0 && m.owner == user && m.name() == name
+        };
+        match request.tag {
+            MSG_MEMORY_OPEN => {
+                let name = data.get(4..len).ok_or(errno::EINVAL)?;
+                if name.len() > memory::NAME {
+                    return Err(errno::EINVAL);
+                }
+                let place = match self.memories.iter().position(|m| named(name, m)) {
+                    Some(_) if word & MEMORY_NEW != 0 => return Err(EEXIST),
+                    Some(place) => {
+                        if word & MEMORY_EMPTY != 0 {
+                            self.memories[place].resize(0)?;
+                        }
+                        self.memories[place].users += 1;
+                        place
+                    }
+                    None if word & MEMORY_CREATE == 0 => return Err(errno::ENOENT),
+                    None => {
+                        let place = self.memories.iter().position(|m| !m.used());
+                        let place = place.ok_or(EMFILE)?;
+                        let sealable = word & MEMORY_SEALABLE != 0;
+                        self.memories[place] = Memory::new(name, user, sealable);
+                        place
+                    }
+                };
+                reply.flags = place as u32 | PIPE_MEMORY;
+                return Ok(reply);
+            }
+            MSG_MEMORY_UNLINK => {
+                let mut memories = self.memories.iter_mut();
+                let memory = memories.find(|m| named(&data[..len], m));
+                let memory = memory.ok_or(errno::ENOENT)?;
+                memory.name_len = 0;
+                memory.end_unless_used();
+                return Ok(reply);
+            }
+            _ => {}
+        }
+        let memory = self.memory(request.flags).ok_or(errno::EBADF)?;
+        let value = match request.tag {
+            MSG_MEMORY_MAP => {
+                let (shm, size, pages) = memory.map(pid)?;
+                reply.data[..4].copy_from_slice(&shm.to_le_bytes());
+                reply.data[4..12].copy_from_slice(&size.to_le_bytes());
+                reply.data[12..16].copy_from_slice(&pages.to_le_bytes());
+                reply.len = 16;
+                return Ok(reply);
+            }
+            MSG_MEMORY_UNMAP => {
+                memory.unmap(pid);
+                return Ok(reply);
+            }
+            MSG_MEMORY_SIZE => {
+                if len >= 8 {
+                    memory.resize(long(data, 0))?;
+                }
+                memory.size()
+            }
+            MSG_MEMORY_SEEK => memory.seek(word, long(data, 4) as i64)?,
+            _ => u64::from(memory.seal(word)?),
+        };
+        reply.data[..8].copy_from_slice(&value.to_le_bytes());
+        reply.len = 8;
+        Ok(reply)
+    }
+
+    /// Programs that were killed do not say that they no longer use their memory.
+    fn check_memories(&mut self) {
+        let now = uptime_ms();
+        if now >= self.sweep {
+            self.memories.iter_mut().for_each(Memory::sweep);
+            self.sweep = now + SWEEP_MS;
+        }
+    }
+
+    // Counters.
+
+    fn counter(&mut self, id: u32) -> Option<&mut Counter> {
+        let place = (id & !PIPE_COUNTER) as usize;
+        let found = self.counters.get_mut(place).filter(|c| c.users > 0);
+        let counter = found.filter(|_| id & PIPE_COUNTER != 0)?;
+        counter.look(uptime_ms());
+        Some(counter)
+    }
+
+    fn about_counter(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
+        let done = |code| Some(status(request, code));
+        let data = &request.data;
+        if request.tag == MSG_COUNTER_NEW {
+            let Some(place) = self.counters.iter().position(|c| c.users == 0) else {
+                return done(EMFILE);
+            };
+            self.counters[place] = Counter::new(u32::from(data[0]), long(data, 4));
+            return done((place as u32 | PIPE_COUNTER) as isize);
+        }
+        let Some(counter) = self.counter(request.flags) else {
+            return done(errno::EBADF);
+        };
+        if request.tag == MSG_COUNTER_TIMER {
+            if counter.kind != COUNTER_TIMER {
+                return done(errno::EINVAL);
+            }
+            let (next, every) = match request.len {
+                0 => counter.times(),
+                _ => counter.set(long(data, 0), long(data, 8)),
+            };
+            let mut reply = status(request, 0);
+            reply.data[..8].copy_from_slice(&next.to_le_bytes());
+            reply.data[8..16].copy_from_slice(&every.to_le_bytes());
+            reply.data[16] = counter.clock;
+            reply.len = 17;
+            return Some(reply);
+        }
+        let now = match request.tag {
+            MSG_COUNTER_ADD if counter.kind == COUNTER_TIMER => return done(errno::EINVAL),
+            MSG_COUNTER_ADD => data[8],
+            _ => data[0],
+        };
+        if count_now(counter, request) {
+            serve_counter(counter);
+            return None;
+        }
+        match counter.waiting.iter_mut().find(|w| w.is_none()) {
+            Some(free) if u32::from(now) & PIPE_NOW == 0 => {
+                *free = Some(*request);
+                None
+            }
+            _ => done(errno::EAGAIN),
+        }
+    }
+
+    /// Answers those that wait for a timer.
+    fn check_timers(&mut self) {
+        let now = uptime_ms();
+        for counter in self.counters.iter_mut().filter(|c| c.next().is_some()) {
+            counter.look(now);
+            serve_counter(counter);
+        }
+    }
+
+    /// When there is something to do without a request.
+    fn next_time(&self) -> Option<u64> {
+        let polls = self.polls.iter().flatten().map(|poll| poll.until);
+        // Nobody waits: the ends are counted when somebody asks.
+        let waits = self.polls.iter().any(Option::is_some);
+        let timers = self
+            .counters
+            .iter()
+            .filter(move |counter| waits || counter.waiting.iter().any(Option::is_some));
+        let mapped = self.memories.iter().any(Memory::mapped);
+        polls
+            .chain(timers.filter_map(Counter::next))
+            .chain(mapped.then_some(self.sweep))
+            .min()
     }
 
     // Waiting for several.
@@ -753,16 +1037,40 @@ impl State {
             let read = u32::from(u16::from_le_bytes([entry[0], entry[1]]));
             let write = u32::from(u16::from_le_bytes([entry[2], entry[3]]));
             let events = self.events(read, write) & (entry[4] | POLLERR | POLLHUP | POLLNVAL);
-            reply.data[i] = events;
-            reply.len = i as u32 + 1;
+            let at = i * PIPE_POLL_ENTRY;
+            reply.data[at] = events;
+            reply.data[at + 1..at + 5].copy_from_slice(&self.changes(read).to_le_bytes());
+            reply.len = (at + PIPE_POLL_ENTRY) as u32;
             ready += u32::from(events != 0);
         }
         reply.flags = ready;
         (ready > 0).then_some(reply)
     }
 
+    /// A number that changes when something new arrives.
+    fn changes(&mut self, read: u32) -> u32 {
+        if read == NONE {
+            return 0;
+        }
+        if let Some(listener) = self.listener(read) {
+            return listener.arrived;
+        }
+        if let Some(counter) = self.counter(read) {
+            return counter.changes();
+        }
+        self.pipe(read)
+            .map_or(0, |pipe| (pipe.taken as u32).wrapping_add(pipe.len as u32))
+    }
+
     fn events(&mut self, read: u32, write: u32) -> u8 {
         let mut events = 0;
+        if read != NONE && read & PIPE_COUNTER != 0 {
+            let Some(counter) = self.counter(read) else {
+                return POLLNVAL;
+            };
+            let input = if counter.ready() { POLLIN } else { 0 };
+            return input | if counter.has_room() { POLLOUT } else { 0 };
+        }
         if read != NONE && read & PIPE_LISTENER != 0 {
             return match self.listener(read) {
                 Some(listener) if listener.queue[0].is_some() => POLLIN,
@@ -794,6 +1102,13 @@ impl State {
         }
         events
     }
+}
+
+/// A number of 8 bytes in `data`.
+fn long(data: &[u8; IPC_MAX_DATA], at: usize) -> u64 {
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&data[at..at + 8]);
+    u64::from_le_bytes(bytes)
 }
 
 /// Process and account of a request.

@@ -8,7 +8,7 @@ use libdelta::delta_abi::{
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
 
-fn call(tag: u64, id: u32, data: &[u8]) -> Result<IpcMessage> {
+pub fn call(tag: u64, id: u32, data: &[u8]) -> Result<IpcMessage> {
     let mut request = IpcMessage::new(tag);
     request.flags = id;
     request.data[..data.len()].copy_from_slice(data);
@@ -81,9 +81,42 @@ fn call_with(
     }
 }
 
-fn word(reply: &IpcMessage, at: usize) -> u32 {
+pub fn word(reply: &IpcMessage, at: usize) -> u32 {
     let data = &reply.data;
     u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+}
+
+pub fn long(reply: &IpcMessage, at: usize) -> u64 {
+    u64::from(word(reply, at)) | (u64::from(word(reply, at + 4)) << 32)
+}
+
+/// Most bytes of shared memory that are read or written at once.
+const PART: usize = 256 * 1024;
+
+/// Writes to shared memory at its common place.
+pub fn write_memory(id: u32, data: &[u8]) -> Result<usize> {
+    for part in data.chunks(PART) {
+        let mut shm = Shm::new(part.len())?;
+        shm[..part.len()].copy_from_slice(part);
+        call_with(MSG_PIPE_SEND, id, &shm, part.len(), 0, 0)?;
+    }
+    Ok(data.len())
+}
+
+/// Reads from shared memory at its common place.
+pub fn read_memory(id: u32, out: &mut [u8]) -> Result<usize> {
+    let mut done = 0;
+    for part in out.chunks_mut(PART) {
+        let shm = Shm::new(part.len())?;
+        let reply = call_with(MSG_PIPE_RECEIVE, id, &shm, part.len(), 0, 0)?;
+        let count = (reply.flags as usize).min(part.len());
+        part[..count].copy_from_slice(&shm[..count]);
+        done += count;
+        if count < part.len() {
+            break;
+        }
+    }
+    Ok(done)
 }
 
 fn with_name(tag: u64, name: &[u8], mode: u32) -> Result<IpcMessage> {
@@ -194,8 +227,9 @@ pub struct Wanted {
 }
 
 /// Waits at most `ms` milliseconds, or one second, until one of up to [`PIPE_POLL_MOST`] is
-/// ready. Writes the events of each to `ready` and returns how many have some.
-pub fn poll(wanted: &[Wanted], ready: &mut [u8], ms: u32) -> Result<usize> {
+/// ready. Writes the events of each to `ready`, with a number that changes when something new
+/// arrives, and returns how many have some.
+pub fn poll(wanted: &[Wanted], ready: &mut [(u8, u32)], ms: u32) -> Result<usize> {
     let mut request = IpcMessage::new(MSG_PIPE_POLL);
     request.data[..4].copy_from_slice(&ms.to_le_bytes());
     let places = request.data[4..].as_chunks_mut::<PIPE_POLL_ENTRY>().0;
@@ -210,8 +244,12 @@ pub fn poll(wanted: &[Wanted], ready: &mut [u8], ms: u32) -> Result<usize> {
     match reply.flags as i32 as isize {
         status if status < 0 => Err(status),
         count => {
-            for (place, events) in ready.iter_mut().zip(reply.data) {
-                *place = if count == 0 { 0 } else { events };
+            let answers = reply.data.as_chunks::<PIPE_POLL_ENTRY>().0;
+            for (place, [events, arrived @ ..]) in ready.iter_mut().zip(answers) {
+                *place = match count {
+                    0 => (0, 0),
+                    _ => (*events, u32::from_le_bytes(*arrived)),
+                };
             }
             Ok(count as usize)
         }

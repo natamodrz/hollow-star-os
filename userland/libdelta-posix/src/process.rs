@@ -321,11 +321,12 @@ pub unsafe extern "C" fn wait(status: *mut c_int) -> c_int {
 }
 
 /// Copies this program. The copy gets 0, this one the process id of the copy. Both have the
-/// same descriptors; shared memory is not copied.
+/// same descriptors, and share the memory of `MAP_SHARED`; other shared memory is not copied.
 #[unsafe(no_mangle)]
 pub extern "C" fn fork() -> c_int {
     files::flush_out();
     files::share_all();
+    crate::memory::before_fork();
     // The copy gets its own ends of the pipes.
     files::pipe_ends().for_each(|(id, write)| pipe::share(id, write));
     files::sockets().for_each(|id| {
@@ -335,6 +336,8 @@ pub extern "C" fn fork() -> c_int {
         Ok(0) => {
             // The children of the original are not the copy's.
             children().fill(0);
+            // Before anything else gets memory, as it needs the same addresses.
+            crate::memory::forked();
             files::forked();
             crate::pthread::forked();
             0
@@ -344,6 +347,7 @@ pub extern "C" fn fork() -> c_int {
             pid as c_int
         }
         Err(error) => {
+            crate::memory::fork_failed();
             files::pipe_ends().for_each(|(id, write)| pipe::close(id, write));
             files::sockets().for_each(|id| {
                 let _ = net::close(id);

@@ -6,8 +6,10 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
@@ -95,14 +97,37 @@ int truncate(const char *path, off_t length)
     return result;
 }
 
+/* Shared memory (src/memory.rs): 1 if `fd` is something else. */
+int __delta_resize_memory(int fd, int64_t length);
+
 int ftruncate(int fd, off_t length)
 {
     struct stat info;
+    int result = __delta_resize_memory(fd, length);
+    if (result <= 0) {
+        return result;
+    }
     if (fstat(fd, &info) == 0 && info.st_size == length) {
         return 0;
     }
     errno = ENOTSUP;
     return -1;
+}
+
+/* Returns the error instead of setting errno. */
+int posix_fallocate(int fd, off_t offset, off_t length)
+{
+    struct stat info;
+    int old = errno, error = 0;
+    if (offset < 0 || length <= 0) {
+        return EINVAL;
+    }
+    if (fstat(fd, &info) != 0 ||
+        (info.st_size < offset + length && ftruncate(fd, offset + length) != 0)) {
+        error = errno;
+    }
+    errno = old;
+    return error;
 }
 
 /* An absolute path without ".", ".." and double slashes; the file must exist. */
@@ -274,4 +299,14 @@ int catclose(nl_catd catalog)
 {
     (void)catalog;
     return 0;
+}
+
+int eventfd_read(int fd, eventfd_t *value)
+{
+    return read(fd, value, sizeof *value) == sizeof *value ? 0 : -1;
+}
+
+int eventfd_write(int fd, eventfd_t value)
+{
+    return write(fd, &value, sizeof value) == sizeof value ? 0 : -1;
 }

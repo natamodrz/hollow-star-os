@@ -1,13 +1,19 @@
 //! `malloc` and the others: blocks with their size in front, and lists of free ones by size.
+//! `mmap`: `MAP_SHARED` is really shared for `memfd_create`, `shm_open` and `MAP_ANONYMOUS`; a
+//! mapped file is a copy that `msync` and `munmap` write back.
 
-use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libdelta::delta_abi::{errno as code, vm_prot};
-use libdelta::fs;
+use libdelta::delta_abi::{
+    IPC_MAX_DATA, MEMORY_CREATE, MEMORY_EMPTY, MEMORY_NEW, MEMORY_SEALABLE, MSG_MEMORY_MAP,
+    MSG_MEMORY_OPEN, MSG_MEMORY_SEAL, MSG_MEMORY_SEEK, MSG_MEMORY_SIZE, MSG_MEMORY_UNLINK,
+    MSG_MEMORY_UNMAP, errno as code, vm_prot,
+};
 
-use crate::{Global, fail, files};
+use crate::files::Fd;
+use crate::{Global, fail, files, pipe};
 
 /// In front of every block. Blocks are multiples of 16 bytes.
 #[repr(C, align(16))]
@@ -257,7 +263,7 @@ const PROT_EXEC: c_int = 4;
 const MAP_SHARED: c_int = 0x01;
 const MAP_ANONYMOUS: c_int = 0x20;
 const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
-const MAX_MAPS: usize = 32;
+const MAX_MAPS: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Map {
@@ -266,6 +272,154 @@ struct Map {
     fd: c_int,
     offset: i64,
     shared: bool,
+    /// Really shared, not a copy.
+    memory: Option<Mapped>,
+}
+
+/// Shared memory of `svc.pipe` that is mapped here.
+#[derive(Clone, Copy)]
+struct Mapped {
+    /// Its number in `svc.pipe`.
+    id: u32,
+    shm: usize,
+    start: *mut u8,
+    pages: usize,
+}
+
+impl Mapped {
+    /// Maps the memory `id` at the address `at`, or anywhere with null. Also returns its size.
+    fn new(id: u32, at: *mut u8) -> Result<(Self, usize), isize> {
+        let reply = pipe::call(MSG_MEMORY_MAP, id, &[])?;
+        let (shm, size) = (
+            pipe::word(&reply, 0) as usize,
+            pipe::long(&reply, 4) as usize,
+        );
+        let pages = pipe::word(&reply, 12) as usize;
+        match libdelta::shm_map_at(shm, at as usize, pages) {
+            Ok(start) => {
+                let mapped = Self {
+                    id,
+                    shm,
+                    start,
+                    pages,
+                };
+                Ok((mapped, size))
+            }
+            Err(error) => {
+                let _ = pipe::call(MSG_MEMORY_UNMAP, id, &[]);
+                Err(error)
+            }
+        }
+    }
+
+    /// # Safety
+    /// Nothing uses the memory at this address any more.
+    unsafe fn end(self) {
+        // SAFETY: the caller's promise.
+        let _ = unsafe { libdelta::shm_unmap_at(self.shm, self.start) };
+        let _ = pipe::call(MSG_MEMORY_UNMAP, self.id, &[]);
+    }
+}
+
+/// Number of new memory: without a name, or that called `name`.
+fn open_memory(name: &[u8], flags: u32) -> Result<u32, isize> {
+    let mut data = [0; IPC_MAX_DATA];
+    let len = 4 + name.len();
+    data[..4].copy_from_slice(&flags.to_le_bytes());
+    data.get_mut(4..len)
+        .ok_or(code::EINVAL)?
+        .copy_from_slice(name);
+    pipe::call(MSG_MEMORY_OPEN, 0, &data[..len]).map(|reply| reply.flags)
+}
+
+/// The size of shared memory, after changing it to `new` if given.
+pub fn size(id: u32, new: Option<u64>) -> Result<u64, isize> {
+    let bytes = new.unwrap_or(0).to_le_bytes();
+    let data = if new.is_some() { &bytes[..] } else { &[] };
+    pipe::call(MSG_MEMORY_SIZE, id, data).map(|reply| pipe::long(&reply, 0))
+}
+
+pub fn seek(id: u32, offset: i64, whence: c_int) -> Result<i64, isize> {
+    let mut data = [0; 12];
+    data[..4].copy_from_slice(&whence.to_le_bytes());
+    data[4..].copy_from_slice(&offset.to_le_bytes());
+    pipe::call(MSG_MEMORY_SEEK, id, &data).map(|reply| pipe::long(&reply, 0) as i64)
+}
+
+/// Adds seals (`F_SEAL_*`) and returns all.
+pub fn seal(id: u32, more: u32) -> Result<u32, isize> {
+    let reply = pipe::call(MSG_MEMORY_SEAL, id, &more.to_le_bytes())?;
+    Ok(pipe::word(&reply, 0))
+}
+
+/// `ftruncate` for shared memory (`src/c/files_at.c`): 1 if `fd` is something else.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_resize_memory(fd: c_int, length: i64) -> c_int {
+    let Some(Fd::Memory { id }) = files::get(fd) else {
+        return 1;
+    };
+    match u64::try_from(length)
+        .map_err(|_| code::EINVAL)
+        .and_then(|length| size(id, Some(length)))
+    {
+        Ok(_) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+/// Memory without a name that other programs can map when they get the descriptor.
+#[unsafe(no_mangle)]
+pub extern "C" fn memfd_create(_name: *const c_char, flags: c_uint) -> c_int {
+    const MFD_CLOEXEC: c_uint = 1;
+    const MFD_ALLOW_SEALING: c_uint = 2;
+    let sealable = match flags & MFD_ALLOW_SEALING {
+        0 => 0,
+        _ => MEMORY_SEALABLE,
+    };
+    match open_memory(&[], MEMORY_CREATE | sealable) {
+        Ok(id) => files::add_or_close(Fd::Memory { id }, flags & MFD_CLOEXEC != 0),
+        Err(error) => fail(error),
+    }
+}
+
+/// Runs `what` with the list of maps, while no other thread changes it.
+fn with_maps<T>(what: impl FnOnce(&mut [Option<Map>; MAX_MAPS]) -> T) -> T {
+    let _guard = HeapGuard::lock();
+    // SAFETY: `HEAP_LOCK` is held, and `what` does not come back here.
+    what(unsafe { MAPS.get() })
+}
+
+/// The memory that the copy of this program maps too.
+fn shared_maps() -> impl Iterator<Item = u32> {
+    let maps = with_maps(|maps| *maps);
+    maps.into_iter()
+        .flatten()
+        .filter_map(|map| Some(map.memory?.id))
+}
+
+/// Keeps shared memory for the copy, even if this program ends first.
+pub fn before_fork() {
+    shared_maps().for_each(|id| pipe::share(id, false));
+}
+
+pub fn fork_failed() {
+    shared_maps().for_each(|id| pipe::close(id, false));
+}
+
+/// Maps the shared memory again in the copy, at the same addresses.
+pub fn forked() {
+    // Another thread of the original may have had the lock.
+    HEAP_LOCK.store(false, Ordering::Relaxed);
+    // SAFETY: the copy has one thread.
+    for place in unsafe { MAPS.get() } {
+        let Some((map, old)) = place.as_ref().and_then(|map| Some((*map, map.memory?))) else {
+            continue;
+        };
+        let again = pipe::call(MSG_MEMORY_MAP, old.id, &[])
+            .and_then(|_| libdelta::shm_map_at(old.shm, old.start as usize, old.pages));
+        *place = again.is_ok().then_some(map);
+        pipe::close(old.id, false);
+    }
 }
 
 static MAPS: Global<[Option<Map>; MAX_MAPS]> = Global::new([None; MAX_MAPS]);
@@ -316,6 +470,19 @@ pub unsafe extern "C" fn mmap(
         fail(code::EINVAL);
         return MAP_FAILED;
     }
+    let memory = match files::get(fd) {
+        Some(Fd::Memory { id }) if flags & MAP_ANONYMOUS == 0 => Some(id),
+        _ => None,
+    };
+    if flags & MAP_SHARED != 0 && (memory.is_some() || flags & MAP_ANONYMOUS != 0) {
+        return match map_shared(memory, length, offset) {
+            Ok(start) => start.cast(),
+            Err(error) => {
+                fail(error);
+                MAP_FAILED
+            }
+        };
+    }
     let pages = length.div_ceil(PAGE);
     let Ok(base) = libdelta::vm_allocate(pages) else {
         fail(code::ENOMEM);
@@ -326,7 +493,24 @@ pub unsafe extern "C" fn mmap(
     unsafe { ptr::write_bytes(ptr, 0, pages * PAGE) };
 
     let anon = flags & MAP_ANONYMOUS != 0 || fd < 0;
-    if !anon {
+    if let Some(id) = memory {
+        // A private copy, which does not move the common place.
+        let (mapped, size) = match Mapped::new(id, null_mut()) {
+            Ok(found) => found,
+            Err(error) => {
+                fail(error);
+                return MAP_FAILED;
+            }
+        };
+        let from = (offset as usize).min(size);
+        let count = length.min(size - from);
+        // SAFETY: `from + count` is within the size, `ptr` has `length` bytes, and the mapping is
+        // used only here.
+        unsafe {
+            ptr.copy_from_nonoverlapping(mapped.start.add(from), count);
+            mapped.end();
+        }
+    } else if !anon {
         let saved = files::lseek(fd, 0, 1);
         if saved < 0 || files::lseek(fd, offset, 0) < 0 {
             fail(code::EBADF);
@@ -351,18 +535,122 @@ pub unsafe extern "C" fn mmap(
         let _ = unsafe { libdelta::vm_protect(ptr.cast(), pages, prot) };
     }
 
-    // SAFETY: single-process POSIX table.
-    let maps = unsafe { &mut *MAPS.get() };
-    if let Some(slot) = maps.iter_mut().find(|s| s.is_none()) {
-        *slot = Some(Map {
+    let _ = keep(Map {
+        ptr,
+        len: length,
+        fd: if anon || memory.is_some() { -1 } else { fd },
+        offset,
+        shared: flags & MAP_SHARED != 0,
+        memory: None,
+    });
+    ptr.cast()
+}
+
+/// Puts a map into the list, or returns `ENOMEM`.
+fn keep(map: Map) -> Result<(), isize> {
+    with_maps(|maps| {
+        *maps.iter_mut().find(|s| s.is_none()).ok_or(code::ENOMEM)? = Some(map);
+        Ok(())
+    })
+}
+
+/// Maps the shared memory `id`, or new memory that only copies of this program get (`fork`).
+fn map_shared(id: Option<u32>, length: usize, offset: i64) -> Result<*mut u8, isize> {
+    let offset = usize::try_from(offset).map_err(|_| code::EINVAL)?;
+    let end = offset.checked_add(length).ok_or(code::EINVAL)?;
+    if !offset.is_multiple_of(PAGE) {
+        return Err(code::EINVAL);
+    }
+    let mapped = match id {
+        Some(id) => Mapped::new(id, null_mut()),
+        None => open_memory(&[], MEMORY_CREATE).and_then(|id| {
+            let mapped = size(id, Some(length as u64)).and_then(|_| Mapped::new(id, null_mut()));
+            // The mapping keeps it.
+            pipe::close(id, false);
+            mapped
+        }),
+    };
+    let (mapped, _) = mapped?;
+    let ptr = mapped.start.wrapping_add(offset);
+    let kept = match end.div_ceil(PAGE) <= mapped.pages {
+        true => keep(Map {
             ptr,
             len: length,
-            fd: if anon { -1 } else { fd },
-            offset,
-            shared: flags & MAP_SHARED != 0,
-        });
+            fd: -1,
+            offset: offset as i64,
+            shared: true,
+            memory: Some(mapped),
+        }),
+        // There is nothing behind the end.
+        false => Err(code::EINVAL),
+    };
+    if let Err(error) = kept {
+        // SAFETY: nobody knows the address yet.
+        unsafe { mapped.end() };
+        return Err(error);
     }
-    ptr.cast()
+    Ok(ptr)
+}
+
+/// Makes a map longer or shorter; it may move.
+///
+/// # Safety
+/// `address` came from [`mmap`], and nothing uses the old address after a move.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mremap(
+    address: *mut c_void,
+    old_length: usize,
+    new_length: usize,
+    flags: c_int,
+) -> *mut c_void {
+    const MREMAP_MAYMOVE: c_int = 1;
+    let failed = |error| {
+        fail(error);
+        MAP_FAILED
+    };
+    if new_length == 0 {
+        return failed(code::EINVAL);
+    }
+    let known = with_maps(|maps| {
+        let mut maps = maps.iter_mut().flatten();
+        let map = maps.find(|map| map.ptr.cast() == address)?;
+        if new_length <= map.len {
+            map.len = new_length;
+        }
+        Some(*map)
+    });
+    let Some(map) = known else {
+        return failed(code::EINVAL);
+    };
+    if new_length <= map.len {
+        return address;
+    }
+    if flags & MREMAP_MAYMOVE == 0 {
+        return failed(code::ENOMEM);
+    }
+    let new = match map.memory {
+        Some(memory) => match map_shared(Some(memory.id), new_length, map.offset) {
+            Ok(new) => new.cast(),
+            Err(error) => return failed(error),
+        },
+        // The copy of a file would lose its place on the disk.
+        None if map.fd >= 0 && map.shared => return failed(code::EINVAL),
+        None => {
+            let (access, kind) = (PROT_READ | PROT_WRITE, MAP_ANONYMOUS);
+            // SAFETY: new memory.
+            let new = unsafe { mmap(null_mut(), new_length, access, kind, -1, 0) };
+            if new == MAP_FAILED {
+                return new;
+            }
+            let count = map.len.min(old_length);
+            // SAFETY: both maps have at least `count` bytes, and the new one is separate.
+            unsafe { new.copy_from_nonoverlapping(address, count) };
+            new
+        }
+    };
+    // SAFETY: the caller's promise.
+    unsafe { munmap(address, map.len) };
+    new
 }
 
 /// # Safety
@@ -371,6 +659,18 @@ pub unsafe extern "C" fn mmap(
 pub unsafe extern "C" fn mprotect(address: *mut c_void, length: usize, protection: c_int) -> c_int {
     if address.is_null() || length == 0 {
         return fail(code::EINVAL);
+    }
+    let place = address.cast::<u8>();
+    let shared = with_maps(|maps| {
+        let mut maps = maps.iter().flatten().filter_map(|map| map.memory);
+        maps.any(|m| (m.start..m.start.wrapping_add(m.pages * PAGE)).contains(&place))
+    });
+    if shared {
+        // Shared memory can always be read and written, and never run.
+        return match protection & PROT_EXEC {
+            0 => 0,
+            _ => fail(code::EACCES),
+        };
     }
     let pages = length.div_ceil(PAGE);
     // SAFETY: caller guarantees `address` is a valid page-aligned mapping of `pages` pages.
@@ -387,12 +687,11 @@ pub unsafe extern "C" fn msync(address: *mut c_void, _length: usize, _flags: c_i
     if address.is_null() {
         return fail(code::EINVAL);
     }
-    // SAFETY: single-process POSIX table.
-    let maps = unsafe { &*MAPS.get() };
-    if let Some(map) = maps.iter().flatten().find(|m| m.ptr.cast() == address) {
-        return sync_map(map);
-    }
-    0
+    let map = with_maps(|maps| {
+        let mut maps = maps.iter().flatten();
+        maps.find(|m| m.ptr.cast() == address).copied()
+    });
+    map.map_or(0, |map| sync_map(&map))
 }
 
 /// # Safety
@@ -402,16 +701,22 @@ pub unsafe extern "C" fn munmap(address: *mut c_void, length: usize) -> c_int {
     if address.is_null() || length == 0 {
         return fail(code::EINVAL);
     }
-    // SAFETY: single-process POSIX table.
-    let maps = unsafe { &mut *MAPS.get() };
-    for slot in maps.iter_mut() {
-        if let Some(map) = *slot
-            && map.ptr.cast() == address
-        {
-            let _ = sync_map(&map);
-            *slot = None;
-            break;
+    let map = with_maps(|maps| {
+        let this = |map: &mut Map| map.ptr.cast() == address;
+        maps.iter_mut().find_map(|place| place.take_if(this))
+    });
+    match map {
+        Some(Map {
+            memory: Some(memory),
+            ..
+        }) => {
+            // SAFETY: the caller no longer uses this map.
+            unsafe { memory.end() };
         }
+        Some(map) => {
+            let _ = sync_map(&map);
+        }
+        None => {}
     }
     0
 }
@@ -426,45 +731,58 @@ pub extern "C" fn munlock(_address: *const c_void, _length: usize) -> c_int {
     0
 }
 
-fn shm_path(name: *const c_char, buf: &mut [u8; 128]) -> Option<*const c_char> {
+/// The name of shared memory, with or without `/` in front.
+///
+/// # Safety
+/// `name` is null or ends with zero.
+unsafe fn shared_name<'a>(name: *const c_char) -> Result<&'a [u8], isize> {
     if name.is_null() {
-        return None;
+        return Err(code::EINVAL);
     }
-    // SAFETY: caller passes a NUL-terminated C string.
-    let s = unsafe { CStr::from_ptr(name) }.to_str().ok()?;
-    let stem = s.trim_start_matches('/');
-    if stem.is_empty() || stem.contains('/') || stem.contains("..") {
-        return None;
+    // SAFETY: the caller's promise.
+    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let name = name.strip_prefix(b"/").unwrap_or(name);
+    if name.is_empty() || name.contains(&b'/') {
+        return Err(code::EINVAL);
     }
-    let prefix = b"/user/.shm/";
-    if prefix.len() + stem.len() + 1 > buf.len() {
-        return None;
-    }
-    buf[..prefix.len()].copy_from_slice(prefix);
-    buf[prefix.len()..prefix.len() + stem.len()].copy_from_slice(stem.as_bytes());
-    buf[prefix.len() + stem.len()] = 0;
-    Some(buf.as_ptr().cast())
+    Ok(name)
 }
 
+/// Memory that programs of one account find by its name, until [`shm_unlink`].
+///
 /// # Safety
 /// `name` is a NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn shm_open(name: *const c_char, oflag: c_int, mode: u32) -> c_int {
-    let mut buf = [0u8; 128];
-    let Some(path) = shm_path(name, &mut buf) else {
-        return fail(code::EINVAL);
-    };
-    let _ = fs::make_dir("/user/.shm");
-    files::open(path, oflag, mode as c_int)
+pub unsafe extern "C" fn shm_open(name: *const c_char, oflag: c_int, _mode: u32) -> c_int {
+    let mut flags = 0;
+    for (wanted, flag) in [
+        (files::O_CREAT, MEMORY_CREATE),
+        (files::O_EXCL, MEMORY_NEW),
+        (files::O_TRUNC, MEMORY_EMPTY),
+    ] {
+        if oflag & wanted != 0 {
+            flags |= flag;
+        }
+    }
+    // SAFETY: the caller's promise.
+    match unsafe { shared_name(name) }.and_then(|name| open_memory(name, flags)) {
+        Ok(id) => files::add_or_close(Fd::Memory { id }, true),
+        Err(error) => fail(error),
+    }
 }
 
 /// # Safety
 /// `name` is a NUL-terminated C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn shm_unlink(name: *const c_char) -> c_int {
-    let mut buf = [0u8; 128];
-    let Some(path) = shm_path(name, &mut buf) else {
-        return fail(code::EINVAL);
+    // SAFETY: the caller's promise.
+    let name = match unsafe { shared_name(name) } {
+        Ok(name) if name.len() <= IPC_MAX_DATA => name,
+        Ok(_) => return fail(code::ENOENT),
+        Err(error) => return fail(error),
     };
-    files::unlink(path)
+    match pipe::call(MSG_MEMORY_UNLINK, 0, name) {
+        Ok(_) => 0,
+        Err(error) => fail(error),
+    }
 }

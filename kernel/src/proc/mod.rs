@@ -108,6 +108,8 @@ struct UserThreadSlot {
     arg: usize,
     compat32: bool,
     exited: bool,
+    /// It is in [`wait`].
+    waits_for_child: bool,
     retval: usize,
     joiner: Option<ThreadId>,
 }
@@ -122,6 +124,7 @@ impl UserThreadSlot {
         arg: 0,
         compat32: false,
         exited: false,
+        waits_for_child: false,
         retval: 0,
         joiner: None,
     };
@@ -768,12 +771,9 @@ pub fn exit(code: usize) -> ! {
             process.exit_code = Some(code);
             process.thread = None;
         }
-        table.get(parent).and_then(|p| p.thread)
+        (parent, table.get(parent).and_then(|p| p.thread))
     };
-    if let Some(parent) = parent {
-        sched::signal::raise(parent, sig::CHLD);
-        sched::wake(parent);
-    }
+    child_changed(parent);
     sched::exit()
 }
 
@@ -837,6 +837,7 @@ pub fn thread_create(
             arg,
             compat32: use_32,
             exited: false,
+            waits_for_child: false,
             retval: 0,
             joiner: None,
         };
@@ -970,14 +971,32 @@ pub fn tell_parent(me: Current) {
     let parent = {
         let mut table = TABLE.lock();
         let parent = table.get(me.pid).map_or(0, |p| p.parent);
-        table
+        let thread = table
             .get(parent)
             .filter(|_| parent != 0)
-            .and_then(|p| p.thread)
+            .and_then(|p| p.thread);
+        (parent, thread)
     };
-    if let Some(parent) = parent {
-        sched::signal::raise(parent, sig::CHLD);
-        sched::wake(parent);
+    child_changed(parent);
+}
+
+/// `SIGCHLD` for the main thread of process `pid`, and every thread of it that waits for a child
+/// looks again.
+fn child_changed((pid, main): (u64, Option<ThreadId>)) {
+    let Some(main) = main else {
+        return;
+    };
+    sched::signal::raise(main, sig::CHLD);
+    sched::wake(main);
+    let threads = THREADS.lock();
+    for slot in threads
+        .slots
+        .iter()
+        .filter(|s| s.waits_for_child && s.pid == pid)
+    {
+        if let Some(thread) = slot.thread {
+            sched::wake(thread);
+        }
     }
 }
 
@@ -985,6 +1004,24 @@ pub fn tell_parent(me: Current) {
 /// [`WAIT_NO_HANG`] does not wait (and tells with `EPERM` that another process is running),
 /// [`WAIT_UNTRACED`] also reports stopped children.
 pub fn wait(me: Current, pid: u64, flags: usize) -> Result<(u64, usize), isize> {
+    // Before the first look, so that no change is missed.
+    set_waits_for_child(me, true);
+    let result = look_for_child(me, pid, flags);
+    set_waits_for_child(me, false);
+    result
+}
+
+/// For threads after the main one, which [`child_changed`] wakes always.
+fn set_waits_for_child(me: Current, waits: bool) {
+    let mut threads = THREADS.lock();
+    let mut slots = threads.slots.iter_mut();
+    if let Some(slot) = slots.find(|s| s.tid != 0 && s.pid == me.pid && s.thread == Some(me.thread))
+    {
+        slot.waits_for_child = waits;
+    }
+}
+
+fn look_for_child(me: Current, pid: u64, flags: usize) -> Result<(u64, usize), isize> {
     let no_hang = flags & WAIT_NO_HANG != 0;
     let untraced = flags & WAIT_UNTRACED != 0;
     loop {

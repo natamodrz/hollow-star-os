@@ -79,6 +79,9 @@ pub const UART_READ_KEYS: u32 = 8;
 /// `flags` value for [`MSG_UART_READ`]: Ctrl+C, Ctrl+Z and Ctrl+\ are characters, not signals
 /// (`ISIG` off).
 pub const UART_READ_NO_SIGNALS: u32 = 16;
+/// `flags` value for [`MSG_UART_READ`]: a new line in the output only goes down (`OPOST` or `ONLCR`
+/// off). Only pseudoterminals look at it.
+pub const UART_READ_RAW_OUTPUT: u32 = 32;
 /// `flags` of an answer to [`MSG_UART_READ`]: the terminal did what `UART_READ_LINE` and
 /// `UART_READ_ECHO` asked. Services that do not know them answer without it.
 pub const UART_ANSWER_EDITED: u32 = 1;
@@ -375,6 +378,16 @@ pub const MSG_COUNTER_ADD: u64 = 0x7B8;
 /// in [`MSG_PIPE_CLOSE`]. After starting a program with it, so that its ends close when it is
 /// killed.
 pub const MSG_PIPE_GIVE: u64 = 0x7B9;
+/// The pipe `flags` carries what is typed in a pseudoterminal, and has its size and the process group
+/// in the foreground. `data` = `PTY_*`, columns and rows (`u16` each), group (`i64`). Reply: `data` =
+/// columns, rows and group, or `ENOTTY` for other pipes.
+pub const MSG_PIPE_PTY: u64 = 0x7BA;
+/// `data[0]` of [`MSG_PIPE_PTY`]: only asks.
+pub const PTY_ASK: u8 = 0;
+/// Makes the pipe one of a pseudoterminal.
+pub const PTY_NEW: u8 = 1;
+pub const PTY_SIZE: u8 = 2;
+pub const PTY_GROUP: u8 = 3;
 /// [`MSG_MEMORY_OPEN`]: make the memory if the name is new.
 pub const MEMORY_CREATE: u32 = 1;
 /// [`MSG_MEMORY_OPEN`]: `EEXIST` if the name is there.

@@ -14,9 +14,10 @@ use libdelta::delta_abi::{
     MSG_MEMORY_OPEN, MSG_MEMORY_SEAL, MSG_MEMORY_SEEK, MSG_MEMORY_SIZE, MSG_MEMORY_UNLINK,
     MSG_MEMORY_UNMAP, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
     MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
-    MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_COUNTER,
-    PIPE_LISTENER, PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY,
-    PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
+    MSG_PIPE_PTY, MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE,
+    PIPE_COUNTER, PIPE_LISTENER, PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY,
+    PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PTY_GROUP, PTY_NEW, PTY_SIZE, PipeBlock, SVC_PIPE,
+    errno,
 };
 use libdelta::{
     Shm, net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
@@ -47,6 +48,7 @@ const COUNTERS: usize = 64;
 const SWEEP_MS: u64 = 1000;
 const EMFILE: isize = -24;
 const EEXIST: isize = -17;
+const ENOTTY: isize = -25;
 
 const POLLIN: u8 = 0x01;
 const POLLOUT: u8 = 0x04;
@@ -69,6 +71,8 @@ struct Pipe {
     /// Process and user that write.
     peer: (u32, u32),
     waiting: [Option<IpcMessage>; WAITING],
+    /// Size and foreground group of a pseudoterminal.
+    pty: Option<([u16; 2], i64)>,
 }
 
 impl Pipe {
@@ -82,6 +86,7 @@ impl Pipe {
         ended: false,
         peer: (0, 0),
         waiting: [None; WAITING],
+        pty: None,
     };
 
     fn used(&self) -> bool {
@@ -354,6 +359,12 @@ impl State {
                     return done(errno::EBADF);
                 };
                 Some(ends(request, pipe.peer))
+            }
+            MSG_PIPE_PTY => {
+                let Some(pipe) = self.pipe(id) else {
+                    return done(errno::EBADF);
+                };
+                Some(about_pty(pipe, request).unwrap_or_else(|| status(request, ENOTTY)))
             }
             MSG_PIPE_POLL => self.poll(request),
             MSG_PIPE_SEND | MSG_PIPE_RECEIVE if id & PIPE_MEMORY != 0 => {
@@ -1145,6 +1156,27 @@ impl State {
         }
         events
     }
+}
+
+/// `None` if the pipe is not one of a pseudoterminal.
+fn about_pty(pipe: &mut Pipe, request: &IpcMessage) -> Option<IpcMessage> {
+    let data = &request.data;
+    if data[0] == PTY_NEW {
+        pipe.pty = Some(([80, 24], 0));
+    }
+    let (size, group) = pipe.pty.as_mut()?;
+    if matches!(data[0], PTY_NEW | PTY_SIZE) && (data[1], data[2]) != (0, 0) {
+        *size = [1, 3].map(|at| u16::from_le_bytes([data[at], data[at + 1]]));
+    }
+    if data[0] == PTY_GROUP {
+        *group = long(data, 5) as i64;
+    }
+    let mut reply = status(request, 0);
+    reply.data[..2].copy_from_slice(&size[0].to_le_bytes());
+    reply.data[2..4].copy_from_slice(&size[1].to_le_bytes());
+    reply.data[4..12].copy_from_slice(&group.to_le_bytes());
+    reply.len = 12;
+    Some(reply)
 }
 
 /// A number of 8 bytes in `data`.

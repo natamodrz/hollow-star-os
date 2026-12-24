@@ -2,15 +2,22 @@
 //! that ask for it (`UART_READ_LINE`), the terminal edits a whole line and shows what is typed;
 //! others get the keys as they come. Keys without characters (arrows, Home, Delete, ...) are
 //! VT100 escape sequences, which the built-in shell does not get.
+//!
+//! For the Terminal window and for pseudoterminals (`userland/pty`).
+
+#![no_std]
 
 use libdelta::delta_abi::{
     IPC_MAX_DATA, IpcMessage, MSG_UART_ACK, UART_ANSWER_EDITED, UART_ANSWER_END,
     UART_ANSWER_INTERRUPTED, UART_READ_ECHO, UART_READ_KEYS, UART_READ_LINE, UART_READ_NO_SIGNALS,
-    UART_READ_WAIT,
+    UART_READ_RAW_OUTPUT, UART_READ_WAIT,
 };
 use libdelta::port_reply;
 
-use crate::screen::Screen;
+/// Where typed characters appear.
+pub trait Screen {
+    fn write(&mut self, bytes: &[u8]);
+}
 
 const SIZE: usize = 1024;
 /// What Backspace types, as on Linux.
@@ -84,6 +91,12 @@ pub struct Input {
     last_flags: u32,
 }
 
+impl Default for Input {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Input {
     pub fn new() -> Self {
         Self {
@@ -101,9 +114,14 @@ impl Input {
     }
 
     /// Adds typed bytes. Returns whether the picture changed.
-    pub fn type_bytes(&mut self, bytes: &[u8], screen: &mut Screen) -> bool {
+    pub fn type_bytes(&mut self, bytes: &[u8], screen: &mut impl Screen) -> bool {
         bytes.iter().for_each(|byte| self.typed.push(*byte));
         self.serve(screen)
+    }
+
+    /// Whether `\n` goes to the start of the next line, or only down.
+    pub fn new_lines(&self) -> bool {
+        self.last_flags & UART_READ_RAW_OUTPUT == 0
     }
 
     /// A program changed its terminal settings (`MSG_UART_MODE`).
@@ -112,7 +130,7 @@ impl Input {
     }
 
     /// A program wants to read. Returns whether the picture changed.
-    pub fn request(&mut self, msg: &IpcMessage, screen: &mut Screen) -> bool {
+    pub fn request(&mut self, msg: &IpcMessage, screen: &mut impl Screen) -> bool {
         // Only one program can wait. The previous one gets an empty answer.
         if let Some(previous) = self.reader.replace(*msg) {
             let _ = Self::answer(&previous, &[], 0);
@@ -127,7 +145,7 @@ impl Input {
 
     /// Ctrl+C or another key that makes a signal: what is typed goes away, `shown` appears, and
     /// a waiting reader learns that a signal came. Returns whether the picture changed.
-    pub fn interrupt(&mut self, shown: &[u8], screen: &mut Screen) -> bool {
+    pub fn interrupt(&mut self, shown: &[u8], screen: &mut impl Screen) -> bool {
         self.typed.len = 0;
         self.line.len = 0;
         self.ready.len = 0;
@@ -164,7 +182,7 @@ impl Input {
     }
 
     /// Answers the waiting reader if its input is there. Returns whether the picture changed.
-    fn serve(&mut self, screen: &mut Screen) -> bool {
+    fn serve(&mut self, screen: &mut impl Screen) -> bool {
         let Some(reader) = self.reader else {
             return false;
         };
@@ -231,9 +249,9 @@ impl Input {
     }
 
     /// Edits the line with the typed keys. Returns how far it got and whether something was shown.
-    fn edit(&mut self, echo: bool, screen: &mut Screen) -> (Edited, bool) {
+    fn edit<S: Screen>(&mut self, echo: bool, screen: &mut S) -> (Edited, bool) {
         let mut shown = false;
-        let mut show = |screen: &mut Screen, bytes: &[u8]| {
+        let mut show = |screen: &mut S, bytes: &[u8]| {
             if echo {
                 screen.write(bytes);
                 shown = true;

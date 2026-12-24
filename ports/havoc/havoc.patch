@@ -1,0 +1,51 @@
+--- a/main.c	2026-10-19 23:53:59
++++ b/main.c	2026-12-24 20:19:11
+@@ -202,7 +202,7 @@
+ } term = {
+ 	.scale = 120,
+ 
+-	.cfg.cmd = "/bin/sh",
++	.cfg.cmd = "/system/bin/bash",
+ 	.cfg.cmd_argc = 1,
+ 	.cfg.col = 80,
+ 	.cfg.row = 24,
+@@ -1747,6 +1747,15 @@
+ 	} else if (pid == 0) {
+ 		char *prog;
+ 		setenv("TERM", "xterm-256color", 1);
++		/* Bash has no list of terminals here: it reads this. */
++		setenv("TERMCAP", "xterm-256color|havoc:am:km:mi:ms:xn:"
++			"co#80:li#24:le=^H:nd=\\E[C:up=\\E[A:do=^J:cr=^M:"
++			"ce=\\E[K:cd=\\E[J:cl=\\E[H\\E[2J:cm=\\E[%i%d;%dH:"
++			"ho=\\E[H:im=\\E[4h:ei=\\E[4l:dc=\\E[P:DC=\\E[%dP:"
++			"IC=\\E[%d@:so=\\E[7m:se=\\E[27m:us=\\E[4m:ue=\\E[24m:"
++			"md=\\E[1m:me=\\E[m:ks=\\E[?1h\\E=:ke=\\E[?1l\\E>:"
++			"ku=\\EOA:kd=\\EOB:kr=\\EOC:kl=\\EOD:kh=\\EOH:"
++			"@7=\\EOF:kD=\\E[3~:kP=\\E[5~:kN=\\E[6~:", 1);
+ 		if (*argv) {
+ 			execvp(*argv, argv);
+ 			prog = *argv;
+@@ -1762,9 +1771,9 @@
+ 		}
+ 		fprintf(stderr, "could not execute %s: %s\n", prog,
+ 			strerror(errno));
+-		fprintf(stderr, "running /bin/sh...\n");
+-		execl("/bin/sh", "/bin/sh", (char *) NULL);
+-		fprintf(stderr, "could not execute /bin/sh either: %s\n",
++		fprintf(stderr, "running /system/bin/bash...\n");
++		execl("/system/bin/bash", "/system/bin/bash", (char *) NULL);
++		fprintf(stderr, "could not execute /system/bin/bash either: %s\n",
+ 			strerror(errno));
+ 		pause();
+ 		exit(EXIT_FAILURE);
+@@ -1930,8 +1939,8 @@
+ 		term.cfg.cmd_argc = cfg_cmd(term.cfg.cmd, val);
+ 
+ 		if (term.cfg.cmd_argc == 0) {
+-			fprintf(stderr, "invalid command in [child] program; using /bin/sh\n");
+-			strcpy(term.cfg.cmd, "/bin/sh");
++			fprintf(stderr, "invalid command in [child] program; using /system/bin/bash\n");
++			strcpy(term.cfg.cmd, "/system/bin/bash");
+ 			term.cfg.cmd_argc = 1;
+ 		}
+ 	}

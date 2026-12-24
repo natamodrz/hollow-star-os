@@ -969,6 +969,16 @@ pub extern "C" fn close(fd: c_int) -> c_int {
     }
 }
 
+/// The first three descriptors are the terminal.
+pub fn use_terminal() {
+    for fd in 0..3 {
+        if get(fd).is_some() {
+            close(fd);
+        }
+        install(fd as usize, Fd::Terminal);
+    }
+}
+
 /// Another descriptor for the same thing.
 fn share(what: Fd) {
     match what {

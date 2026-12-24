@@ -50,11 +50,14 @@ int system(const char *command) {
 }
 
 /* The terminal edits whole lines and shows what is typed; programs may only ask. */
-static struct termios settings = {ICRNL, OPOST | ONLCR, CS8 | CREAD, ISIG | ICANON | ECHO | ECHOE | ECHOCTL,
-                                  {3, 28, 127, 21, 4, 0, 1, 0}, B38400, B38400};
+#define NEW_SETTINGS                                                                \
+    {ICRNL, OPOST | ONLCR, CS8 | CREAD, ISIG | ICANON | ECHO | ECHOE | ECHOCTL,      \
+     {3, 28, 127, 21, 4, 0, 1, 0}, B38400, B38400}
+static struct termios settings = NEW_SETTINGS;
 
 /* For `src/terminal.rs`. */
-void __delta_tty_flags(unsigned *local, unsigned *input) {
+void __delta_tty_flags(unsigned *local, unsigned *input, unsigned *output) {
+    *output = settings.c_oflag;
     *local = settings.c_lflag;
     *input = settings.c_iflag;
 }
@@ -75,6 +78,12 @@ int tcsetattr(int fd, int when, const struct termios *new) {
     settings = *new;
     __delta_tty_mode();
     return 0;
+}
+
+/* A new terminal (login_tty in pty.c). */
+void __delta_tty_defaults(void) {
+    static const struct termios new = NEW_SETTINGS;
+    settings = new;
 }
 
 /* The terminal writes at once and has no flow control. */
@@ -101,11 +110,21 @@ speed_t cfgetispeed(const struct termios *t) { return t->c_ispeed; }
 int cfsetospeed(struct termios *t, speed_t s) { t->c_ospeed = s; return 0; }
 int cfsetispeed(struct termios *t, speed_t s) { t->c_ispeed = s; return 0; }
 
+int __delta_pty_size(int fd, unsigned short *columns, unsigned short *rows, int set);
+
 int ioctl(int fd, unsigned long request, ...) {
     va_list args;
     va_start(args, request);
     void *out = va_arg(args, void *);
     va_end(args);
+    if ((request == TIOCGWINSZ || request == TIOCSWINSZ) && out && !isatty(fd)) {
+        /* One side of a pseudoterminal, or no terminal. */
+        struct winsize *size = out, all = {0, 0, 0, 0};
+        if (request == TIOCSWINSZ) all = *size;
+        if (__delta_pty_size(fd, &all.ws_col, &all.ws_row, request == TIOCSWINSZ)) return -1;
+        *size = all;
+        return 0;
+    }
     if (!isatty(fd)) return -1;
     if (request == TIOCGWINSZ && out) {
         struct winsize size = {24, 80, 0, 0};

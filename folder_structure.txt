@@ -55,6 +55,8 @@ hollow-star-os/
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc
 │   ├── pipes/                # Pipes, AF_UNIX sockets, shared memory and timers (svc.pipe) for programs in C
 │   ├── wayland/              # Wayland server: windows of programs from Linux on the desktop (client.rs, requests.rs, surface.rs, screen.rs, input.rs, keymap.xkb)
+│   ├── pty/                  # Terminal of programs in a pseudoterminal (forkpty): their svc.uart
+│   ├── line-input/           # Line editing, echo and raw keys for the Terminal window and pty
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Kernel console star> (serial port, and /system/bin/star in the Terminal; login.rs, hardware.rs)
@@ -85,6 +87,7 @@ hollow-star-os/
 │   ├── cxx-test/             # CxxTest.hsapp: exceptions, RTTI, thread_local, threads, stdio, std::filesystem (smoke test)
 │   ├── neverball/            # The game Neverball 1.6 (GPL): build.sh with its libraries, pack.py and fs_hollowstar.c (data in one file)
 │   ├── wayland/              # libffi, libwayland, libxkbcommon and pixman: build.sh, closures.c, test/libs.c
+│   ├── havoc/                # The terminal havoc for Wayland: build.sh, havoc.patch
 │   └── sdl2/                 # SDL 2.32 (zlib): build.sh, sdl2.patch, SDL_config.h, drivers in src/*/hollowstar; --wayland builds it for the Wayland server (src/video/wayland)
 │       └── test/sdltest.c    # SdlTest.hsapp: window, keys, mouse, sound; --selftest for the smoke test
 ├── apps/
@@ -112,7 +115,7 @@ hollow-star-os/
 │   ├── login/                # Login screen: accounts, password, Restart and Switch off (glass.rs: frame and star, look.rs: accounts, both themes)
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds); freedesktop/: the standard ones
 │   ├── system/               # Window with facts about the computer
-│   ├── terminal/             # Window with a shell (input.rs: line editing and raw keys; screen.rs: text and VT100 sequences)
+│   ├── terminal/             # Window with a shell (screen.rs: text and VT100 sequences)
 │   ├── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
 │   ├── tray/                 # Independent system-tray applet daemons spawned from /system/tray and /user/tray
 │   │   ├── clock/            # tray-clock: local time, date menu, automatic SNTP sync

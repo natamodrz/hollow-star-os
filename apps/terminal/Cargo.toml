@@ -11,5 +11,6 @@ test = false
 bench = false
 
 [dependencies]
+line-input = { path = "../../userland/line-input" }
 libdelta = { path = "../../userland/libdelta" }
 libdelta-ui = { path = "../../userland/libdelta-ui" }

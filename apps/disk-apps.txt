@@ -12,6 +12,7 @@ net-test /system/apps/NetTest.hsapp/exec
 nettools /system/bin/nettools
 shell /system/bin/star
 wayland /system/bin/wayland
+pty /system/bin/pty
 snake /system/apps/Snake.hsapp/exec
 bounce /system/apps/Bounce.hsapp/exec
 demo3d /system/apps/Demo3D.hsapp/exec

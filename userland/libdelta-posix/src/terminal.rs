@@ -5,17 +5,19 @@
 use core::ffi::c_int;
 
 use libdelta::delta_abi::{
-    IPC_MAX_DATA, IpcMessage, MSG_UART_FOREGROUND, MSG_UART_MODE, MSG_UART_READ, MSG_UART_SIZE,
-    SVC_UART, UART_ANSWER_EDITED, UART_ANSWER_END, UART_ANSWER_INTERRUPTED, UART_READ_ECHO,
-    UART_READ_KEYS, UART_READ_LINE, UART_READ_NO_SIGNALS, UART_READ_WAIT,
+    IPC_MAX_DATA, IpcMessage, MSG_PIPE_PTY, MSG_UART_FOREGROUND, MSG_UART_MODE, MSG_UART_READ,
+    MSG_UART_SIZE, PTY_ASK, PTY_GROUP, PTY_NEW, PTY_SIZE, SVC_UART, UART_ANSWER_EDITED,
+    UART_ANSWER_END, UART_ANSWER_INTERRUPTED, UART_READ_ECHO, UART_READ_KEYS, UART_READ_LINE,
+    UART_READ_NO_SIGNALS, UART_READ_RAW_OUTPUT, UART_READ_WAIT, errno as code, signal,
 };
 use libdelta::{port_call, service_lookup};
 
+use crate::files::Fd;
 use crate::{Global, fail};
 
 unsafe extern "C" {
-    /// `src/c/misc.c`: `c_lflag` and `c_iflag` of the terminal settings.
-    fn __delta_tty_flags(local: *mut u32, input: *mut u32);
+    /// `src/c/misc.c`: `c_lflag`, `c_iflag` and `c_oflag` of the terminal settings.
+    fn __delta_tty_flags(local: *mut u32, input: *mut u32, output: *mut u32);
     fn getpgrp() -> c_int;
 }
 
@@ -24,18 +26,20 @@ const ISIG: u32 = 0o1;
 const ICANON: u32 = 0o2;
 const ECHO: u32 = 0o10;
 const ICRNL: u32 = 0o400;
+const OPOST_ONLCR: u32 = 0o5;
 const EINTR: isize = -4;
 const EIO: isize = -5;
 const EAGAIN: isize = -11;
+const ENOTTY: isize = -25;
 
 /// Bytes of the last answer that the program has not read yet.
 static LEFT: Global<([u8; IPC_MAX_DATA], usize, usize)> = Global::new(([0; IPC_MAX_DATA], 0, 0));
 
 /// What the terminal settings ask for, as `flags` of `MSG_UART_READ`.
 fn read_flags() -> (u32, bool) {
-    let (mut local, mut input) = (0, 0);
-    // SAFETY: the C function only writes the two numbers.
-    unsafe { __delta_tty_flags(&mut local, &mut input) };
+    let (mut local, mut input, mut output) = (0, 0, 0);
+    // SAFETY: the C function only writes the three numbers.
+    unsafe { __delta_tty_flags(&mut local, &mut input, &mut output) };
     let mut flags = UART_READ_WAIT | UART_READ_KEYS;
     if local & ICANON != 0 {
         flags |= UART_READ_LINE;
@@ -45,6 +49,9 @@ fn read_flags() -> (u32, bool) {
     }
     if local & ISIG == 0 {
         flags |= UART_READ_NO_SIGNALS;
+    }
+    if output & OPOST_ONLCR != OPOST_ONLCR {
+        flags |= UART_READ_RAW_OUTPUT;
     }
     (flags, input & ICRNL != 0)
 }
@@ -76,6 +83,90 @@ pub fn nonblocking(set: Option<bool>) -> bool {
         *nonblock = set;
     }
     *nonblock
+}
+
+/// The program is on another terminal now (`login_tty`): what came from the old one is gone.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_tty_new() {
+    // SAFETY: programs in C have one thread.
+    unsafe {
+        let left = LEFT.get();
+        (left.1, left.2) = (0, 0);
+        *PENDING.get() = Pending::Nothing;
+        *UNEDITED.get() = false;
+    }
+    nonblocking(Some(false));
+    crate::files::use_terminal();
+}
+
+/// Columns, rows and foreground group of the pseudoterminal at `fd`, one of its two sides, after
+/// `change` (`PTY_*`).
+fn about_pty(fd: c_int, change: u8, size: [u16; 2], group: i64) -> Result<([u16; 2], i64), isize> {
+    let Some(Fd::Pair { read, write, .. }) = crate::files::get(fd) else {
+        return Err(if crate::files::get(fd).is_some() {
+            ENOTTY
+        } else {
+            code::EBADF
+        });
+    };
+    let mut data = [0; 13];
+    data[0] = change;
+    data[1..3].copy_from_slice(&size[0].to_le_bytes());
+    data[3..5].copy_from_slice(&size[1].to_le_bytes());
+    data[5..].copy_from_slice(&group.to_le_bytes());
+    // The pipe with what is typed knows about it: the program reads it, and the terminal writes it.
+    let ask = |id| crate::pipe::call(MSG_PIPE_PTY, id, &data);
+    let reply = match (ask(read), change) {
+        (Err(ENOTTY), PTY_ASK | PTY_SIZE | PTY_GROUP) => ask(write)?,
+        (reply, _) => reply?,
+    };
+    let number = |at: usize| u16::from_le_bytes([reply.data[at], reply.data[at + 1]]);
+    let group = crate::pipe::long(&reply, 4) as i64;
+    Ok(([number(0), number(2)], group))
+}
+
+/// Makes the connection at `fd` the program's side of a new pseudoterminal.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_pty_new(fd: c_int, columns: u16, rows: u16) -> c_int {
+    match about_pty(fd, PTY_NEW, [columns, rows], 0) {
+        Ok(_) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+/// For `ioctl` of a pseudoterminal: its size, after changing it if `set`. The programs in the
+/// foreground hear of a change (`SIGWINCH`).
+///
+/// # Safety
+/// Both pointers can be read and written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __delta_pty_size(
+    fd: c_int,
+    columns: *mut u16,
+    rows: *mut u16,
+    set: c_int,
+) -> c_int {
+    // SAFETY: the caller passes two numbers.
+    let wanted = unsafe { [columns.read(), rows.read()] };
+    let result = about_pty(fd, PTY_ASK, [0; 2], 0).and_then(|old| match set {
+        0 => Ok(old),
+        _ => about_pty(fd, PTY_SIZE, wanted, 0).inspect(|new| {
+            if new.0 != old.0 && new.1 > 0 {
+                let _ = libdelta::send_signal(-(new.1 as isize), signal::WINCH);
+            }
+        }),
+    });
+    match result {
+        Ok((size, _)) => {
+            // SAFETY: as above.
+            unsafe {
+                columns.write(size[0]);
+                rows.write(size[1]);
+            }
+            0
+        }
+        Err(error) => fail(error),
+    }
 }
 
 /// What one request to the terminal brought.
@@ -277,6 +368,9 @@ fn foreground(group: i64) -> Option<i64> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tcgetpgrp(fd: c_int) -> c_int {
+    if let Ok((_, group)) = about_pty(fd, PTY_ASK, [0; 2], 0) {
+        return group as c_int;
+    }
     if crate::files::isatty(fd) == 0 {
         return fail(-25);
     }
@@ -289,6 +383,9 @@ pub extern "C" fn tcgetpgrp(fd: c_int) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tcsetpgrp(fd: c_int, group: c_int) -> c_int {
+    if group > 0 && about_pty(fd, PTY_GROUP, [0; 2], group.into()).is_ok() {
+        return 0;
+    }
     if crate::files::isatty(fd) == 0 {
         return fail(-25);
     }

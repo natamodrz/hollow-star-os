@@ -1,0 +1,16 @@
+[package]
+name = "pty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Terminal of programs in a pseudoterminal"
+
+[[bin]]
+name = "pty"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../libdelta" }
+libdelta-posix = { path = "../libdelta-posix" }
+line-input = { path = "../line-input" }

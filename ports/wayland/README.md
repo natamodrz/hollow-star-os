@@ -24,3 +24,4 @@ tools/delta-cc $($PKG_CONFIG --cflags wayland-client) -o program program.c $($PK
   from the server.
 - `test/libs.c` becomes `target/ports/wayland-<arch>/libs`: a window that uses all four, and with `check`
   their tests (`LIBRARIES OK`). It is not on the disks of the system.
+- `protocols/` has the XML files of the protocols that ports use (all with licenses like MIT).

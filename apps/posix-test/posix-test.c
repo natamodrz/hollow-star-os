@@ -9,6 +9,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pty.h>
 #include <sched.h>
 #include <signal.h>
 #include <spawn.h>
@@ -17,6 +18,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/select.h>
@@ -748,7 +750,106 @@ static void memory_files(void) {
     check(set == 0 && sigismember(&now, SIGUSR2) && !sigismember(&before, SIGUSR2), "pthread_sigmask");
 }
 
+static volatile sig_atomic_t window_changed;
+
+static void on_window_change(int number) {
+    (void)number;
+    window_changed = 1;
+}
+
+/* The program on a pseudoterminal: "PosixTest terminal". */
+static int on_terminal(void) {
+    char line[64];
+    struct winsize size = {0, 0, 0, 0};
+    struct sigaction change = {0};
+    change.sa_handler = on_window_change;
+    sigaction(SIGWINCH, &change, NULL);
+    ioctl(0, TIOCGWINSZ, &size);
+    printf("tty %d%d%d, %dx%d\n", isatty(0), isatty(1), isatty(2), size.ws_col, size.ws_row);
+    fflush(stdout);
+    ssize_t got = read(0, line, sizeof line);
+    printf("line %d %.*s", (int)got, (int)(got > 0 ? got : 0), line);
+    fflush(stdout);
+    for (int i = 0; i < 200 && !window_changed; i++) usleep(10000);
+    ioctl(0, TIOCGWINSZ, &size);
+    struct termios keys;
+    tcgetattr(0, &keys);
+    cfmakeraw(&keys);
+    tcsetattr(0, TCSANOW, &keys);
+    printf("changed %d, %dx%d\n", (int)window_changed, size.ws_col, size.ws_row);
+    fflush(stdout);
+    char key = 0;
+    got = read(0, &key, 1);
+    printf("key %d %d;", (int)got, key);
+    fflush(stdout);
+    keys.c_lflag |= ISIG;
+    tcsetattr(0, TCSANOW, &keys);
+    printf("wait;");
+    fflush(stdout);
+    for (;;) pause();
+}
+
+/* Reads from a pseudoterminal until `end` comes, at most five seconds. */
+static int hears(int master, const char *end, char *all, size_t room) {
+    size_t len = 0;
+    all[0] = 0;
+    while (len + 1 < room && !strstr(all, end)) {
+        struct pollfd wait = {master, POLLIN, 0};
+        if (poll(&wait, 1, 5000) <= 0) break;
+        ssize_t got = read(master, all + len, room - 1 - len);
+        if (got <= 0) break;
+        len += (size_t)got;
+        all[len] = 0;
+    }
+    return strstr(all, end) != NULL;
+}
+
+/* Pseudoterminals, as terminals from Linux use them. */
+static void pseudoterminals(void) {
+    char all[512];
+    struct winsize size = {30, 100, 0, 0};
+    int master = -1, status = 0;
+    pid_t pid = forkpty(&master, NULL, NULL, &size);
+    if (pid == 0) {
+        execl(SELF, "PosixTest", "terminal", NULL);
+        _exit(127);
+    }
+    check(pid > 0 && master >= 0 && !isatty(master), "forkpty");
+    if (pid <= 0) return;
+    check(hears(master, "\n", all, sizeof all) && !strcmp(all, "tty 111, 100x30\r\n"), "a terminal with its size");
+    write(master, "abX\x7f" "c\r", 6);
+    int heard = hears(master, "line 4 abc\r\n", all, sizeof all);
+    check(heard && !strncmp(all, "abX", 3), "a typed line, shown and edited");
+    size.ws_row = 40;
+    size.ws_col = 120;
+    check(ioctl(master, TIOCSWINSZ, &size) == 0 && hears(master, "\n", all, sizeof all) &&
+              !strcmp(all, "changed 1, 120x40\n"), "TIOCSWINSZ, SIGWINCH and raw output");
+    write(master, "\x03", 1);
+    check(hears(master, "wait;", all, sizeof all) && !strcmp(all, "key 1 3;wait;"), "Ctrl+C as a key");
+    write(master, "\x03", 1);
+    check(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGINT, "Ctrl+C as a signal");
+    while (read(master, all, sizeof all) > 0) {}
+    struct pollfd over = {master, POLLIN, 0};
+    check(poll(&over, 1, 1000) == 1 && (over.revents & POLLHUP), "the end of the terminal");
+    close(master);
+
+    /* The terminal goes away, and the exit code of a program. */
+    pid = forkpty(&master, NULL, NULL, NULL);
+    if (pid == 0) {
+        execl(SELF, "PosixTest", "terminal", NULL);
+        _exit(127);
+    }
+    hears(master, "\n", all, sizeof all);
+    close(master);
+    check(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGHUP, "SIGHUP when it is closed");
+    pid = forkpty(&master, NULL, NULL, NULL);
+    if (pid == 0) _exit(5);
+    check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 5, "exit code through it");
+    close(master);
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
     if (argc > 2 && !strcmp(argv[1], "say")) return say(argc, argv);
@@ -760,6 +861,7 @@ int main(int argc, char **argv) {
         shared_memory();
         events();
         killed_programs();
+        pseudoterminals();
         printf(failures ? "POSIX FAILED (%d)\n" : "SERVER PARTS OK\n", failures);
         return failures != 0;
     }
@@ -1039,6 +1141,7 @@ int main(int argc, char **argv) {
     shared_memory();
     events();
     killed_programs();
+    pseudoterminals();
 
     /* POSIX threads: create, mutex, once, TLS key, yield, join. */
     int pth_ok = 0;

@@ -74,6 +74,7 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Unix sockets (0.7.146) | `AF_UNIX` with `SOCK_STREAM`: `socket`, `socketpair`, `bind` (makes an empty file; remove it with `unlink`), names that start with 0, `listen` (up to 8 waiting), `accept`, `connect`, `sendmsg`/`recvmsg` with `SCM_RIGHTS` (up to 28 descriptors in a message), `SO_PEERCRED`, `shutdown`, `O_NONBLOCK`. Only programs of one account see each other. `poll` and `select` really wait for pipes and these sockets; `readv`, `writev`. |
 | Shared memory (0.7.147) | `memfd_create` (with `F_ADD_SEALS`), `shm_open`, `ftruncate`, `posix_fallocate`, `mmap(MAP_SHARED)` and `mremap`: really the same memory in all programs, also after `fork` and for `MAP_ANONYMOUS`; at most 128 MiB each. The map of a file is a copy that `msync` and `munmap` write back. Shared maps are always readable and writable. |
 | Waiting (0.7.147) | `epoll` (also `EPOLLET` and `EPOLLONESHOT`; at most 8 lists in a program, and a program started with `exec` does not get them), `eventfd`, `timerfd` (whole milliseconds). Pipes, Unix sockets, `eventfd` and `timerfd` wait in one request for up to 18 of them; more of them, or a mix with network sockets, the terminal or a list inside a list, is looked at every 10 ms. A program can have 256 descriptors. |
+| Pseudoterminals (0.7.152) | `<pty.h>`: `openpty`, `login_tty`, `forkpty`, with `TIOCSWINSZ`, `SIGWINCH`, `SIGHUP`, line editing and raw mode. The slave becomes a terminal only with `login_tty` or `forkpty`; before that it is a plain socket. It has no name (`/dev/pts`, `ptsname`, `posix_openpt` do not exist), and the settings given to `openpty` are ignored. |
 | Wayland (0.7.148) | A server at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, both set for every program in C; it starts with the first `connect`. `wl_compositor`, `wl_shm`, `wl_seat` (keyboard and pointer), `wl_output`, `xdg_wm_base`, `zxdg_decoration_manager_v1` (title bars are ours). `ports/wayland/build.sh <arch>` builds `libwayland-client`, `libwayland-cursor`, `libxkbcommon`, `pixman` and `libffi` (0.7.150) with a `pkg-config` for them; `apps/wayland-test` shows the protocol without libraries. Not there yet: `xdg_popup` (closed at once), `wl_subcompositor`, clipboard, pointers of programs, buffer scales. |
 | Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and the escape sequences of `TERMCAP` |
 
@@ -135,6 +136,9 @@ of a protocol with the arguments of `wayland-scanner`. `ports/wayland/test/libs.
 
 `ports/sdl2/build.sh x86_64 --wayland` builds SDL 2 with its own Wayland driver, the one that Linux uses.
 Take the usual build for games: it has 3D and talks to the desktop directly.
+
+`ports/havoc/build.sh x86_64` builds the terminal havoc, an ordinary Wayland program: its sources are
+as on Linux except for the shell and `TERMCAP` (`ports/havoc/havoc.patch`).
 
 ### 4c. Example: Bash (a program with `configure`)
 

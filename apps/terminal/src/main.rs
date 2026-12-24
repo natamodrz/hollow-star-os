@@ -5,12 +5,10 @@
 //! their console, because the terminal offers them its own `svc.uart`. The kernel console
 //! `star>` runs on the serial port, and here as the command `star`.
 
-mod input;
 mod screen;
 
 use core::fmt::Write;
 
-use input::{ERASE, Input};
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_FOREGROUND, MSG_UART_MODE,
     MSG_UART_READ, MSG_UART_SIZE, MSG_UART_WRITE, ProcessInfo, SVC_UART, UART_ANSWER_EDITED, errno,
@@ -24,7 +22,14 @@ use libdelta_ui::Text;
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
+use line_input::{ERASE, Input};
 use screen::{CHARACTER_WIDTH, LINE_HEIGHT, Screen};
+
+impl line_input::Screen for Screen {
+    fn write(&mut self, bytes: &[u8]) {
+        Screen::write(self, bytes);
+    }
+}
 
 const MARGIN: usize = 8;
 const COLUMNS: usize = 80;

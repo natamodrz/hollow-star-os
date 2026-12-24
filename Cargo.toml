@@ -61,6 +61,8 @@ members = [
     "userland/libc-delta",
     "userland/pipes",
     "userland/wayland",
+    "userland/line-input",
+    "userland/pty",
     "apps/help",
     "apps/notes",
     "apps/settings",
@@ -87,7 +89,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.151"
+version = "0.7.152"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

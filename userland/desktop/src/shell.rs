@@ -792,6 +792,12 @@ impl Glass {
     }
 }
 
+/// The glass below what `draw` puts on it, with a shadow.
+pub fn notices(canvas: &mut Canvas, area: Rect, glass: &mut Glass, scratch: &mut [u32]) {
+    shadow::MENU.draw(canvas, area, 8);
+    panel(canvas, area, 8, glass, scratch);
+}
+
 fn panel(canvas: &mut Canvas, area: Rect, radius: i32, glass: &mut Glass, scratch: &mut [u32]) {
     let picture = pixels(&mut glass.pixels);
     if glass.blur == 0 {

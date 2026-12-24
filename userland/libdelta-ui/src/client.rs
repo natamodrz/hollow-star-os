@@ -8,7 +8,8 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE,
     MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
     MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE,
-    MSG_DESKTOP_TRAY_SET, NOTIFY_INFO, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    MSG_DESKTOP_TRAY_SET, NOTIFY_ACTION, NOTIFY_INFO, NOTIFY_MAX_TEXT, SVC_DESKTOP, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
@@ -495,32 +496,33 @@ pub fn notify(title: &str, body: &str) {
 /// Shows a system toast notification with an explicit kind (`NOTIFY_INFO`, `NOTIFY_OK`,
 /// `NOTIFY_WARN`) and duration in milliseconds (`0` = default 4500 ms).
 pub fn notify_kind(title: &str, body: &str, kind: u32, timeout_ms: u64) {
-    let Ok(port) = service_lookup(SVC_DESKTOP) else {
-        return;
-    };
-    let len = (title.len() + 1 + body.len()).min(256);
-    let Ok(mut shm) = Shm::new(len.max(1)) else {
-        return;
-    };
-    let mut pos = 0;
-    let tlen = title.len().min(len);
-    shm[..tlen].copy_from_slice(&title.as_bytes()[..tlen]);
-    pos += tlen;
-    if pos < len && !body.is_empty() {
-        shm[pos] = b'\n';
-        pos += 1;
-        let blen = body.len().min(len - pos);
-        shm[pos..pos + blen].copy_from_slice(&body.as_bytes()[..blen]);
-        pos += blen;
+    let _ = notify_ask(title, body, kind, timeout_ms, &[]);
+}
+
+/// Like [`notify_kind`], with up to `NOTIFY_MAX_ACTIONS` buttons. The program hears of a press as
+/// [`TrayEvent::Notice`] from its [`TrayIcon`], which need not be visible.
+pub fn notify_ask(
+    title: &str,
+    body: &str,
+    kind: u32,
+    timeout_ms: u64,
+    actions: &[&str],
+) -> Result<()> {
+    let port = service_lookup(SVC_DESKTOP)?;
+    let mut text = Text::<NOTIFY_MAX_TEXT>::from(title);
+    for part in [&[body], actions].into_iter().flatten() {
+        text.push_str("\n");
+        text.push_str(part);
     }
-    if shm.allow(port).is_err() {
-        return;
-    }
+    let mut shm = Shm::new(text.len().max(1))?;
+    shm[..text.len()].copy_from_slice(text.as_bytes());
+    shm.allow(port)?;
     let mut request = DesktopPacket::empty();
     request.shm_id = shm.id() as u64;
-    request.width = pos as u32;
+    request.width = text.len() as u32;
+    request.height = actions.len() as u32;
     request.arg = timeout_ms;
-    let _ = call(port, MSG_DESKTOP_NOTIFY, kind, &request);
+    call(port, MSG_DESKTOP_NOTIFY, kind, &request).map(drop)
 }
 
 /// Tells the desktop and all open programs that the settings have changed.
@@ -649,6 +651,8 @@ pub enum TrayEvent {
     Click,
     /// Menu item at this 0-based index was chosen.
     Menu(usize),
+    /// Button of the notification from [`notify_ask`] at this 0-based index was pressed.
+    Notice(usize),
     /// Desktop settings changed (language, theme, time zone, volume, ...).
     Settings,
     /// Hardware volume key pressed (`VOLUME_MUTE`, `VOLUME_DOWN`, `VOLUME_UP`).
@@ -750,6 +754,9 @@ impl TrayIcon {
         let code = KeyCode::from_u8(reply.width as u8);
         match code {
             KeyCode::PointerClick => Some(TrayEvent::Click),
+            KeyCode::MenuAction if reply.height == NOTIFY_ACTION => {
+                Some(TrayEvent::Notice(reply.arg as usize))
+            }
             KeyCode::MenuAction => Some(TrayEvent::Menu(reply.arg as usize)),
             KeyCode::Settings => Some(TrayEvent::Settings),
             KeyCode::Volume => Some(TrayEvent::Volume(reply.height as u8)),

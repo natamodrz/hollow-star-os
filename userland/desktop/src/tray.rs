@@ -294,7 +294,7 @@ impl TrayStore {
         (out, count)
     }
 
-    /// Visible tray applets for `user`, sorted by `(order, pid)` from the right edge of `screen`.
+    /// Visible tray applets for `user`, sorted by `(order, pid)` from the bell on.
     pub fn items(&self, screen: Rect, user: u32) -> ([Option<(u64, Rect)>; MAX_TRAY], usize) {
         let mut indices = [0usize; MAX_TRAY];
         let mut count = 0;
@@ -312,7 +312,7 @@ impl TrayStore {
             (slot.order, slot.pid)
         });
         let mut list = [None; MAX_TRAY];
-        let mut right = screen.w - 8;
+        let mut right = crate::notify::bell_area(screen).x;
         for (out_i, &slot_i) in indices[..count].iter().enumerate() {
             let slot = self.slots[slot_i].as_ref().unwrap();
             let width = slot.content_width().max(8);

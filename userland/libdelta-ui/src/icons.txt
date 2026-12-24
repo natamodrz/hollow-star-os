@@ -667,6 +667,12 @@ icon tray_offline 18
  line FF6B6B E04848 4 30 4 46 20
  line FF6B6B E04848 4 46 4 30 20
 
+icon tray_bell 18
+ circle FFFFFF E4EBF6 24 6 3
+ rect FFFFFF E4EBF6 11 7 26 30 13
+ poly FFFFFF E4EBF6 11 22 37 22 43 37 5 37
+ circle FFFFFF E4EBF6 24 42 4
+
 icon tray_eject 18
  poly FFFFFF E4EBF6 24 7 42 28 6 28
  rect FFFFFF E4EBF6 6 33 36 8 2.5

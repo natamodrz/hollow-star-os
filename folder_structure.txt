@@ -57,7 +57,7 @@ hollow-star-os/
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Kernel console star> (serial port, and /system/bin/star in the Terminal; login.rs, hardware.rs)
-│   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), toast notifications (notify.rs) and help (svc.desktop)
+│   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), notifications with their panel (notify.rs) and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── user-eh.ld            # The same for C++ programs of tools/delta-cxx: keeps .eh_frame for exceptions
@@ -117,7 +117,8 @@ hollow-star-os/
 │   │   ├── network/          # tray-network: NIC link/IP icon and menu
 │   │   ├── volume/           # tray-volume: volume/mute control and hardware volume keys
 │   │   ├── eject/            # tray-eject: removable USB/disc unmount and CD/DVD tray eject (Super+E)
-│   │   └── gamemode/         # tray-gamemode: monochrome game controller indicator when Game Mode is active
+│   │   ├── gamemode/         # tray-gamemode: monochrome game controller indicator when Game Mode is active
+│   │   └── update/           # tray-update: looks for a newer system every 1, 2 or 4 hours and asks with a notification
 │   └── utilities/            # Start → Utilities
 │       ├── disks/            # Disks with their partitions and names, tools that test them, formatting
 │       ├── fonts/            # Shows TrueType fonts from /system/Fonts, /user/Fonts or a file

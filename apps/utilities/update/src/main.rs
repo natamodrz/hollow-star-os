@@ -22,20 +22,21 @@ use core::fmt::Write;
 #[path = "../../nettools/src/https.rs"]
 #[allow(dead_code, reason = "shared with wget, which uses all of it")]
 mod https;
+mod source;
 
 use libdelta::delta_abi::{
     HOST_KERNEL_FAILED, HOST_KERNEL_FILE, HOST_KERNEL_NONE, HOST_KERNEL_TAKE, HOST_KERNEL_TAKEN,
-    HostKernel, KeyCode, MSG_HOST_KERNEL, POWER_CMD_REBOOT, SVC_HOST, errno, pack_msg, unpack_msg,
+    KeyCode, POWER_CMD_REBOOT, errno,
 };
-use libdelta::{
-    Result, Shm, fs, net, port_call, println, reboot, service_lookup, sleep_ms, uptime_ms,
-    yield_now,
-};
+use libdelta::{Result, Shm, fs, net, println, reboot, sleep_ms, uptime_ms, yield_now};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::theme::{OK_GREEN, WARN_RED};
 use libdelta_ui::{ACCENT, ACCENT_AMBER, Align, BG, MUTED, PANEL_ALT, Rect, TEXT, Text, font};
+use source::{
+    BOOT, RELEASE_FILES, RELEASES, TESTS_FILE, address, host_kernel, read_text, version_text,
+};
 use vfs_core::package::Package;
 use vfs_core::releases::{self, Version};
 use vfs_core::sha256::{self, Sha256};
@@ -43,17 +44,8 @@ use vfs_core::sha256::{self, Sha256};
 const WIDTH: i32 = 520;
 const HEIGHT: i32 = 300;
 const MARGIN: i32 = 20;
-const BOOT: &str = "/boot/hollow-star";
 /// Downloads go here before they are checked.
 const DOWNLOADS: &str = "/user/update";
-/// One line such as `http://<computer>:8000` or `https://...`, a folder with the same files as
-/// `/hollow-star` on a stick (`./delta.sh update-folder` makes them).
-const ADDRESS_FILES: [&str; 2] = ["/user/config/update-url", "/boot/hollow-star/update-url"];
-/// Without such a file: the releases on GitHub, first their list, then the files of one.
-const RELEASES: &str = "https://api.github.com/repos/natamodrz/hollow-star-os/releases?per_page=10";
-const RELEASE_FILES: &str = "https://github.com/natamodrz/hollow-star-os/releases/download/v";
-/// `0` there leaves out test versions.
-const TESTS_FILE: &str = "/user/config/update-tests";
 /// Largest file of an update whose length the server does not tell.
 const LARGEST: usize = 24 << 20;
 /// Chunk size for disk I/O and hashing: a multiple of both DeltaFS blocks (4 KiB) and every FAT32
@@ -67,12 +59,6 @@ const PACKAGES: [&str; 2] = ["system", "apps"];
 const STEPS: usize = 4 + PACKAGES.len();
 /// How often the progress is drawn.
 const DRAW_MS: u64 = 120;
-
-fn version_text(version: Version) -> Text<16> {
-    let mut text = Text::default();
-    let _ = write!(text, "{}.{}.{}", version.0, version.1, version.2);
-    text
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -103,27 +89,17 @@ struct Update {
     is_vm: bool,
 }
 
-fn read_text(path: &str, out: &mut [u8]) -> Option<usize> {
-    let data = fs::read(path).ok()?;
-    let count = data.len().min(out.len());
-    out[..count].copy_from_slice(&data[..count]);
-    Some(count)
-}
-
 impl Update {
     fn look(&mut self) {
-        let mut buffer = [0; 128];
-        let len = read_text("/proc/version", &mut buffer).unwrap_or(0);
-        let text = core::str::from_utf8(&buffer[..len]).unwrap_or("");
-        self.current = Version::find(text).unwrap_or_default();
-        let installed = fs::stat(&path(&[BOOT, "/installed"])).is_ok();
+        self.current = source::current();
+        let installed = source::is_installed();
         self.arch = if fs::stat(&path(&[BOOT, "/kernel-x86_64.elf"])).is_ok() {
             "x86_64"
         } else {
             "x86"
         };
         if !installed {
-            self.is_vm = host_kernel(HOST_KERNEL_NONE, [0; 32]) != HOST_KERNEL_NONE;
+            self.is_vm = source::is_vm();
             if !self.is_vm {
                 self.state = State::Live;
                 return;
@@ -420,18 +396,6 @@ impl Update {
     }
 }
 
-/// Asks the app that runs this virtual machine about its kernel, or offers a new one.
-fn host_kernel(state: u32, sum: [u8; 32]) -> u32 {
-    let ask = || {
-        let port = service_lookup(SVC_HOST).ok()?;
-        let reply = port_call(port, &pack_msg(MSG_HOST_KERNEL, &HostKernel { state, sum })).ok()?;
-        // Drivers before 0.7.139 answer everything they do not know with another message.
-        (reply.tag == MSG_HOST_KERNEL).then_some(())?;
-        unpack_msg::<HostKernel>(&reply)
-    };
-    ask().map_or(HOST_KERNEL_NONE, |answer| answer.state)
-}
-
 /// Gives the kernel in `file` to the app, which checks it too and uses it from the next start on.
 fn give_kernel(
     window: &mut Window,
@@ -485,21 +449,6 @@ fn package_name(package: &str, arch: &str) -> Text<32> {
     let mut name = Text::default();
     let _ = write!(name, "{package}-{arch}.hspkg");
     name
-}
-
-/// The address of the update folder that the user has set. Without one it is GitHub.
-fn address() -> Option<Text<128>> {
-    ADDRESS_FILES.iter().find_map(|file| {
-        let mut buffer = [0; 128];
-        let len = read_text(file, &mut buffer)?;
-        let line = core::str::from_utf8(&buffer[..len])
-            .ok()?
-            .lines()
-            .next()?
-            .trim();
-        let known = line.starts_with("http://") || line.starts_with("https://");
-        known.then(|| Text::from(line))
-    })
 }
 
 /// Downloads one update file into `/user/update/<name>` in chunks. Without a name it only gives
@@ -864,15 +813,25 @@ fn run() -> Result<()> {
         offered: Version::default(),
         source: Text::default(),
         arch: "x86",
-        tests: !fs::read(TESTS_FILE).is_ok_and(|text| text.starts_with(b"0")),
+        tests: source::wants_tests(),
         is_test: false,
         is_vm: false,
     };
     update.look();
+    // `Install` in the notification of `tray-update`: from the network, without more questions.
+    let mut at_once = Window::argument().is_ok_and(|argument| &*argument == "install")
+        && update.state != State::Live
+        && net::status().is_ok_and(|n| n.link != 0);
+    if at_once {
+        update.state = State::Online;
+    }
     loop {
         draw(&mut window, &update);
+        at_once &= matches!(update.state, State::Online | State::Ready);
         let can_choose = update.state == State::Online && address().is_none();
-        let pressed = match window.event(2000) {
+        let wait = if at_once { 0 } else { 2000 };
+        let pressed = match window.event(wait) {
+            _ if at_once => true,
             Some(Event::Click { x, y, .. }) if can_choose && tests_area().contains(x, y) => {
                 update.tests = !update.tests;
                 let _ = fs::make_dir("/user/config");

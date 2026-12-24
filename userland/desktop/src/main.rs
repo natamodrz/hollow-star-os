@@ -27,9 +27,10 @@ use libdelta::delta_abi::{
     MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
     MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL,
     MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, POINTER_ABS_MAX, POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT,
-    POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO,
-    SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    MSG_SOUND_SETTINGS, NOTIFY_ACTION, NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT, POINTER_ABS_MAX,
+    POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS,
+    errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -43,7 +44,7 @@ use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, accounts, menu, settings, shadow, theme, wallpaper};
-use notify::NotifyStore;
+use notify::{Hit, NotifyStore};
 use queue::Event;
 use screen::Screen;
 use shell::{APPS, Dock, End, Glass, Pins, Shape, StartOrder, TOPBAR_HEIGHT, Tabs};
@@ -174,6 +175,8 @@ enum Menu {
     Tray(u64, usize),
     /// The one under the name of the program, and the item.
     App(usize),
+    /// The panel with the notifications.
+    Notices,
 }
 
 const MAX_LABELS: usize = 8;
@@ -365,13 +368,14 @@ fn delta_main() -> usize {
     serve().map_or(1, |()| 0)
 }
 
-/// Memory for the windows, which is never freed.
-fn no_windows() -> Result<&'static mut [Option<Window>; MAX_WINDOWS]> {
-    let pages = size_of::<[Option<Window>; MAX_WINDOWS]>().div_ceil(4096);
-    let start = libdelta::vm_allocate(pages)?.cast::<Option<Window>>();
+/// Memory for windows or notifications, which is never freed. The stack has no room for them.
+fn empty_places<T, const N: usize>() -> Result<&'static mut [Option<T>; N]> {
+    const { assert!(align_of::<T>() <= 4096) };
+    let pages = size_of::<[Option<T>; N]>().div_ceil(4096);
+    let start = libdelta::vm_allocate(pages)?.cast::<Option<T>>();
     // SAFETY: the memory is new, large enough and starts at a page. All places are written first.
     unsafe {
-        (0..MAX_WINDOWS).for_each(|i| start.add(i).write(None));
+        (0..N).for_each(|i| start.add(i).write(None));
         Ok(&mut *start.cast())
     }
 }
@@ -383,7 +387,7 @@ fn serve() -> Result<()> {
     let area = screen.area;
     let mut desktop = Desktop {
         screen,
-        windows: no_windows()?,
+        windows: empty_places()?,
         last_number: 0,
         last_used: 0,
         home: None,
@@ -416,7 +420,7 @@ fn serve() -> Result<()> {
         clip_user: 0,
         autotest: autotest().then_some(false),
         tray: TrayStore::new(),
-        notifs: NotifyStore::default(),
+        notifs: NotifyStore::new()?,
         tray_user: None,
         menu: Menu::None,
         menu_start: None,
@@ -511,8 +515,9 @@ fn serve() -> Result<()> {
             desktop.finish_leaving(now);
             desktop.warn_of_memory();
         }
-        if let Some(area) = desktop.notifs.expire(now, desktop.screen.area) {
-            desktop.screen.change_top(area);
+        let toasts = desktop.toasts();
+        if desktop.notifs.expire(now) {
+            desktop.screen.change_top(toasts);
         }
         desktop.animate(now);
         if host::changed() {
@@ -617,18 +622,25 @@ impl Desktop {
             }
             MSG_DESKTOP_NOTIFY => {
                 if let Ok(shm) = Shm::open(packet.shm_id as usize) {
-                    let len = (packet.width as usize).min(shm.len()).min(256);
+                    let len = (packet.width as usize).min(shm.len()).min(NOTIFY_MAX_TEXT);
                     let raw = core::str::from_utf8(&shm[..len]).unwrap_or("");
-                    let (title, body) = raw.split_once('\n').unwrap_or((raw, ""));
-                    let dirty = self.notifs.push(
+                    let (title, mut body) = raw.split_once('\n').unwrap_or((raw, ""));
+                    let mut actions = [""; NOTIFY_MAX_ACTIONS];
+                    let count = (packet.height as usize).min(NOTIFY_MAX_ACTIONS);
+                    for action in actions[..count].iter_mut().rev() {
+                        (body, *action) = body.rsplit_once('\n').unwrap_or((body, ""));
+                    }
+                    let message = notify::Message {
+                        pid: sender,
+                        user: libdelta::process_user(sender as usize).unwrap_or(0),
                         title,
                         body,
-                        msg.flags,
-                        packet.arg,
-                        uptime_ms(),
-                        self.screen.area,
-                    );
-                    self.screen.change_top(dirty);
+                        actions,
+                        kind: msg.flags,
+                        timeout_ms: packet.arg,
+                    };
+                    let (user, open) = (self.user(), self.menu == Menu::Notices);
+                    self.change_notices(|n| n.push(&message, user, open, uptime_ms()));
                 }
                 Ok(DesktopPacket::empty())
             }
@@ -768,6 +780,61 @@ impl Desktop {
             _ => Err(errno::ENOSYS),
         };
         answer(msg, result);
+    }
+
+    /// Place of the notifications in the corner.
+    fn toasts(&self) -> Rect {
+        self.notifs.bounds(self.screen.area, self.user())
+    }
+
+    /// Changes the notifications, and draws the corner, the bell and the open panel again.
+    fn change_notices<T>(&mut self, change: impl FnOnce(&mut NotifyStore) -> T) -> T {
+        let places = |desktop: &Self| {
+            let panel = match desktop.menu {
+                Menu::Notices => desktop.menu_cover(Menu::Notices),
+                _ => Rect::new(0, 0, 0, 0),
+            };
+            [desktop.toasts(), panel]
+        };
+        let old = places(self);
+        let result = change(&mut self.notifs);
+        for area in old.into_iter().chain(places(self)) {
+            self.screen.change_top(area);
+        }
+        self.screen.change_top(notify::bell_area(self.screen.area));
+        result
+    }
+
+    /// Does what was pressed in a notification of the corner or of the panel.
+    fn press_notice(&mut self, hit: Hit, in_panel: bool) {
+        let user = self.user();
+        match hit {
+            Hit::Action(id, action) => {
+                if let Some(pid) = self.change_notices(|n| n.remove(id)) {
+                    let ch = NOTIFY_ACTION;
+                    self.tray.send(pid, KeyCode::MenuAction, ch, action as u64);
+                }
+                if in_panel {
+                    self.set_menu(Menu::None);
+                }
+            }
+            Hit::Close(id) if in_panel => {
+                self.change_notices(|n| n.remove(id));
+            }
+            Hit::Card(_) if in_panel => {}
+            Hit::Close(id) | Hit::Card(id) => self.change_notices(|n| n.hide(id)),
+            Hit::Clear => self.change_notices(|n| n.clear(user)),
+        }
+    }
+
+    /// Opens or closes the panel with the notifications.
+    fn toggle_notices(&mut self) {
+        if self.menu == Menu::Notices {
+            return self.set_menu(Menu::None);
+        }
+        self.set_menu(Menu::Notices);
+        let user = self.user();
+        self.change_notices(|n| n.seen(user));
     }
 
     /// User number of the account that uses the computer, or 0.
@@ -1406,6 +1473,7 @@ impl Desktop {
             }
             self.screen.change(self.screen.area);
         }
+        self.change_notices(|n| n.forget_questions(pid));
         if self.tray.remove(pid) {
             if matches!(self.menu, Menu::Tray(t, _) if t == pid) {
                 self.set_menu(Menu::None);
@@ -1479,6 +1547,10 @@ impl Desktop {
         // In game mode animations get about 20 pictures a second, so that games get the rest.
         if self.in_game_mode() && now < self.now + GAME_FRAME_MS {
             return;
+        }
+        if self.menu == Menu::Notices && self.now / 60_000 != now / 60_000 {
+            // How old they are.
+            self.screen.change_top(self.menu_area(Menu::Notices));
         }
         self.now = now;
         for window in self.windows.iter_mut().flatten() {
@@ -2124,6 +2196,7 @@ impl Desktop {
         let screen = self.screen.area;
         match menu {
             Menu::None => Rect::new(0, 0, 0, 0),
+            Menu::Notices => self.notifs.panel(screen, self.user()),
             Menu::Start(_) => shell::start_area(screen, self.start_count()),
             Menu::Tray(pid, _) => {
                 let labels = self.labels(menu);
@@ -2201,7 +2274,7 @@ impl Desktop {
     fn menu_entry(&self, x: i32, y: i32) -> Option<Menu> {
         let screen = self.screen.area;
         match self.menu {
-            Menu::None => None,
+            Menu::None | Menu::Notices => None,
             Menu::Start(_) => {
                 let count = self.start_count();
                 (0..count)
@@ -2272,7 +2345,7 @@ impl Desktop {
                 Some(Command::Off) => self.end(End::Off),
                 None => {}
             },
-            Menu::None => {}
+            Menu::None | Menu::Notices => {}
         }
     }
 
@@ -2313,6 +2386,8 @@ impl Desktop {
             };
             self.tray.broadcast(target, KeyCode::SessionEnd, 0, 0);
             self.tray_user = None;
+            let user = self.user();
+            self.change_notices(|n| n.forget_user(user));
             self.say_farewell(self.ends);
         }
         self.screen.change(self.screen.area);
@@ -2500,7 +2575,14 @@ impl Desktop {
                     0,
                 );
             }
+            KeyCode::SuperLetter if ch == b'n' => return self.toggle_notices(),
             KeyCode::SuperLetter => return,
+            _ if self.menu == Menu::Notices => {
+                if matches!(key, KeyCode::Esc | KeyCode::Enter) {
+                    self.set_menu(Menu::None);
+                }
+                return;
+            }
             KeyCode::F2 if self.menu_key => {
                 let open = matches!(self.menu, Menu::System(_));
                 return self.set_menu(if open { Menu::None } else { Menu::System(0) });
@@ -2508,7 +2590,7 @@ impl Desktop {
             _ => {}
         }
         let (selected, count) = match self.menu {
-            Menu::None => (0, 0),
+            Menu::None | Menu::Notices => (0, 0),
             Menu::Start(selected) => (selected, self.start_count()),
             Menu::System(selected)
             | Menu::Bar(_, selected)
@@ -2756,7 +2838,10 @@ impl Desktop {
             self.hover(x, y);
             self.press(pressed, x, y);
         }
-        if report.wheel != 0
+        if report.wheel != 0 && self.menu == Menu::Notices {
+            let user = self.user();
+            self.change_notices(|n| n.scroll(screen, user, report.wheel.into()));
+        } else if report.wheel != 0
             && let Some(window) = match self.window_at(x, y) {
                 Some(index) => self.windows[index].as_mut(),
                 None => self.home.as_mut(),
@@ -2955,9 +3040,17 @@ impl Desktop {
         let screen = self.screen.area;
         let right = buttons & pointer_btn::RIGHT != 0;
         if !self.locked()
-            && let Some(dirty) = self.notifs.click(x, y, screen)
+            && let Some(hit) = self.notifs.toast_at(screen, self.user(), x, y)
         {
-            return self.screen.change_top(dirty);
+            return self.press_notice(hit, false);
+        }
+        if self.menu == Menu::Notices {
+            if let Some(hit) = self.notifs.panel_at(screen, self.user(), x, y) {
+                self.press_notice(hit, true);
+            } else if !self.menu_area(self.menu).contains(x, y) {
+                self.set_menu(Menu::None);
+            }
+            return;
         }
         if self.menu != Menu::None {
             return match self.menu_entry(x, y) {
@@ -2986,7 +3079,9 @@ impl Desktop {
         }
         if !self.locked() && shell::topbar_area(screen).contains(x, y) {
             let title = self.app_title();
-            if let Some((pid, _)) = self.tray.at(screen, self.user(), x, y) {
+            if notify::bell_area(screen).contains(x, y) {
+                self.toggle_notices();
+            } else if let Some((pid, _)) = self.tray.at(screen, self.user(), x, y) {
                 if self.tray.has_menu(pid) {
                     let open = matches!(self.menu, Menu::Tray(p, _) if p == pid);
                     self.set_menu(if open { Menu::None } else { Menu::Tray(pid, 0) });
@@ -3176,8 +3271,18 @@ impl Desktop {
             Grab::None => {}
         }
         let bar = y < TOPBAR_HEIGHT && !self.locked();
+        let (screen, user) = (self.screen.area, self.user());
+        let notice = match self.menu {
+            _ if self.locked() => None,
+            Menu::Notices => self.notifs.panel_at(screen, user, x, y),
+            _ => self.notifs.toast_at(screen, user, x, y),
+        };
+        if let Some(hit) = notice {
+            return hand(!matches!(hit, Hit::Card(_)));
+        }
         if bar
-            && (shell::logo_area().contains(x, y)
+            && (notify::bell_area(screen).contains(x, y)
+                || shell::logo_area().contains(x, y)
                 || self.tab_at(x, y).is_some()
                 || self.tray.at(self.screen.area, self.user(), x, y).is_some())
         {
@@ -3321,7 +3426,7 @@ impl Desktop {
             || !self.running
             || self.menu != Menu::None
             || self.snap.is_some()
-            || self.notifs.any()
+            || self.notifs.any(self.user())
             || !matches!(self.grab, Grab::None | Grab::Content(_))
         {
             return None;
@@ -3357,8 +3462,8 @@ impl Desktop {
                 area = area.union(*panel);
             }
         }
-        if self.notifs.any() && self.start_glass.blur > 0 {
-            let notifs = self.notifs.bounds(self.screen.area);
+        if self.start_glass.blur > 0 {
+            let notifs = self.toasts();
             if !notifs.intersect(area).is_empty() {
                 area = area.union(notifs);
             }
@@ -3576,11 +3681,19 @@ impl Desktop {
         if let Some((slot, name)) = label {
             shell::dock_label(&mut canvas, &dock, slot, &name);
         }
+        if !locked {
+            let open = self.menu == Menu::Notices;
+            self.notifs.draw_bell(&mut canvas, screen, user, open);
+        }
         if self.menu_start.is_some() {
             canvas.save(menu_area, flight);
         }
         match self.menu {
             Menu::None => {}
+            Menu::Notices => {
+                shell::notices(&mut canvas, menu_place, &mut self.start_glass, scratch);
+                self.notifs.draw_panel(&mut canvas, screen, user, self.now);
+            }
             Menu::Start(selected) => {
                 shell::start(
                     &mut canvas,
@@ -3615,10 +3728,10 @@ impl Desktop {
         if let (Some((x, y)), Grab::File(_, icon, count)) = (self.pointer, self.grab) {
             shell::dragged(&mut canvas, icon, count, x, y);
         }
-        if !locked && self.notifs.any() {
+        if !locked && self.notifs.any(user) {
             let blur = self.start_glass.blur;
             self.notifs
-                .draw(&mut canvas, screen, area, blur, flight, scratch);
+                .draw(&mut canvas, screen, user, area, blur, flight, scratch);
         }
         if !locked
             && let Some((_, name, started)) = self.launching

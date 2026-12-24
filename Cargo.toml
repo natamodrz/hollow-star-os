@@ -81,10 +81,11 @@ members = [
     "apps/tray/volume",
     "apps/tray/eject",
     "apps/tray/gamemode",
+    "apps/tray/update",
 ]
 
 [workspace.package]
-version = "0.7.144"
+version = "0.7.145"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

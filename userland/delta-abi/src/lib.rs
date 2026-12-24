@@ -522,7 +522,11 @@ pub const MSG_DESKTOP_TRAY_REMOVE: u64 = 0x785;
 pub const MSG_DESKTOP_GAME_STATE: u64 = 0x786;
 /// Shows a system toast notification in the top-right corner of the desktop (Standard edition).
 /// `shm_id` holds UTF-8 `"title\nbody"` (`w` bytes), `arg` = duration in ms (`0` = default 4500),
-/// `flags` = kind (`NOTIFY_INFO = 0`, `NOTIFY_OK = 1`, `NOTIFY_WARN = 2`).
+/// `flags` = kind (`NOTIFY_INFO = 0`, `NOTIFY_OK = 1`, `NOTIFY_WARN = 2`). It stays in the panel
+/// under the bell of the top bar. `height` = number of buttons (up to [`NOTIFY_MAX_ACTIONS`]), whose
+/// names follow as the last lines; the sender hears of a press as a [`KeyCode::MenuAction`] with
+/// `ch` = [`NOTIFY_ACTION`] and `arg` = number of the button from [`MSG_DESKTOP_TRAY_POLL`]. A
+/// notification with buttons takes the place of an earlier one of the same program.
 pub const MSG_DESKTOP_NOTIFY: u64 = 0x787;
 /// Who draws the desktop (Standard edition). Reply `arg`: [`DESKTOP_GRAPHICS_HOST`] when the graphics
 /// processor of the computer that runs this one as a virtual machine does, else 0.
@@ -531,6 +535,11 @@ pub const DESKTOP_GRAPHICS_HOST: u64 = 1;
 pub const NOTIFY_INFO: u32 = 0;
 pub const NOTIFY_OK: u32 = 1;
 pub const NOTIFY_WARN: u32 = 2;
+/// See [`MSG_DESKTOP_NOTIFY`].
+pub const NOTIFY_MAX_ACTIONS: usize = 2;
+pub const NOTIFY_ACTION: u32 = 1;
+/// Longest text of [`MSG_DESKTOP_NOTIFY`] in bytes.
+pub const NOTIFY_MAX_TEXT: usize = 384;
 pub const MSG_DESKTOP_ACK: u64 = 0x7FF;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: answer when there is an event, or after `arg`
 /// milliseconds (Standard edition; Deck ignores it and answers at once).

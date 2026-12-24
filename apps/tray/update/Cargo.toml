@@ -1,0 +1,17 @@
+[package]
+name = "tray-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Looks for a newer system in the background and tells the user"
+
+[[bin]]
+name = "tray-update"
+test = false
+bench = false
+
+[dependencies]
+libcrypto = { path = "../../../userland/libcrypto" }
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }
+vfs-core = { path = "../../../fs" }

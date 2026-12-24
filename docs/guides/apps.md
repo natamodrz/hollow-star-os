@@ -137,7 +137,11 @@ package outside `/user/apps/`, `/user/sounds/`, `/user/Fonts/`, `/user/tray/` (o
 in the top bar via `libdelta_ui::client::TrayIcon` (`MSG_DESKTOP_TRAY_SET` / `POLL` / `REMOVE`).
 ELFs placed in `/system/tray/` or `/user/tray/` are started automatically by `svc.desktop` on login
 and receive `TrayEvent::SessionEnd` on logout. Use `order >= 100` for third-party applets
-(built-in applets use `10..=50`).
+(built-in applets use `10..=60`).
+
+**Notifications:** `client::notify(title, body)` shows a card, which also stays in the panel under the
+bell. `client::notify_ask` adds up to two buttons; keep a `TrayIcon` (it need not be visible) and wait
+for `TrayEvent::Notice(<button>)`. The question vanishes when the program ends.
 
 **Done when:** `./delta.sh ci` passes and the image built by `./delta.sh build` contains
 `/system/apps/<Name>.hsapp/exec` (`apps/disk-apps.txt` has the line that puts it there).

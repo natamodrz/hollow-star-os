@@ -30,6 +30,78 @@ A modular, preemptive multitasking operating system written in **Rust** (`#![no_
   - **Typography:** Original GPL-3-safe **Calibri**-styled proportional humanist sans font + smooth **monospace** terminal font.
   - **Core Flows:** Mandatory **`1st Setup`** wizard, **`Help`** program, multi-window desktop compositor (`svc.desktop` with taskbar/dock + animated frosted `Alt+Tab` window switcher), graphical `Terminal.hsapp` running **GNU Bash** with BusyBox commands from `/system/bin` (the built-in `star>` shell stays on the serial port only), `Markdown Notes`, `File Explorer`, `Sys Info`, background RT `Media Player`, `Calculator`, `Games`, and `Settings` (automatically hiding Wi-Fi/BT controls when no wireless chipset/driver is present).
 
+### How the system is built
+
+Only the kernel runs with full rights. Drivers, file systems, the network and the desktop are ordinary processes, each in its own address space, and talk to each other through ports of the kernel.
+
+```mermaid
+flowchart TB
+    subgraph Apps["Programs (Ring 3)"]
+        native["Rust<br/>libdelta, libdelta-ui"]
+        c["C and C++<br/>libdelta-posix, SDL2<br/>OpenGL ES, OpenCL"]
+        arm["ARM64<br/>compat-arm64"]
+    end
+    subgraph Servers["Servers (Ring 3)"]
+        desktop["Desktop<br/>svc.desktop"]
+        vfs["Files<br/>svc.vfs<br/>DeltaFS, FAT32, ext2, ISO 9660"]
+        net["Network<br/>svc.net"]
+        pipes["Pipes<br/>svc.pipe"]
+    end
+    subgraph Drivers["Drivers (Ring 3)"]
+        fb["Screen"]
+        input["PS/2, USB"]
+        disk["ATA, AHCI, SD"]
+        audio["Sound"]
+    end
+    subgraph Ring0["Ring 0"]
+        kernel["Delta Kernel<br/>memory, scheduler, ports, shared memory, interrupts"]
+        hal["hal/board-pc<br/>ACPI, PCI, APIC, timers"]
+    end
+    hw["PC with x86 or x86_64"]
+
+    native & c & arm --> desktop & vfs
+    native & c --> net
+    c --> pipes
+    desktop --> fb & input & audio
+    vfs --> disk
+    Drivers -- "system calls and ports" --> kernel
+    kernel --> hal --> hw
+```
+
+The arrows between processes are messages, and each of them goes through the kernel. The server of the network also has the drivers of the network cards.
+
+A program draws into memory that it shares with the desktop, so the picture of a window is not copied through the kernel:
+
+```mermaid
+sequenceDiagram
+    participant P as Program
+    participant K as Delta Kernel
+    participant D as Desktop
+    participant S as Screen driver
+    P->>K: create shared memory, allow the desktop to use it
+    P->>K: message to svc.desktop: open a window
+    K->>D: message with the number of the memory
+    P->>P: draw into the shared memory
+    P->>D: this part has changed
+    D->>D: put all windows together
+    D->>S: show the changed part
+    D-->>P: keys and pointer
+```
+
+From switching on to the desktop:
+
+```mermaid
+flowchart TB
+    grub["GRUB (BIOS or UEFI)"] --> kernel["Delta Kernel"]
+    kernel --> drivers["Drivers and network"]
+    kernel --> desktop["Desktop"]
+    kernel --> init["init"]
+    init --> files["Pipes, file systems, network drives"]
+    files --> login["Login"]
+    desktop --> login
+    login --> apps["Programs"]
+```
+
 ---
 
 ## Hardware Targets
@@ -61,6 +133,7 @@ Both images start on x86 and x86_64, with a BIOS or UEFI.
 An installed system updates itself from GitHub: **Start → Utilities → Update → Check online**. It takes the newest release, downloads the kernel and all programs of the system over HTTPS, checks them with SHA-256 and installs them. Your files in `/user` stay, and the old kernel stays in the boot menu as *Previous version*.
 
 - *Also test versions* is on at first, because all versions so far are test versions. Turn it off to get only finished ones.
+- The system also looks for updates by itself, every hour, every 2 or 4 hours, or never (*Settings → General*). When there is one, administrators get a notification with *Install* and *Remind me later*. All notifications stay under the bell in the top bar (Super+N).
 - Without a network: plug in a USB stick with a newer Hollow Star OS, and Update offers that one.
 - From a server of your own: `./delta.sh update-folder` makes the files, and `/user/config/update-url` has the address of the folder (`http://<computer>:8000`).
 - Systems before 0.7.139 cannot do this yet. Update them once with a USB stick.

@@ -3,6 +3,7 @@ icon = settings
 open = First start|Pierwsze uruchomienie; Setup Show the first steps|Pokaż pierwsze kroki
 open = Computer|Komputer; System About this computer|O tym komputerze
 open = Packages|Paczki; Packages Programs and add-ons you installed|Zainstalowane programy i dodatki
+update_check = Look for updates (for administrators)|Sprawdzanie aktualizacji (dla administratorów); 1 Every hour|Co godzinę; 2 Every 2 hours|Co 2 godziny; 4 Every 4 hours|Co 4 godziny; 0 Off|Wyłączone
 game = Game mode: still wallpaper, no blur, fewer animation frames|Tryb gry: nieruchoma tapeta, bez rozmycia, mniej klatek animacji; 0 Off|Wyłączony; 1 On|Włączony
 [Accounts|Konta]
 icon = account

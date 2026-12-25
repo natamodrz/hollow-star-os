@@ -315,9 +315,12 @@ pub const MSG_PIPE_CONNECT: u64 = 0x7A7;
 pub const MSG_PIPE_ACCEPT: u64 = 0x7A8;
 /// Writes what fits of the `len` bytes in shared memory ([`PipeBlock`]), at least one, and passes
 /// on the descriptors that the `extra` bytes after them describe. The pipe then has their uses.
+/// With `shm` = 0 the bytes follow the block in `data`, at most [`PIPE_INLINE`], without descriptors.
 pub const MSG_PIPE_SEND: u64 = 0x7A9;
 /// Reads at most `len` bytes into shared memory ([`PipeBlock`]), and after them (at `len`) at most
-/// `extra` bytes about descriptors. Reply: `data` = length of that text (`u32`).
+/// `extra` bytes about descriptors. Reply: `data` = length of that text (`u32`). With `shm` = 0 the
+/// bytes follow the length in `data`. If there are more than [`PIPE_INLINE`], or descriptors, nothing
+/// is read and the answer is `EMSGSIZE`: the reader asks again with memory.
 pub const MSG_PIPE_RECEIVE: u64 = 0x7AA;
 /// Waits until one of several pipes is ready. `data` = milliseconds (`u32`, at most
 /// [`PIPE_POLL_MS`] count), then for each [`PIPE_POLL_ENTRY`] bytes: the pipe to read or a
@@ -330,6 +333,8 @@ pub const MSG_PIPE_END: u64 = 0x7AC;
 /// Who writes to the pipe `flags`: `data` = process and user number (`u32` each) from the time
 /// when it was connected.
 pub const MSG_PIPE_PEER: u64 = 0x7AD;
+/// Most bytes in [`MSG_PIPE_SEND`] and [`MSG_PIPE_RECEIVE`] without shared memory.
+pub const PIPE_INLINE: usize = IPC_MAX_DATA - PipeBlock::SIZE;
 pub const PIPE_POLL_ENTRY: usize = 5;
 pub const PIPE_POLL_MOST: usize = (IPC_MAX_DATA - 4) / PIPE_POLL_ENTRY;
 pub const PIPE_POLL_MS: u32 = 1000;
@@ -720,10 +725,12 @@ pub const DESKTOP_POLL_LOCK: u32 = 16;
 /// [`KeyCode::KeyUp`] for every key, as games need (Standard edition).
 pub const DESKTOP_POLL_RAW: u32 = 32;
 /// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: events of all numbered windows of the program (see
-/// [`DESKTOP_ASKS_CLOSE`]), with the number of the window in `width` (Standard edition).
+/// [`DESKTOP_ASKS_CLOSE`]), with the number of the window in `width` (Standard edition). A number in
+/// `height` is a window whose picture from [`DESKTOP_PRESENT_LATER`] is on the screen now; it may come
+/// with an event, or alone ([`KeyCode::None`]).
 pub const DESKTOP_POLL_ALL: u32 = 64;
-/// `flags` value for [`MSG_DESKTOP_PRESENT`]: answer at once. The window gets
-/// [`KeyCode::Presented`] when its picture is on the screen (Standard edition).
+/// `flags` value for [`MSG_DESKTOP_PRESENT`]: answer at once. [`DESKTOP_POLL_ALL`] tells when the
+/// picture is on the screen (Standard edition).
 pub const DESKTOP_PRESENT_LATER: u32 = 1;
 /// `flags` value for [`MSG_DESKTOP_CONNECT`]: the picture behind all windows (Standard edition).
 pub const DESKTOP_BACKGROUND: u32 = 1;
@@ -1684,7 +1691,8 @@ pub enum KeyCode {
     Focus = 81,
     /// The pointer is no longer over the content of a numbered window. Standard edition.
     PointerLeave = 82,
-    /// The picture from [`DESKTOP_PRESENT_LATER`] is on the screen. Standard edition.
+    /// The picture from [`DESKTOP_PRESENT_LATER`] is on the screen ([`DESKTOP_POLL_ALL`] tells it in
+    /// another way since 0.7.161). Standard edition.
     Presented = 83,
     /// Ctrl+Alt+Del. The desktop keeps it and shows a menu. Standard edition.
     CtrlAltDel = 84,

@@ -5,8 +5,8 @@
 
 <rootfs.tar.gz> is a small Debian system for amd64, for example the one of the Docker image
 debian:trixie-slim (debuerreotype/docker-debian-artifacts). <linux> is the program of
-compat-linux/. The files go to /user/linux. Symbolic links become small files that
-compat-linux/src/names.c follows.
+lin-compat/. The files go to /user/linux. Symbolic links become small files that
+lin-compat/src/names.c follows.
 """
 
 import os
@@ -50,8 +50,8 @@ def main():
     with tempfile.TemporaryDirectory() as temporary:
         manifest = os.path.join(temporary, "manifest")
         with open(manifest, "w", encoding="utf-8") as f:
-            f.write(f"name=linux-debian\nversion={version}\nauthor=Debian, Hollow Star OS\n"
-                    "arch=x86_64\ndescription=Runs text programs made for Linux, with Debian\n")
+            f.write(f"name=lin-compat\nversion={version}\nauthor=Debian, Hollow Star OS\n"
+                    "arch=x86_64\ndescription=lin-compat: runs text programs made for Linux, with Debian\n")
             for folder in sorted(folders - used):
                 f.write(f"folder={ROOT}{folder}\n")
         pairs = {"/system/bin/linux": linux}

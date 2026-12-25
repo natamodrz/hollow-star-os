@@ -15,9 +15,9 @@ use libdelta::delta_abi::{
     MSG_MEMORY_UNMAP, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
     MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
     MSG_PIPE_PTY, MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE,
-    PIPE_COUNTER, PIPE_LISTENER, PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY,
-    PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PTY_GROUP, PTY_NEW, PTY_SIZE, PipeBlock, SVC_PIPE,
-    errno,
+    PIPE_COUNTER, PIPE_INLINE, PIPE_LISTENER, PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK,
+    PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PTY_GROUP, PTY_NEW, PTY_SIZE,
+    PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{
     Shm, net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
@@ -491,6 +491,17 @@ impl State {
         if count == 0 {
             return (block.mode & PIPE_NOW != 0).then(|| status(request, errno::EAGAIN));
         }
+        if block.shm == 0 {
+            let start = PipeBlock::SIZE;
+            let Some(data) = request.data.get(start..start.saturating_add(count)) else {
+                return Some(status(request, errno::EINVAL));
+            };
+            if extra > 0 {
+                return Some(status(request, errno::EINVAL));
+            }
+            pipe.put(data);
+            return Some(status(request, count as isize));
+        }
         // A sender that no longer waits has taken its memory away.
         let Ok(shm) = Shm::open(block.shm as usize) else {
             return Some(status(request, errno::EINVAL));
@@ -527,6 +538,19 @@ impl State {
         let pipe = &self.pipes[id as usize];
         if count == 0 && !pipe.at_end() {
             return (block.mode & PIPE_NOW != 0).then(|| status(request, errno::EAGAIN));
+        }
+        if block.shm == 0 {
+            let mut passed = self.passed.iter().flatten();
+            if count > PIPE_INLINE || passed.any(|p| p.pipe == id && p.at == pipe.taken) {
+                return Some(status(request, errno::EMSGSIZE));
+            }
+            let mut reply = status(request, count as isize);
+            pipe.copy(&mut reply.data[4..4 + count]);
+            reply.len = 4 + count as u32;
+            if block.mode & PIPE_PEEK == 0 {
+                *taken = count;
+            }
+            return Some(reply);
         }
         let Ok(mut shm) = Shm::open(block.shm as usize) else {
             return Some(status(request, errno::EINVAL));

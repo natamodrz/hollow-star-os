@@ -61,8 +61,18 @@ pub extern "C" fn listen(fd: *mut c_void) -> *mut c_void {
     loop {
         let mut bytes = [0; Input::SIZE];
         match call(MSG_DESKTOP_POLL_KEY, DESKTOP_POLL_ALL, &request) {
-            Ok(reply) if reply.key_kind == KeyCode::None as u8 => continue,
             Ok(reply) => {
+                if reply.height > 0 {
+                    // Its picture is on the screen.
+                    let mut shown = [0; Input::SIZE];
+                    shown[..2].copy_from_slice(&[reply.height as u8, KeyCode::Presented as u8]);
+                    if !sys::write_all(fd, &shown) {
+                        return core::ptr::null_mut();
+                    }
+                }
+                if reply.key_kind == KeyCode::None as u8 {
+                    continue;
+                }
                 let (x, y) = reply.pointer_xy();
                 bytes[..3].copy_from_slice(&[reply.width as u8, reply.key_kind, reply.key_ch]);
                 bytes[4..8].copy_from_slice(&x.to_ne_bytes());

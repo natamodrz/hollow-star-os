@@ -268,9 +268,9 @@ Dodatkowe zasady:
 
 ## TBA-15 — Programy z Linuksa w oknach
 
-**Stan:** 🟡 W toku. Kierunek zmieniony 2026-12-25: zamiast jądra Linuksa w Ring 3 tłumaczymy jego wywołania systemowe, jak linuxulator we FreeBSD. Zużywa to mniej pamięci, a programy widzą te same pliki, okna i sieć co nasze.
+**Stan:** 🟡 W toku. Kierunek zmieniony 2026-12-25: zamiast jądra Linuksa w Ring 3 tłumaczymy jego wywołania systemowe, podobnie jak FreeBSD. Warstwa nazywa się **lin-compat**. Zużywa to mniej pamięci, a programy widzą te same pliki, okna i sieć co nasze.
 
-- **Jak działa:** `linux <program>` (`compat-linux`) ładuje program i `ld-linux` do swojego procesu. Jądro odsyła jego `syscall` do obsługi w tym samym procesie, a ta używa `libdelta-posix`. Wszystko działa w Ring 3, z prawami konta.
+- **Jak działa:** `linux <program>` (`lin-compat`) ładuje program i `ld-linux` do swojego procesu. Jądro odsyła jego `syscall` do obsługi w tym samym procesie, a ta używa `libdelta-posix`. Wszystko działa w Ring 3, z prawami konta.
 - **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu.
 - **Etapy:**
   1. **Programy tekstowe `x86_64`. Gotowe w 0.7.158:** programy statyczne i dynamiczne (glibc), `fork`, `execve`, potoki, sygnały, Bash w Terminalu. Test smoke uruchamia mały program dla Linuksa.

@@ -36,7 +36,7 @@ pub const PLACES: [&str; 9] = [
     "/system/etc/",
     "/system/tray/",
 ];
-/// The files that programs made for Linux see (`compat-linux`). Only administrators change them.
+/// The files that programs made for Linux see (`lin-compat`). Only administrators change them.
 pub const LINUX: &str = "/user/linux/";
 /// Drivers from disk: `<Name>.dkex/Info` and `<Name>.dkex/exec`, started by `init`.
 pub const EXTENSIONS: &str = "/system/Library/Extensions/";

@@ -610,7 +610,7 @@ linux_test() {
   local cc="${DELTA_HOST_CC:-clang}" lld
   lld="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin/rust-lld"
   "$cc" --target=x86_64-unknown-linux-gnu -O2 -ffreestanding -fno-stack-protector \
-    -fno-asynchronous-unwind-tables -c compat-linux/tests/hello.c -o "$1.o"
+    -fno-asynchronous-unwind-tables -c lin-compat/tests/hello.c -o "$1.o"
   "$lld" -flavor gnu -static -o "$1" "$1.o"
 }
 

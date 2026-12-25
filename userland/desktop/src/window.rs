@@ -860,15 +860,9 @@ impl Window {
         }
     }
 
-    /// The next event for a program that asks for those of all its windows: what the user does, or
-    /// that a picture is on the screen.
-    pub fn next_event(&mut self, pictures: bool) -> Option<DesktopPacket> {
-        let event = match pictures {
-            false => self.events.pop()?,
-            true if core::mem::take(&mut self.shown) => Event::key(KeyCode::Presented, 0),
-            true => return None,
-        };
-        let mut packet = event.packet();
+    /// The next event for a program that asks for those of all its windows.
+    pub fn next_event(&mut self) -> Option<DesktopPacket> {
+        let mut packet = self.events.pop()?.packet();
         packet.width = self.sub.into();
         Some(packet)
     }

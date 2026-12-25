@@ -1707,20 +1707,19 @@ impl Desktop {
                 continue;
             };
             let its = |w: &&mut Window| w.pid == request.sender_pid && w.sub > 0 && !w.gone;
-            // Keys and the pointer do not wait behind pictures, and windows that always draw take
-            // turns.
             let mut windows = self.windows.iter_mut().flatten().filter(its);
-            let mut next = windows.find_map(|w| w.next_event(false));
-            if next.is_none() {
-                let last = self.told_shown;
-                let windows = self.windows.iter_mut().flatten().filter(its);
-                let turn = windows
-                    .filter(|w| w.shown)
-                    .min_by_key(|w| (w.number <= last, w.number));
-                if let Some(window) = turn {
-                    self.told_shown = window.number;
-                    next = window.next_event(true);
-                }
+            let mut next = windows.find_map(|w| w.next_event());
+            // A picture that is on the screen goes with it: neither waits behind the other, also
+            // while the pointer moves all the time. Windows that always draw take turns.
+            let last = self.told_shown;
+            let windows = self.windows.iter_mut().flatten().filter(its);
+            let turn = windows
+                .filter(|w| w.shown)
+                .min_by_key(|w| (w.number <= last, w.number));
+            if let Some(window) = turn {
+                self.told_shown = window.number;
+                window.shown = false;
+                next.get_or_insert(DesktopPacket::empty()).height = window.sub.into();
             }
             if next.is_some() || now >= until {
                 self.readers[place] = None;

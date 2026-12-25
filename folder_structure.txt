@@ -77,7 +77,7 @@ hollow-star-os/
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts), host.rs (drawing by the computer of a virtual machine), examples/bdf.rs and ttf.rs (the console font for X11 and as TrueType); defaults.cfg = default values of settings (/system/config/defaults.cfg)
 │   └── libneutron/           # Neutron declarative UI framework (TBA-3): CSS-like StyleSheet, Flex/Grid responsive layout, widgets, dialogs, NeutronApp
-├── compat-linux/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files, names.c (symbolic links), threads.c; tests/hello.c for the smoke test
+├── lin-compat/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files, names.c (symbolic links), threads.c; tests/hello.c for the smoke test
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
 │   ├── src/image.rs          # Places the program in memory
@@ -146,7 +146,7 @@ hollow-star-os/
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── wayland-scanner.py    # Makes C files of Wayland protocols (XML), like wayland-scanner
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
-    ├── linux-package.py      # Makes the package with Debian for compat-linux from a rootfs archive
+    ├── linux-package.py      # Makes the package with Debian for lin-compat from a rootfs archive
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c
     ├── remote.sh             # Builds and tests on another computer (git config delta.remote)
     ├── agent-check.sh        # Checks before a commit: fmt, SAFETY comments, version, forbidden files, tests

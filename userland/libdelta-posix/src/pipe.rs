@@ -3,8 +3,8 @@
 use libdelta::delta_abi::{
     IPC_MAX_DATA, IpcMessage, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
     MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
-    MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_NOW,
-    PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
+    MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_INLINE,
+    PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
 
@@ -85,6 +85,21 @@ fn call_with(
         status if status < 0 => Err(status),
         _ => Ok(reply),
     }
+}
+
+/// As [`call_with`] without shared memory: `data` goes in the message.
+fn call_inline(tag: u64, id: u32, data: &[u8], len: usize, mode: u32) -> Result<IpcMessage> {
+    let mut request = [0; IPC_MAX_DATA];
+    let block = PipeBlock {
+        shm: 0,
+        len: len as u32,
+        extra: 0,
+        mode,
+    };
+    block.write(&mut request);
+    let end = PipeBlock::SIZE + data.len();
+    request[PipeBlock::SIZE..end].copy_from_slice(data);
+    call(tag, id, &request[..end])
 }
 
 pub fn word(reply: &IpcMessage, at: usize) -> u32 {
@@ -170,6 +185,11 @@ const BLOCK: usize = 4096;
 /// Writes some of `data`, with the descriptors in `about`. With `now` it does not wait.
 pub fn send(id: u32, data: &[u8], about: &[u8], now: bool) -> Result<usize> {
     let data = &data[..data.len().min(BLOCK)];
+    if data.len() <= PIPE_INLINE && about.is_empty() {
+        let mode = u32::from(now) * PIPE_NOW;
+        let reply = call_inline(MSG_PIPE_SEND, id, data, data.len(), mode)?;
+        return Ok(reply.flags as usize);
+    }
     let mut shm = Shm::new(data.len() + about.len())?;
     shm[..data.len()].copy_from_slice(data);
     shm[data.len()..data.len() + about.len()].copy_from_slice(about);
@@ -209,8 +229,22 @@ impl Received {
 /// Reads some bytes. With `now` it does not wait, and with `peek` they stay in the pipe.
 pub fn receive(id: u32, out: &mut [u8], now: bool, peek: bool) -> Result<Received> {
     let most = out.len().min(BLOCK);
-    let shm = Shm::new(most + PIPE_PASS_MAX)?;
     let mode = (u32::from(now) * PIPE_NOW) | (u32::from(peek) * PIPE_PEEK);
+    // Most messages are short, and memory that comes and goes takes longer than all the rest.
+    match call_inline(MSG_PIPE_RECEIVE, id, &[], most, mode) {
+        Ok(reply) => {
+            let len = (reply.flags as usize).min(most).min(PIPE_INLINE);
+            out[..len].copy_from_slice(&reply.data[4..4 + len]);
+            return Ok(Received {
+                len,
+                about: [0; PIPE_PASS_MAX],
+                about_len: 0,
+            });
+        }
+        Err(errno::EMSGSIZE) => {}
+        Err(error) => return Err(error),
+    }
+    let shm = Shm::new(most + PIPE_PASS_MAX)?;
     let reply = call_with(MSG_PIPE_RECEIVE, id, &shm, most, PIPE_PASS_MAX, mode)?;
     let mut received = Received {
         len: (reply.flags as usize).min(most),

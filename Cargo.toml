@@ -42,7 +42,7 @@ members = [
     "userland/libtouch",
     "compat-arm64",
     "compat-arm64/runner",
-    "compat-linux",
+    "lin-compat",
     "userland/desktop",
     "apps/calculator",
     "apps/files",
@@ -93,7 +93,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.160"
+version = "0.7.161"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

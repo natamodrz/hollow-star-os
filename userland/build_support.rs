@@ -90,43 +90,71 @@ pub fn compile_c(sources: &[&str]) {
             .flatten()
             .map(|e| e.path()),
     );
-    let target = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("x86") => ["--target=i686-unknown-none-elf", "-march=i686"],
-        _ => ["--target=x86_64-unknown-none-elf", "-mno-red-zone"],
-    };
-    let out = PathBuf::from(env::var("OUT_DIR").expect("set by Cargo"));
-    let compiler = env::var("DELTA_CC").unwrap_or_else(|_| "clang".into());
     for source in all
         .iter()
         .filter(|p| p.extension().is_some_and(|e| e == "c"))
     {
-        println!("cargo:rerun-if-changed={}", source.display());
         let stem = source.file_stem().expect("a file").to_string_lossy();
-        let object = out.join(format!("{stem}.o"));
-        let status = std::process::Command::new(&compiler)
-            .args(target)
-            .args([
-                "-std=c11",
-                "-O2",
-                "-ffreestanding",
-                "-nostdlibinc",
-                "-fPIE",
-                "-fno-stack-protector",
-                "-fno-asynchronous-unwind-tables",
-                "-ffunction-sections",
-                "-Wall",
-                "-Wextra",
-                "-c",
-            ])
-            .arg("-I")
-            .arg(&include)
-            .arg(source)
-            .arg("-o")
-            .arg(&object)
-            .status()
-            .expect("clang is installed (or DELTA_CC names a C compiler)");
-        assert!(status.success(), "{} does not compile", source.display());
-        println!("cargo:rustc-link-arg={}", object.display());
+        compile_object(source, &stem, &include, &["-std=c11", "-O2"]);
     }
+}
+
+/// Links in a part of `libdelta-posix` that programs in C get as a library of its own, such as
+/// OpenGL ES: the files `names` of `src/<folder>`.
+#[allow(dead_code)]
+pub fn compile_library(folder: &str, names: &[&str]) {
+    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "none" {
+        return;
+    }
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let posix = manifest
+        .ancestors()
+        .map(|dir| dir.join("userland/libdelta-posix"))
+        .find(|dir| dir.exists())
+        .expect("userland/libdelta-posix is above the program");
+    let sources = posix.join("src").join(folder);
+    println!("cargo:rerun-if-changed={}", sources.display());
+    for name in names {
+        let source = sources.join(format!("{name}.c"));
+        // As in tools/delta-sysroot.sh.
+        let flags = ["-std=gnu11", "-O3", "-fno-math-errno", "-Wno-psabi"];
+        let object = format!("{folder}-{name}");
+        compile_object(&source, &object, &posix.join("include"), &flags);
+    }
+}
+
+#[allow(dead_code)]
+fn compile_object(source: &Path, name: &str, include: &Path, flags: &[&str]) {
+    let target = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86") => ["--target=i686-unknown-none-elf", "-march=i686"],
+        _ => ["--target=x86_64-unknown-none-elf", "-mno-red-zone"],
+    };
+    println!("cargo:rerun-if-changed={}", source.display());
     println!("cargo:rerun-if-env-changed=DELTA_CC");
+    let compiler = env::var("DELTA_CC").unwrap_or_else(|_| "clang".into());
+    let object =
+        PathBuf::from(env::var("OUT_DIR").expect("set by Cargo")).join(name.to_owned() + ".o");
+    let status = std::process::Command::new(&compiler)
+        .args(target)
+        .args(flags)
+        .args([
+            "-ffreestanding",
+            "-nostdlibinc",
+            "-fPIE",
+            "-fno-stack-protector",
+            "-fno-asynchronous-unwind-tables",
+            "-ffunction-sections",
+            "-Wall",
+            "-Wextra",
+            "-c",
+        ])
+        .arg("-I")
+        .arg(include)
+        .arg(source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .expect("clang is installed (or DELTA_CC names a C compiler)");
+    assert!(status.success(), "{} does not compile", source.display());
+    println!("cargo:rustc-link-arg={}", object.display());
 }

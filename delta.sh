@@ -605,13 +605,13 @@ start_web() {
   trap 'kill "$WEB_PID" 2>/dev/null || true' EXIT
 }
 
-# Builds a program for Linux, without a C library.
+# linux_test <program> <source> [objects]: builds a program for Linux, without a C library.
 linux_test() {
   local cc="${DELTA_HOST_CC:-clang}" lld
   lld="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin/rust-lld"
   "$cc" --target=x86_64-unknown-linux-gnu -O2 -ffreestanding -fno-stack-protector \
-    -fno-asynchronous-unwind-tables -c lin-compat/tests/hello.c -o "$1.o"
-  "$lld" -flavor gnu -static -o "$1" "$1.o"
+    -fno-asynchronous-unwind-tables -c "$2" -o "$1.o"
+  "$lld" -flavor gnu -static -o "$1" "$1.o" "${@:3}"
 }
 
 cmd_smoke() {
@@ -635,10 +635,13 @@ cmd_smoke() {
     fi
     # A program for Linux (TBA-15).
     if [ "$a" = "x86_64" ]; then
-      linux_test target/linux-hello
-      extra="$extra $(program_dir "$a")/linux=/user/bin/linux target/linux-hello=/user/linux/bin/hello"
-      extra_expect="$extra_expect;LINUX OK"
-      extra_cmd+=("run /user/bin/linux /bin/hello x")
+      linux_test target/linux-hello lin-compat/tests/hello.c
+      tools/linux-libs.sh target/linux-libs
+      linux_test target/linux-graphics lin-compat/tests/graphics.c \
+        target/linux-libs/objects/{opencl,gles2,egl_calls}.o
+      extra="$extra $(program_dir "$a")/linux=/user/bin/linux target/linux-hello=/user/linux/bin/hello target/linux-graphics=/user/linux/bin/graphics"
+      extra_expect="$extra_expect;LINUX OK;LINUX GRAPHICS OK"
+      extra_cmd+=("run /user/bin/linux /bin/hello x" "run /user/bin/linux /bin/graphics")
     fi
     EXTRA_FILES="$extra" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live

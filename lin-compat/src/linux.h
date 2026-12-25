@@ -104,6 +104,10 @@ void linux_entry(void);
 int is_linux_program(const char *path);
 long linux_execve(const char *path, char **arguments, char **variables);
 
+/* graphics.c */
+struct call_values;
+long graphics_call(unsigned long number, const struct call_values *values);
+
 /* calls.c */
 void linux_call(struct frame *frame);
 

@@ -1,5 +1,6 @@
 /* The system calls of Linux on x86_64, by their numbers. */
 #include "linux.h"
+#include "../libs/calls.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -402,6 +403,9 @@ static long call(struct frame *f) {
     case 293: return result(pipe2(P(a), b));
     case 316: return linux_rename(a, P(b), c, P(d), e);
     case 318: return result(getrandom(P(a), b, c));
+#ifdef __x86_64__
+    case GRAPHICS_CALL: return graphics_call(a, P(b));
+#endif
     }
     if (f->rax >= 188 && f->rax <= 199) return -EOPNOTSUPP; /* extended attributes of files */
     if (getenv("LINUX_TRACE")) dprintf(2, "linux: system call %lu is missing\n", f->rax);
@@ -410,6 +414,8 @@ static long call(struct frame *f) {
 
 /* Calls that wait and need no lock: they use nothing that others change. */
 static int runs_alone(long number) {
+    /* The libraries have locks of their own, and one thread may wait there for another. */
+    if (number == GRAPHICS_CALL) return 1;
     static const short list[] = {7, 23, 24, 35, 60, 61, 130, 202, 230, 270, 271};
     for (size_t i = 0; i < sizeof list / sizeof *list; i++)
         if (list[i] == number) return 1;

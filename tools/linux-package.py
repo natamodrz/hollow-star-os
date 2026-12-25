@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Makes a package from the files of a Linux system, for programs made for Linux on Hollow Star OS.
 
-  linux-package.py <out.hspkg> <rootfs.tar.gz> <linux> [version]
+  linux-package.py <out.hspkg> <rootfs.tar.gz> <linux> <libs> [version]
 
 <rootfs.tar.gz> is a small Debian system for amd64, for example the one of the Docker image
 debian:trixie-slim (debuerreotype/docker-debian-artifacts). <linux> is the program of
-lin-compat/. The files go to /user/linux. Symbolic links become small files that
-lin-compat/src/names.c follows.
+lin-compat/, <libs> is the folder of tools/linux-libs.sh. The files go to /user/linux. Symbolic
+links become small files that lin-compat/src/names.c follows.
 """
 
 import os
@@ -21,6 +21,7 @@ ROOT = "/user/linux/"
 MARK = b"\x7fSYMLINK\n"
 # Ours are used instead of these.
 OURS = ("dev", "proc", "sys", "tmp")
+LIBRARIES = ("libEGL.so.1", "libGLESv2.so.2", "libOpenCL.so.1")
 # apt cannot give up the rights of user 0 here, and every file is written safely anyway.
 ADDED = {
     "etc/apt/apt.conf.d/99hollow-star": b'APT::Sandbox::User "root";\n',
@@ -29,10 +30,10 @@ ADDED = {
 
 
 def main():
-    if len(sys.argv) not in (4, 5):
+    if len(sys.argv) not in (5, 6):
         sys.exit(__doc__)
-    out, rootfs, linux = sys.argv[1:4]
-    version = sys.argv[4] if len(sys.argv) == 5 else "13"
+    out, rootfs, linux, libs = sys.argv[1:5]
+    version = sys.argv[5] if len(sys.argv) == 6 else "13"
     files, folders = dict(ADDED), set()
     with tarfile.open(rootfs) as tar:
         for member in tar:
@@ -45,6 +46,9 @@ def main():
                 files[name] = MARK + member.linkname.encode()
             elif member.isreg() or member.islnk():
                 files[name] = tar.extractfile(member).read()
+    for name in LIBRARIES:
+        with open(os.path.join(libs, name), "rb") as f:
+            files[f"usr/local/lib/x86_64-linux-gnu/{name}"] = f.read()
     used = {parent for name in files for parent in parents(name)}
     used |= {parent for name in folders for parent in parents(name)}
     with tempfile.TemporaryDirectory() as temporary:

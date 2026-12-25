@@ -289,6 +289,8 @@ static void prepare_system(void) {
     snprintf(path, sizeof path, "%s%s%s", usual, old && *old ? ":" : "", old ? old : "");
     setenv("PATH", path, 1);
     setenv("SHELL", "/bin/bash", 1);
+    /* Our OpenCL and OpenGL ES (`libs`), also when Debian has others. */
+    if (!getenv("LD_LIBRARY_PATH")) setenv("LD_LIBRARY_PATH", "/usr/local/lib/x86_64-linux-gnu", 1);
     /* Settings for our Bash, which would set the old PATH again. */
     unsetenv("BASH_ENV");
     unsetenv("ENV");

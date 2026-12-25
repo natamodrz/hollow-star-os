@@ -11,5 +11,11 @@ fn main() {
         "src/files.c",
         "src/names.c",
         "src/threads.c",
+        "src/graphics.c",
     ]);
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        println!("cargo:rerun-if-changed=libs/calls.h");
+        build_support::compile_library("gles2", &["glsl", "shade", "raster", "host", "gles2"]);
+        build_support::compile_library("cl", &["clc", "run", "host", "cl"]);
+    }
 }

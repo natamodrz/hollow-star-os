@@ -78,6 +78,8 @@ enum State {
 struct Update {
     state: State,
     current: Version,
+    /// Files of this version are missing, so it may be installed again.
+    is_incomplete: bool,
     offered: Version,
     /// Where the new system is, such as `/usb1/hollow-star`.
     source: Text<32>,
@@ -91,8 +93,13 @@ struct Update {
 }
 
 impl Update {
+    fn is_needed(&self, version: Version) -> bool {
+        version > source::newer_than(self.current, self.is_incomplete)
+    }
+
     fn look(&mut self) {
         self.current = source::current();
+        self.is_incomplete = source::is_incomplete();
         let installed = source::is_installed();
         self.arch = if fs::stat(&path(&[BOOT, "/kernel-x86_64.elf"])).is_ok() {
             "x86_64"
@@ -158,7 +165,7 @@ impl Update {
             };
             println!("[update] newest on GitHub: {}", &*version_text(version));
             self.is_test = is_test;
-            if version <= self.current {
+            if !self.is_needed(version) {
                 return Ok(false);
             }
             let _ = write!(url, "{RELEASE_FILES}{}", &*version_text(version));
@@ -169,7 +176,7 @@ impl Update {
         let data = fetch_one(window, &url, "version", what, 0, STEPS, failed)?;
         let text = core::str::from_utf8(&data).unwrap_or("");
         self.offered = Version::find(text).ok_or(failed)?;
-        if self.offered <= self.current {
+        if !self.is_needed(self.offered) {
             return Ok(false);
         }
         let what = tr("Downloading the checksums", "Pobieranie sum kontrolnych");
@@ -811,6 +818,7 @@ fn run() -> Result<()> {
     let mut update = Update {
         state: State::NoStick,
         current: Version::default(),
+        is_incomplete: false,
         offered: Version::default(),
         source: Text::default(),
         arch: "x86",
@@ -922,6 +930,22 @@ fn draw(window: &mut Window, update: &Update) {
             ),
             MUTED,
             tr("Close", "Zamknij"),
+        ),
+        State::Online if update.is_incomplete => (
+            tr(
+                "Some files of the system are missing. An update from the network adds them.",
+                "Brakuje części plików systemu. Aktualizacja z sieci je doda.",
+            ),
+            WARN_RED,
+            tr("Check online", "Sprawdź w sieci"),
+        ),
+        State::Ready if update.is_incomplete && update.offered == update.current => (
+            tr(
+                "This version will be installed again, with the files that are missing.",
+                "Ta wersja zostanie zainstalowana ponownie, razem z brakującymi plikami.",
+            ),
+            OK_GREEN,
+            tr("Install", "Zainstaluj"),
         ),
         State::Online => (
             tr(

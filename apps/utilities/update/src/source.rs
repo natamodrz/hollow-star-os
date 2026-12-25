@@ -29,6 +29,21 @@ pub fn current() -> Version {
     Version::find(text).unwrap_or_default()
 }
 
+/// Whether files of this version are missing. Versions before 0.7.157 install an update without
+/// the package `share`, and then no program of X11 starts.
+pub fn is_incomplete() -> bool {
+    fs::stat("/system/bin/Xwayland").is_ok()
+        && fs::stat("/system/share/X11/xkb/rules/evdev").is_err()
+}
+
+/// What an update must be newer than: `current`, or the version before it if files are missing, so
+/// that the same one is installed again.
+pub fn newer_than(current: Version, is_incomplete: bool) -> Version {
+    let Version(major, minor, patch) = current;
+    let step = u8::from(is_incomplete);
+    Version(major, minor, patch.saturating_sub(step.into()))
+}
+
 /// Whether the system is on a disk of its own, and not a live system.
 pub fn is_installed() -> bool {
     fs::stat("/boot/hollow-star/installed").is_ok()

@@ -77,7 +77,7 @@ fn newest() -> Option<Version> {
     }
 }
 
-fn tell(version: Version, current: Version) {
+fn tell(version: Version, current: Version, is_incomplete: bool) {
     let mut body = Text::<160>::default();
     let _ = write!(
         body,
@@ -86,7 +86,11 @@ fn tell(version: Version, current: Version) {
         tr("you have", "masz"),
         &*source::version_text(current)
     );
-    let title = tr("An update is available", "Dostępna aktualizacja");
+    let title = if is_incomplete {
+        tr("Files of the system are missing", "Brakuje plików systemu")
+    } else {
+        tr("An update is available", "Dostępna aktualizacja")
+    };
     let actions = [
         tr("Install", "Zainstaluj"),
         tr("Remind me later", "Przypomnij później"),
@@ -107,6 +111,8 @@ fn delta_main() -> usize {
         return 1;
     };
     let current = source::current();
+    let is_incomplete = source::is_incomplete();
+    let newer_than = source::newer_than(current, is_incomplete);
     let mut plan = Schedule::new(uptime_ms());
     plan.set(settings::get(&settings::load(), "update_check"));
     loop {
@@ -134,7 +140,9 @@ fn delta_main() -> usize {
             false => return 0,
         };
         match offered {
-            Some(version) if plan.found(uptime_ms(), version, current) => tell(version, current),
+            Some(version) if plan.found(uptime_ms(), version, newer_than) => {
+                tell(version, current, is_incomplete);
+            }
             Some(_) => {}
             None => plan.failed(uptime_ms()),
         }

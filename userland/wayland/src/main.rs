@@ -8,6 +8,7 @@
 //! - `client.rs`: a connected program and its objects; `requests.rs`: what it asks for
 //! - `surface.rs`: pictures; `screen.rs`: windows on the desktop
 //! - `input.rs`: keyboard and pointer; `keys.rs`, `keymap.xkb`: keys
+//! - `popup.rs`: menus; `cursor.rs`: pointers of programs; `clipboard.rs`: the clipboard
 //! - `x11.rs`: programs of X11 through Xwayland, and their window manager
 
 #![no_std]
@@ -15,20 +16,25 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int};
 
 use libdelta::{println, uptime_ms};
 
 use client::Client;
+use clipboard::{Kind, Transfer};
 use keys::Keys;
 use screen::Input;
 use sys::{Owned, POLLIN, POLLOUT, Pollfd};
 use x11::X11;
 
 mod client;
+mod clipboard;
+mod cursor;
 mod input;
 mod keys;
+mod popup;
 mod requests;
 mod screen;
 mod surface;
@@ -60,11 +66,18 @@ pub struct Server {
     pub keys: Keys,
     /// Mouse buttons that are down.
     pub buttons: u8,
+    /// The window that is active on the desktop, and the surface that gets its keys: a menu may
+    /// have them instead.
+    pub active: Option<Place>,
     pub focus: Option<Place>,
     pub pointer: Option<Place>,
     /// Where the pointer is in the picture.
     pub at: (i32, i32),
     serial: u32,
+    /// Text on its way, who has copied something, and the text that is selected.
+    pub transfers: Vec<Transfer>,
+    pub sources: Vec<(Kind, Place)>,
+    pub selected: String,
     /// Where programs of X11 connect.
     pub x_socket: Owned,
     /// Xwayland while it runs.
@@ -132,6 +145,10 @@ impl Server {
                 if lost(&self.focus) {
                     self.focus = None;
                 }
+                if lost(&self.active) {
+                    self.active = None;
+                }
+                self.sources.retain(|(_, source)| source.client != i);
                 if lost(&self.pointer) {
                     self.pointer = None;
                 }
@@ -171,10 +188,14 @@ fn run() -> Option<()> {
         keymap_len: keymap.len() as u32,
         keys: Keys::default(),
         buttons: 0,
+        active: None,
         focus: None,
         pointer: None,
         at: (0, 0),
         serial: 0,
+        transfers: Vec::new(),
+        sources: Vec::new(),
+        selected: String::new(),
         x_socket: sys::listen_at(x11::SOCKET)?,
         x11: None,
         ended: false,
@@ -226,8 +247,19 @@ fn run() -> Option<()> {
                 whose.push(i);
             }
         }
+        let clients = fds.len();
+        for transfer in &server.transfers {
+            let events = if transfer.writes() { POLLOUT } else { POLLIN };
+            fds.push(ready(&transfer.fd, events));
+        }
         sys::wait(&mut fds, due.map_or(1000, |ms| ms as i32));
 
+        // From the last one, as those that are over leave the list.
+        for i in (0..fds.len() - clients).rev() {
+            if fds[clients + i].revents != 0 && server.transfer(i) {
+                server.transfers.swap_remove(i);
+            }
+        }
         if fds[0].revents != 0 {
             let mut bytes = [0; Input::SIZE * 8];
             let count = sys::read_some(&events, &mut bytes);
@@ -246,7 +278,7 @@ fn run() -> Option<()> {
                 None => server.start_x11(),
             }
         }
-        for (i, fd) in whose.into_iter().zip(&fds[3..]) {
+        for (i, fd) in whose.into_iter().zip(&fds[3..clients]) {
             // Writing is tried at the start of the loop. A program that ended has POLLHUP.
             if fd.revents & !POLLOUT != 0 {
                 if let Some(client) = &mut server.clients[i] {

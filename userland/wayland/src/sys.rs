@@ -19,6 +19,9 @@ const DONTWAIT: c_int = 0x40;
 const NOSIGNAL: c_int = 0x4000;
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
+const O_NONBLOCK: c_int = 0o4000;
 const F_GET_SEALS: c_int = 1034;
 const PROT_READ: c_int = 1;
 const MAP_SHARED: c_int = 1;
@@ -175,6 +178,12 @@ impl Owned {
         let this = Self(fd);
         this.pass_on(false);
         this
+    }
+
+    /// Writing returns at once when there is no room.
+    pub fn never_wait(&self) {
+        // SAFETY: no memory is passed.
+        unsafe { fcntl(self.0, F_SETFL, fcntl(self.0, F_GETFL, 0) | O_NONBLOCK) };
     }
 
     fn pass_on(&self, on: bool) {
@@ -356,6 +365,12 @@ pub fn read_some(fd: &Owned, out: &mut [u8]) -> usize {
     // SAFETY: the slice is writable for its length.
     let count = unsafe { read(fd.0, out.as_mut_ptr().cast(), out.len()) };
     (count.max(0) as usize).min(out.len())
+}
+
+/// Writes as much as there is room for.
+pub fn write_some(fd: &Owned, data: &[u8]) -> Io {
+    // SAFETY: the slice is readable for its length.
+    result(unsafe { write(fd.0, data.as_ptr().cast(), data.len()) })
 }
 
 /// Used by the second thread, so only with the number of a descriptor that is never closed.

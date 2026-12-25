@@ -643,8 +643,11 @@ pub const MSG_DESKTOP_DRAG: u64 = 0x780;
 /// [`MSG_DESKTOP_REFRESH_CFG`].
 pub const MSG_DESKTOP_START_STEP: u64 = 0x781;
 /// The active window follows the pointer until the button is released, as if its title bar was held
-/// (Standard edition).
+/// (Standard edition). With `DESKTOP_HOLD_*` bits in `flags` these edges follow it instead.
 pub const MSG_DESKTOP_MOVE: u64 = 0x782;
+pub const DESKTOP_HOLD_LEFT: u32 = 1;
+pub const DESKTOP_HOLD_RIGHT: u32 = 2;
+pub const DESKTOP_HOLD_BOTTOM: u32 = 4;
 /// Registers or updates the calling process's tray applet in the top bar (Standard edition).
 /// `DesktopPacket`: `arg` = sort order (smaller = further right), `text` = label, `width`/`height`
 /// = optional ARGB32 icon pixels (`<= 64x22`), `flags` low 16 bits = byte length of `\n`-separated
@@ -672,6 +675,23 @@ pub const MSG_DESKTOP_NOTIFY: u64 = 0x787;
 /// processor of the computer that runs this one as a virtual machine does, else 0.
 pub const MSG_DESKTOP_GRAPHICS: u64 = 0x788;
 pub const DESKTOP_GRAPHICS_HOST: u64 = 1;
+/// How the pointer looks over a numbered window (Standard edition): `arg` is a `POINTER_LOOK_*`
+/// value, `key_ch` the number of the window. For [`POINTER_LOOK_IMAGE`], `shm_id` has 64x64 pixels
+/// `0xAARRGGBB`, multiplied by their alpha, and `width`, `height` is the place that clicks.
+pub const MSG_DESKTOP_POINTER: u64 = 0x789;
+pub const POINTER_LOOK_ARROW: u64 = 0;
+pub const POINTER_LOOK_TEXT: u64 = 1;
+pub const POINTER_LOOK_HAND: u64 = 2;
+pub const POINTER_LOOK_HIDDEN: u64 = 3;
+pub const POINTER_LOOK_IMAGE: u64 = 4;
+pub const POINTER_LOOK_MOVE: u64 = 5;
+/// Edges that can be moved: left or right, bottom, and the lower corners.
+pub const POINTER_LOOK_ACROSS: u64 = 6;
+pub const POINTER_LOOK_DOWN: u64 = 7;
+pub const POINTER_LOOK_FALLING: u64 = 8;
+pub const POINTER_LOOK_RISING: u64 = 9;
+/// Width and height of a picture for [`POINTER_LOOK_IMAGE`].
+pub const POINTER_IMAGE_SIZE: usize = 64;
 pub const NOTIFY_INFO: u32 = 0;
 pub const NOTIFY_OK: u32 = 1;
 pub const NOTIFY_WARN: u32 = 2;
@@ -726,6 +746,13 @@ pub const DESKTOP_GAME_MODE: u32 = 16;
 /// movements without a button, [`KeyCode::KeyDown`], [`KeyCode::KeyUp`], [`KeyCode::Focus`] and
 /// [`KeyCode::PointerLeave`], and connecting again with `shm_id` 0 changes their title.
 pub const DESKTOP_ASKS_CLOSE: u32 = 32;
+/// `flags` value for [`MSG_DESKTOP_CONNECT`]: a menu or a hint that belongs to window `reserved` of
+/// the same program (Standard edition). It has no frame, never gets the keyboard and is not in the
+/// dock. `arg` is its place from the upper left corner of the picture of that window, as from
+/// [`DesktopPacket::set_pointer_xy`]. With `shm_id` 0 the reply has the size of the room for menus
+/// on the screen, and in `arg` where that window is in it. It gets [`KeyCode::CloseWindow`] when the
+/// user clicks somewhere else on the desktop.
+pub const DESKTOP_POPUP: u32 = 64;
 /// Bits of `flags` for [`MSG_DESKTOP_CONNECT`] from here on: the width in pixels of a panel at the
 /// left edge of the window that the desktop may show as glass in a theme of glass, where its
 /// pixels have the color of panels (Standard edition).

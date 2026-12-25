@@ -55,7 +55,7 @@ hollow-star-os/
 │   ├── libdelta-posix/       # C/C++ library (stdio, stdlib, math.h/libm, cxxabi, GLES/gl.h + libGLESv1_CM.a, GLES2/gl2.h + libGLESv2.a in src/gles2, CL/cl.h + libOpenCL.a in src/cl, files, pipes, fork/exec, posix_spawn, folders, time, pthread 1:1 SMP, signal.rs, terminal.rs, socket.rs, local.rs (AF_UNIX), events.rs (epoll, eventfd, timerfd), audio.rs, window.rs with raw keys, random.rs) and C headers (delta/window.h, delta/audio.h, delta/program.h)
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc
 │   ├── pipes/                # Pipes, AF_UNIX sockets, shared memory and timers (svc.pipe) for programs in C
-│   ├── wayland/              # Wayland server: windows of programs from Linux on the desktop (client.rs, requests.rs, surface.rs, screen.rs, input.rs, keymap.xkb), and the window manager of X11 programs (x11.rs)
+│   ├── wayland/              # Wayland server: windows of programs from Linux on the desktop (client.rs, requests.rs, surface.rs, screen.rs, input.rs, popup.rs, cursor.rs, clipboard.rs, keymap.xkb), and the window manager of X11 programs (x11.rs)
 │   ├── pty/                  # Terminal of programs in a pseudoterminal (forkpty): their svc.uart
 │   ├── line-input/           # Line editing, echo and raw keys for the Terminal window and pty
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
@@ -73,7 +73,7 @@ hollow-star-os/
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libvector/            # Smooth shapes and icons in any size
-│   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts), host.rs (drawing by the computer of a virtual machine); defaults.cfg = default values of settings (/system/config/defaults.cfg)
+│   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts), host.rs (drawing by the computer of a virtual machine), examples/bdf.rs (the console font for X11); defaults.cfg = default values of settings (/system/config/defaults.cfg)
 │   └── libneutron/           # Neutron declarative UI framework (TBA-3): CSS-like StyleSheet, Flex/Grid responsive layout, widgets, dialogs, NeutronApp
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
@@ -90,7 +90,7 @@ hollow-star-os/
 │   ├── htop/                 # htop 3.5 (GPL-2.0-or-later) over ncurses and /proc: build.sh, include (two headers of Linux)
 │   ├── neverball/            # The game Neverball 1.6 (GPL): build.sh with its libraries, pack.py and fs_hollowstar.c (data in one file)
 │   ├── wayland/              # libffi, libwayland, libxkbcommon and pixman: build.sh, closures.c, test/libs.c
-│   ├── x11/                  # Xwayland, X libraries, xkbcomp, xeyes, xclock and xterm: build.sh, sources.txt, server (configuration of Xwayland), xterm-login_tty.patch
+│   ├── x11/                  # Xwayland, X libraries, xkbcomp, xeyes, xclock and xterm: build.sh, sources.txt, server (configuration of Xwayland), xterm-login_tty.patch, xterm.ad and xclock.ad (settings of the programs)
 │   ├── havoc/                # The terminal havoc for Wayland: build.sh, havoc.patch
 │   └── sdl2/                 # SDL 2.32 (zlib): build.sh, sdl2.patch, SDL_config.h, drivers in src/*/hollowstar; --wayland builds it for the Wayland server (src/video/wayland)
 │       └── test/sdltest.c    # SdlTest.hsapp: window, keys, mouse, sound; --selftest for the smoke test

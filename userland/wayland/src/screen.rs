@@ -1,15 +1,19 @@
 //! Windows on the desktop (`svc.desktop`). This program has several, each with a number.
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
 
 use libdelta::delta_abi::{
-    DESKTOP_ASKS_CLOSE, DESKTOP_BORDERLESS, DESKTOP_POLL_ALL, DESKTOP_PRESENT_LATER,
-    DESKTOP_RESIZABLE, DesktopPacket, KeyCode, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_MOVE, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, SVC_DESKTOP, errno, pack_msg,
-    unpack_msg,
+    CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BORDERLESS, DESKTOP_POLL_ALL, DESKTOP_POPUP,
+    DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket, KeyCode, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_MOVE,
+    MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, POINTER_IMAGE_SIZE,
+    SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
 
+use crate::surface::Area;
 use crate::sys;
 
 fn call(tag: u64, flags: u32, request: &DesktopPacket) -> Result<DesktopPacket> {
@@ -110,6 +114,75 @@ pub fn room(fullscreen: bool) -> Option<(i32, i32)> {
     Some((reply.width as i32, reply.height as i32))
 }
 
+/// The room for menus on the screen, seen from the picture of this window.
+pub fn popup_room(window: u8) -> Option<Area> {
+    let mut request = DesktopPacket::empty();
+    request.reserved = window;
+    // Any number: nothing opens without a picture.
+    request.key_ch = if window == u8::MAX { 1 } else { u8::MAX };
+    let reply = call(MSG_DESKTOP_CONNECT, DESKTOP_POPUP, &request).ok()?;
+    let (x, y) = reply.pointer_xy();
+    let (x, y) = (x as i32, y as i32);
+    Some(Area::new(-x, -y, reply.width as i32, reply.height as i32))
+}
+
+/// How the pointer looks over a window: a `POINTER_LOOK_*` value. A picture has the size that the
+/// desktop wants, and the place that clicks.
+pub fn set_pointer(window: u8, look: u64, image: Option<(&[u32], (u32, u32))>) {
+    let set = || -> Result<()> {
+        let mut request = DesktopPacket::empty();
+        (request.key_ch, request.arg) = (window, look);
+        let mut memory = None;
+        if let Some((pixels, hot)) = image {
+            let mut new = Shm::new(POINTER_IMAGE_SIZE * POINTER_IMAGE_SIZE * 4)?;
+            for (to, pixel) in new.as_chunks_mut().0.iter_mut().zip(pixels) {
+                *to = pixel.to_ne_bytes();
+            }
+            new.allow(service_lookup(SVC_DESKTOP)?)?;
+            request.shm_id = new.id() as u64;
+            (request.width, request.height) = hot;
+            memory = Some(new);
+        }
+        let reply = call(MSG_DESKTOP_POINTER, 0, &request);
+        drop(memory);
+        reply.map(drop)
+    };
+    // The window may be gone already.
+    let _ = set();
+}
+
+/// Puts text on the clipboard of the desktop.
+pub fn copy(text: &str) -> Result<()> {
+    if text.len() > CLIPBOARD_SIZE {
+        return Err(errno::ENOMEM);
+    }
+    for (i, part) in text.as_bytes().chunks(64).enumerate() {
+        let mut request = DesktopPacket::with_text(part);
+        request.arg = i as u64 * 64;
+        request.width = text.len() as u32;
+        call(MSG_DESKTOP_CLIP_SET, 0, &request)?;
+    }
+    Ok(())
+}
+
+/// The text on the clipboard of the desktop.
+pub fn paste() -> Result<String> {
+    let mut text = Vec::new();
+    loop {
+        let mut request = DesktopPacket::empty();
+        request.arg = text.len() as u64;
+        let reply = call(MSG_DESKTOP_CLIP_GET, 0, &request)?;
+        let part = &reply.text[..usize::from(reply.text_len).min(64)];
+        text.extend_from_slice(part);
+        if part.is_empty() || text.len() >= (reply.width as usize).min(CLIPBOARD_SIZE) {
+            return Ok(String::from_utf8_lossy(&text).into_owned());
+        }
+    }
+}
+
+/// The window that a menu belongs to, and the place in its picture.
+pub type Parent = Option<(u8, i32, i32)>;
+
 pub struct Window {
     pub number: u8,
     pub width: i32,
@@ -117,31 +190,65 @@ pub struct Window {
     /// The size of the picture that was asked for; the window is smaller if there is no room.
     pub wanted: (i32, i32),
     pub style: Style,
+    pub parent: Parent,
     /// What the desktop reads. Only finished pictures go there.
     frame: Shm,
 }
 
 impl Window {
     /// Opens the window `number`, or gives it another size. It appears with the first picture.
-    pub fn open(number: u8, title: &str, size: (i32, i32), style: Style) -> Result<Self> {
+    pub fn open(
+        number: u8,
+        title: &str,
+        size: (i32, i32),
+        style: Style,
+        parent: Parent,
+    ) -> Result<Self> {
         let port = service_lookup(SVC_DESKTOP)?;
         let mut request = DesktopPacket::with_text(short(title));
         request.key_ch = number;
         (request.width, request.height) = (size.0 as u32, size.1 as u32);
-        let granted = call(MSG_DESKTOP_CONNECT, style.flags(), &request)?;
+        let mut flags = style.flags();
+        if let Some((window, x, y)) = parent {
+            flags = DESKTOP_POPUP;
+            request.reserved = window;
+            request.set_pointer_xy(x as u32, y as u32);
+        }
+        let mut granted = call(MSG_DESKTOP_CONNECT, flags, &request)?;
+        if parent.is_some() {
+            // Without a picture that was a question about the whole room.
+            granted.width = granted.width.min(request.width);
+            granted.height = granted.height.min(request.height);
+        }
         (request.width, request.height) = (granted.width, granted.height);
         let frame = Shm::new(granted.width as usize * granted.height as usize * 4)?;
         frame.allow(port)?;
         request.shm_id = frame.id() as u64;
-        call(MSG_DESKTOP_CONNECT, style.flags(), &request)?;
+        call(MSG_DESKTOP_CONNECT, flags, &request)?;
         Ok(Self {
             number,
             width: granted.width as i32,
             height: granted.height as i32,
             wanted: size,
             style,
+            parent,
             frame,
         })
+    }
+
+    /// Moves a menu to another place in its window.
+    pub fn move_to(&mut self, parent: Parent) {
+        let Some((window, x, y)) = parent.filter(|_| parent != self.parent) else {
+            return;
+        };
+        self.parent = parent;
+        let mut request = self.request();
+        request.reserved = window;
+        (request.width, request.height) = (self.width as u32, self.height as u32);
+        request.shm_id = self.frame.id() as u64;
+        request.set_pointer_xy(x as u32, y as u32);
+        let _ = call(MSG_DESKTOP_CONNECT, DESKTOP_POPUP, &request);
+        self.present(0, 0, self.width, self.height);
     }
 
     fn request(&self) -> DesktopPacket {
@@ -171,8 +278,9 @@ impl Window {
     }
 
     /// The window follows the pointer until the button is released.
-    pub fn follow_pointer(&self) {
-        let _ = call(MSG_DESKTOP_MOVE, 0, &self.request());
+    /// Only these edges do that if there are any (`DESKTOP_HOLD_*`).
+    pub fn follow_pointer(&self, edges: u32) {
+        let _ = call(MSG_DESKTOP_MOVE, edges, &self.request());
     }
 
     pub fn close(self) {

@@ -3,6 +3,7 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering as Atomic};
 
+use libdelta::delta_abi::POINTER_IMAGE_SIZE;
 use libdelta::{Result, Shm};
 use libdelta_ui::client::{self, pixels};
 use libdelta_ui::glass as clear;
@@ -870,6 +871,64 @@ pub enum Shape {
     Move,
     /// This edge can be moved.
     Edge(Edge),
+    /// The picture of a program ([`Picture`]) with this number.
+    Image(u32),
+    Hidden,
+}
+
+/// Width and height of a picture of the pointer.
+const SIDE: usize = POINTER_IMAGE_SIZE;
+
+/// How a program has drawn the pointer: pixels multiplied by their alpha.
+pub struct Picture {
+    pixels: Shm,
+    hot: (i32, i32),
+    pub number: u32,
+}
+
+impl Picture {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            pixels: Shm::new(SIDE * SIDE * 4)?,
+            hot: (0, 0),
+            number: 0,
+        })
+    }
+
+    /// Another picture, which gets a number of its own.
+    pub fn set(&mut self, pixels: &[u32], hot: (u32, u32)) {
+        for (to, from) in client::pixels(&mut self.pixels).iter_mut().zip(pixels) {
+            *to = *from;
+        }
+        let most = SIDE as u32 - 1;
+        self.hot = (hot.0.min(most) as i32, hot.1.min(most) as i32);
+        self.number = self.number.wrapping_add(1);
+    }
+
+    fn area(&self, x: i32, y: i32) -> Rect {
+        Rect::new(x - self.hot.0, y - self.hot.1, SIDE as i32, SIDE as i32)
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas, x: i32, y: i32) {
+        let area = self.area(x, y);
+        let picture = pixels(&mut self.pixels);
+        let visible = area.intersect(canvas.clip());
+        let width = canvas.width();
+        let screen = canvas.pixels_mut();
+        for y in visible.y..visible.y + visible.h {
+            for x in visible.x..visible.x + visible.w {
+                let color = picture[((y - area.y) * area.w + x - area.x) as usize];
+                let keep = 255 - (color >> 24);
+                let below = &mut screen[(y * width + x) as usize];
+                let part = |shift: u32| {
+                    let sum =
+                        (color >> shift & 0xFF) + ((*below >> shift & 0xFF) * keep + 127) / 255;
+                    sum.min(255) << shift
+                };
+                *below = part(16) | part(8) | part(0);
+            }
+        }
+    }
 }
 
 /// Colors and size of the pointer.
@@ -924,7 +983,11 @@ impl Pointer {
     /// Pixels of the largest area.
     pub const PIXELS: usize = 102 * 102;
 
-    pub fn area(&self, x: i32, y: i32) -> Rect {
+    /// `picture` is what [`Shape::Image`] shows.
+    pub fn area(&self, x: i32, y: i32, shape: Shape, picture: &Picture) -> Rect {
+        if matches!(shape, Shape::Image(_)) {
+            return picture.area(x, y);
+        }
         let before = self.size / 2 + self.shadow();
         let size = self.size + self.size / 2 + 2 * self.shadow();
         Rect::new(x - before, y - before, size, size)
@@ -939,12 +1002,17 @@ impl Pointer {
     /// `(pixels, hot_x, hot_y)` so the display plane can be placed at `(x - hot_x, y - hot_y)`.
     /// Uses dual black/white background rendering to recover exact anti-aliased alpha, black
     /// outlines, soft drop shadows, and glass translucency.
-    pub fn hw_bitmap(&self, shape: Shape) -> ([u32; 64 * 64], i32, i32) {
-        use client::Pointer::{Arrow, Hand, Text};
+    pub fn hw_bitmap(&self, shape: Shape, picture: &mut Picture) -> ([u32; 64 * 64], i32, i32) {
+        use client::Pointer::{Arrow, Hand};
+        if matches!(shape, Shape::Image(_)) {
+            let mut copy = [0; SIDE * SIDE];
+            copy.copy_from_slice(&pixels(&mut picture.pixels)[..SIDE * SIDE]);
+            return (copy, picture.hot.0, picture.hot.1);
+        }
         let (at_x, at_y) = match shape {
             Shape::Program(Arrow) => (2, 1),
             Shape::Program(Hand) => (10, 2),
-            Shape::Program(Text) | Shape::Move | Shape::Edge(_) => (12, 12),
+            _ => (12, 12),
         };
         // Place the icon at (2, 2) inside the 64×64 buffer so all cursor sizes (32/44/56) fit
         // without clipping on any side, and return the exact hotspot offset.
@@ -954,11 +1022,11 @@ impl Pointer {
         let mut wht = [0x00FF_FFFFu32; 64 * 64];
         {
             let mut c = Canvas::new(&mut blk, 64);
-            self.draw(&mut c, hot_x, hot_y, shape);
+            self.draw(&mut c, hot_x, hot_y, shape, picture);
         }
         {
             let mut c = Canvas::new(&mut wht, 64);
-            self.draw(&mut c, hot_x, hot_y, shape);
+            self.draw(&mut c, hot_x, hot_y, shape, picture);
         }
         let mut out = [0u32; 64 * 64];
         for i in 0..(64 * 64) {
@@ -977,7 +1045,7 @@ impl Pointer {
         (out, hot_x, hot_y)
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, shape: Shape) {
+    pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, shape: Shape, picture: &mut Picture) {
         use client::Pointer::{Arrow, Hand, Text};
         let size = self.size;
         // The point of the icon that is at the position, on a grid of 24 x 24.
@@ -985,6 +1053,8 @@ impl Pointer {
             Shape::Program(Arrow) => (&icons::POINTER, 2, 1),
             Shape::Program(Hand) => (&icons::HAND, 10, 2),
             Shape::Program(Text) => (&icons::BEAM, 12, 12),
+            Shape::Image(_) => return picture.draw(canvas, x, y),
+            Shape::Hidden => return,
             Shape::Move => (&icons::MOVING, 12, 12),
             Shape::Edge(edge) => {
                 let icon = match (edge.x, edge.y) {

@@ -3,17 +3,20 @@
 //! window manager that X needs, and this file is one: it speaks the protocol of X on a connection
 //! of its own, says which windows appear, and tells which surface belongs to which window.
 //!
-//! Every window lies at 0, 0 for X, as only the desktop knows where it is. Menus
-//! (`override_redirect`) are not shown yet.
+//! Only the desktop knows where a window is. X hears it when the pointer comes. Menus
+//! (`override_redirect`) have their place in the window they belong to, so for X they are right above
+//! it. The clipboard of X and the one of the desktop follow each other.
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use libdelta::delta_abi::CLIPBOARD_SIZE;
 use libdelta::println;
 
 use crate::client::Client;
-use crate::surface::Role;
+use crate::screen;
+use crate::surface::{Link, Role};
 use crate::sys::{self, Io, Owned};
 use crate::{Place, Server};
 
@@ -24,7 +27,7 @@ const PROGRAM: &core::ffi::CStr = c"/system/bin/Xwayland";
 const LINGER: &core::ffi::CStr = c"10";
 
 /// Atoms, which are texts with a number of the server. The constants are places in the list.
-const ATOMS: [&str; 13] = [
+const ATOMS: [&str; 17] = [
     "WL_SURFACE_ID",
     "WM_PROTOCOLS",
     "WM_DELETE_WINDOW",
@@ -38,6 +41,10 @@ const ATOMS: [&str; 13] = [
     "UTF8_STRING",
     "WM_CHANGE_STATE",
     "_NET_CLOSE_WINDOW",
+    "CLIPBOARD",
+    "TARGETS",
+    "TEXT",
+    "_HOLLOW_STAR_TEXT",
 ];
 const SURFACE_ID: usize = 0;
 const PROTOCOLS: usize = 1;
@@ -51,8 +58,13 @@ const CHECK: usize = 8;
 const ACTIVE: usize = 9;
 const UTF8: usize = 10;
 const NET_CLOSE: usize = 12;
+const CLIPBOARD: usize = 13;
+const TARGETS: usize = 14;
+const ANY_TEXT: usize = 15;
+const COPIED: usize = 16;
 /// Atoms with the same number everywhere.
 const ATOM: u32 = 4;
+const STRING: u32 = 31;
 const WINDOW: u32 = 33;
 const NAME: u32 = 39;
 const NORMAL_HINTS: u32 = 40;
@@ -66,6 +78,7 @@ const INTERN_ATOM: u8 = 16;
 const CHANGE_PROPERTY: u8 = 18;
 const GET_PROPERTY: u8 = 20;
 const SET_SELECTION_OWNER: u8 = 22;
+const CONVERT_SELECTION: u8 = 24;
 const SEND_EVENT: u8 = 25;
 const SET_INPUT_FOCUS: u8 = 42;
 const QUERY_EXTENSION: u8 = 98;
@@ -73,6 +86,8 @@ const KILL_CLIENT: u8 = 113;
 /// Of the extension Composite.
 const QUERY_VERSION: u8 = 0;
 const REDIRECT_SUBWINDOWS: u8 = 2;
+/// Of the extension XFixes.
+const WATCH_SELECTION: u8 = 2;
 
 // Events.
 const CREATED: u8 = 16;
@@ -81,6 +96,8 @@ const MAP_REQUEST: u8 = 20;
 const CONFIGURED: u8 = 22;
 const CONFIGURE_REQUEST: u8 = 23;
 const PROPERTY: u8 = 28;
+const SELECTION_REQUEST: u8 = 30;
+const SELECTION: u8 = 31;
 const MESSAGE: u8 = 33;
 const GENERIC: u8 = 35;
 
@@ -121,6 +138,7 @@ struct Window {
     id: u32,
     /// Menus and the like, which no window manager may touch.
     menu: bool,
+    position: (i32, i32),
     size: (u32, u32),
     surface: Option<u32>,
     title: String,
@@ -131,6 +149,9 @@ struct Window {
     takes_focus: bool,
     least: (i32, i32),
     most: (i32, i32),
+    /// Size of a row and a column, and what is around them.
+    step: (i32, i32),
+    base: (i32, i32),
 }
 
 /// What an answer is about.
@@ -138,7 +159,10 @@ struct Window {
 enum Wait {
     Atom(usize),
     Composite,
+    Fixes,
     Version,
+    /// The text that a program has copied.
+    Text,
     Property(u32, u32),
 }
 
@@ -165,6 +189,10 @@ pub struct X11 {
     waits: VecDeque<(u16, Wait)>,
     atoms: [u32; ATOMS.len()],
     composite: u8,
+    /// The event that tells who has copied something.
+    copies: Option<u8>,
+    /// The last text that came from X.
+    text: String,
     root: u32,
     /// A window of the manager itself, which nobody sees.
     own: u32,
@@ -188,6 +216,8 @@ impl X11 {
             waits: VecDeque::new(),
             atoms: [0; ATOMS.len()],
             composite: 0,
+            copies: None,
+            text: String::new(),
             root: 0,
             own: 0,
             windows: Vec::new(),
@@ -269,6 +299,18 @@ impl X11 {
             let values = [id, WIDTH | HEIGHT, width as u32, height as u32];
             self.request(CONFIGURE_WINDOW, 0, &values);
         }
+    }
+
+    /// Where the desktop shows the window. Programs find the place for their menus from that.
+    pub fn place(&mut self, id: u32, (x, y): (i32, i32)) {
+        let Some(window) = self.find(id) else {
+            return;
+        };
+        if window.position != (x, y) {
+            window.position = (x, y);
+            self.request(CONFIGURE_WINDOW, 0, &[id, X | Y, x as u32, y as u32]);
+        }
+        self.flush();
     }
 
     /// Above all others, as X only sends the pointer to the topmost window at a place.
@@ -386,6 +428,68 @@ impl X11 {
         self.expect(Wait::Composite);
     }
 
+    // Clipboard.
+
+    /// The desktop has a text that X does not know: this program says it has copied it.
+    pub fn offer_text(&mut self) {
+        let text = screen::paste().unwrap_or_default();
+        if self.ready && !text.is_empty() && text != self.text {
+            let (own, clipboard) = (self.own, self.atoms[CLIPBOARD]);
+            self.request(SET_SELECTION_OWNER, 0, &[own, clipboard, 0]);
+        }
+    }
+
+    /// A program of X has copied something, or there is an answer about it.
+    fn ask_text(&mut self) {
+        let atoms = self.atoms;
+        let words = [self.own, atoms[CLIPBOARD], atoms[UTF8], atoms[COPIED], 0];
+        self.request(CONVERT_SELECTION, 0, &words);
+    }
+
+    fn take_text(&mut self, packet: &[u8]) {
+        let kind = word(packet, 8);
+        let len = word(packet, 16) as usize * usize::from(packet[1] / 8);
+        let data = packet.get(PACKET..PACKET + len).unwrap_or(&[]);
+        // Longer ones come in parts, and the desktop has no room for them.
+        let known = kind == self.atoms[UTF8] || kind == STRING;
+        if !known || data.is_empty() || word(packet, 12) != 0 {
+            return;
+        }
+        self.text = String::from_utf8_lossy(data).into_owned();
+        if screen::copy(&self.text).is_err() {
+            println!("[wayland] The clipboard has no room for {len} bytes");
+        }
+    }
+
+    /// A program of X wants the text of the desktop.
+    fn give_text(&mut self, packet: &[u8]) {
+        let [time, _, from, selection, target, property] =
+            [4, 8, 12, 16, 20, 24].map(|at| word(packet, at));
+        // Old programs give no property.
+        let property = if property == 0 { target } else { property };
+        let atoms = self.atoms;
+        let mut given = property;
+        if target == atoms[TARGETS] {
+            let known = [atoms[TARGETS], atoms[UTF8], atoms[ANY_TEXT], STRING];
+            self.set_property(from, property, ATOM, &known);
+        } else if [atoms[UTF8], atoms[ANY_TEXT], STRING].contains(&target) {
+            let text = screen::paste().unwrap_or_default();
+            // `STRING` is Latin-1.
+            let latin = |c: char| u8::try_from(u32::from(c)).unwrap_or(b'?');
+            let (kind, bytes) = match target {
+                STRING => (STRING, text.chars().map(latin).collect()),
+                _ => (atoms[UTF8], text.into_bytes()),
+            };
+            let words = [from, property, kind, 8, bytes.len() as u32];
+            self.request_with(CHANGE_PROPERTY, 0, &words, &bytes);
+        } else {
+            given = 0;
+        }
+        let kind = SELECTION.into();
+        let event = [from, 0, kind, time, from, selection, target, given, 0, 0];
+        self.request(SEND_EVENT, 0, &event);
+    }
+
     /// All numbers are known: becomes the window manager. Then Xwayland lets programs in.
     fn manage(&mut self) {
         const MANUAL: u32 = 1;
@@ -413,6 +517,9 @@ impl X11 {
         let known = [ACTIVE, NET_NAME, CHECK, NET_CLOSE].map(|atom| atoms[atom]);
         self.set_property(root, atoms[SUPPORTED], ATOM, &known);
         self.request(SET_SELECTION_OWNER, 0, &[own, atoms[MANAGER], 0]);
+        let name = b"XFIXES";
+        self.request_with(QUERY_EXTENSION, 0, &[name.len() as u32], name);
+        self.expect(Wait::Fixes);
         self.ready = true;
     }
 
@@ -427,7 +534,17 @@ impl X11 {
                 println!("[wayland] Xwayland has no Composite extension");
                 self.over = true;
             }
-            Wait::Version => {}
+            Wait::Fixes if packet[8] != 0 => {
+                const OWNER_CHANGES: u32 = 1;
+                let (code, own) = (packet[9], self.own);
+                self.copies = Some(packet[10]);
+                self.request(code, QUERY_VERSION, &[2, 0]);
+                self.expect(Wait::Version);
+                let words = [own, self.atoms[CLIPBOARD], OWNER_CHANGES];
+                self.request(code, WATCH_SELECTION, &words);
+            }
+            Wait::Fixes | Wait::Version => {}
+            Wait::Text => self.take_text(packet),
             Wait::Property(id, name) => {
                 let size = usize::from(packet[1] / 8);
                 let len = word(packet, 16) as usize * size;
@@ -444,11 +561,30 @@ impl X11 {
         // The highest bit marks events from other programs.
         let kind = packet[0] & 0x7F;
         let id = word(packet, 8);
+        let pair = |at| {
+            let value = |at| i32::from(half(packet, at) as i16);
+            (value(at), value(at + 2))
+        };
         match kind {
+            kind if Some(kind) == self.copies => {
+                let owner = word(packet, 8);
+                if owner != 0 && owner != self.own {
+                    self.ask_text();
+                }
+            }
+            SELECTION if word(packet, 20) != 0 => {
+                const TAKE: u8 = 1;
+                const WORDS: u32 = CLIPBOARD_SIZE as u32 / 4;
+                let words = [self.own, self.atoms[COPIED], 0, 0, WORDS];
+                self.request(GET_PROPERTY, TAKE, &words);
+                self.expect(Wait::Text);
+            }
+            SELECTION_REQUEST => self.give_text(packet),
             CREATED if self.windows.len() < WINDOWS => {
                 self.windows.push(Window {
                     id,
                     menu: packet[22] != 0,
+                    position: pair(12),
                     size: (half(packet, 16).into(), half(packet, 18).into()),
                     ..Window::default()
                 });
@@ -458,6 +594,8 @@ impl X11 {
                 let window = self.find(id)?;
                 window.size = (half(packet, 20).into(), half(packet, 22).into());
                 window.menu = packet[26] != 0;
+                window.position = pair(16);
+                return window.menu.then_some(News::Changed(id));
             }
             MAP_REQUEST => self.show(id),
             CONFIGURE_REQUEST => self.allow(packet),
@@ -511,7 +649,7 @@ impl X11 {
         let Some(window) = self.find(id) else {
             return;
         };
-        let (menu, old) = (window.menu, window.size);
+        let (menu, old, position) = (window.menu, window.size, window.position);
         let size = (
             if mask & WIDTH != 0 { new.0 } else { old.0 },
             if mask & HEIGHT != 0 { new.1 } else { old.1 },
@@ -521,7 +659,7 @@ impl X11 {
                 half(packet, 16) as i16 as i32,
                 half(packet, 18) as i16 as i32,
             ),
-            false => (0, 0),
+            false => position,
         };
         let all = X | Y | WIDTH | HEIGHT | BORDER;
         self.request(
@@ -531,7 +669,7 @@ impl X11 {
         );
         if size == old && !menu {
             // Nothing changes, which X would not report, and the program waits for an answer.
-            let place = 0;
+            let place = x as u32 & 0xFFFF | (y as u32) << 16;
             let event = [CONFIGURED.into(), id, id, 0, place, size.0 | size.1 << 16];
             let mut words = [id, STRUCTURE].to_vec();
             words.extend_from_slice(&event);
@@ -560,6 +698,12 @@ impl Window {
             let pair = |at| (word(data, at) as i32, word(data, at + 4) as i32);
             self.least = if flags & LEAST != 0 { pair(20) } else { (0, 0) };
             self.most = if flags & MOST != 0 { pair(28) } else { (0, 0) };
+            const STEP: u32 = 1 << 6;
+            const BASE: u32 = 1 << 8;
+            self.step = if flags & STEP != 0 { pair(36) } else { (0, 0) };
+            // Some say 0, 0, although there is a border around the text.
+            let base = if flags & BASE != 0 { pair(60) } else { (0, 0) };
+            self.base = if base == (0, 0) { self.least } else { base };
         } else if name == atoms[PROTOCOLS] {
             let has = |atom: usize| data.chunks(4).any(|part| word(part, 0) == atoms[atom]);
             (self.closes, self.takes_focus) = (has(DELETE_WINDOW), has(TAKE_FOCUS));
@@ -633,6 +777,26 @@ impl Server {
         }
     }
 
+    /// As [`Self::x_window`], but also a menu.
+    pub fn x_any(&mut self, place: Place) -> Option<u32> {
+        match self.surface(place)?.role {
+            Role::X11(window) | Role::Menu(window) => Some(window),
+            _ => None,
+        }
+    }
+
+    /// The window that a new menu belongs to: the one under the pointer, or the active one.
+    fn menu_parent(&mut self, client: usize) -> Option<u32> {
+        [self.pointer, self.active]
+            .into_iter()
+            .flatten()
+            .find_map(|place| {
+                let root = self.root_of(place);
+                let ours = root.client == client && self.x_window(root).is_some();
+                ours.then_some(root.surface)
+            })
+    }
+
     /// Something has arrived for the window manager.
     pub fn manage_x11(&mut self) {
         let Some(client) = self.x11.as_ref().map(|x| x.client) else {
@@ -656,6 +820,16 @@ impl Server {
 
     /// Gives a surface what is known about its window.
     fn update_window(&mut self, client: usize, window: u32, linked: Option<u32>) {
+        // A menu stays with the window that it was opened in.
+        let known = self.x11.as_mut().and_then(|x| x.find(window)?.surface);
+        let known = known.and_then(|surface| self.surface(Place { client, surface })?.link);
+        let parent = known.map(|link| link.parent);
+        let parent = parent.or_else(|| self.menu_parent(client));
+        let parent = parent.and_then(|surface| {
+            let window = self.x_window(Place { client, surface })?;
+            let (x, y) = self.x11.as_mut()?.find(window)?.position;
+            Some((surface, x, y))
+        });
         let found = self.x11.as_mut().and_then(|x| x.find(window));
         let Some(found) = found else {
             return;
@@ -669,10 +843,16 @@ impl Server {
         let Some(surface) = surface else {
             return;
         };
-        surface.role = match found.menu {
-            true => Role::Hidden,
-            false => Role::X11(window),
+        surface.link = parent.filter(|_| found.menu).map(|(parent, x, y)| Link {
+            parent,
+            x: found.position.0 - x,
+            y: found.position.1 - y,
+        });
+        surface.role = match surface.link {
+            Some(_) => Role::Menu(window),
+            None => Role::X11(window),
         };
+        (surface.step, surface.base) = (found.step, found.base);
         (surface.least, surface.most) = (found.least, found.most);
         if surface.title != found.title {
             surface.title.clone_from(&found.title);
@@ -688,10 +868,18 @@ impl Server {
                 client,
                 surface: number,
             };
-            if self.x_window(place).is_some() {
-                self.show(place, &buffer, None);
-            }
+            self.show(place, &buffer, None);
             self.release(place, Some(id));
+        }
+        let place = Place {
+            client,
+            surface: number,
+        };
+        if let Some(parent) = self.parent(place)
+            && let Some(surface) = self.surface(place)
+            && let Some(window) = &mut surface.window
+        {
+            window.move_to(parent);
         }
     }
 }

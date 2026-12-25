@@ -14,6 +14,7 @@ use libdelta_ui::{
 };
 
 use crate::queue::{Event, Queue};
+use crate::shell::Shape;
 
 pub const TITLE_HEIGHT: i32 = 26;
 const BUTTON_WIDTH: i32 = 27;
@@ -203,7 +204,9 @@ pub struct Window {
     /// Automatically activates Game Mode while this window is visible.
     pub game_mode: bool,
     /// What the program wants the pointer to look like.
-    pub pointer: Pointer,
+    pub pointer: Shape,
+    /// The window that this menu belongs to.
+    pub parent: Option<u32>,
     pub resizable: bool,
     /// Stays above the others.
     pub on_top: bool,
@@ -254,7 +257,8 @@ impl Window {
             pointer_locked: false,
             raw_keys: request.key_ch > 0,
             game_mode: false,
-            pointer: Pointer::Arrow,
+            pointer: Shape::Program(Pointer::Arrow),
+            parent: None,
             resizable: false,
             on_top: false,
             borderless: false,
@@ -572,6 +576,19 @@ impl Window {
             self.place = Some((x, y));
         }
         self.next = Some((frame, width, height, borderless));
+    }
+
+    /// Where the next picture of a menu goes, whatever its size.
+    pub fn place_at(&mut self, x: i32, y: i32) {
+        self.place = Some((x, y));
+    }
+
+    /// Whether it is higher than others of its kind: 0 is a usual window.
+    pub fn level(&self) -> u8 {
+        match self.parent {
+            Some(_) => 2,
+            None => self.on_top.into(),
+        }
     }
 
     /// Shows the picture of another size if there is one. Returns whether there was.

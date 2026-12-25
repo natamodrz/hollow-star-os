@@ -5,23 +5,32 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use libdelta::delta_abi::{
+    DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, POINTER_LOOK_HIDDEN,
+};
 use libdelta::println;
 
 use crate::client::{Client, DISPLAY, INVALID_METHOD, INVALID_OBJECT, NO_MEMORY, Object, Refusal};
+use crate::clipboard::{Kind, Then};
+use crate::cursor::{self, Cursor};
+use crate::popup::{Rule, sane};
 use crate::screen::{self, Window};
-use crate::surface::{Area, Buffer, Role, Surface};
+use crate::surface::{Area, Buffer, Link, Role, Surface};
 use crate::sys::Map;
 use crate::wire::{HEAD, Reader};
 use crate::{Place, Server};
 
 /// What programs can bind: name and version. The number is the place in this list and one.
-const GLOBALS: [(&str, u32); 6] = [
+const GLOBALS: [(&str, u32); 9] = [
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 5),
     ("wl_output", 3),
     ("xdg_wm_base", 2),
     ("zxdg_decoration_manager_v1", 1),
+    ("wl_data_device_manager", 3),
+    ("zwp_primary_selection_device_manager_v1", 1),
+    ("wp_cursor_shape_manager_v1", 1),
 ];
 
 /// `wl_seat` has a pointer and a keyboard.
@@ -48,6 +57,9 @@ enum Next {
     NewPointer,
     /// The surface has no window any more.
     Unmap(u32),
+    /// The pointer of the program is different.
+    Cursor,
+    Clipboard(Then),
 }
 
 impl Server {
@@ -94,6 +106,17 @@ impl Server {
                 }
             }
             Next::Unmap(surface) => self.forget(place(surface)),
+            Next::Cursor => self.show_cursor(client),
+            Next::Clipboard(then) => match then {
+                Then::Nothing => {}
+                Then::Select(kind, source) => self.set_selection(client, kind, source),
+                Then::Send(kind, to) => self.send_text(kind, to),
+                Then::Tell(kind) => {
+                    if self.focus.is_some_and(|focus| focus.client == client) {
+                        self.offer(kind);
+                    }
+                }
+            },
         }
         Ok(())
     }
@@ -103,8 +126,15 @@ impl Server {
         if let Some(x) = self.x11.as_mut().filter(|x| x.client == place.client) {
             x.unlink(place.surface);
         }
+        if self.active == Some(place) {
+            self.active = None;
+        }
         if self.focus == Some(place) {
             self.focus = None;
+            // After a menu the window gets the keys again.
+            if let Some(window) = self.active {
+                self.activate(window);
+            }
         }
         if self.pointer == Some(place) {
             (self.pointer, self.buttons) = (None, 0);
@@ -114,7 +144,11 @@ impl Server {
     /// Tells a program the size and the state of its window. Without a size it keeps its own.
     pub fn configure(&mut self, place: Place, size: Option<(i32, i32)>) {
         let serial = self.next_serial();
-        let active = self.focus == Some(place);
+        let active = self.active == Some(place);
+        let size = match self.surface(place) {
+            Some(surface) => size.map(|size| surface.fitting(size)),
+            None => return,
+        };
         if let Some(window) = self.x_window(place) {
             if let (Some(size), Some(x)) = (size, &mut self.x11) {
                 x.resize(window, size);
@@ -154,6 +188,7 @@ impl Server {
     /// Everything that was asked for a surface counts from now on.
     fn commit(&mut self, place: Place) -> Done {
         let from_x11 = self.is_x11(place.client);
+        let opened = self.next_serial();
         let Some(surface) = self.surface(place) else {
             return Ok(());
         };
@@ -169,17 +204,54 @@ impl Server {
         match surface.role {
             Role::Window(_) => {}
             Role::Popup(popup) => {
-                // Not shown yet, which the program hears.
-                surface.shown = true;
-                if !core::mem::replace(&mut surface.configured, true)
-                    && let Some(client) = &mut self.clients[place.client]
-                {
-                    client.event(popup, 1);
+                if !surface.configured {
+                    if matches!(pending.buffer, Some(Some(_))) {
+                        return Err((xdg, 3, "a picture before the first configure"));
+                    }
+                    surface.shown = true;
+                    self.place_popup(place);
+                    return Ok(());
                 }
-                self.release(place, pending.buffer.flatten().map(|b| b.0));
+                match pending.buffer {
+                    None => surface.shown = true,
+                    Some(None) => {
+                        surface.close_window();
+                        (surface.configured, surface.shown) = (false, true);
+                        self.forget(place);
+                    }
+                    Some(Some((id, buffer))) => {
+                        let new = surface.window.is_none();
+                        if new {
+                            surface.opened = opened;
+                        }
+                        self.show(place, &buffer, pending.damage);
+                        self.release(place, Some(id));
+                        let shown = self.surface(place).is_some_and(|s| s.window.is_some());
+                        if new && !shown {
+                            if let Some(client) = &mut self.clients[place.client] {
+                                client.event(popup, 1);
+                            }
+                        } else if new && let Some(window) = self.active {
+                            self.activate(window);
+                        }
+                    }
+                }
                 return Ok(());
             }
-            Role::X11(_) => {
+            Role::Cursor(x, y) => {
+                surface.shown = true;
+                surface.role = Role::Cursor(x - pending.offset.0, y - pending.offset.1);
+                if let Some(new) = pending.buffer {
+                    surface.image = match &new {
+                        Some((_, buffer)) => crate::cursor::copy(buffer),
+                        None => Vec::new(),
+                    };
+                    self.release(place, new.map(|b| b.0));
+                    self.show_cursor(place.client);
+                }
+                return Ok(());
+            }
+            Role::X11(_) | Role::Menu(_) => {
                 match pending.buffer {
                     None => surface.shown = true,
                     Some(None) => {
@@ -202,7 +274,7 @@ impl Server {
                 }
                 return Ok(());
             }
-            Role::None | Role::Hidden => {
+            Role::None => {
                 surface.shown = true;
                 self.release(place, pending.buffer.flatten().map(|b| b.0));
                 return Ok(());
@@ -245,22 +317,42 @@ impl Server {
         }
     }
 
+    /// Where a menu belongs, or `Some(None)` for a window. `None` if the window of a menu is gone.
+    pub fn parent(&mut self, place: Place) -> Option<screen::Parent> {
+        let link = self.surface(place)?.link;
+        let Some(link) = link else {
+            return Some(None);
+        };
+        let window = Place {
+            surface: link.parent,
+            ..place
+        };
+        let window = self.surface(window)?.window.as_ref()?;
+        Some(Some((window.number, link.x, link.y)))
+    }
+
     pub fn show(&mut self, place: Place, buffer: &Buffer, damage: Option<Area>) {
         let number = self.free_number();
+        let Some(parent) = self.parent(place) else {
+            if let Some(surface) = self.surface(place) {
+                surface.shown = true;
+            }
+            return;
+        };
         let Some(surface) = self.surface(place) else {
             return;
         };
         let frame = surface.frame_of(buffer);
         let (size, style) = ((frame.w, frame.h), surface.style());
         let old = surface.window.as_ref();
-        let same = old.is_some_and(|w| w.wanted == size && w.style == style);
+        let same = old.is_some_and(|w| w.wanted == size && w.style == style && w.parent == parent);
         let mut smaller = None;
         if !same {
             let number = surface.window.as_ref().map(|w| w.number).or(number);
             let Some(number) = number else {
                 return;
             };
-            match Window::open(number, &surface.title, size, style) {
+            match Window::open(number, &surface.title, size, style, parent) {
                 Ok(window) => {
                     let granted = (window.width, window.height);
                     smaller = (granted != size).then_some(granted);
@@ -277,7 +369,7 @@ impl Server {
         let damage = if same { damage } else { Some(all) };
         surface.shown = false;
         surface.paint(buffer, damage.unwrap_or(Area::new(0, 0, 0, 0)));
-        if smaller.is_some() {
+        if smaller.is_some() && parent.is_none() {
             // The screen has no room for more.
             self.configure(place, smaller);
         }
@@ -391,6 +483,7 @@ impl Client {
                 }
                 1 => {
                     let buffer = uint(args)?;
+                    let offset = (sane(int(args)?), sane(int(args)?));
                     let attached = match self.get(buffer) {
                         _ if buffer == 0 => None,
                         Some(Object::Buffer(picture)) => Some((buffer, picture.clone())),
@@ -398,6 +491,7 @@ impl Client {
                     };
                     if let Some(surface) = self.surface(id) {
                         surface.pending.buffer = Some(attached);
+                        surface.pending.offset = offset;
                     }
                 }
                 // The scale is always 1, so both kinds of damage are the same.
@@ -437,15 +531,31 @@ impl Client {
                 }
             }
             Object::Pointer(_) => match code {
-                // The desktop draws its own pointer.
-                0 => {}
+                0 => {
+                    let (_, number) = (uint(args)?, uint(args)?);
+                    let (x, y) = (sane(int(args)?), sane(int(args)?));
+                    self.cursor = Some(Cursor::Look(POINTER_LOOK_HIDDEN));
+                    if let Some(surface) = self.surface(number) {
+                        if !matches!(surface.role, Role::None | Role::Cursor(..)) {
+                            return Err((id, 0, "the surface has a role"));
+                        }
+                        surface.role = Role::Cursor(x, y);
+                        if let Some((buffer, picture)) = surface.held.take() {
+                            // Of Xwayland, which was drawn first.
+                            surface.image = crate::cursor::copy(&picture);
+                            self.event(buffer, 0);
+                        }
+                        self.cursor = Some(Cursor::Surface(number));
+                    }
+                    return Ok(Next::Cursor);
+                }
                 1 => self.remove(id),
                 _ => return unknown,
             },
             Object::Keyboard | Object::Touch | Object::Output if code == 0 => self.remove(id),
             Object::WindowManager => match code {
                 0 => self.remove(id),
-                1 => self.add(uint(args)?, Object::Positioner)?,
+                1 => self.add(uint(args)?, Object::Positioner(Rule::default()))?,
                 2 => {
                     let (new, surface) = (uint(args)?, uint(args)?);
                     let Some(found) = self.surface(surface) else {
@@ -460,9 +570,9 @@ impl Client {
                 3 => {}
                 _ => return unknown,
             },
-            Object::Positioner => match code {
+            Object::Positioner(_) => match code {
                 0 => self.remove(id),
-                1..=9 => {}
+                1..=9 => self.position(id, code, args).ok_or(missing)?,
                 _ => return unknown,
             },
             Object::XdgSurface(surface) => {
@@ -479,11 +589,35 @@ impl Client {
                     0 => {
                         self.end_role(surface);
                         self.remove(id);
+                        return Ok(Next::Unmap(surface));
                     }
-                    1 | 2 => {}
+                    1 => {
+                        if let Some(surface) = self.surface(surface) {
+                            surface.grabs = true;
+                        }
+                    }
                     _ => return unknown,
                 }
             }
+            Object::DataManager(_)
+            | Object::DataDevice(_)
+            | Object::Source(..)
+            | Object::Offer(_) => return Ok(Next::Clipboard(self.clipboard(id, code, args)?)),
+            Object::Shapes => match code {
+                0 => self.remove(id),
+                // Also for the pen of a tablet, which there is none.
+                1 | 2 => self.add(uint(args)?, Object::ShapeDevice)?,
+                _ => return unknown,
+            },
+            Object::ShapeDevice => match code {
+                0 => self.remove(id),
+                1 => {
+                    let (_, shape) = (uint(args)?, uint(args)?);
+                    self.cursor = Some(Cursor::Look(cursor::shape(shape)));
+                    return Ok(Next::Cursor);
+                }
+                _ => return unknown,
+            },
             Object::Decorations => match code {
                 0 => self.remove(id),
                 1 => {
@@ -540,6 +674,11 @@ impl Client {
                 self.describe_screen(new, version);
             }
             "xdg_wm_base" => self.add(new, Object::WindowManager)?,
+            "wl_data_device_manager" => self.add(new, Object::DataManager(Kind::Clipboard))?,
+            "zwp_primary_selection_device_manager_v1" => {
+                self.add(new, Object::DataManager(Kind::Selected))?;
+            }
+            "wp_cursor_shape_manager_v1" => self.add(new, Object::Shapes)?,
             _ => self.add(new, Object::Decorations)?,
         }
         Ok(())
@@ -573,6 +712,7 @@ impl Client {
         if let Some(surface) = self.surface(surface) {
             surface.close_window();
             surface.role = Role::None;
+            (surface.link, surface.grabs) = (None, false);
             (surface.configured, surface.acknowledged, surface.shown) = (false, false, true);
         }
     }
@@ -612,6 +752,21 @@ impl Client {
                     _ => (Role::Popup(new), Object::Popup(number)),
                 };
                 surface.role = role;
+                if code == 2 {
+                    let (parent, rule) = (uint()?, uint()?);
+                    let Some(Object::Positioner(rule)) = self.get(rule) else {
+                        return Err((id, INVALID_OBJECT, "no positioner"));
+                    };
+                    let rule = *rule;
+                    let parent = match self.get(parent) {
+                        Some(Object::XdgSurface(parent)) if *parent != number => *parent,
+                        _ => return Err((id, INVALID_OBJECT, "no parent")),
+                    };
+                    if let Some(surface) = self.surface(number) {
+                        surface.rule = rule;
+                        surface.link = Some(Link { parent, x: 0, y: 0 });
+                    }
+                }
                 self.add(new, object)?;
             }
             3 => {
@@ -654,7 +809,21 @@ impl Client {
             }
             5 => {
                 if let Some(window) = &surface.window {
-                    window.follow_pointer();
+                    window.follow_pointer(0);
+                }
+            }
+            6 => {
+                let (_seat, _serial, edges) = (int(args)?, int(args)?, int(args)?);
+                // The upper edge stays where it is, as on the desktop.
+                let pairs = [
+                    (2, DESKTOP_HOLD_BOTTOM),
+                    (4, DESKTOP_HOLD_LEFT),
+                    (8, DESKTOP_HOLD_RIGHT),
+                ];
+                let held = pairs.iter().filter(|(bit, _)| edges & bit != 0);
+                let held = held.fold(0, |all, (_, edge)| all | edge);
+                if let Some(window) = surface.window.as_ref().filter(|_| held != 0) {
+                    window.follow_pointer(held);
                 }
             }
             7 => surface.most = (int(args)?, int(args)?),
@@ -683,8 +852,8 @@ impl Client {
                 };
                 return Ok(Next::Configure(number, new));
             }
-            // The parent, the name of the program, its menu, resizing from inside, minimizing.
-            1 | 3 | 4 | 6 | 13 => {}
+            // The parent, the name of the program, its menu, minimizing.
+            1 | 3 | 4 | 13 => {}
             _ => return Err((id, INVALID_METHOD, "unknown request")),
         }
         Ok(Next::Nothing)

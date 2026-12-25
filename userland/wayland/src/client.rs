@@ -3,9 +3,13 @@
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
+use crate::clipboard::Kind;
+use crate::cursor::Cursor;
+use crate::popup::Rule;
 use crate::surface::{Buffer, Surface};
 use crate::sys::{self, Io, Map, Owned};
 use crate::wire::{Event, HEAD};
@@ -15,6 +19,9 @@ const OBJECTS: usize = 16 * 1024;
 const WAITING: usize = 1024 * 1024;
 /// Most descriptors that no request has used yet.
 const FDS: usize = 64;
+/// Numbers of objects that the server makes.
+const OWN: u32 = 0xFF00_0000;
+const OWN_MOST: usize = 256;
 
 pub const DISPLAY: u32 = 1;
 
@@ -36,24 +43,52 @@ pub enum Object {
     Touch,
     Output,
     WindowManager,
-    Positioner,
+    Positioner(Rule),
     /// These belong to the surface with this number.
     XdgSurface(u32),
     Toplevel(u32),
     Popup(u32),
     Decorations,
     Decoration(u32),
+    /// Of the clipboard, or of the selected text (`clipboard.rs`).
+    DataManager(Kind),
+    DataDevice(Kind),
+    /// What a program has copied, with the names of its formats.
+    Source(Kind, Vec<String>),
+    Offer(Kind),
+    /// Shapes of the pointer that the desktop draws.
+    Shapes,
+    ShapeDevice,
 }
 
 pub struct Client {
     pub fd: Owned,
     objects: Vec<Option<Object>>,
+    /// Those with numbers from [`OWN`] on.
+    own: Vec<Option<Object>>,
+    pub cursor: Option<Cursor>,
     pub input: Vec<u8>,
     pub fds: VecDeque<Owned>,
     output: Vec<u8>,
     /// Where descriptors belong in `output`.
-    passed: VecDeque<(usize, c_int)>,
+    passed: VecDeque<(usize, Passed)>,
     pub over: bool,
+}
+
+/// A descriptor on its way to a program.
+enum Passed {
+    /// It stays open for ever.
+    Kept(c_int),
+    Shared(Rc<Owned>),
+}
+
+impl Passed {
+    fn number(&self) -> c_int {
+        match self {
+            Self::Kept(fd) => *fd,
+            Self::Shared(fd) => fd.number(),
+        }
+    }
 }
 
 /// Why a request was refused: the object, the number of the error and its name.
@@ -69,6 +104,8 @@ impl Client {
         Self {
             fd,
             objects: [None, Some(Object::Display)].into(),
+            own: Vec::new(),
+            cursor: None,
             input: Vec::new(),
             fds: VecDeque::new(),
             output: Vec::new(),
@@ -78,11 +115,17 @@ impl Client {
     }
 
     pub fn get(&self, id: u32) -> Option<&Object> {
-        self.objects.get(id as usize)?.as_ref()
+        match id.checked_sub(OWN) {
+            Some(own) => self.own.get(own as usize)?.as_ref(),
+            None => self.objects.get(id as usize)?.as_ref(),
+        }
     }
 
     pub fn get_mut(&mut self, id: u32) -> Option<&mut Object> {
-        self.objects.get_mut(id as usize)?.as_mut()
+        match id.checked_sub(OWN) {
+            Some(own) => self.own.get_mut(own as usize)?.as_mut(),
+            None => self.objects.get_mut(id as usize)?.as_mut(),
+        }
     }
 
     pub fn surface(&mut self, id: u32) -> Option<&mut Surface> {
@@ -108,8 +151,28 @@ impl Client {
         }
     }
 
+    /// An object of the server, whose number an event tells.
+    pub fn add_own(&mut self, object: Object) -> Option<u32> {
+        let free = self.own.iter().position(Option::is_none);
+        let place = free.unwrap_or(self.own.len());
+        if place == self.own.len() {
+            if place == OWN_MOST {
+                return None;
+            }
+            self.own.push(None);
+        }
+        self.own[place] = Some(object);
+        Some(OWN + place as u32)
+    }
+
     /// The program may use the number again.
     pub fn remove(&mut self, id: u32) {
+        if let Some(own) = id.checked_sub(OWN) {
+            if let Some(object) = self.own.get_mut(own as usize) {
+                *object = None;
+            }
+            return;
+        }
         if let Some(object) = self.objects.get_mut(id as usize)
             && object.take().is_some()
         {
@@ -138,7 +201,14 @@ impl Client {
 
     /// The next event carries this descriptor, which must stay open.
     pub fn pass(&mut self, fd: c_int) {
-        self.passed.push_back((self.output.len(), fd));
+        let place = self.output.len();
+        self.passed.push_back((place, Passed::Kept(fd)));
+    }
+
+    /// As [`Self::pass`], and the descriptor is closed when it was sent and nobody has it.
+    pub fn pass_shared(&mut self, fd: &Rc<Owned>) {
+        let place = self.output.len();
+        self.passed.push_back((place, Passed::Shared(fd.clone())));
     }
 
     /// Tells the program what it did wrong, and ends the connection.
@@ -181,7 +251,7 @@ impl Client {
         while sent < self.output.len() {
             // A descriptor goes with the first byte of its event.
             let pass = self.passed.front().filter(|(at, _)| *at == sent);
-            let pass = pass.map(|(_, fd)| *fd);
+            let pass = pass.map(|(_, fd)| fd.number());
             let mut later = self.passed.iter().skip(usize::from(pass.is_some()));
             let end = later.next().map_or(self.output.len(), |(at, _)| *at);
             match sys::send(&self.fd, &self.output[sent..end], pass) {

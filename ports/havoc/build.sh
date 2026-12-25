@@ -60,5 +60,5 @@ if [ "$PACK" = "--pack" ]; then
   manifest="$work/manifest.txt"
   printf 'name=havoc-%s\nversion=0.7.0\narch=%s\nauthor=Murray Calavera (public domain or MIT)\n' "$ARCH" "$ARCH" > "$manifest"
   printf 'description=Terminal for Wayland\n' >> "$manifest"
-  python3 tools/hspkg.py pack "target/ports/Havoc-$ARCH.hspkg" "$manifest" "$(cat "$work/install.txt")"
+  python3 tools/hspkg.py pack "target/ports/Havoc-$ARCH.hspkg" "$manifest" "$work/havoc=/user/apps/Havoc.hsapp/exec"
 fi

@@ -4,6 +4,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::popup::Rule;
 use crate::screen::{Style, Window};
 use crate::sys::Map;
 
@@ -93,6 +94,8 @@ pub struct Pending {
     pub damage: Option<Area>,
     pub frames: Vec<u32>,
     pub geometry: Option<Area>,
+    /// How far the picture has moved, which only matters for the pointer.
+    pub offset: (i32, i32),
 }
 
 /// What a surface is for.
@@ -102,12 +105,22 @@ pub enum Role {
     None,
     /// `xdg_toplevel` with this number: a window.
     Window(u32),
-    /// `xdg_popup` with this number. Those are not shown yet.
+    /// `xdg_popup` with this number: a menu of another window.
     Popup(u32),
     /// A window of X11 with this number (`x11.rs`).
     X11(u32),
-    /// Something else of X11, which is not shown.
-    Hidden,
+    /// A menu of X11.
+    Menu(u32),
+    /// A picture of the pointer, which clicks at this place.
+    Cursor(i32, i32),
+}
+
+/// Where a menu belongs: the surface of a window and the place in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Link {
+    pub parent: u32,
+    pub x: i32,
+    pub y: i32,
 }
 
 #[derive(Default)]
@@ -119,9 +132,20 @@ pub struct Surface {
     pub configured: bool,
     pub acknowledged: bool,
     pub geometry: Option<Area>,
+    /// For menus: where they are, how to find the place, and whether they want the keyboard.
+    pub link: Option<Link>,
+    pub rule: Rule,
+    pub grabs: bool,
+    /// Later ones have a higher number.
+    pub opened: u32,
+    /// For the pointer.
+    pub image: Vec<u32>,
     pub title: String,
     pub least: (i32, i32),
     pub most: (i32, i32),
+    /// Programs with rows and columns of text: size of one, and what is around them.
+    pub step: (i32, i32),
+    pub base: (i32, i32),
     pub maximized: bool,
     pub fullscreen: bool,
     /// Size before the window has filled the screen.
@@ -138,6 +162,27 @@ pub struct Surface {
 }
 
 impl Surface {
+    /// The nearest size that the program can have.
+    pub fn fitting(&self, (width, height): (i32, i32)) -> (i32, i32) {
+        if self.fullscreen {
+            return (width, height);
+        }
+        let fit = |size: i32, least: i32, most: i32, step: i32, base: i32| {
+            let size = if most > 0 { size.min(most) } else { size }.max(least);
+            let more = size - base;
+            if step > 1 && more > 0 {
+                size - more % step
+            } else {
+                size
+            }
+            .max(least)
+        };
+        (
+            fit(width, self.least.0, self.most.0, self.step.0, self.base.0),
+            fit(height, self.least.1, self.most.1, self.step.1, self.base.1),
+        )
+    }
+
     pub fn style(&self) -> Style {
         let fixed = self.least == self.most && self.least.0 > 0;
         Style {

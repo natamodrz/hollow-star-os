@@ -276,11 +276,29 @@ done
 for name in Xwayland xkbcomp xeyes; do
   "$llvm/llvm-strip" -o "$root/bin/$name" "$prefix/bin/$name"
 done
+# Fonts of X have one bit for a pixel, so this one is made from the monospace font of the system.
+mkdir -p "$root/share/fonts/X11/misc" "$root/share/X11/app-defaults"
+font="$(cargo run --quiet --target "$(rustc -vV | awk '/^host:/ {print $2}')" -p libdelta-ui --example bdf \
+  "$root/share/fonts/X11/misc/mono.bdf")"
+printf '1\nmono.bdf %s\n' "$font" > "$root/share/fonts/X11/misc/fonts.dir"
+printf 'mono %s\n' "$font" > "$root/share/fonts/X11/misc/fonts.alias"
+# Names of menus, and our own settings behind them. Packages may not write to this folder.
+grep -v 'menuLabel.font' "$work/xterm/XTerm.ad" | sed '/^!/d' | cat - "$port/xterm.ad" > "$root/share/X11/app-defaults/XTerm"
+sed '/^!/d' "$work/xclock/app-defaults/XClock" | cat - "$port/xclock.ad" > "$root/share/X11/app-defaults/XClock"
 (cd "$root" && find . -type f | LC_ALL=C sort | cut -c3-) | sed "s|.*|$root/&=/system/&|" > "$work/install.txt"
 
-# xterm and xclock are a package of their own.
+# xterm and xclock are packages of their own.
 more="$work/programs"
 rm -rf "$more"
 mkdir -p "$more"
 for name in xterm xclock; do "$llvm/llvm-strip" -o "$more/$name" "$prefix/bin/$name"; done
+# hspkg <name> <program> <version> <description> <author>: target/ports/<name>-<arch>.hspkg
+hspkg() {
+  printf 'name=%s-%s\nversion=%s\narch=%s\nauthor=%s\ndescription=%s\npermissions=files\n' \
+    "$2" "$ARCH" "$3" "$ARCH" "$5" "$4" > "$more/$2.manifest"
+  python3 tools/hspkg.py pack "$ROOT/target/ports/$1-$ARCH.hspkg" "$more/$2.manifest" \
+    "$more/$2=/user/apps/$1.hsapp/exec"
+}
+hspkg XTerm xterm 415 "Terminal for X11" "Thomas E. Dickey and others"
+hspkg XClock xclock 1.2.1 "Clock for X11" "The X.Org Foundation"
 echo "$inputs" > "$work/inputs"

@@ -1,0 +1,20 @@
+
+! Hollow Star OS: the font and the colors of the system, UTF-8, and one clipboard for all programs.
+*title: xterm
+*iconName: xterm
+*VT100*font: mono
+*VT100*utf8: 2
+*VT100*utf8Title: true
+*VT100*selectToClipboard: true
+*VT100*background: #131926
+*VT100*foreground: #F4F1E8
+*VT100*cursorColor: #F4B41A
+*VT100*internalBorder: 6
+*VT100*translations: #override \
+	Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n\
+	Ctrl Shift <Key>V: insert-selection(CLIPBOARD)
+*SimpleMenu*font: mono
+*SimpleMenu*menuLabel.font: mono
+*SimpleMenu*background: #1B2336
+*SimpleMenu*foreground: #F4F1E8
+*SimpleMenu*borderColor: #39445E

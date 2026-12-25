@@ -4,7 +4,8 @@ use libdelta::delta_abi::{KeyCode, pointer_btn};
 use libdelta::uptime_ms;
 
 use crate::client::Object;
-use crate::screen::Input;
+use crate::clipboard::Kind;
+use crate::screen::{self, Input};
 use crate::{Place, Server, keys};
 
 /// Numbers of Linux for the buttons.
@@ -42,12 +43,13 @@ impl Server {
                     surface.shown = true;
                 }
             }
-            KeyCode::Focus if input.ch != 0 => self.set_focus(Some(place)),
-            KeyCode::Focus if self.focus == Some(place) => self.set_focus(None),
+            KeyCode::Focus if input.ch != 0 => self.activate(place),
+            KeyCode::Focus if self.active == Some(place) => {
+                self.active = None;
+                self.set_focus(None);
+            }
             KeyCode::KeyDown => {
-                if self.focus != Some(place) {
-                    self.set_focus(Some(place));
-                }
+                self.activate(place);
                 self.key(input.ch, true);
             }
             // The window has lost the keyboard.
@@ -56,6 +58,7 @@ impl Server {
             KeyCode::PointerDrag => self.move_to(place, input.x, input.y),
             KeyCode::PointerClick | KeyCode::PointerRelease => {
                 self.move_to(place, input.x, input.y);
+                self.tell_place(place);
                 self.press(input.ch, input.kind == KeyCode::PointerClick);
             }
             KeyCode::Scroll => {
@@ -70,6 +73,7 @@ impl Server {
                 }
                 self.configure(place, Some((input.x, input.y)));
             }
+            KeyCode::CloseWindow if self.root_of(place) != place => self.dismiss(place),
             KeyCode::CloseWindow => {
                 if let (Some(window), Some(x)) = (self.x_window(place), &mut self.x11) {
                     x.close(window);
@@ -85,6 +89,13 @@ impl Server {
     }
 
     // Keyboard.
+
+    /// This window has the keyboard on the desktop. A menu of it may take the keys.
+    pub fn activate(&mut self, window: Place) {
+        self.active = Some(window);
+        let new = self.keys_for(window);
+        self.set_focus(Some(new));
+    }
 
     fn set_focus(&mut self, new: Option<Place>) {
         let old = self.focus;
@@ -112,6 +123,14 @@ impl Server {
         if let Some(place) = new {
             self.enter_keyboard(place);
             self.configure(place, None);
+            if old.is_none_or(|old| old.client != place.client) {
+                // Before the program can paste.
+                self.offer(Kind::Clipboard);
+                self.offer(Kind::Selected);
+            }
+            if let Some(x) = self.x11.as_mut().filter(|_| is.is_some()) {
+                x.offer_text();
+            }
         }
     }
 
@@ -215,7 +234,8 @@ impl Server {
         if self.pointer != Some(place) {
             self.leave_pointer();
             self.pointer = Some(place);
-            if let (Some(window), Some(x)) = (self.x_window(place), &mut self.x11) {
+            self.tell_place(place);
+            if let (Some(window), Some(x)) = (self.x_any(place), &mut self.x11) {
                 x.raise(window);
             }
             self.enter_pointers();
@@ -223,6 +243,19 @@ impl Server {
             self.send_to_pointers(|client, id, _| {
                 client.event(id, 2).uint(time()).fixed(x).fixed(y);
             });
+        }
+    }
+
+    /// Tells X where a window is on the screen.
+    fn tell_place(&mut self, place: Place) {
+        if let Some(window) = self.x_window(place)
+            && let Some(number) = self
+                .surface(place)
+                .and_then(|s| Some(s.window.as_ref()?.number))
+            && let Some(room) = screen::popup_room(number)
+            && let Some(x) = &mut self.x11
+        {
+            x.place(window, (-room.x, -room.y));
         }
     }
 
@@ -247,7 +280,7 @@ impl Server {
         (self.pointer, self.buttons) = (None, 0);
     }
 
-    fn press(&mut self, changed: u8, down: bool) {
+    pub fn press(&mut self, changed: u8, down: bool) {
         for (bit, button) in BUTTONS {
             if changed & bit == 0 || (self.buttons & bit != 0) == down {
                 continue;

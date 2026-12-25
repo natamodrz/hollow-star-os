@@ -57,7 +57,7 @@ unpack() {
   archive="target/ports/downloads/$(basename "$url")"
   if [ ! -f "$archive" ]; then
     echo "Downloading $url"
-    curl -fsSL -o "$archive.part" "$url"
+    tools/fetch.sh "$archive.part" "$url"
     mv "$archive.part" "$archive"
   fi
   [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$sum" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }

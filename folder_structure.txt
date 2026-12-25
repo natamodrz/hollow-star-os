@@ -147,6 +147,7 @@ hollow-star-os/
     ├── wayland-scanner.py    # Makes C files of Wayland protocols (XML), like wayland-scanner
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
     ├── linux-package.py      # Makes the package with Debian for lin-compat from a rootfs archive
+    ├── fetch.sh             # Downloads sources of ports: several tries, and a mirror
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c
     ├── remote.sh             # Builds and tests on another computer (git config delta.remote)
     ├── agent-check.sh        # Checks before a commit: fmt, SAFETY comments, version, forbidden files, tests

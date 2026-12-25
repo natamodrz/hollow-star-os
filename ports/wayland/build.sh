@@ -36,7 +36,7 @@ fetch() {
   local archive="target/ports/downloads/$3"
   if [ ! -f "$archive" ]; then
     echo "Downloading $5"
-    curl -fsSL -o "$archive.part" "$5"
+    tools/fetch.sh "$archive.part" "$5"
     mv "$archive.part" "$archive"
   fi
   [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$4" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }
@@ -50,7 +50,7 @@ fetch wayland 1.23.1 wayland-1.23.1.tar.xz 864fb2a8399e2d0ec39d56e9d9b753c093775
 fetch xkbcommon 0.8.4 libxkbcommon-0.8.4.tar.xz 60ddcff932b7fd352752d51a5c4f04f3d0403230a584df9a2e0d5ed87c486c8b \
   https://xkbcommon.org/download/libxkbcommon-0.8.4.tar.xz
 fetch pixman 0.44.2 pixman-0.44.2.tar.gz 6349061ce1a338ab6952b92194d1b0377472244208d47ff25bef86fc71973466 \
-  https://www.cairographics.org/releases/pixman-0.44.2.tar.gz
+  https://xorg.freedesktop.org/archive/individual/lib/pixman-0.44.2.tar.gz
 
 tools/delta-sysroot.sh "$ARCH" > /dev/null
 llvm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin"

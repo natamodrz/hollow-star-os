@@ -36,7 +36,7 @@ archive="target/ports/downloads/SDL2-$VERSION.tar.gz"
 mkdir -p target/ports/downloads
 if [ ! -f "$archive" ]; then
   echo "Downloading $URL"
-  curl -fsSL -o "$archive.part" "$URL"
+  tools/fetch.sh "$archive.part" "$URL"
   mv "$archive.part" "$archive"
 fi
 [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$SHA256" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }

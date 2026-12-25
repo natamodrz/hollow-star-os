@@ -41,7 +41,7 @@ fetch() {
   local archive="$downloads/${3##*/}"
   if [ ! -f "$archive" ]; then
     echo "Downloading $3"
-    curl -fsSL -o "$archive.part" "$3"
+    tools/fetch.sh "$archive.part" "$3"
     mv "$archive.part" "$archive"
   fi
   [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$2" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }

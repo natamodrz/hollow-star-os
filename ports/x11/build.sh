@@ -233,7 +233,34 @@ tools/delta-cc -O2 -o "$prefix/bin/Xwayland" -Wl,--whole-archive "$prefix/lib/li
   -L"$prefix/lib" -L"$way/lib" -lXfont2 -lfontenc -lxkbfile -lX11 -lxcb -lXau -lXdmcp -lxcvt -lz \
   -lwayland-client -lffi -lpixman-1 -lm 2> "$work/link.log" || { grep -E "error" "$work/link.log" | sort | uniq | head -50 >&2; exit 1; }
 
-# Programs. xterm needs no FreeType: it uses the fonts of the server.
+# Smooth fonts, which a program draws itself.
+if ! built freetype; then
+  unpack freetype
+  ft="$work/freetype/src"
+  files=("$ft"/base/ft{system,init,debug,base,bbox,bdf,bitmap,cid,fstype,gasp,glyph,gxval,mm,otval,patent,pfr,stroke,synth,type1,winfnt}.c)
+  files+=("$ft"/{autofit/autofit,bdf/bdf,cff/cff,cid/type1cid,gzip/ftgzip,lzw/ftlzw,pcf/pcf,pfr/pfr,psaux/psaux,pshinter/pshinter}.c)
+  files+=("$ft"/{hvf/hvf,psnames/psmodule,raster/raster,sfnt/sfnt,smooth/smooth,svg/svg,sdf/sdf,truetype/truetype,type1/type1,type42/type42}.c)
+  files+=("$ft/winfonts/winfnt.c")
+  library freetype "-I$work/freetype/include -DFT2_BUILD_LIBRARY" "${files[@]}"
+  mkdir -p "$prefix/include/freetype2"
+  cp -R "$work/freetype/include/." "$prefix/include/freetype2/"
+  described freetype2 26.5.20 -lfreetype
+  sed -i.old 's|/include$|/include/freetype2|' "$prefix/lib/pkgconfig/freetype2.pc"
+  rm -f "$prefix/lib/pkgconfig/freetype2.pc.old"
+  touch "$work/done/freetype"
+  echo "Built freetype"
+fi
+package expat --without-xmlwf --without-examples --without-tests --without-docbook
+mkdir -p "$work/tools"
+install -m 755 "$port/gperf.py" "$work/tools/gperf"
+# Answers that configure cannot find by itself: locales are always "C", and nothing is a network folder.
+FLAGS="-include $port/fontconfig-compat.h" PATH="$work/tools:$PATH" package fontconfig ac_cv_va_copy=C99 \
+  ac_cv_func_uselocale=yes ac_cv_func_fstatfs=no --disable-docs --disable-nls --disable-cache-build --disable-iconv \
+  --with-default-fonts=/system/share/fonts --with-add-fonts=no --with-cache-dir=/tmp/fontconfig \
+  --with-baseconfigdir=/system/share/fontconfig --with-configdir=/system/share/fontconfig/conf.d
+package libXft
+
+# Programs.
 for name in xeyes xclock; do
   package "$name" --disable-docs --without-xft --without-xkb --with-appdefaultdir=/system/share/X11/app-defaults
 done
@@ -243,10 +270,10 @@ if ! built xterm; then
   cp "$curses/lib/libncursesw.a" "$prefix/lib/libncurses.a"
 fi
 FLAGS="-I${curses:-}/include/ncursesw -I${curses:-}/include -DUSE_POSIX_TERMIOS -DUSE_SYSV_PGRP" \
-  package xterm --target="$host" --disable-freetype --disable-setuid --disable-setgid --disable-luit --disable-desktop --without-xinerama \
+  package xterm --target="$host" --enable-freetype --disable-setuid --disable-setgid --disable-luit --disable-desktop --without-xinerama \
   --with-app-defaults=/system/share/X11/app-defaults --with-own-terminfo=/system/share/terminfo --with-tty-group=root \
   --with-utempter=no --disable-pty-handshake --enable-256-color --disable-imake --with-x \
-  LIBS="-lXaw7 -lXmu -lXt -lSM -lICE -lXpm -lXext -lX11 -lxcb -lXau -lXdmcp -lncurses"
+  LIBS="-lXft -lfontconfig -lfreetype -lexpat -lXrender -lXaw7 -lXmu -lXt -lSM -lICE -lXpm -lXext -lX11 -lxcb -lXau -lXdmcp -lncurses"
 
 # What libX11, Xwayland and the programs read below /system/share/X11.
 root="$work/root"
@@ -270,13 +297,18 @@ cp -R "$prefix/share/X11/locale"/{C,locale.alias,locale.dir,compose.dir} "$root/
 cp "$prefix/share/X11/locale/en_US.UTF-8/XLC_LOCALE" "$root/share/X11/locale/en_US.UTF-8/"
 cp "$prefix/share/X11/XErrorDB" "$root/share/X11/"
 mkdir -p "$root/share/licenses/x11"
-for name in xwayland libX11 libxcb libXext libXfont2 libfontenc libxkbfile xkbcomp xeyes xkeyboard-config; do
+for name in xwayland libX11 libxcb libXext libXfont2 libfontenc libxkbfile xkbcomp xeyes xkeyboard-config libXft fontconfig expat; do
   cp "$work/$name/COPYING" "$root/share/licenses/x11/$name.txt"
 done
 for name in Xwayland xkbcomp xeyes; do
   "$llvm/llvm-strip" -o "$root/bin/$name" "$prefix/bin/$name"
 done
-# Fonts of X have one bit for a pixel, so this one is made from the monospace font of the system.
+cp "$work/freetype/docs/FTL.TXT" "$root/share/licenses/x11/freetype.txt"
+# Two kinds of the monospace font of the system: smooth for Xft, and with one bit for a pixel for the server.
+mkdir -p "$root/share/fonts/truetype" "$root/share/fontconfig"
+cp "$port/fonts.conf" "$root/share/fontconfig/"
+cargo run --quiet --target "$(rustc -vV | awk '/^host:/ {print $2}')" -p libdelta-ui --example ttf \
+  "$root"/share/fonts/truetype/HollowStarMono-{Regular,Bold}.ttf
 mkdir -p "$root/share/fonts/X11/misc" "$root/share/X11/app-defaults"
 font="$(cargo run --quiet --target "$(rustc -vV | awk '/^host:/ {print $2}')" -p libdelta-ui --example bdf \
   "$root/share/fonts/X11/misc/mono.bdf")"

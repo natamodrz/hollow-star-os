@@ -336,12 +336,14 @@ boot_files() {
     # refuse it if it has files for other folders.
     system_package "$arch" "$ver" system "System tray daemons and tools" '^/system/(tray|bin|etc)/' "$folder"
     system_package "$arch" "$ver" apps "Programs of the system" '^/system/(apps|config|Library)/' "$folder"
+    # Versions before 0.7.157 do not know this one, and refuse packages with more than 64 files.
+    system_package "$arch" "$ver" share "Fonts, settings and licenses" '^/system/share/' "$folder"
   done
   # For updates of installed systems: the version and SHA-256 digests of the files.
   (
     cd target/boot
     local sum_files=(kernel-x86.elf kernel-x86_64.elf grub.cfg)
-    sum_files+=(system-x86.hspkg system-x86_64.hspkg apps-x86.hspkg apps-x86_64.hspkg)
+    sum_files+=(system-x86.hspkg system-x86_64.hspkg apps-x86.hspkg apps-x86_64.hspkg share-x86.hspkg share-x86_64.hspkg)
     shasum -a 256 "${sum_files[@]}" >sums
   )
   echo "target/boot/version=$folder/version"
@@ -355,7 +357,7 @@ boot_files() {
 
 # Creates a USB stick image with both architectures. Needs GRUB files from `tools/make_grub.sh`.
 # Puts the files of an update for installed systems into `target/update`: `version`, `sums`,
-# `grub.cfg`, `system-<arch>.hspkg`, `apps-<arch>.hspkg` and the kernels of both architectures. Any web server can offer
+# `grub.cfg`, `system-<arch>.hspkg`, `apps-<arch>.hspkg`, `share-<arch>.hspkg` and the kernels of both architectures. Any web server can offer
 # the folder, for example `python3 -m http.server -d target/update 8000`; the Update program reads
 # its address from `/user/config/update-url` (such as `http://<computer>:8000`).
 cmd_update_folder() {
@@ -366,7 +368,7 @@ cmd_update_folder() {
   mkdir -p target/update
   cp target/boot/version target/boot/sums target/boot/grub.cfg target/boot/kernel-x86.elf \
     target/boot/kernel-x86_64.elf target/update/
-  cp target/boot/{system,apps}-{x86,x86_64}.hspkg target/update/
+  cp target/boot/{system,apps,share}-{x86,x86_64}.hspkg target/update/
   (cd target/update && shasum -a 256 -c sums >/dev/null) || { err "The sums do not match"; exit 1; }
   ok "Update $(cat target/update/version) in target/update"
 }
@@ -380,7 +382,9 @@ cmd_usb() {
   PROFILE=release ARCH=all cmd_build
   port_files x86 > /dev/null && port_files x86_64 > /dev/null
   host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
-  while IFS= read -r line; do files+=("$line"); done < <(boot_files /boot/hollow-star)
+  # In a file, because a failure inside `< <(...)` would not stop the script.
+  boot_files /boot/hollow-star >target/files.txt
+  while IFS= read -r line; do files+=("$line"); done <target/files.txt
   for arch in BOOTX64 BOOTIA32; do
     [ -f "$grub/$arch.EFI" ] && files+=("$grub/$arch.EFI=/boot/EFI/BOOT/$arch.EFI")
   done
@@ -409,7 +413,8 @@ cmd_iso() {
   fi
   PROFILE=release ARCH=all cmd_build
   port_files x86 > /dev/null && port_files x86_64 > /dev/null
-  while IFS= read -r line; do files+=("$line"); done < <(boot_files /hollow-star)
+  boot_files /hollow-star >target/files.txt
+  while IFS= read -r line; do files+=("$line"); done <target/files.txt
   tools/make_iso.py "$image" "$grub" tools/grub.cfg=/hollow-star/grub.cfg "${files[@]}"
   rm -rf target/boot
   ok "Built $image. Burn it to a CD or DVD, or start it in QEMU with -cdrom."

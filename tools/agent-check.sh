@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Quick checks before a commit, for people and AI agents:
 #   tools/agent-check.sh          formatting, rules of AGENTS.md, host unit tests
-#   tools/agent-check.sh --full   the same, then ./delta.sh ci (both architectures in QEMU)
+#   tools/agent-check.sh --full   the same, then ./delta.sh ci (both architectures in QEMU) and the images
 # Exits with 1 when something must be fixed. Warnings do not stop it.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -85,6 +85,12 @@ if [ "${1:-}" = "--full" ] && [ "$failed" = 0 ]; then
     pass "./delta.sh ci (x86 and x86_64 in QEMU)"
   else
     fail "./delta.sh ci: see target/agent-check-ci.log"
+  fi
+  # GitHub makes the images after a push; their live disks and packages can fail on their own.
+  if ./delta.sh update-folder > target/agent-check-images.log 2>&1; then
+    pass "./delta.sh update-folder (live disks and files for updates)"
+  else
+    fail "./delta.sh update-folder: see target/agent-check-images.log"
   fi
 fi
 

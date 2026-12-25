@@ -38,7 +38,8 @@ pub const PLACES: [&str; 8] = [
 pub const EXTENSIONS: &str = "/system/Library/Extensions/";
 /// `<name>.list` there is the manifest of each installed package.
 pub const RECORDS: &str = "/user/packages";
-const MOST_FILES: usize = 64;
+/// 64 before 0.7.157.
+const MOST_FILES: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {

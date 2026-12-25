@@ -3,6 +3,8 @@
 *title: xterm
 *iconName: xterm
 *VT100*font: mono
+*VT100*faceName: Hollow Star Mono
+*VT100*faceSize: 12.75
 *VT100*utf8: 2
 *VT100*utf8Title: true
 *VT100*selectToClipboard: true

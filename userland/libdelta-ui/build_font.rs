@@ -20,15 +20,15 @@ pub struct Size {
     pub cell: Option<f32>,
 }
 
-type Point = (f32, f32);
+pub type Point = (f32, f32);
 
-struct Outline {
+pub struct Outline {
     advance: f32,
     strokes: Vec<Vec<Point>>,
 }
 
-/// Rust code of a `Font` for each size, from the text of `glyphs.txt`.
-pub fn generate(source: &str, sizes: &[Size]) -> String {
+/// The outlines in the text of `glyphs.txt`.
+pub fn read(source: &str) -> HashMap<char, Outline> {
     let mut outlines = HashMap::new();
     for line in source.lines() {
         let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -45,6 +45,12 @@ pub fn generate(source: &str, sizes: &[Size]) -> String {
         let outline = parse(rest, &outlines);
         outlines.insert(character, outline);
     }
+    outlines
+}
+
+/// Rust code of a `Font` for each size, from the text of `glyphs.txt`.
+pub fn generate(source: &str, sizes: &[Size]) -> String {
+    let outlines = read(source);
     let mut characters: Vec<char> = outlines.keys().copied().collect();
     characters.sort_unstable();
 
@@ -68,8 +74,7 @@ pub fn generate(source: &str, sizes: &[Size]) -> String {
             let mut advance = (outline.advance * size.capitals / CAPITALS).round();
             if let Some(cell) = size.cell {
                 advance = cell;
-                let own = mono_shape(character).and_then(|shape| outlines.get(&shape));
-                outline = own.unwrap_or(outline);
+                outline = mono_outline(&outlines, character);
             }
             let (left, top, width, data) = draw(outline, size);
             let offset = pixels.len();
@@ -100,8 +105,14 @@ fn mono_shape(character: char) -> Option<char> {
         .flatten()
 }
 
-fn is_mono_shape(character: char) -> bool {
+pub fn is_mono_shape(character: char) -> bool {
     ('\u{E000}'..='\u{E07F}').contains(&character)
+}
+
+/// The outline of a character that `outlines` has, for a monospace font.
+pub fn mono_outline(outlines: &HashMap<char, Outline>, character: char) -> &Outline {
+    let own = mono_shape(character).and_then(|shape| outlines.get(&shape));
+    own.unwrap_or(&outlines[&character])
 }
 
 fn parse(text: &str, known: &HashMap<char, Outline>) -> Outline {
@@ -179,9 +190,8 @@ fn fit(value: f32, anchors: &[(f32, f32)], scale: f32) -> f32 {
     last.1 + (value - last.0) * scale
 }
 
-/// Returns the left and top edge relative to the pen position on the baseline, the width, and the
-/// coverage of each pixel.
-fn draw(outline: &Outline, size: Size) -> (i32, i32, usize, Vec<u8>) {
+/// The lines of the pen in pixels, from the pen position on the baseline.
+pub fn place(outline: &Outline, size: Size) -> Vec<Vec<Point>> {
     let scale = size.capitals / CAPITALS;
     let radius = size.pen / 2.0;
     // In a monospace font, wide characters become narrower and all are centered.
@@ -216,14 +226,33 @@ fn draw(outline: &Outline, size: Size) -> (i32, i32, usize, Vec<u8>) {
         horizontal.push((0.0, shift));
     }
 
-    let strokes: Vec<Vec<Point>> = outline
+    outline
         .strokes
         .iter()
         .map(|stroke| {
             let place = |&(x, y): &Point| (fit(x, &horizontal, across), fit(y, &vertical, scale));
             stroke.iter().map(place).collect()
         })
-        .collect();
+        .collect()
+}
+
+/// Distance of a point from the middle of the nearest line. Dots are a little larger than lines.
+pub fn from_pen(point: Point, strokes: &[Vec<Point>], pen: f32) -> f32 {
+    let nearest = strokes.iter().map(|stroke| {
+        if stroke.len() == 1 {
+            return length(point, stroke[0]) - pen * 0.12;
+        }
+        let lines = stroke.windows(2).map(|s| distance(point, s[0], s[1]));
+        lines.fold(f32::MAX, f32::min)
+    });
+    nearest.fold(f32::MAX, f32::min)
+}
+
+/// Returns the left and top edge relative to the pen position on the baseline, the width, and the
+/// coverage of each pixel.
+fn draw(outline: &Outline, size: Size) -> (i32, i32, usize, Vec<u8>) {
+    let radius = size.pen / 2.0;
+    let strokes = place(outline, size);
     let points = || strokes.iter().flatten();
     if points().next().is_none() {
         return (0, 0, 0, Vec::new());
@@ -242,17 +271,7 @@ fn draw(outline: &Outline, size: Size) -> (i32, i32, usize, Vec<u8>) {
     for y in (bottom..top).rev() {
         for x in left..right {
             let center = (x as f32 + 0.5, y as f32 + 0.5);
-            let distance = strokes
-                .iter()
-                .map(|stroke| {
-                    // Dots are a little larger than lines.
-                    if stroke.len() == 1 {
-                        return length(center, stroke[0]) - size.pen * 0.12;
-                    }
-                    let lines = stroke.windows(2).map(|s| distance(center, s[0], s[1]));
-                    lines.fold(f32::MAX, f32::min)
-                })
-                .fold(f32::MAX, f32::min);
+            let distance = from_pen(center, &strokes, size.pen);
             let coverage = (radius + 0.5 - distance).clamp(0.0, size.pen.min(1.0));
             pixels.push((coverage * 255.0) as u8);
         }

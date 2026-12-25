@@ -6,7 +6,8 @@
 //! A stick made by `./delta.sh usb` (or `./delta.sh update-folder` on a web server) has
 //! `version`, `sums` (SHA-256 digests), `grub.cfg`, `kernel-<arch>.elf`, and `system-<arch>.hspkg`
 //! (updated `/system/tray/*`, `/system/bin/*` and `/system/etc/*`) and `apps-<arch>.hspkg` (the
-//! rest of `/system`). Each release on GitHub has the same files. Without an address of its own,
+//! programs, settings and extensions) and `share-<arch>.hspkg` (`/system/share`, since 0.7.157).
+//! Each release on GitHub has the same files. Without an address of its own,
 //! Update asks GitHub for the list of releases and takes the newest that has them.
 //!
 //! Every large read, write and hash runs in 256 KiB chunks with `yield_now()` and event pumping so
@@ -54,7 +55,7 @@ const CHUNK: usize = 256 * 1024;
 /// The kernel that the installer of a live system puts on disks.
 const INSTALLER_KERNEL: &str = "/system/install/kernel.elf";
 /// Packages with the files below `/system`: `<name>-<arch>.hspkg`.
-const PACKAGES: [&str; 2] = ["system", "apps"];
+const PACKAGES: [&str; 3] = ["system", "apps", "share"];
 /// Steps of a download.
 const STEPS: usize = 4 + PACKAGES.len();
 /// How often the progress is drawn.

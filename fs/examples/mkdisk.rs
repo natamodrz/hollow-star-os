@@ -24,11 +24,10 @@ const PARTITIONS: [Layout; 3] = [
     (PARTITION_DELTAFS, 65 * MIB, 64 * MIB),
     (PARTITION_DELTAFS, 129 * MIB, 127 * MIB),
 ];
-/// The system part also holds what the installer puts on a disk (GRUB and the kernel).
-const LIVE_PARTITIONS: [Layout; 2] = [
-    (PARTITION_DELTAFS, MIB, 24 * MIB),
-    (PARTITION_DELTAFS, 25 * MIB, 20 * MIB),
-];
+/// The parts of a live disk have at least this many MiB, more when their files need it. The system
+/// part also holds what the installer puts on a disk (GRUB and the kernel).
+const LIVE_SYSTEM_MIB: u32 = 24;
+const LIVE_USER_MIB: u32 = 20;
 /// The FAT32 part of a USB stick: at least this many MiB, more when its files need it (music).
 const USB_MIB: u32 = 64;
 
@@ -74,18 +73,27 @@ fn main() {
         .next()
         .expect("usage: mkdisk [--add | --live | --usb <GRUB folder>] <image> [<file>=<path>]...");
     let arguments: Vec<String> = arguments.collect();
-    // Room for the files, FAT32 and its tables (an eighth more), and some left for tests.
-    let needed: u64 = arguments
-        .iter()
-        .filter_map(|argument| argument.split_once('='))
-        .filter_map(|(source, _)| fs::metadata(source).ok())
-        .map(|file| file.len())
-        .sum();
-    let usb_mib =
-        USB_MIB.max((needed + needed / 8).div_ceil(MIB as u64 * SECTOR as u64) as u32 + 16);
+    // MiB for the files below a folder, with an eighth more for the tables of the file system.
+    let needed = |folder: &str| {
+        let files = arguments.iter().filter_map(|a| a.split_once('='));
+        let files = files.filter(|(_, target)| target.starts_with(folder));
+        let sizes = files.filter_map(|(source, _)| fs::metadata(source).ok());
+        // Whole blocks of 4 KiB.
+        let bytes: u64 = sizes.map(|file| file.len().next_multiple_of(4096)).sum();
+        (bytes + bytes / 8).div_ceil(MIB as u64 * SECTOR as u64) as u32
+    };
+    // Some is left for tests.
+    let usb_mib = USB_MIB.max(needed("/") + 16);
     let usb_partitions = [(PARTITION_FAT32, MIB, usb_mib * MIB)];
+    // The live disk is in memory, so little is left there.
+    let system = LIVE_SYSTEM_MIB.max(needed("/system/") + 4) * MIB;
+    let user = LIVE_USER_MIB.max(needed("/user/") + 8) * MIB;
+    let live_partitions = [
+        (PARTITION_DELTAFS, MIB, system),
+        (PARTITION_DELTAFS, MIB + system, user),
+    ];
     let partitions: &[Layout] = match (live, usb) {
-        (true, _) => &LIVE_PARTITIONS,
+        (true, _) => &live_partitions,
         (_, true) => &usb_partitions,
         _ => &PARTITIONS,
     };

@@ -1,4 +1,5 @@
-//! IDE disks and CD/DVD drives, transferred by the CPU (PIO).
+//! IDE disks and CD/DVD drives. The controller moves the data of disks (DMA) if it can, otherwise
+//! and for CDs the CPU does (PIO).
 
 use core::arch::asm;
 
@@ -6,6 +7,7 @@ use libdelta::Result;
 use libdelta::delta_abi::errno;
 
 use crate::cd::Packet;
+use crate::dma::Dma;
 use crate::irq::Irq;
 use crate::{Name, SECTOR, capacity, name};
 
@@ -42,10 +44,16 @@ const SET_MULTIPLE: u8 = 0xC6;
 /// Most sectors for each wait.
 const MAX_BLOCK: u8 = 16;
 const FLUSH: [u8; 2] = [0xE7, 0xEA];
+const READ_DMA: [u8; 2] = [0xC8, 0x25];
+const WRITE_DMA: [u8; 2] = [0xCA, 0x35];
+/// After so many failed transfers the CPU moves the data.
+const MOST_FAILURES: u8 = 3;
 
 const PROBE_MS: u64 = 2_000;
 /// A sleeping disk needs several seconds to spin up.
 const COMMAND_MS: u64 = 30_000;
+/// For a transfer by the controller, before the CPU tries it.
+const DMA_MS: u64 = 12_000;
 
 /// The register from which `outsw` reads.
 #[cfg(target_arch = "x86")]
@@ -174,6 +182,9 @@ pub struct Disk {
     long: bool,
     /// Sectors for each wait with [`READ_MULTIPLE`], or 1 without it.
     block: u8,
+    dma: Option<Dma>,
+    /// How many transfers with `dma` failed.
+    failures: u8,
     pub sectors: u64,
     pub name: Name,
     /// A CD or DVD drive; `sectors` belongs to the disc in it.
@@ -205,7 +216,40 @@ impl Disk {
         Ok(())
     }
 
+    /// Lets the controller move `bytes` bytes. Returns `false` if it cannot.
+    fn transfer(&mut self, commands: [u8; 2], lba: u64, bytes: usize) -> bool {
+        let Some(dma) = self.dma else {
+            return false;
+        };
+        let to_memory = commands == READ_DMA;
+        dma.prepare(bytes, to_memory);
+        let result = self.start(commands, lba, bytes / SECTOR).and_then(|()| {
+            dma.start(to_memory);
+            self.channel
+                .irq
+                .wait(DMA_MS, || dma.finished().then_some(()))
+        });
+        let moved = dma.stop();
+        // Also clears the interrupt of the disk.
+        let done = result.and_then(|()| self.channel.wait(COMMAND_MS, 0));
+        if moved && done.is_ok() {
+            return true;
+        }
+        self.failures += 1;
+        if result.is_err() || self.failures >= MOST_FAILURES {
+            libdelta::println!("[disk]   No DMA any more, the disk becomes slower");
+            self.dma = None;
+        }
+        false
+    }
+
     pub fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        if self.transfer(READ_DMA, lba, data.len()) {
+            if let Some(dma) = &self.dma {
+                dma.take(data);
+            }
+            return Ok(());
+        }
         // A disk that forgot its block, or with a damaged sector, gets a second try sector by
         // sector.
         if self.block > 1
@@ -228,6 +272,12 @@ impl Disk {
     }
 
     pub fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        if let Some(dma) = &self.dma {
+            dma.put(data);
+        }
+        if self.transfer(WRITE_DMA, lba, data.len()) {
+            return Ok(());
+        }
         if self.block > 1
             && self
                 .write_blocks(WRITE_MULTIPLE, self.block, lba, data)
@@ -286,21 +336,28 @@ impl Packet for Disk {
     }
 }
 
-/// Finds the disks of a channel. `ports` as in `SdMmioInfo::virt_base`.
-pub fn probe(ports: usize, irq: Irq, found: &mut dyn FnMut(Disk)) {
+/// Finds the disks of a channel. `ports` as in `SdMmioInfo::virt_base`, `dma` is the first port of
+/// its registers for DMA or 0.
+pub fn probe(ports: usize, dma: u16, irq: Irq, found: &mut dyn FnMut(Disk)) {
     let channel = Channel {
         command: ports as u16,
         control: (ports >> 16) as u16,
         irq,
     };
     channel.write_port(channel.control, 0); // interrupts on
+    let mut shared = None;
     for second in [false, true] {
-        if let Some((sectors, long, most, name)) = identify(&channel, second) {
+        if let Some((sectors, long, most, fast, name)) = identify(&channel, second) {
+            if fast && dma != 0 && shared.is_none() {
+                shared = Dma::new(dma).ok();
+            }
             found(Disk {
                 channel,
                 second,
                 long,
                 block: set_block(&channel, second, most),
+                dma: shared.filter(|_| fast),
+                failures: 0,
                 sectors,
                 name,
                 cd: false,
@@ -311,6 +368,8 @@ pub fn probe(ports: usize, irq: Irq, found: &mut dyn FnMut(Disk)) {
                 second,
                 long: false,
                 block: 1,
+                dma: None,
+                failures: 0,
                 sectors: 0,
                 name,
                 cd: true,
@@ -338,8 +397,17 @@ fn set_block(channel: &Channel, second: bool, most: u8) -> u8 {
     }
 }
 
-/// Sectors, whether their numbers have 48 bits, most sectors for each wait, and name.
-fn identify(channel: &Channel, second: bool) -> Option<(u64, bool, u8, Name)> {
+/// Whether the BIOS has set a mode for DMA, from the answer to IDENTIFY: the controller is ready for
+/// it then.
+fn has_dma(identify: &[u8; SECTOR]) -> bool {
+    let word = |i: usize| u16::from_le_bytes([identify[i * 2], identify[i * 2 + 1]]);
+    let ultra = word(53) & 1 << 2 != 0 && word(88) >> 8 != 0;
+    word(49) & 1 << 8 != 0 && (ultra || word(63) >> 8 & 7 != 0)
+}
+
+/// Sectors, whether their numbers have 48 bits, most sectors for each wait, whether it can use DMA,
+/// and name.
+fn identify(channel: &Channel, second: bool) -> Option<(u64, bool, u8, bool, Name)> {
     const NO_CHANNEL: u8 = 0xFF;
     channel.select(0xA0 | u8::from(second) << 4);
     if matches!(channel.read(STATUS), 0 | NO_CHANNEL) {
@@ -361,7 +429,7 @@ fn identify(channel: &Channel, second: bool) -> Option<(u64, bool, u8, Name)> {
     channel.receive(&mut data);
     let (sectors, long) = capacity(&data);
     // The low byte of word 47.
-    (sectors > 0).then(|| (sectors, long, data[94], name(&data)))
+    (sectors > 0).then(|| (sectors, long, data[94], has_dma(&data), name(&data)))
 }
 
 /// Name of a CD drive. IDENTIFY, rejected by such drives, ran just before.

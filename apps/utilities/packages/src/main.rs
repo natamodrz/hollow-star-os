@@ -12,6 +12,7 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::{KeyCode, errno};
+use libdelta::fs::Batch;
 use libdelta::{Result, Shm, fs, println};
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::i18n::tr;
@@ -343,14 +344,15 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
     }
     let mut written = 0;
     let mut result = Ok(());
+    let mut batch = Batch::new()?;
     let mut folder = "";
     for file in package.placed() {
         let parent = file.1.path.rsplit_once('/').map_or("", |p| p.0);
         if parent != folder {
-            result = make_parents(file.1.path);
+            result = make_parents(&mut batch, file.1.path);
             folder = parent;
         }
-        result = result.and_then(|()| write_file(source, file, progress));
+        result = result.and_then(|()| write_file(source, file, &mut batch, progress));
         progress.add(FILE_COST);
         // Also a file that is only partly there is removed.
         written += 1;
@@ -358,32 +360,32 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
             break;
         }
     }
-    if let Err(code) = result {
+    if let Err(code) = result.and_then(|()| batch.finish()) {
         for entry in package.files().flatten().take(written) {
             if !owned(entry.path) {
-                let _ = fs::remove(entry.path);
+                batch.remove(entry.path)?;
             }
         }
+        batch.finish()?;
         if old.is_none() {
             let _ = fs::remove(&record);
         }
         return Err(code);
     }
     for folder in package.values("folder") {
-        make_parents(folder)?;
-        if fs::stat(folder).is_err() {
-            fs::make_dir(folder)?;
-        }
+        make_parents(&mut batch, folder)?;
+        batch.make_dir(folder)?;
     }
     // Files of the older version that the new one no longer has.
     if let Some(old) = old_manifest {
         let mut new_files = Paths::new(package.manifest);
         for entry in package::files(old).flatten() {
             if !new_files.contains(entry.path) {
-                remove_file(entry.path);
+                remove_file(&mut batch, entry.path)?;
             }
         }
     }
+    batch.finish()?;
     fs::write(&record, package.manifest.as_bytes())
 }
 
@@ -433,20 +435,27 @@ impl<'a> Paths<'a> {
 }
 
 /// Writes `entry` of the package at `source`, in parts if it is large.
-fn write_file(source: &str, file: (usize, Entry), progress: &mut Progress) -> Result<()> {
+fn write_file(
+    source: &str,
+    file: (usize, Entry),
+    batch: &mut Batch,
+    progress: &mut Progress,
+) -> Result<()> {
     let entry = file.1;
     let large = entry.size > fs::PART;
     if large {
+        // Its folder may still be missing.
+        batch.finish()?;
         fs::create(entry.path, entry.size as u64)?;
     } else if entry.size == 0 {
-        fs::write(entry.path, &[])?;
+        batch.write(entry.path, &[])?;
     }
     let good = each_part(source, file, |offset, data| {
         progress.add(data.len());
         if large {
             fs::write_part(entry.path, offset as u64, data)
         } else {
-            fs::write(entry.path, data)
+            batch.write(entry.path, data)
         }
     })?;
     // Checked before, so the package changed in the meantime.
@@ -454,34 +463,37 @@ fn write_file(source: &str, file: (usize, Entry), progress: &mut Progress) -> Re
 }
 
 /// Creates the folders above `path` that are missing.
-fn make_parents(path: &str) -> Result<()> {
+fn make_parents(batch: &mut Batch, path: &str) -> Result<()> {
     let mut end = 0;
     while let Some(next) = path[end + 1..].find('/') {
         end += 1 + next;
         let dir = &path[..end];
         if fs::stat(dir).is_err() {
-            fs::make_dir(dir)?;
+            batch.make_dir(dir)?;
         }
     }
     Ok(())
 }
 
 /// Removes a file of a package and the folders above it that it leaves empty.
-fn remove_file(path: &str) {
-    if package::allowed(path) && fs::remove(path).is_ok() {
-        remove_parents(path);
+fn remove_file(batch: &mut Batch, path: &str) -> Result<()> {
+    if package::allowed(path) {
+        batch.remove(path)?;
+        remove_parents(batch, path)?;
     }
+    Ok(())
 }
 
 /// Removes the folders of `path` that are empty now.
-fn remove_parents(path: &str) {
+fn remove_parents(batch: &mut Batch, path: &str) -> Result<()> {
     let mut dir = path;
-    while let Some((parent, _)) = dir.rsplit_once('/') {
-        if !package::allowed(parent) || fs::remove(parent).is_err() {
-            break;
-        }
+    while let Some((parent, _)) = dir.rsplit_once('/')
+        && package::allowed(parent)
+    {
+        batch.remove(parent)?;
         dir = parent;
     }
+    Ok(())
 }
 
 fn button() -> Rect {
@@ -770,20 +782,36 @@ impl Installed {
         let mut progress = Progress::new(window, tr("Removing", "Usuwanie"), files().count());
         // A folder is tried after a row of files in it, not after each of them.
         let folder = |path: &'_ str| path.rfind('/').unwrap_or(0);
-        let mut last = "";
-        for path in files() {
-            if last[..folder(last)] != path[..folder(path)] {
-                remove_parents(last);
+        let mut take = || -> Result<()> {
+            let mut batch = Batch::new()?;
+            let mut last = "";
+            for path in files() {
+                if last[..folder(last)] != path[..folder(path)] {
+                    remove_parents(&mut batch, last)?;
+                }
+                if package::allowed(path) {
+                    batch.remove(path)?;
+                    last = path;
+                }
+                progress.add(1);
             }
-            if package::allowed(path) {
-                let _ = fs::remove(path);
-                last = path;
+            remove_parents(&mut batch, last)?;
+            for folder in package::values(manifest, "folder") {
+                remove_file(&mut batch, folder)?;
             }
-            progress.add(1);
-        }
-        remove_parents(last);
-        for folder in package::values(manifest, "folder") {
-            remove_file(folder);
+            batch.finish()
+        };
+        if take().is_err() {
+            // The package stays in the list, so that it can be tried again.
+            self.message = Some((
+                tr(
+                    "Some files could not be removed.",
+                    "Nie udało się usunąć części plików.",
+                ),
+                WARN_RED,
+            ));
+            sound::play(Sound::Exclamation);
+            return;
         }
         let record = record_path(name);
         let _ = fs::remove(&record);

@@ -1,12 +1,12 @@
 //! Task state segments, one per CPU: the stack for entering Ring 0 and the I/O ports that the
 //! running process may use.
 
-use hal_core::{DeviceList, MAX_CPUS, PortRange};
+use hal_core::{Device, DeviceList, MAX_CPUS, PortRange};
 
 const HEADER_BYTES: usize = 104;
 /// Port ranges of one process.
-pub type OpenPorts = [PortRange; 2 * DeviceList::MAX];
-pub const NO_PORTS: OpenPorts = [PortRange::NONE; 2 * DeviceList::MAX];
+pub type OpenPorts = [PortRange; Device::PORTS * DeviceList::MAX];
+pub const NO_PORTS: OpenPorts = [PortRange::NONE; Device::PORTS * DeviceList::MAX];
 
 /// One bit per port, and the mandatory last byte of ones.
 const BITMAP_BYTES: usize = 65536 / 8 + 1;

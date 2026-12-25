@@ -256,7 +256,11 @@ impl Board for PcBoard {
     fn serial_device(&self) -> Device {
         Device {
             kind: DeviceKind::Serial,
-            ports: [PortRange::new(COM1_PORT, 8), PortRange::NONE],
+            ports: [
+                PortRange::new(COM1_PORT, 8),
+                PortRange::NONE,
+                PortRange::NONE,
+            ],
             memory: None,
             irq: COM1_IRQ,
         }
@@ -267,7 +271,7 @@ impl Board for PcBoard {
         if let Some((start, size)) = self.boot_info.ramdisk {
             disks.add(Device {
                 kind: DeviceKind::RamDisk,
-                ports: [PortRange::NONE; 2],
+                ports: [PortRange::NONE; Device::PORTS],
                 memory: Some((start, size as usize)),
                 irq: 0,
             });
@@ -311,7 +315,7 @@ impl Board for PcBoard {
             bochs::changeable(&screen).unwrap_or((PortRange::NONE, screen.bytes()));
         Some(Device {
             kind: DeviceKind::Screen(screen),
-            ports: [ports, PortRange::NONE],
+            ports: [ports, PortRange::NONE, PortRange::NONE],
             memory: Some((screen.addr, bytes)),
             irq: 0,
         })
@@ -328,8 +332,12 @@ impl Board for PcBoard {
     /// Every PC answers at the ports of the PS/2 controller, although nothing may be connected.
     fn input_devices(&self) -> DeviceList {
         let mut devices = DeviceList::default();
-        let ports = [PortRange::new(0x60, 1), PortRange::new(0x64, 1)];
-        for (ports, irq) in [(ports, 1), ([PortRange::NONE; 2], 12)] {
+        let ports = [
+            PortRange::new(0x60, 1),
+            PortRange::new(0x64, 1),
+            PortRange::NONE,
+        ];
+        for (ports, irq) in [(ports, 1), ([PortRange::NONE; Device::PORTS], 12)] {
             devices.add(Device {
                 kind: DeviceKind::Input,
                 ports,
@@ -343,7 +351,7 @@ impl Board for PcBoard {
     fn clock(&self) -> Device {
         Device {
             kind: DeviceKind::Clock,
-            ports: [PortRange::new(0x70, 2), PortRange::NONE],
+            ports: [PortRange::new(0x70, 2), PortRange::NONE, PortRange::NONE],
             memory: None,
             irq: 0,
         }

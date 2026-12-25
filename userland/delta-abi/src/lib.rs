@@ -174,6 +174,18 @@ pub const MSG_VFS_CHANGES: u64 = 0x388;
 /// if that account has no password. An empty `path` only works for programs of the system while
 /// there are no accounts, else `ENOENT`. Standard edition.
 pub const MSG_VFS_CONSOLE: u64 = 0x389;
+/// Many small changes at once, on the partition of `path`: the `Shm` (`offset` bytes of it) has for each
+/// step its kind (`BATCH_*`), the length of its path and that of its data, as `u32`, then the path
+/// from `/` on and the data. After an error, some of them may be done. Standard edition.
+pub const MSG_VFS_BATCH: u64 = 0x38A;
+/// Creates or replaces a file with the data.
+pub const BATCH_WRITE: u32 = 1;
+/// Creates a folder unless it exists.
+pub const BATCH_MAKE_DIR: u32 = 2;
+/// Removes a file or an empty folder, if it is there.
+pub const BATCH_REMOVE: u32 = 3;
+/// Bytes in front of each path.
+pub const BATCH_HEAD: usize = 12;
 pub const MSG_VFS_ACK: u64 = 0x3FF;
 
 /// Display server IPC opcodes (`svc.fb`).
@@ -1399,7 +1411,8 @@ pub struct SdMmioInfo {
     pub kind: u32,
 }
 
-/// [`SdMmioInfo::kind`]: one IDE channel.
+/// [`SdMmioInfo::kind`]: one IDE channel. The upper 16 bits are the first port of its registers for
+/// bus master DMA, or 0 without them.
 pub const DISK_IDE: u32 = 1;
 /// [`SdMmioInfo::kind`]: AHCI controller.
 pub const DISK_AHCI: u32 = 2;

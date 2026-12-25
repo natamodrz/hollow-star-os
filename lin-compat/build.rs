@@ -9,6 +9,7 @@ fn main() {
         "src/calls.c",
         "src/memory.c",
         "src/files.c",
+        "src/terminals.c",
         "src/names.c",
         "src/threads.c",
         "src/graphics.c",

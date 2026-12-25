@@ -87,6 +87,53 @@ static uintptr_t use_kept(size_t length) {
     return 0;
 }
 
+/* Maps of `memfd_create`, which our C library really shares. */
+#define MEMORIES 64
+static struct {
+    uintptr_t at;
+    size_t length;
+} memories[MEMORIES];
+
+long linux_memfd(const char *name, unsigned flags) {
+    enum { CLOSE = 1, SEALING = 2 };
+    return result(memfd_create(name, flags & (CLOSE | SEALING)));
+}
+
+static int is_memory(int fd) {
+    return fcntl(fd, F_GET_SEALS, 0) >= 0;
+}
+
+static int memory_at(uintptr_t at) {
+    for (int i = 0; i < MEMORIES; i++)
+        if (memories[i].length && at >= memories[i].at && at - memories[i].at < memories[i].length)
+            return i;
+    return -1;
+}
+
+static long map_memory(size_t length, int protection, int fd, long offset) {
+    for (int i = 0; i < MEMORIES; i++) {
+        if (memories[i].length) continue;
+        void *at = mmap(0, length, protection, MAP_SHARED, fd, offset);
+        if (at == MAP_FAILED) return result(-1);
+        memories[i].at = (uintptr_t)at;
+        memories[i].length = PAGE_UP(length);
+        return (long)at;
+    }
+    return -ENOMEM;
+}
+
+/* Everything that is mapped is in memory: programs ask to learn whether an address is mapped. */
+long linux_mincore(uintptr_t at, size_t length, unsigned char *out) {
+    if (at % PAGE) return -EINVAL;
+    size_t pages = PAGE_UP(length) / PAGE;
+    if (!at || at >= USER_END || at + length > USER_END) return -ENOMEM;
+    /* The kernel refuses to wait at an address that is not there. */
+    for (size_t i = 0; i < pages; i++)
+        if (delta_call(FOREIGN, FOREIGN_WAIT, at + i * PAGE, 0, 0) == -EFAULT) return -ENOMEM;
+    memset(out, 1, pages);
+    return 0;
+}
+
 /* Zeroed memory at `at`, whatever was there before. */
 static long map_over(uintptr_t at, size_t length) {
     if (!threads_used) {
@@ -135,6 +182,8 @@ long linux_mprotect(uintptr_t at, size_t length, int protection) {
     if (!length) return 0;
     long wanted = rights(protection);
     if (wanted < 0) return wanted;
+    /* Shared memory can always be read and written. */
+    if (memory_at(at) >= 0) return protection & PROT_EXEC ? -EACCES : 0;
     long error = delta_call(VM_PROTECT, at, PAGE_UP(length) / PAGE, wanted, 0);
     return error == -EFAULT ? -ENOMEM : error < 0 ? error : 0;
 }
@@ -143,6 +192,13 @@ long linux_munmap(uintptr_t at, size_t length) {
     if (at % PAGE || !length || at + length < at) return -EINVAL;
     /* Our own code and shared memory are elsewhere, and the kernel refuses other addresses. */
     if (at < OWN_END && at + length > OWN_START) return -EINVAL;
+    int memory = memory_at(at);
+    if (memory >= 0) {
+        /* Only as a whole. */
+        if (at != memories[memory].at || PAGE_UP(length) < memories[memory].length) return 0;
+        memories[memory].length = 0;
+        return result(munmap((void *)at, length));
+    }
     linux_msync(at, length);
     for (int i = 0; i < SHARED; i++)
         if (shared[i].length && at <= shared[i].at &&
@@ -158,6 +214,8 @@ long linux_munmap(uintptr_t at, size_t length) {
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset) {
     int anonymous = flags & MAP_ANONYMOUS;
     if (!length || length > USER_END || offset % PAGE) return -EINVAL;
+    if ((flags & MAP_SHARED) && !anonymous && !(flags & MAP_FIXED) && is_memory(fd))
+        return map_memory(length, protection, fd, offset);
     struct shared *file = 0;
     if ((flags & MAP_SHARED) && !anonymous && (protection & PROT_WRITE)) {
         for (int i = 0; i < SHARED && !file; i++)

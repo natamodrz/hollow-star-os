@@ -3,6 +3,7 @@
 use core::fmt::Write;
 
 use libdelta::delta_abi::errno;
+use libdelta::fs::Batch;
 use libdelta::{Result, fs};
 use libdelta_ui::Text;
 
@@ -66,7 +67,9 @@ pub fn all(from: &str, to: &str, done: &mut impl FnMut() -> bool) -> Result<()> 
     let mut mark = Path::from(to);
     mark.push_str(MARK);
     fs::write(&mark, b"This copy is not complete.\n")?;
-    folder(from, to, done)?;
+    let mut batch = Batch::new()?;
+    folder(from, to, &mut batch, done)?;
+    batch.finish()?;
     fs::remove(&mark)
 }
 
@@ -81,16 +84,14 @@ fn make_way(path: &str) -> Result<()> {
     fs::make_dir(path)
 }
 
-fn folder(from: &str, to: &str, done: &mut impl FnMut() -> bool) -> Result<()> {
+fn folder(from: &str, to: &str, batch: &mut Batch, done: &mut impl FnMut() -> bool) -> Result<()> {
     each(from, |name, is_folder| {
         let (source, target) = (joined(from, name)?, joined(to, name)?);
         if is_folder {
-            if fs::stat(&target).is_err() {
-                fs::make_dir(&target)?;
-            }
-            return folder(&source, &target, done);
+            batch.make_dir(&target)?;
+            return folder(&source, &target, batch, done);
         }
-        file(&source, &target)?;
+        file(&source, &target, batch)?;
         match done() {
             true => Ok(()),
             false => Err(errno::EINTR),
@@ -98,14 +99,16 @@ fn folder(from: &str, to: &str, done: &mut impl FnMut() -> bool) -> Result<()> {
     })
 }
 
-fn file(from: &str, to: &str) -> Result<()> {
+fn file(from: &str, to: &str, batch: &mut Batch) -> Result<()> {
     let size = fs::stat(from)?.size;
     if size == 0 {
-        return fs::create(to, 0);
+        return batch.write(to, &[]);
     }
     if size <= fs::PART {
-        return fs::write(to, &fs::read(from)?);
+        return batch.write(to, &fs::read(from)?);
     }
+    // The folder of the file may still be missing.
+    batch.finish()?;
     fs::create(to, size as u64)?;
     for at in (0..size).step_by(fs::PART) {
         let part = fs::read_part(from, at as u64, fs::PART.min(size - at))?;

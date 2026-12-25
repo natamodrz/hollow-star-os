@@ -27,7 +27,7 @@ hollow-star-os/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
 │   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, PCI disk controllers, CPUID, ACPI RSDP/MADT, linker script)
 ├── drivers/
-│   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI, CD/DVD and audio CDs (ATAPI) and RAM disks (svc.blk)
+│   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI, CD/DVD and audio CDs (ATAPI) and RAM disks (svc.blk); dma.rs: DMA for IDE
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb), Intel HD VSync, HW cursor, BCS blitter, and Haswell 3D RCS0 (render.rs)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
@@ -49,7 +49,7 @@ hollow-star-os/
 │   ├── netdrive/             # Clients for network drives without a heap: ftp.rs, smb.rs (SMB 2), ntlm.rs (NTLMv2), with host tests
 │   ├── netfs/                # Ring-3 server of network drives (svc.netfs): /net/<name>, one thread for each drive
 │   ├── swapd/                # Ring-3 pager: keeps the swap file /user/.swap for the kernel
-│   └── vfsd/                 # Ring-3 file server (svc.vfs); counters.rs: what programs and disks read and wrote
+│   └── vfsd/                 # Ring-3 file server (svc.vfs); counters.rs: what programs and disks read and wrote (fs/src/batch.rs: many files at once)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, PS/2 set-1 to USB usage table in scancode.rs, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, files, print!/println!, net.rs: sockets, DNS, ping, HTTP
@@ -77,7 +77,7 @@ hollow-star-os/
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts), host.rs (drawing by the computer of a virtual machine), examples/bdf.rs and ttf.rs (the console font for X11 and as TrueType); defaults.cfg = default values of settings (/system/config/defaults.cfg)
 │   └── libneutron/           # Neutron declarative UI framework (TBA-3): CSS-like StyleSheet, Flex/Grid responsive layout, widgets, dialogs, NeutronApp
-├── lin-compat/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files, names.c (symbolic links), threads.c, graphics.c (calls from libs/: libEGL, libGLESv2 and libOpenCL for those programs); tests/ for the smoke test
+├── lin-compat/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files, names.c (symbolic links), threads.c, terminals.c (/dev/ptmx), graphics.c (calls from libs/: libEGL, libGLESv2, libOpenCL and libGLX for those programs); tests/ for the smoke test
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
 │   ├── src/image.rs          # Places the program in memory
@@ -148,6 +148,7 @@ hollow-star-os/
     ├── wayland-scanner.py    # Makes C files of Wayland protocols (XML), like wayland-scanner
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
     ├── linux-package.py      # Makes the package with Debian for lin-compat from a rootfs archive
+    ├── debian-fetch.py      # Downloads packages of Debian and what they need, for linux-package.py
     ├── fetch.sh             # Downloads sources of ports: several tries, and a mirror
     ├── linux-libs.sh        # Builds the graphics libraries of lin-compat/libs for programs made for Linux
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c

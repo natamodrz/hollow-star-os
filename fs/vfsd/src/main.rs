@@ -16,11 +16,12 @@ use changes::Changes;
 use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
     FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
-    MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL,
-    MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
-    MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK,
-    SVC_SD, SVC_USB, SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY, VFS_WRITE_SOON, VfsPacket,
-    VfsPartitionStat, errno, kernel_console as ask, pack_msg, unpack_msg,
+    MSG_VFS_BATCH, MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
+    MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
+    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT,
+    MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY,
+    VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno, kernel_console as ask, pack_msg,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_lookup, service_register, uptime_ms,
@@ -28,7 +29,7 @@ use libdelta::{
 };
 use usb::Usb;
 use vfs_core::accounts::{self, Access, Caller, Change, Guard};
-use vfs_core::disk::{CACHE_BYTES, Cached, Error};
+use vfs_core::disk::{CACHE_BYTES, Cached, Error, LARGE_BYTES, MOST_LARGE};
 use vfs_core::proc::Reader;
 use vfs_core::table::Table;
 use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs};
@@ -62,6 +63,13 @@ fn serve() -> Result<()> {
         }
     }
     let mut files = Vfs::mount(disks);
+    let main = match files.disk_of("user") {
+        None => files.disk_of("system"),
+        user => user,
+    };
+    if let (Some(disk), Some(memory)) = (main, large_memory()) {
+        disk.keep_large(memory);
+    }
     files.read_accounts();
     files.set_kernel(&programs::System);
     let mut usb = Usb::new(&buffer)?;
@@ -149,6 +157,7 @@ fn is_change(tag: u64) -> bool {
             | MSG_VFS_CREATE
             | MSG_VFS_WRITE_AT
             | MSG_VFS_MKDIR
+            | MSG_VFS_BATCH
             | MSG_VFS_REMOVE
             | MSG_VFS_RENAME
     )
@@ -237,6 +246,21 @@ fn seed() -> u64 {
     // has the instruction.
     let counter = unsafe { _rdtsc() };
     counter ^ uptime_ms().rotate_left(32)
+}
+
+/// Memory to keep the files of programs and libraries that were read last, or `None` if the
+/// computer has too little for it.
+fn large_memory() -> Option<&'static mut [u8]> {
+    const LEAST: usize = 2 * 1024 * 1024;
+    let free = libdelta::sys_caps().ok()?.ram_free_bytes / 20;
+    let bytes = usize::try_from(free).unwrap_or(usize::MAX).min(MOST_LARGE);
+    if bytes < LEAST {
+        return None;
+    }
+    let bytes = bytes - bytes % LARGE_BYTES;
+    let start = vm_allocate(bytes / PAGE).ok()?;
+    // SAFETY: as in `cache_memory`.
+    Some(unsafe { core::slice::from_raw_parts_mut(start, bytes) })
 }
 
 fn cache_memory() -> Result<&'static mut [u8]> {
@@ -389,6 +413,17 @@ fn handle(
             files
                 .change_account(path, change, seed())
                 .map_err(Error::errno)?;
+        }
+        MSG_VFS_BATCH => {
+            let memory = memory()?;
+            let bytes = usize::try_from(packet.offset).map_err(|_| errno::EINVAL)?;
+            let data = memory.get(..bytes).ok_or(errno::EINVAL)?;
+            let names = *files.names();
+            let allowed = |path: &str, removes: bool| {
+                let home = *caller != Caller::System && accounts::is_home(&names, path);
+                !(removes && home) && accounts::allowed(caller, &names, path, Access::Write)
+            };
+            files.batch(path, data, &allowed).map_err(Error::errno)?;
         }
         MSG_VFS_MKDIR => files.make_dir(path).map_err(Error::errno)?,
         MSG_VFS_REMOVE => files.remove(path).map_err(Error::errno)?,

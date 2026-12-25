@@ -153,10 +153,15 @@ impl PortRange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Device {
     pub kind: DeviceKind,
-    pub ports: [PortRange; 2],
+    pub ports: [PortRange; Self::PORTS],
     /// Physical address and size of its registers or data.
     pub memory: Option<(u64, usize)>,
     pub irq: u8,
+}
+
+impl Device {
+    /// Most ranges of ports of one device.
+    pub const PORTS: usize = 3;
 }
 
 /// Devices of one driver process.

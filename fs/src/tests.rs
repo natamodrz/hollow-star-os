@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
+use crate::batch::Batch;
 use crate::deltafs::{self, DeltaFs, ROLE_SYSTEM, ROLE_USER, crc32};
-use crate::disk::{CACHE_BYTES, Cached, Disk, Error, Partition, Result, SECTOR, put};
+use crate::disk::{CACHE_BYTES, Cached, Disk, Error, LARGE_BYTES, Partition, Result, SECTOR, put};
 use crate::ext2::Ext2;
 use crate::fat32::Fat32;
 use crate::iso9660::Iso9660;
 use crate::{Entry, FileSystem, PARTITION_DELTAFS, PARTITION_FAT32, Vfs, partitions, proc};
+use delta_abi::{BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE};
 
 /// Disk in memory. Sectors never written are zero.
 #[derive(Clone, Default)]
@@ -270,6 +272,239 @@ fn deltafs_survives_power_failure_at_any_time() {
         assert_eq!(fs.free_bytes(&mut disk).unwrap(), free);
         if done {
             assert!(a.is_err() && seen_new);
+            break;
+        }
+    }
+}
+
+/// A request with many steps, whose paths begin with `/disk/`.
+#[derive(Default)]
+struct Steps(Vec<u8>);
+
+impl Steps {
+    fn add(&mut self, kind: u32, path: &str, data: &[u8]) -> &mut Self {
+        let path = format!("/disk/{path}");
+        for number in [kind, path.len() as u32, data.len() as u32] {
+            self.0.extend(number.to_le_bytes());
+        }
+        self.0.extend(path.as_bytes());
+        self.0.extend(data);
+        self
+    }
+
+    fn run(&self, fs: &mut dyn FileSystem, disk: &mut dyn Disk) -> Result<()> {
+        fs.batch(
+            disk,
+            &Batch {
+                data: &self.0,
+                mount: "disk",
+                session: None,
+                names: Default::default(),
+                allowed: &|path, removes| !path.ends_with(if removes { "kept" } else { "secret" }),
+            },
+        )
+    }
+}
+
+/// Folders with files of many sizes, then half of them again and a few taken away.
+fn many_steps() -> (Steps, Vec<(String, Vec<u8>)>) {
+    let (mut steps, mut files) = (Steps::default(), Vec::new());
+    for i in 0..300 {
+        let folder = format!("a{}/b{}", i / 40, i / 7);
+        steps.add(BATCH_MAKE_DIR, &format!("a{}", i / 40), &[]);
+        steps.add(BATCH_MAKE_DIR, &folder, &[]);
+        let path = format!("{folder}/file {i}");
+        let data = pattern(i * 37 % 9000, i);
+        steps.add(BATCH_WRITE, &path, &data);
+        files.push((path, data));
+    }
+    for (i, (path, data)) in files.iter_mut().enumerate().step_by(2) {
+        *data = pattern(i * 53 % 6000, i + 1);
+        steps.add(BATCH_WRITE, path, data);
+    }
+    for _ in 0..20 {
+        let (path, _) = files.remove(120);
+        steps.add(BATCH_REMOVE, &path, &[]);
+    }
+    // Not there, and not empty.
+    steps.add(BATCH_REMOVE, "nothing", &[]);
+    steps.add(BATCH_REMOVE, "a0", &[]);
+    (steps, files)
+}
+
+fn does_many_steps(disk: &mut Ram, mount: &dyn Fn(&mut dyn Disk) -> Box<dyn FileSystem>) {
+    let mut fs = mount(disk);
+    let free = fs.free_bytes(disk).unwrap();
+    let (steps, files) = many_steps();
+    for _ in 0..2 {
+        steps.run(&mut *fs, disk).unwrap();
+        fs = mount(disk);
+        for (path, data) in &files {
+            assert!(content(&mut *fs, disk, path).unwrap() == *data, "{path}");
+        }
+        assert_eq!(names(&mut *fs, disk, "").len(), 8);
+    }
+    let mut steps = Steps::default();
+    for (path, _) in &files {
+        steps.add(BATCH_REMOVE, path, &[]);
+    }
+    for i in 0..300 {
+        steps.add(BATCH_REMOVE, &format!("a{}/b{}", i / 40, i / 7), &[]);
+    }
+    for i in 0..8 {
+        steps.add(BATCH_REMOVE, &format!("a{i}"), &[]);
+    }
+    steps.run(&mut *fs, disk).unwrap();
+    assert_eq!(names(&mut *fs, disk, ""), [""; 0]);
+    // The first folder of FAT32 keeps the size that it has reached.
+    assert!(free - fs.free_bytes(disk).unwrap() < 4096);
+    // What the caller may not do, and what makes no sense.
+    let mut steps = Steps::default();
+    steps.add(BATCH_WRITE, "secret", &[]);
+    assert_eq!(steps.run(&mut *fs, disk), Err(Error::Denied));
+    let mut steps = Steps::default();
+    steps.add(BATCH_REMOVE, "kept", &[]);
+    assert_eq!(steps.run(&mut *fs, disk), Err(Error::Denied));
+    let cut = Steps(Steps::default().add(BATCH_WRITE, "a", b"text").0[..20].to_vec());
+    assert_eq!(cut.run(&mut *fs, disk), Err(Error::BadName));
+}
+
+#[test]
+fn deltafs_does_many_steps() {
+    let mut disk = Ram::new(16);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    does_many_steps(&mut disk, &|disk| Box::new(DeltaFs::mount(disk).unwrap()));
+}
+
+#[test]
+fn fat32_does_many_steps() {
+    let mut disk = Ram::new(34);
+    Fat32::format(&mut disk, "boot").unwrap();
+    does_many_steps(&mut disk, &|disk| Box::new(Fat32::mount(disk).unwrap()));
+}
+
+/// A disk that keeps what was written since the last flush in memory, and at a power failure has
+/// written only some of it, in any order.
+struct Forgetful {
+    disk: Ram,
+    pending: Vec<(u64, [u8; SECTOR])>,
+    /// Number of requests until the power fails.
+    left: usize,
+}
+
+impl Forgetful {
+    fn step(&mut self) -> Result<()> {
+        self.left = self.left.checked_sub(1).ok_or(Error::Io)?;
+        Ok(())
+    }
+
+    fn fail(mut self, mut random: usize) -> Ram {
+        for (lba, sector) in self.pending {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12345) % (1 << 31);
+            // Whole blocks: the file system relies on a block being written completely.
+            if (random >> 16).wrapping_add(lba as usize / 8) % 2 == 0 {
+                self.disk.write(lba, &sector).unwrap();
+            }
+        }
+        self.disk
+    }
+}
+
+impl Disk for Forgetful {
+    fn sectors(&self) -> u64 {
+        self.disk.sectors
+    }
+
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        self.disk.read(lba, data)?;
+        let count = (data.len() / SECTOR) as u64;
+        for (at, sector) in &self.pending {
+            if (lba..lba + count).contains(at) {
+                data[(at - lba) as usize * SECTOR..][..SECTOR].copy_from_slice(sector);
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        self.step()?;
+        for (i, sector) in data.as_chunks::<SECTOR>().0.iter().enumerate() {
+            self.pending.push((lba + i as u64, *sector));
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.step()?;
+        for (lba, sector) in self.pending.drain(..) {
+            self.disk.write(lba, &sector)?;
+        }
+        Ok(())
+    }
+}
+
+/// Every file is as before or as after each change, whatever the disk had really written.
+#[test]
+fn deltafs_batch_survives_power_failure() {
+    let mut disk = Ram::new(4);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    let mut before = Steps::default();
+    let old = |i: usize| pattern(i * 97 % 9000 + 1, i);
+    let new = |i: usize| pattern(i * 61 % 9000 + 1, i + 9);
+    for i in 0..16 {
+        before.add(BATCH_WRITE, &format!("{i}"), &old(i));
+    }
+    before.run(&mut fs, &mut disk).unwrap();
+    let mut steps = Steps::default();
+    for i in 0..16 {
+        steps.add(BATCH_MAKE_DIR, &format!("d{}", i / 4), &[]);
+        steps.add(BATCH_WRITE, &format!("d{}/{i}", i / 4), &new(i));
+        steps.add(BATCH_WRITE, &format!("{i}"), &new(i));
+        steps.add(BATCH_REMOVE, &format!("{}", (i + 15) % 16), &[]);
+    }
+    for left in 0.. {
+        let mut done = false;
+        for random in 0..4 {
+            let mut fs = fs;
+            let mut broken = Forgetful {
+                disk: disk.clone(),
+                pending: Vec::new(),
+                left,
+            };
+            done = steps.run(&mut fs, &mut broken).is_ok();
+            let mut disk = broken.fail(random * 7919 + left);
+            let mut fs = DeltaFs::mount(&mut disk).unwrap();
+            for i in 0..16 {
+                match content(&mut fs, &mut disk, &format!("{i}")) {
+                    Ok(data) => assert!(data == old(i) || data == new(i), "{left}: {i}"),
+                    Err(error) => assert_eq!(error, Error::NotFound),
+                }
+                if let Ok(data) = content(&mut fs, &mut disk, &format!("d{}/{i}", i / 4)) {
+                    assert!(data == new(i), "{left}: d/{i}");
+                }
+            }
+            // The free space is right.
+            let free = fs.free_bytes(&mut disk).unwrap();
+            for name in names(&mut fs, &mut disk, "") {
+                if name.starts_with('d') {
+                    for inner in names(&mut fs, &mut disk, &name) {
+                        fs.remove(&mut disk, &format!("{name}/{inner}")).unwrap();
+                    }
+                }
+                fs.remove(&mut disk, &name).unwrap();
+            }
+            assert!(fs.free_bytes(&mut disk).unwrap() >= free);
+            let mut empty = Ram::new(4);
+            DeltaFs::format(&mut empty, ROLE_USER, "USER").unwrap();
+            let mut fresh = DeltaFs::mount(&mut empty).unwrap();
+            // The first folder keeps the size that it has reached.
+            assert_eq!(
+                fs.free_bytes(&mut disk).unwrap().div_ceil(16384),
+                fresh.free_bytes(&mut empty).unwrap().div_ceil(16384)
+            );
+        }
+        if done {
             break;
         }
     }
@@ -575,6 +810,35 @@ fn cache_returns_what_was_written() {
             disk.write(lba, &[(lba + round) as u8; SECTOR]).unwrap();
             disk.read(lba, &mut sector).unwrap();
             assert_eq!(sector, [(lba + round) as u8; SECTOR]);
+        }
+    }
+}
+
+#[test]
+fn cache_of_long_reads_returns_what_was_written() {
+    let (mut memory, mut large) = (vec![0; CACHE_BYTES], vec![0; 5 * LARGE_BYTES]);
+    let mut copy = pattern(1024 * 1024, 3);
+    let mut disk = Ram::new(1);
+    disk.write(0, &copy).unwrap();
+    let mut disk = Cached::new(disk, &mut memory);
+    disk.keep_large(&mut large);
+    let mut value = 1usize;
+    let mut random = |limit: usize| {
+        value = value.wrapping_mul(1_103_515_245).wrapping_add(12345) % (1 << 31);
+        (value >> 8) % limit
+    };
+    for round in 0..2000 {
+        let count = 1 + random(400);
+        let lba = random(2048 - count);
+        let bytes = lba * SECTOR..(lba + count) * SECTOR;
+        if round % 5 == 0 {
+            let data = pattern(count * SECTOR, round);
+            disk.write(lba as u64, &data).unwrap();
+            copy[bytes].copy_from_slice(&data);
+        } else {
+            let mut data = vec![0; count * SECTOR];
+            disk.read(lba as u64, &mut data).unwrap();
+            assert!(data == copy[bytes], "{round}");
         }
     }
 }

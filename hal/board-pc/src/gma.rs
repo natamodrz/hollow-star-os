@@ -240,7 +240,7 @@ pub unsafe fn blitter(screen: &FramebufferInfo) -> Option<Device> {
     let info = spare_memory(read, screen, gma.memory, gma.reserved)?;
     Some(Device {
         kind: DeviceKind::Blitter(info),
-        ports: [PortRange::NONE; 2],
+        ports: [PortRange::NONE; Device::PORTS],
         memory: Some(((gma.registers + COMMANDS).into(), 4096)),
         irq: 0,
     })

@@ -433,7 +433,7 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
     let device = devices.iter().nth(index).ok_or(errno::ENODEV)?;
     let (kind, virt_base) = match (device.kind, device.memory) {
         (DeviceKind::Ac97, _) => {
-            let [mixer, controller] = device.ports.map(|p| usize::from(p.start));
+            let [mixer, controller, _] = device.ports.map(|p| usize::from(p.start));
             (AUDIO_AC97, mixer | controller << 16)
         }
         (DeviceKind::Uhci, _) => (USB_UHCI, device.ports[0].start.into()),
@@ -482,8 +482,8 @@ fn disk_controller(me: Current, index: usize) -> Result<SdMmioInfo, isize> {
     let mut irq_num = device.irq.into();
     let (kind, virt_base) = match device.kind {
         DeviceKind::Ide => {
-            let [command, control] = device.ports.map(|p| usize::from(p.start));
-            (DISK_IDE, command | control << 16)
+            let [command, control, dma] = device.ports.map(|p| usize::from(p.start));
+            (DISK_IDE | (dma as u32) << 16, command | control << 16)
         }
         DeviceKind::Ahci => (DISK_AHCI, map(Access::Device)?),
         DeviceKind::RamDisk => {

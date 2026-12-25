@@ -98,6 +98,8 @@ static int open_filled(const char *seen, const char *real, int flags) {
 long linux_open(int folder, const char *path, int flags, int mode) {
     enum { ONLY_PATH = 0x200000 };
     char real[PATH_LENGTH];
+    if ((uintptr_t)path >= PAGE && (uintptr_t)path < USER_END && !strncmp(path, "/dev/pt", 7))
+        return open_pty(path, flags);
     long kind = find_file(folder, path, !(flags & O_NOFOLLOW), real);
     if (kind < 0) return kind;
     if (kind == LINK && !(flags & ONLY_PATH)) return -ELOOP;
@@ -123,6 +125,7 @@ long linux_close(int fd) {
         if (folder->list) closedir(folder->list);
         folder->used = 0;
     }
+    close_pty(fd);
     return result(close(fd));
 }
 
@@ -223,6 +226,9 @@ long linux_ioctl(int fd, unsigned long request, void *argument) {
     enum { TCGETS = 0x5401, TCSETS = 0x5402, TCSETSF = 0x5404 };
     struct termios settings;
     struct linux_termios *theirs = argument;
+    int known;
+    long answer = pty_ioctl(fd, request, argument, &known);
+    if (known) return answer;
     if (request >= TCSETS && request <= TCSETSF) {
         if (tcgetattr(fd, &settings)) return result(-1);
         settings.c_iflag = theirs->flags[0];

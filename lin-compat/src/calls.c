@@ -75,6 +75,7 @@ static long new_process(struct frame *frame, unsigned long flags, uintptr_t stac
     int child = fork();
     if (child < 0) return result(-1);
     if (child) {
+        pty_forked();
         if (flags & PARENT) *parent_id = child;
         return child;
     }
@@ -181,6 +182,16 @@ static long give_ids(int id, int *real, int *effective, int *saved) {
     return 0;
 }
 
+static unsigned long free_memory(void) {
+    char text[1024];
+    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? 0 : read(fd, text, sizeof text - 1);
+    if (fd >= 0) close(fd);
+    text[n > 0 ? n : 0] = 0;
+    const char *line = strstr(text, "MemFree:");
+    return line ? strtoul(line + 8, 0, 10) << 10 : 0;
+}
+
 /* `struct rusage` of Linux. */
 #define RUSAGE_BYTES 144
 
@@ -214,6 +225,7 @@ static long call(struct frame *f) {
     case 24: return delta_call(1, 0, 0, 0, 0), 0; /* sched_yield */
     case 25: return linux_mremap(a, b, c, d);
     case 26: return linux_msync(a, b);
+    case 27: return linux_mincore(a, b, P(c));
     case 28: return 0; /* madvise: only advice */
     case 32: {
         long copy = result(dup(a));
@@ -306,6 +318,23 @@ static long call(struct frame *f) {
         clock_gettime(CLOCK_MONOTONIC, &now);
         return now.tv_sec * 100 + now.tv_nsec / 10000000;
     }
+    case 99: { /* sysinfo */
+        struct {
+            long uptime;
+            unsigned long loads[3], total, free, shared, buffers, swap, free_swap;
+            unsigned short processes, pad;
+            unsigned long high, free_high;
+            unsigned unit;
+        } *out = P(a);
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        memset(out, 0, sizeof *out);
+        out->uptime = now.tv_sec;
+        out->total = sysconf(_SC_PHYS_PAGES) * PAGE;
+        out->free = free_memory();
+        out->unit = 1;
+        return 0;
+    }
     case 102:
     case 107: return user(getuid());
     case 104:
@@ -328,6 +357,10 @@ static long call(struct frame *f) {
     case 124: return getpgrp();
     case 130: return result(sigsuspend(&(sigset_t){*(unsigned long *)P(a) << 1}));
     case 131: return 0; /* sigaltstack */
+    case 140: return 20; /* getpriority: 20 - 0 */
+    case 141:
+    case 144: return 0; /* setpriority, sched_setscheduler: only wishes */
+    case 145: return 0; /* sched_getscheduler */
     case 137: return WITH_PATH(AT_FDCWD, P(a), statfs(real, P(b)));
     case 138: { /* fstatfs; the structure is the same */
         char real[PATH_LENGTH];
@@ -402,6 +435,9 @@ static long call(struct frame *f) {
     case 273: return 0; /* set_robust_list */
     case 293: return result(pipe2(P(a), b));
     case 316: return linux_rename(a, P(b), c, P(d), e);
+    case 319: return linux_memfd(P(a), b);
+    case 334:
+    case 435: return -ENOSYS; /* rseq and clone3: the C library has another way */
     case 318: return result(getrandom(P(a), b, c));
 #ifdef __x86_64__
     case GRAPHICS_CALL: return graphics_call(a, P(b));

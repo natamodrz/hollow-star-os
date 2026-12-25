@@ -1,7 +1,8 @@
 //! Files, served by `svc.vfs`.
 
 use delta_abi::{
-    LOGIN_ALL_OUT, LOGIN_LOCK, MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
+    BATCH_HEAD, BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE, LOGIN_ALL_OUT, LOGIN_LOCK,
+    MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_BATCH, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
     MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
     MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
     MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_LONG_PATH,
@@ -183,6 +184,81 @@ pub fn write_part(path: &str, offset: u64, data: &[u8]) -> Result<()> {
 
 /// Size of the parts in which large files are copied.
 pub const PART: usize = 1024 * 1024;
+
+/// Many small changes, sent to the file server together: much faster than one by one. They are done
+/// in their order, at the latest in [`Batch::finish`]. After an error, some may be done.
+pub struct Batch {
+    memory: Shm,
+    len: usize,
+    /// The first path, which tells the partition.
+    first: ([u8; 255], usize),
+}
+
+impl Batch {
+    pub fn new() -> Result<Self> {
+        let memory = Shm::new(PART + 4096)?;
+        Ok(Self {
+            memory,
+            len: 0,
+            first: ([0; 255], 0),
+        })
+    }
+
+    /// Creates or replaces a file. `data` is at most [`PART`] long.
+    pub fn write(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        self.add(BATCH_WRITE, path, data)
+    }
+
+    /// Creates a folder unless it exists.
+    pub fn make_dir(&mut self, path: &str) -> Result<()> {
+        self.add(BATCH_MAKE_DIR, path, &[])
+    }
+
+    /// Removes a file or an empty folder, if it is there.
+    pub fn remove(&mut self, path: &str) -> Result<()> {
+        self.add(BATCH_REMOVE, path, &[])
+    }
+
+    fn add(&mut self, kind: u32, path: &str, data: &[u8]) -> Result<()> {
+        let partition = |path: &[u8]| {
+            let end = path.iter().skip(1).position(|b| *b == b'/');
+            end.map_or(path.len(), |end| end + 1)
+        };
+        let bytes = BATCH_HEAD + path.len() + data.len();
+        let first = &self.first.0[..self.first.1];
+        let other = first[..partition(first)] != path.as_bytes()[..partition(path.as_bytes())];
+        if self.len > 0 && (other || self.len + bytes > self.memory.len()) {
+            self.finish()?;
+        }
+        let place = self.memory.get_mut(self.len..self.len + bytes);
+        let place = place.ok_or(errno::EINVAL)?;
+        if self.len == 0 {
+            let to = self.first.0.get_mut(..path.len()).ok_or(errno::EINVAL)?;
+            to.copy_from_slice(path.as_bytes());
+            self.first.1 = path.len();
+        }
+        let numbers = [kind, path.len() as u32, data.len() as u32];
+        let (head, rest) = place.split_at_mut(BATCH_HEAD);
+        for (to, number) in head.chunks_mut(4).zip(numbers) {
+            to.copy_from_slice(&number.to_le_bytes());
+        }
+        rest[..path.len()].copy_from_slice(path.as_bytes());
+        rest[path.len()..].copy_from_slice(data);
+        self.len += bytes;
+        Ok(())
+    }
+
+    /// Does what is left. More can follow.
+    pub fn finish(&mut self) -> Result<()> {
+        let len = core::mem::take(&mut self.len);
+        if len == 0 {
+            return Ok(());
+        }
+        let path = core::str::from_utf8(&self.first.0[..self.first.1]);
+        let path = path.map_err(|_| errno::EINVAL)?;
+        request_at(MSG_VFS_BATCH, path, len as u64, Some(&self.memory)).map(drop)
+    }
+}
 
 pub fn make_dir(path: &str) -> Result<()> {
     request(MSG_VFS_MKDIR, path, None).map(drop)

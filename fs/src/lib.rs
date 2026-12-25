@@ -6,6 +6,7 @@
 
 pub mod accounts;
 pub mod audio;
+pub mod batch;
 pub mod deltafs;
 pub mod disk;
 pub mod ext2;
@@ -26,6 +27,7 @@ use audio::AudioCd;
 
 use accounts::{Caller, Change, Names, Refusal, Session};
 
+use batch::{Batch, Step};
 use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
 use disk::{Disk, Error, Partition, Result, SECTOR, Unflushed, u16_at, u32_at};
 use ext2::Ext2;
@@ -111,6 +113,18 @@ pub trait FileSystem {
     /// Removes a file or an empty directory.
     fn remove(&mut self, _: &mut dyn Disk, _path: &str) -> Result<()> {
         Err(Error::ReadOnly)
+    }
+
+    /// Does all steps of `batch`. After an error, some of them may be done.
+    fn batch(&mut self, disk: &mut dyn Disk, batch: &Batch) -> Result<()> {
+        batch.each(|step| match step {
+            Step::Write(path, data) => self.write(disk, path, data),
+            Step::MakeDir(path) => self.make_dir(disk, path),
+            Step::Remove(path) => match self.remove(disk, path) {
+                Err(Error::NotFound | Error::NotEmpty) => Ok(()),
+                other => other,
+            },
+        })
     }
 
     /// Moves a file or directory to a path that is free.
@@ -354,6 +368,12 @@ impl<D: Disk> Vfs<D> {
     /// Fixed disk `index`, for example to look at the disc of a CD drive.
     pub fn disk_mut(&mut self, index: usize) -> Option<&mut D> {
         self.disks.get_mut(index)?.as_mut()
+    }
+
+    /// The disk with the partition `name`, such as `user`.
+    pub fn disk_of(&mut self, name: &str) -> Option<&mut D> {
+        let mount = self.mounts.iter().flatten().find(|m| m.name == name)?;
+        self.disks[mount.disk].as_mut()
     }
 
     /// Mounts the disc of CD drive `index` again after it changed, as `/cd` if that is free.
@@ -803,6 +823,24 @@ impl<D: Disk> Vfs<D> {
 
     pub fn remove(&mut self, path: &str) -> Result<()> {
         self.on(path, |fs, disk, path| fs.remove(disk, path))
+    }
+
+    /// Does the steps in `data` (`MSG_VFS_BATCH`), all on the partition of `path`.
+    pub fn batch(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        allowed: &dyn Fn(&str, bool) -> bool,
+    ) -> Result<()> {
+        let mount = path.trim_start_matches('/').split('/').next();
+        let batch = Batch {
+            data,
+            mount: mount.unwrap_or(""),
+            session: self.session,
+            names: self.names,
+            allowed,
+        };
+        self.on(path, |fs, disk, _| fs.batch(disk, &batch))
     }
 
     /// Moves a file or directory to a free path on the same partition.

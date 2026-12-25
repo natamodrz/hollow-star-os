@@ -12,7 +12,7 @@ use delta_abi::{
     START_INFO_MAX, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig, vm_prot,
 };
 use elf_core::{ElfError, Program, Segment};
-use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr};
+use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr, PortRange};
 
 use crate::arch::paging::{Access, Space, USER_END};
 use crate::mem::{phys_to_virt, pmm};
@@ -1469,7 +1469,7 @@ pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
                 | CardReader
                 | RealtekReader
                 | Pci(_)
-        )
+        ) || device.kind == DeviceKind::Ide && device.ports[2] != PortRange::NONE
     };
     if !devices(me.pid).iter().any(uses_memory) {
         return Err(errno::EPERM);

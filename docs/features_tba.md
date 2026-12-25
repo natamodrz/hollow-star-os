@@ -274,14 +274,14 @@ Dodatkowe zasady:
 - **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu, ale `PATH` ma tylko programy Linuksa. Inny folder wybiera program Linux.
 - **Etapy:**
   1. **Programy tekstowe `x86_64`. Gotowe w 0.7.158:** programy statyczne i dynamiczne (glibc), `fork`, `execve`, potoki, sygnały, Bash w Terminalu. Test smoke uruchamia mały program dla Linuksa.
-  2. **Paczka z Debianem 13 (`x86_64`). Gotowa w 0.7.159:** `tools/linux-package.py` robi `Linux.hspkg` z gotowego archiwum Debiana. `linux` otwiera jego Bash, `linux -r apt install <paczka>` instaluje jako administrator. Działają dowiązania symboliczne, sieć, `dpkg` i `apt` (sprawdzone na własnym repozytorium testowym, jeszcze nie na serwerach Debiana). Dowiązania twarde są kopiami, a prawa plików nie są zapisywane.
-  3. **Wątki (`clone`, `futex`) i zapisywalne mapowania plików. Gotowe w 0.7.159.** Wywołania systemowe jednego programu wykonują się po kolei, a program widzi jeden procesor. Zostaje `epoll`, `/dev/ptmx` i przekazywanie deskryptorów.
+  2. **Paczka z Debianem 13 (`x86_64`). Gotowa w 0.7.159:** `tools/linux-package.py` robi `Linux.hspkg` z gotowego archiwum Debiana. `linux` otwiera jego Bash, `apt install <paczka>` instaluje, gdy konto jest administratorem (od 0.7.166 bez `linux -r`). Działają dowiązania symboliczne, sieć, `dpkg` i `apt` (sprawdzone na własnym repozytorium testowym, jeszcze nie na serwerach Debiana). Dowiązania twarde są kopiami, a prawa plików nie są zapisywane.
+  3. **Wątki (`clone`, `futex`) i zapisywalne mapowania plików. Gotowe w 0.7.159.** Wywołania systemowe jednego programu wykonują się po kolei, a program widzi jeden procesor. `/dev/ptmx` i `memfd_create` działają od 0.7.166. Zostaje `epoll` i przekazywanie deskryptorów.
   4. Okna: Wayland i X11 przez serwer z TBA-7, dźwięk, pozycje w menu Start. **Okna X11 działają od 0.7.164** (`es2gears_x11` z Ubuntu bez zmian); Wayland czeka na przekazywanie deskryptorów. **Folder Linux w Start, znaczek z pingwinem i program Linux (miejsce systemu, kopia, aktualizacja, terminal). Gotowe w 0.7.165.** Zostają ikony z plików `.desktop`.
   6. **Grafika i obliczenia** (prośba użytkownika z 25 grudnia 2026). Programy z Linuksa korzystają z naszych bibliotek, więc w Hollow Star VM liczy i rysuje Mac:
      - **OpenCL 1.2, OpenGL ES 2.0 i EGL. Gotowe w 0.7.164.**
      - ⬜ Kilka kontekstów naraz i okna Wayland w EGL.
-     - ⬜ Zwykły OpenGL (`libGL.so.1`, GLX): najpierw Mesa z Debiana (llvmpipe, rysuje procesor), potem własny na wspólnym kodzie z ES.
-     - ⬜ Vulkan: sterownik dla `libvulkan.so.1` z Debiana. Najpierw lavapipe z Mesy (procesor), potem własny z tłumaczeniem SPIR-V na kod, który już umie Mac i procesor.
+     - **Zwykły OpenGL 4.5 (`libGL.so.1`, GLX) na Mesie z Debiana. Gotowe w 0.7.166** w większej paczce (`glxgears`, `glxinfo`), rysuje procesor. ⬜ Potem własny na wspólnym kodzie z ES, żeby rysował Mac.
+     - **Vulkan 1.4 przez lavapipe z Mesy (procesor). Gotowe w 0.7.166** (`vkcube`). ⬜ Potem własny sterownik dla `libvulkan.so.1` z tłumaczeniem SPIR-V na kod, który już umie Mac i procesor.
   5. Programy 32-bitowe (`i386`): `int 0x80` i `gs`, także na netbookach 32-bitowych.
 - **Licencje:** kod powstaje z opisów wywołań (man-pages, System V ABI), nie z jądra Linuksa (GPL-2.0).
 - **Gotowe, gdy:** niezmieniony program graficzny z Debiana działa w oknie obok Terminala Hollow Star OS na `x86` i `x86_64`.

@@ -171,15 +171,19 @@ pub unsafe fn code(rsdp_phys: u64) -> DeviceList {
     };
     // The embedded controller, and requests to the BIOS.
     let ports = [
-        [PortRange::new(0x62, 1), PortRange::new(0x66, 1)],
-        [PortRange::new(0xB2, 2), PortRange::NONE],
+        [
+            PortRange::new(0x62, 1),
+            PortRange::new(0x66, 1),
+            PortRange::NONE,
+        ],
+        [PortRange::new(0xB2, 2), PortRange::NONE, PortRange::NONE],
     ];
     for ports in ports {
         found.add(device(ports, None));
     }
     let mut add = |table: &[u8]| {
         let place = (table.as_ptr() as u64, table.len());
-        let device = device([PortRange::NONE; 2], Some(place));
+        let device = device([PortRange::NONE; Device::PORTS], Some(place));
         // Some tables are in both lists.
         if !found.iter().any(|known| *known == device) {
             found.add(device);

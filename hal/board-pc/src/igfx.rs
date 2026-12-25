@@ -204,7 +204,7 @@ pub unsafe fn second_picture(screen: &FramebufferInfo) -> Option<(Report, Option
     }
     let device = Device {
         kind: DeviceKind::Blitter(info),
-        ports: [PortRange::NONE; 2],
+        ports: [PortRange::NONE; Device::PORTS],
         memory: Some((
             (hd.registers + PLANES).into(),
             (hd.planes * SECOND) as usize,

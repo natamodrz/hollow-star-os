@@ -7,6 +7,7 @@
 
 mod ahci;
 mod cd;
+mod dma;
 mod ide;
 mod irq;
 mod ram;
@@ -240,7 +241,8 @@ fn serve() -> Result<()> {
                 println!("[disk]   SATA controller failed: error {code}");
             }
         } else {
-            ide::probe(controller.virt_base, irq, &mut |disk| {
+            let dma = (controller.kind >> 16) as u16;
+            ide::probe(controller.virt_base, dma, irq, &mut |disk| {
                 disks.add(Disk::Ide(disk));
             });
         }

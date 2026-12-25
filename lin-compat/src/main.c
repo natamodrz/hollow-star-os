@@ -287,11 +287,28 @@ static void prepare_system(void) {
      * still start (`/system/bin/...`). */
     setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
     setenv("SHELL", "/bin/bash", 1);
-    /* Our OpenCL and OpenGL ES (`libs`), also when Debian has others. */
-    if (!getenv("LD_LIBRARY_PATH")) setenv("LD_LIBRARY_PATH", "/usr/local/lib/x86_64-linux-gnu", 1);
+    /* Our OpenCL, OpenGL ES and GLX (`libs`), also when Debian has others. LINUX_GL=mesa: of these
+     * only GLX, which Debian's own OpenGL needs here. */
+#define LIBRARIES "/usr/local/lib/x86_64-linux-gnu"
+    const char *wish = getenv("LINUX_GL");
+    int mesa = wish && !strcmp(wish, "mesa");
+    if (!getenv("LD_LIBRARY_PATH"))
+        setenv("LD_LIBRARY_PATH", mesa ? LIBRARIES "/glx" : LIBRARIES "/glx:" LIBRARIES, 1);
     /* Settings for our Bash, which would set the old PATH again. */
     unsetenv("BASH_ENV");
     unsetenv("ENV");
+}
+
+/* These change the Linux system and insist on user 0. The file server decides who may do it: every
+ * administrator. */
+static void check_user(void) {
+    static const char *const names[] = {"apt",      "apt-get",     "apt-mark",
+                                        "aptitude", "dpkg-divert", "update-alternatives",
+                                        "dpkg",     "dpkg-statoverride"};
+    const char *seen = seen_path(program_path);
+    if (strncmp(seen, "/usr/bin/", 9)) return;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!strcmp(seen + 9, names[i])) setenv("LINUX_USER_0", "1", 1);
 }
 
 /* The folder of the Linux system: a variable, or what the program Linux has written. */
@@ -334,7 +351,7 @@ int main(int count, char **arguments) {
     if (arguments[1][0] == '-') {
         fprintf(stderr, "Usage: linux [-r] [program] [arguments]\n"
                         "       linux -u\n"
-                        "Runs a program made for Linux, or its shell. -r: as user 0, for apt.\n"
+                        "Runs a program made for Linux, or its shell. -r: as user 0.\n"
                         "-u: updates the Linux system with apt.\n");
         return 2;
     }
@@ -348,6 +365,7 @@ int main(int count, char **arguments) {
         return fail(program_path, linux_execve(arguments[0], arguments, environ));
     }
     if (shown) arguments[0] = shown;
+    check_user();
     /* From here on memory at any address can be used. */
     error = delta_call(FOREIGN, FOREIGN_HANDLER, (long)linux_entry, OWN_START, OWN_END);
     if (!error) error = load(program_path, ANYWHERE, &program);

@@ -8,7 +8,7 @@ out="${1:?usage: tools/linux-libs.sh <folder>}"
 mkdir -p "$out/objects"
 lld="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin/rust-lld"
 
-for source in opencl gles2 egl egl_calls; do
+for source in opencl gles2 egl egl_calls glx; do
   "${DELTA_HOST_CC:-clang}" --target=x86_64-unknown-linux-gnu -std=c11 -O2 -ffreestanding -fPIC \
     -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra \
     -c "lin-compat/libs/$source.c" -o "$out/objects/$source.o"
@@ -23,3 +23,5 @@ library() {   # <name> <objects and options>
 library libOpenCL.so.1 "$out/objects/opencl.o" --version-script=lin-compat/libs/opencl.map
 library libGLESv2.so.2 "$out/objects/gles2.o"
 library libEGL.so.1 "$out/objects/egl.o" "$out/objects/egl_calls.o"
+# libGL.so.1 has functions with the same names, which call these.
+library libGLX.so.0 "$out/objects/glx.o" -Bsymbolic

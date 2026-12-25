@@ -35,6 +35,9 @@ enum {
 };
 
 /* memory.c */
+/* A file that is only memory and that programs can share. */
+long linux_memfd(const char *name, unsigned flags);
+long linux_mincore(uintptr_t at, size_t length, unsigned char *out);
 void set_break(uintptr_t end);
 long linux_brk(uintptr_t end);
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset);
@@ -96,6 +99,14 @@ long linux_getdents(int fd, void *out, size_t size);
 long linux_ioctl(int fd, unsigned long request, void *argument);
 long linux_getcwd(char *out, size_t size);
 void folder_copied(int fd, int copy);
+
+/* terminals.c */
+/* Opens `/dev/ptmx` or `/dev/pts/<number>`. */
+long open_pty(const char *path, int flags);
+void close_pty(int fd);
+void pty_forked(void);
+/* Sets `known` to whether the request was one for a pseudoterminal. */
+long pty_ioctl(int fd, unsigned long request, void *argument, int *known);
 
 /* main.c */
 /* For /proc/self/exe. */

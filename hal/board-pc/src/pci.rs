@@ -323,7 +323,7 @@ fn other(device: &Function) -> Option<Device> {
     if built_in(class, vendor, product) || device.read(HEADER) >> 16 & 0x7F != 0 {
         return None;
     }
-    let (mut memory, mut ports, mut index) = (None, [PortRange::NONE; 2], 0);
+    let (mut memory, mut ports, mut index) = (None, [PortRange::NONE; Device::PORTS], 0);
     let mut free_ports = ports.iter_mut();
     while index < 6 {
         let bar = device.bar(index);
@@ -512,7 +512,7 @@ pub fn sound_controllers() -> DeviceList {
 fn add_sound(device: &Function, found: &mut DeviceList) {
     let class = device.read(CLASS) >> 16;
     let vendor = device.read(0) & 0xFFFF;
-    let none = [PortRange::NONE; 2];
+    let none = [PortRange::NONE; Device::PORTS];
     let (kind, ports, memory) = if class == HDA {
         let address = device.bar(0);
         let high = if address & 4 != 0 { device.bar(1) } else { 0 };
@@ -538,7 +538,11 @@ fn add_sound(device: &Function, found: &mut DeviceList) {
         if mixer == 0 || controller == 0 {
             return;
         }
-        let ports = [PortRange::new(mixer, 128), PortRange::new(controller, 64)];
+        let ports = [
+            PortRange::new(mixer, 128),
+            PortRange::new(controller, 64),
+            PortRange::NONE,
+        ];
         device.command(USE_PORTS | BUS_MASTER, 0);
         (DeviceKind::Ac97, ports, None)
     } else {
@@ -575,7 +579,7 @@ pub fn network_controllers() -> DeviceList {
             };
             (low & 1 == 0 && high == 0 && low & !0xF != 0).then(|| (u64::from(low & !0xF), bytes))
         };
-        let mut ports = [PortRange::NONE; 2];
+        let mut ports = [PortRange::NONE; Device::PORTS];
         let (kind, memory) = match (vendor, product) {
             (REALTEK, 0x8139) => {
                 ports[0] = PortRange::new(device.port_bar(0), 256);
@@ -656,7 +660,7 @@ pub fn card_readers() -> DeviceList {
             device.command(USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);
             found.add(Device {
                 kind,
-                ports: [PortRange::NONE; 2],
+                ports: [PortRange::NONE; Device::PORTS],
                 memory: Some((u64::from(low & !0xF), bytes)),
                 irq: 0,
             });
@@ -684,7 +688,7 @@ fn add_usb(device: &Function, found: &mut DeviceList) {
     if device.bar(0) & 4 != 0 {
         registers |= u64::from(device.bar(1)) << 32;
     }
-    let mut ports = [PortRange::NONE; 2];
+    let mut ports = [PortRange::NONE; Device::PORTS];
     let (kind, memory) = match class {
         UHCI => {
             // Turns the keyboard emulation of the BIOS off.
@@ -900,12 +904,18 @@ fn add(device: &Function, found: &mut DeviceList) {
         enable_sata_ports(device);
         found.add(Device {
             kind: DeviceKind::Ahci,
-            ports: [PortRange::NONE; 2],
+            ports: [PortRange::NONE; Device::PORTS],
             memory: Some((u64::from(registers), AHCI_BYTES)),
             irq: device.irq(),
         });
     } else if class >> 8 == IDE {
-        device.command(USE_PORTS, NO_INTERRUPTS);
+        // Bit 7: the controller moves data by itself, with 8 ports for each channel.
+        let dma = match class >> 7 & 1 {
+            0 => 0,
+            _ => device.port_bar(4),
+        };
+        let master = if dma != 0 { BUS_MASTER } else { 0 };
+        device.command(USE_PORTS | master, NO_INTERRUPTS);
         // Bits 0 and 2 tell whether a channel uses PCI resources instead of the classic ones.
         for (channel, command, control, irq) in [(0, 0x1F0, 0x3F6, 14), (1, 0x170, 0x376, 15)] {
             let (command, control, irq) = if class >> (channel * 2) & 1 != 0 {
@@ -917,7 +927,14 @@ fn add(device: &Function, found: &mut DeviceList) {
             if command != 0 {
                 found.add(Device {
                     kind: DeviceKind::Ide,
-                    ports: [PortRange::new(command, 8), PortRange::new(control, 1)],
+                    ports: [
+                        PortRange::new(command, 8),
+                        PortRange::new(control, 1),
+                        match dma {
+                            0 => PortRange::NONE,
+                            _ => PortRange::new(dma + u16::from(channel) * 8, 8),
+                        },
+                    ],
                     memory: None,
                     irq,
                 });

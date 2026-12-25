@@ -21,6 +21,30 @@ pub fn link_program() {
     }
 }
 
+/// As [`link_program`], for programs that must lie at `address`, a hexadecimal number.
+#[allow(dead_code)]
+pub fn link_program_at(address: &str) {
+    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "none" {
+        let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+        let usual = manifest
+            .ancestors()
+            .map(|dir| dir.join("userland/user.ld"))
+            .find(|script| script.exists())
+            .expect("userland/user.ld is above the program");
+        println!("cargo:rerun-if-changed={}", usual.display());
+        let text = fs::read_to_string(usual).expect("a readable script");
+        assert!(text.contains(USUAL_ADDRESS));
+        let script = PathBuf::from(env::var("OUT_DIR").expect("set by Cargo")).join("user.ld");
+        fs::write(&script, text.replace(USUAL_ADDRESS, address)).expect("OUT_DIR is writable");
+        println!("cargo:rustc-link-arg=-T{}", script.display());
+        println!("cargo:rustc-link-arg=-zmax-page-size=0x1000");
+    }
+}
+
+/// Where `user.ld` puts programs.
+#[allow(dead_code)]
+const USUAL_ADDRESS: &str = "0x00400000";
+
 /// Provides other programs to `include_bytes!(env!("PROGRAM_<NAME>"))`. `delta.sh` builds them
 /// first and passes their directory. Without it (editors, clippy) they are empty.
 #[allow(dead_code)]

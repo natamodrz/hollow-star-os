@@ -6,6 +6,7 @@ use hal_core::{PAGE_SIZE, PhysAddr};
 use crate::arch::paging::Access;
 use crate::mem::{phys_to_virt, pmm};
 use crate::proc::{Current, SHM_AREA};
+use crate::swap;
 use crate::sync::IrqSpinLock;
 
 const MAX_REGIONS: usize = 224;
@@ -129,6 +130,7 @@ pub fn create(me: Current, bytes: usize) -> Result<(usize, usize), isize> {
     if pages == 0 || pages > MAX_PAGES {
         return Err(errno::EINVAL);
     }
+    swap::make_room(pages);
     // Zeroing takes long, so it happens before interrupts are blocked by the lock.
     let frames = FrameList::alloc(pages).ok_or(errno::ENOMEM)?;
     let created = {
@@ -194,6 +196,7 @@ pub fn grow(me: Current, id: usize, bytes: usize) -> Result<(), isize> {
         }
         region.frames
     };
+    swap::make_room(pages - old.len);
     // As in `create`, without the lock.
     let new = FrameList::alloc_after(old.len, pages).ok_or(errno::ENOMEM)?;
     let grown = {

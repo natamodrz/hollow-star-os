@@ -144,8 +144,7 @@ resume_user:
     mov ax, 0x1B                  /* valid for both 64-bit and 32-bit compat Ring 3 */
     mov ds, ax
     mov es, ax
-    xor eax, eax
-    mov fs, ax
+    xor eax, eax                  /* not fs: that would clear its base (`set_foreign`) */
     mov gs, ax
     pop r15
     pop r14

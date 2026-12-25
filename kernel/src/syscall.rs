@@ -4,16 +4,19 @@ use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
     NET_RTL8169, PCI_DEVICE, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo,
-    ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX, ScreenInfo,
-    SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo,
-    errno,
+    ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX, SWAP_INFO,
+    SWAP_NEXT, SWAP_START, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI,
+    USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
 use crate::arch::paging::Access;
 use crate::mem::pmm;
 use crate::proc::{self, Current, user};
-use crate::{board, console, extensions, hardware, ipc, irq, log, power, sched, shm, signal, smp};
+use crate::{
+    board, console, extensions, foreign, hardware, ipc, irq, log, power, sched, shm, signal, smp,
+    swap,
+};
 
 /// Runs system call `id` and returns its result or a negative error code.
 #[allow(dead_code)]
@@ -204,6 +207,18 @@ fn run(
             let request = user::read_value(me.space, a)?;
             extensions::spawn_driver(me, request, b).map(|pid| pid as usize)
         }
+
+        SyscallId::Swap => match a {
+            SWAP_INFO => user::write_value(me.space, b, &swap::info()).map(done),
+            SWAP_START => swap::start(me, b).map(done),
+            SWAP_NEXT => {
+                let job = swap::next(me, b, c == 0)?;
+                user::write_value(me.space, d, &job).map(done)
+            }
+            _ => Err(errno::EINVAL),
+        },
+
+        SyscallId::Foreign => foreign::control(me, [a, b, c, d]),
 
         SyscallId::ShmPages => shm_pages(me, a, b, c, d),
         SyscallId::ShmAllowProcess => shm::allow(me, a, b as u64).map(done),

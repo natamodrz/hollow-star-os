@@ -18,10 +18,11 @@ hollow-star-os/
 │   ├── MILESTONES.md         # Roadmap & status for M1–M7 and v1.0.0
 │   ├── features_tba.md       # Planned features TBA-0..21, adapted from Deck to PCs (Polish)
 │   └── guides/               # For people and AI agents: apps.md, porting-linux.md, drivers.md
-├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context + arch/fpu.rs x87/SSE fxsave/fxrstor, PMM, IRQ, threads, SMP, processes, system calls, signals (signal.rs, sched/signal.rs, arch/*/signal.rs), Shm, drivers from disk (extensions.rs), kernel console (console.rs, arch/msr.rs), boot self-test)
+├── kernel/                   # Delta Kernel (Ring 0: arch/{x86,x86_64} boot/GDT/IDT/MMU/context + arch/fpu.rs x87/SSE fxsave/fxrstor, PMM, IRQ, threads, SMP, processes, system calls, signals (signal.rs, sched/signal.rs, arch/*/signal.rs), Shm, drivers from disk (extensions.rs), kernel console (console.rs, arch/msr.rs), swap file and lazy memory (swap.rs), code made for other systems (foreign.rs), boot self-test)
 │   ├── elf-core/             # ELF32/ELF64 program parser with host tests
 │   ├── ipc-core/             # Ports, capabilities, calls, services and IRQ lines with host tests
-│   └── sched-core/           # Scheduling policy (priorities, quanta, wakeups) with host tests
+│   ├── sched-core/           # Scheduling policy (priorities, quanta, wakeups) with host tests
+│   └── swap-core/            # Places in the swap file with host tests
 ├── hal/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
 │   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, PCI disk controllers, CPUID, ACPI RSDP/MADT, linker script)
@@ -47,7 +48,8 @@ hollow-star-os/
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
 │   ├── netdrive/             # Clients for network drives without a heap: ftp.rs, smb.rs (SMB 2), ntlm.rs (NTLMv2), with host tests
 │   ├── netfs/                # Ring-3 server of network drives (svc.netfs): /net/<name>, one thread for each drive
-│   └── vfsd/                 # Ring-3 file server (svc.vfs)
+│   ├── swapd/                # Ring-3 pager: keeps the swap file /user/.swap for the kernel
+│   └── vfsd/                 # Ring-3 file server (svc.vfs); counters.rs: what programs and disks read and wrote
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, PS/2 set-1 to USB usage table in scancode.rs, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, files, print!/println!, net.rs: sockets, DNS, ping, HTTP
@@ -75,6 +77,7 @@ hollow-star-os/
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts), host.rs (drawing by the computer of a virtual machine), examples/bdf.rs and ttf.rs (the console font for X11 and as TrueType); defaults.cfg = default values of settings (/system/config/defaults.cfg)
 │   └── libneutron/           # Neutron declarative UI framework (TBA-3): CSS-like StyleSheet, Flex/Grid responsive layout, widgets, dialogs, NeutronApp
+├── compat-linux/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files; tests/hello.c for the smoke test
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
 │   ├── src/image.rs          # Places the program in memory

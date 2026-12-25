@@ -95,6 +95,25 @@ pub fn save_flags_disable_irqs() -> usize {
     }
 }
 
+/// Sets the base of `fs` on the calling CPU, which programs for Linux use on `x86_64`. The value is
+/// a user address.
+pub fn set_thread_pointer(base: usize) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        const FS_BASE: u32 = 0xC000_0100;
+        // SAFETY: the kernel does not use `fs`, and the program can only reach its own memory.
+        let _ = unsafe { msr::write(FS_BASE, base as u64) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = base;
+}
+
+/// Whether interrupts were on when [`save_flags_disable_irqs`] returned `saved`.
+pub fn irqs_were_on(saved: usize) -> bool {
+    const INTERRUPTS: usize = 1 << 9;
+    saved & INTERRUPTS != 0
+}
+
 #[inline]
 pub fn restore_flags(saved: usize) {
     #[cfg(target_arch = "x86")]

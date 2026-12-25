@@ -184,6 +184,12 @@ pub fn end_wait() {
 }
 
 /// Restores the mask that a handler's frame kept.
+/// Blocked signals of the calling thread.
+#[cfg(target_arch = "x86_64")]
+pub fn mask() -> u32 {
+    mine().blocked.load(Relaxed)
+}
+
 pub fn set_mask(mask: u32) {
     mine().blocked.store(mask & VALID & !FIXED, Relaxed);
 }

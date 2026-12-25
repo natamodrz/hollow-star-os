@@ -9,11 +9,14 @@ use crate::sha256::{Sha256, parse_hex};
 
 /// The file with the accounts, outside the folders of the accounts.
 pub const FILE: &str = "/user/accounts";
+/// The swap file, which only the system may open.
+pub const SWAP: &str = "/user/.swap";
 /// Names in `/user` that are the same for all accounts: programs, packages, fonts and sounds that
 /// were added, commands, the folder of the computer that runs a virtual machine (`drv-host`),
-/// downloads of updates and temporary files.
-pub const SHARED: [&str; 10] = [
-    "accounts", "apps", "bin", "Fonts", "Mac", "packages", "run", "sounds", "tmp", "update",
+/// the system for programs made for Linux, downloads of updates, temporary files and the swap file.
+pub const SHARED: [&str; 12] = [
+    ".swap", "accounts", "apps", "bin", "Fonts", "linux", "Mac", "packages", "run", "sounds",
+    "tmp", "update",
 ];
 /// Longest name of an account.
 pub const NAME_MAX: usize = 16;
@@ -615,7 +618,7 @@ pub fn is_home(names: &Names, path: &str) -> bool {
 }
 
 /// Whether `caller` may do `access` on `path`. `names` are the accounts. Plain accounts may not
-/// change `/system`, look into the folders of other accounts, change `/user/accounts` directly
+/// change `/system` and `/user/linux`, look into the folders of other accounts, change `/user/accounts` directly
 /// (only through `MSG_VFS_ACCOUNT`) or format and eject disks; administrators may all of it
 /// except changing `/user/accounts` directly.
 pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bool {
@@ -635,6 +638,10 @@ pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bo
     match (parts.next().unwrap_or(""), parts.next()) {
         _ if access == Access::Disk => admin,
         ("system", _) => admin || access == Access::Read,
+        // Memory of all programs, also of other accounts.
+        ("user", Some(".swap")) => false,
+        // Programs that all accounts run.
+        ("user", Some("linux")) => admin || access == Access::Read,
         ("user", Some("accounts")) => access == Access::Read,
         ("user", Some(other)) if names.contains(other) && other != session.name() => admin,
         _ => true,

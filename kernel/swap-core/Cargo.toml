@@ -1,0 +1,7 @@
+[package]
+name = "swap-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware-free list of the pages in the swap file, with host tests"
+

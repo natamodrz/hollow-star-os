@@ -4,10 +4,15 @@ use core::fmt::Write;
 
 use hal_core::SerialConsole;
 
-use crate::{arch, board, proc};
+use crate::{arch, board, proc, swap};
 
 /// Exit code of a process stopped by exception `n` is `FAULT_EXIT_CODE + n`.
 const FAULT_EXIT_CODE: usize = 128;
+
+const PAGE_FAULT: usize = 14;
+/// Bits of the error code of a page fault.
+const FAULT_PRESENT: usize = 1;
+const FAULT_WRITE: usize = 2;
 
 const NMI: usize = 2;
 const DOUBLE_FAULT: usize = 8;
@@ -23,7 +28,14 @@ pub struct Fault {
     pub user: bool,
 }
 
-pub fn handle(fault: Fault) -> ! {
+/// Returns if the program can go on: the page was not in memory yet.
+pub fn handle(fault: Fault) {
+    if fault.user && fault.vector == PAGE_FAULT && fault.error & FAULT_PRESENT == 0 {
+        arch::enable_irqs();
+        if swap::fault(fault.address, fault.error & FAULT_WRITE != 0) {
+            return;
+        }
+    }
     let hardware = matches!(fault.vector, NMI | DOUBLE_FAULT | MACHINE_CHECK);
     if fault.user && !hardware {
         arch::enable_irqs();

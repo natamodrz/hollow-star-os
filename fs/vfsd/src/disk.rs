@@ -6,8 +6,10 @@ use libdelta::delta_abi::{
     MSG_SD_EJECT, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ, MSG_SD_WRITE, SD_INFO_CARD, SD_INFO_DISC,
     SdIoPacket, pack_msg, unpack_msg,
 };
-use libdelta::{Shm, port_call};
+use libdelta::{Shm, port_call, uptime_ms};
 use vfs_core::disk::{Disk, Error, Result, SECTOR};
+
+use crate::counters;
 
 /// Size of the memory shared with the disk server.
 pub const BUFFER: usize = 64 * 1024;
@@ -70,7 +72,12 @@ impl<'a> RemoteDisk<'a> {
             count: sectors as u32,
             status: self.number as i32,
         };
+        let start = uptime_ms();
         let reply = port_call(self.server, &pack_msg(tag, &packet)).map_err(|_| Error::Io)?;
+        if matches!(tag, MSG_SD_READ | MSG_SD_WRITE) {
+            let (write, ms) = (tag == MSG_SD_WRITE, uptime_ms() - start);
+            counters::disk(self.server, self.number, write, sectors, ms);
+        }
         let reply = unpack_msg::<SdIoPacket>(&reply).ok_or(Error::Io)?;
         if reply.status == 0 {
             Ok(reply)

@@ -5,6 +5,7 @@
 //! File server (`svc.vfs`). Runs in Ring 3 and reaches disks only through `svc.blk`.
 
 mod changes;
+mod counters;
 mod disk;
 mod programs;
 mod usb;
@@ -86,6 +87,7 @@ fn serve() -> Result<()> {
                     pid: msg.sender_pid as u32,
                     user,
                 });
+                let before = counters::disk_bytes();
                 let result = match permitted(&files, &caller, msg.tag, &packet) {
                     Err(code) => Err(code),
                     Ok(()) if msg.tag == MSG_VFS_EJECT => {
@@ -104,6 +106,8 @@ fn serve() -> Result<()> {
                     }
                     Ok(()) => handle(&mut files, msg.tag, &mut packet, &caller),
                 };
+                let bytes = result.map_or(0, |()| packet.size.into());
+                counters::request(msg.sender_pid, msg.tag, bytes, before);
                 if result.is_ok() && is_change(msg.tag) {
                     changes.add(packet.path_bytes(), msg.sender_pid);
                     if msg.tag == MSG_VFS_RENAME
@@ -297,9 +301,11 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) 
         MSG_VFS_WRITE_AT => {
             let memory = memory()?;
             let data = memory.get(..size).ok_or(errno::EINVAL)?;
-            files
-                .write_at(path, packet.offset, data)
-                .map_err(Error::errno)?;
+            match packet._pad {
+                0 => files.write_at(path, packet.offset, data),
+                _ => files.write_at_soon(path, packet.offset, data),
+            }
+            .map_err(Error::errno)?;
         }
         MSG_VFS_LABEL => {
             let memory = if size > 0 { Some(memory()?) } else { None };

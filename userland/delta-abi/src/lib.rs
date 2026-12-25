@@ -1001,6 +1001,22 @@ pub enum SyscallId {
     /// most `arg3` bytes. Returns the length of that. The arguments and variables are only for the
     /// system and programs of the same user, others get `EPERM` when `arg3` is not 0.
     ProcessStatus = 125,
+    /// The swap file (Standard edition). `arg0` = [`SWAP_INFO`]: writes `[u32; 4]` to `arg1`: pages
+    /// in the file, how many of them are free, pages read and written so far. All zero without a swap
+    /// file. The others are for the program that has the file open, a part of the system:
+    /// [`SWAP_START`] with the size in pages in `arg1`, once, and then [`SWAP_NEXT`] again and again.
+    /// That one says in `arg2` how the last job went (`0` = good), waits, and writes the next job to
+    /// `arg3` as `[u32; 4]`: [`SWAP_READ`] or [`SWAP_WRITE`], first page in the file, number of pages
+    /// and `0`. The pages are at `arg1`, which has room for [`SWAP_PAGES`].
+    Swap = 126,
+    /// For a program that runs code made for another system, such as Linux (Standard edition).
+    /// `arg0` = [`FOREIGN_HANDLER`]: system calls from outside the addresses `arg2..arg3` start the
+    /// code at `arg1` (inside them, `0` = none), with the address of a [`signal::Frame`] as the first
+    /// argument (`edx` on `x86`). `SignalReturn` goes back to the foreign code with the registers in
+    /// it. [`FOREIGN_THREAD_POINTER`]: base of `fs` of the calling thread (`x86_64`).
+    /// [`FOREIGN_MAP`]: zeroed, writable memory at address `arg1`, `arg2` pages, where nothing is.
+    /// [`FOREIGN_UNMAP`]: gives such memory back, also that of `VmAllocate`; not with several threads.
+    Foreign = 127,
 }
 
 impl SyscallId {
@@ -1073,10 +1089,26 @@ impl SyscallId {
             123 => Some(Self::ShmMapAt),
             124 => Some(Self::ShmUnmapAt),
             125 => Some(Self::ProcessStatus),
+            126 => Some(Self::Swap),
+            127 => Some(Self::Foreign),
             _ => None,
         }
     }
 }
+
+pub const SWAP_INFO: usize = 0;
+pub const SWAP_START: usize = 1;
+pub const SWAP_NEXT: usize = 2;
+/// Jobs of [`SyscallId::Swap`]: read one page from the file, or write pages to it.
+pub const SWAP_READ: u32 = 1;
+pub const SWAP_WRITE: u32 = 2;
+/// Most pages in one job.
+pub const SWAP_PAGES: usize = 16;
+
+pub const FOREIGN_HANDLER: usize = 0;
+pub const FOREIGN_THREAD_POINTER: usize = 1;
+pub const FOREIGN_MAP: usize = 2;
+pub const FOREIGN_UNMAP: usize = 3;
 
 /// Page protection bitflags for [`SyscallId::VmProtect`] (W^X enforced: WRITE | EXEC is invalid).
 pub mod vm_prot {
@@ -2263,6 +2295,8 @@ pub struct VfsPacket {
     pub size: u32,
     pub path_len: u16,
     pub is_dir: u8,
+    /// `1` in `MSG_VFS_WRITE_AT` (Standard edition): the answer comes before the data is safe from
+    /// a power failure, which is faster.
     pub _pad: u8,
     pub status: i32,
     pub path: [u8; VFS_MAX_PATH],

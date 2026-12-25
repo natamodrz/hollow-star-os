@@ -37,7 +37,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | 🟡 Częściowo (0.7.99: strumieniowy updater z paskiem postępu, SHA-256, kopia `.old` i `system-<arch>.hspkg`; brakuje podpisów TBA-9 i auto-rollbacku) |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem | 🟡 Częściowo |
 | **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | ✅ Gotowe (poradniki w `docs/guides/` + osobne repozytorium `hollow-star-os-docs` EN/PL i `agentic/`) |
-| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | ⬜ Nierozpoczęty |
+| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | 🟡 W toku (0.7.158: programy tekstowe `x86_64`, także z glibc) |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` | ⬜ Nierozpoczęty |
 | **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia | ⬜ Nierozpoczęty |
 | **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | 🟡 Etap 2 gotowy + instalacja per-użytkownik bez admina (0.7.97) + aplikacje w Start (0.7.95) |
@@ -143,9 +143,9 @@ Odpowiednik automatycznego powiększania `/user` z Decka. Na PC system nie może
 
 ## TBA-6 — Pamięć wymiany i oszczędzanie energii
 
-**Stan:** 🟡 Częściowo. Bateria działa na netbooku. Brakuje pamięci wymiany, uśpienia i zmiany taktowania procesora.
+**Stan:** 🟡 Częściowo. Bateria działa na netbooku. Pamięć wymiany działa w QEMU od 0.7.158. Brakuje uśpienia i zmiany taktowania procesora.
 W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, więc oszczędzamy inaczej.
-- **Pamięć wymiany:** przy braku RAM jądro zapisuje na dysk strony najdłużej nieużywane. Sterowniki, kompozytor i dźwięk zostają w RAM.
+- **Pamięć wymiany:** przy braku RAM jądro zapisuje na dysk strony najdłużej nieużywane. Sterowniki, kompozytor i dźwięk zostają w RAM. **Działa w QEMU od 0.7.158:** plik `/user/.swap`, wielkość w `/user/config/swap` (MiB, `0` wyłącza), a bez tego tyle, ile RAM (128–512 MiB) na zainstalowanym systemie. Program 252 MiB działa przy 256 MiB RAM. Gdy i plik jest pełny, kończy się największy program. Brakuje: ustawienia w Ustawieniach, próby z dźwiękiem i testu na netbooku.
 - Zminimalizowane okna dostają niższy priorytet, ale nie są zatrzymywane.
 - **Mało pamięci (0.7.54, lista życzeń, punkt 35):** pulpit co 0,5 s sprawdza wolny RAM (`GetSysCaps`) i raz pokazuje ostrzeżenie, gdy zostaje mniej niż 5% lub 32 MiB; znów może ostrzec, gdy wolne wróci powyżej dwukrotności progu. Ekranu błędu jądra (panic) jeszcze nie ma: komunikat idzie tylko na port szeregowy.
 - **Bateria (gotowe, działa na netbooku):** poziom i ładowanie z ACPI, zgłaszane przez `svc.power` tym samym pakietem co w Decku. Od 0.7.68 sterownik czyta wszystkie tablice ACPI (wcześniej 8) i nie zawiesza się na kodzie BIOS-u, który czeka bez końca; na ThinkPadzie L540 to nie wystarczyło: raport z 2026-12-12 pokazał, że dane baterii są w pamięci kontrolera pod `0xFE802000`, do której jądro nie wpuszczało sterownika. Poprawione w 0.7.69 (sprawdzone z kodem BIOS-u L540 na Macu, na laptopie jeszcze nie). Testy automatyczne zapisują stan baterii i kod BIOS-u (`acpi.aml`).
@@ -268,18 +268,18 @@ Dodatkowe zasady:
 
 ## TBA-15 — Programy z Linuksa w oknach
 
-**Stan:** ⬜ Nierozpoczęty.
-Pomysł pochodzi z [xnulinux](https://github.com/AFK-surf/xnulinux), który uruchamia jądro macOS wewnątrz Linuksa jako moduł. Tutaj gospodarzem jest Delta Kernel, a gościem jądro Linuksa.
+**Stan:** 🟡 W toku. Kierunek zmieniony 2026-12-25: zamiast jądra Linuksa w Ring 3 tłumaczymy jego wywołania systemowe, jak linuxulator we FreeBSD. Zużywa to mniej pamięci, a programy widzą te same pliki, okna i sieć co nasze.
 
-- **Jądro Linuksa w Ring 3:** działa jako zwykły, odizolowany proces, a nie moduł w Ring 0. Awaria Linuksa nie zatrzymuje systemu. Podobnie działają L4Linux i User-Mode Linux.
-- **Bez VT-x:** większość netbooków go nie ma. Delta Kernel dostaje mały mechanizm, dzięki któremu proces gościa zarządza pamięcią swoich programów i obsługuje ich wywołania systemowe.
-- **Urządzenia:** dysk, sieć, dźwięk i wejście przechodzą przez istniejące serwery Hollow Star OS.
-- **Okna zamiast drugiego pulpitu:** mały pośrednik w Linuksie przekazuje programy Wayland i X11 do serwera z TBA-7. Każde okno trafia przez `Shm` do `svc.desktop` jako osobne okno z naszym paskiem tytułu, pozycją na pasku zadań i `Alt+Tab`.
-- Wspólny schowek i katalog na pliki. Programy z Linuksa pojawiają się w menu Start.
-- Linux startuje przy pierwszym użyciu i oddaje pamięć po zamknięciu ostatniego programu.
-- Jądro Linuksa (GPL-2.0) jest osobnym programem, pobieranym i budowanym z receptury (TBA-8).
-- **Etapy:** 15.1 powłoka Linuksa w Terminalu, 15.2 jedno okno Wayland, 15.3 Xwayland, dźwięk i schowek, 15.4 akceleracja grafiki.
-- **Gotowe, gdy:** niezmieniony program graficzny z Linuksa działa w oknie obok Terminala Hollow Star OS na `x86` i `x86_64`.
+- **Jak działa:** `linux <program>` (`compat-linux`) ładuje program i `ld-linux` do swojego procesu. Jądro odsyła jego `syscall` do obsługi w tym samym procesie, a ta używa `libdelta-posix`. Wszystko działa w Ring 3, z prawami konta.
+- **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu.
+- **Etapy:**
+  1. **Programy tekstowe `x86_64`. Gotowe w 0.7.158:** programy statyczne i dynamiczne (glibc), `fork`, `execve`, potoki, sygnały, Bash w Terminalu. Test smoke uruchamia mały program dla Linuksa.
+  2. Paczka z Debianem do doinstalowania (`x86_64`): dowiązania symboliczne, które Debian ma w wielu miejscach, potem `apt` i `dpkg`.
+  3. Wątki (`clone`, `futex`), zapisywalne mapowania plików, `epoll`.
+  4. Okna: Wayland i X11 przez serwer z TBA-7, dźwięk, pozycje w menu Start.
+  5. Programy 32-bitowe (`i386`): `int 0x80` i `gs`, także na netbookach 32-bitowych.
+- **Licencje:** kod powstaje z opisów wywołań (man-pages, System V ABI), nie z jądra Linuksa (GPL-2.0).
+- **Gotowe, gdy:** niezmieniony program graficzny z Debiana działa w oknie obok Terminala Hollow Star OS na `x86` i `x86_64`.
 
 ## TBA-16 — Programy z macOS w oknach
 

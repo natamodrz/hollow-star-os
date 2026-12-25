@@ -6,6 +6,7 @@ use core::fmt::Write;
 use delta_abi::{LOAD_ONE, ProcessStatus, START_INFO_MAX};
 
 use crate::Text;
+use crate::accounts;
 use crate::disk::{Error, Result};
 
 /// Timer ticks in a second, also the unit of times in `/proc`.
@@ -17,14 +18,18 @@ const USUAL_PRIORITY: i32 = 10;
 const REALTIME: i32 = 100;
 
 /// Files in the folder of each program.
-const FILES: [&str; 6] = ["cmdline", "comm", "environ", "stat", "statm", "status"];
+const FILES: [&str; 7] = [
+    "cmdline", "comm", "environ", "io", "stat", "statm", "status",
+];
 /// Files about the computer.
-const COMPUTER: [&str; 6] = [
+const COMPUTER: [&str; 8] = [
     "cpuinfo",
+    "diskstats",
     "filesystems",
     "loadavg",
     "meminfo",
     "stat",
+    "swaps",
     "uptime",
 ];
 const NAMES: [(&str, &str); 4] = [
@@ -39,6 +44,9 @@ const NAMES: [(&str, &str); 4] = [
 pub struct Machine {
     pub ram_total: u64,
     pub ram_free: u64,
+    /// Bytes in the swap file, `0` without one.
+    pub swap_total: u64,
+    pub swap_free: u64,
     pub uptime_ms: u64,
     /// When the system started, in seconds since 1970.
     pub started: i64,
@@ -47,6 +55,31 @@ pub struct Machine {
     pub busy: [u64; 8],
     /// See [`delta_abi::SyscallId::CpuTimes`].
     pub load: [u32; 4],
+}
+
+/// What a program has read and written so far, `/proc/<pid>/io`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FileUse {
+    /// Bytes that it read from files, also from memory, and wrote to them.
+    pub chars_read: u64,
+    pub chars_written: u64,
+    /// How often.
+    pub reads: u64,
+    pub writes: u64,
+    /// Bytes that the disks read and wrote for it.
+    pub read: u64,
+    pub written: u64,
+}
+
+/// What a disk has done so far, in requests, sectors and milliseconds.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiskUse {
+    pub reads: u64,
+    pub read: u64,
+    pub read_ms: u64,
+    pub writes: u64,
+    pub written: u64,
+    pub write_ms: u64,
 }
 
 /// What a processor says about itself.
@@ -78,6 +111,10 @@ pub trait Kernel {
     /// One program, and with room in `start` its arguments and variables, of the returned length.
     fn program(&self, pid: u32, start: &mut [u8]) -> Option<(ProcessStatus, usize)>;
     fn machine(&self) -> Machine;
+    /// What a running program has read and written.
+    fn files(&self, pid: u32) -> FileUse;
+    /// Calls `visit` with each disk.
+    fn disks(&self, visit: &mut dyn FnMut(DiskUse));
     fn processor(&self) -> Processor;
 }
 
@@ -180,12 +217,45 @@ pub(crate) fn file(kernel: &dyn Kernel, path: &str, reader: Reader, text: &mut T
     }
     match path {
         "cpuinfo" => processors(kernel, text),
+        "diskstats" => {
+            let mut letter = b'a';
+            kernel.disks(&mut |disk| {
+                let busy = disk.read_ms + disk.write_ms;
+                let _ = writeln!(
+                    text,
+                    "{:4} {:7} sd{} {} 0 {} {} {} 0 {} {} 0 {busy} {busy}",
+                    8,
+                    u32::from(letter - b'a') * 16,
+                    char::from(letter),
+                    disk.reads,
+                    disk.read,
+                    disk.read_ms,
+                    disk.writes,
+                    disk.written,
+                    disk.write_ms
+                );
+                letter = (letter + 1).min(b'z');
+            });
+        }
         "filesystems" => {
             let _ = write!(text, "nodev\tproc\n\tdeltafs\n\tvfat\n\text2\n\tiso9660\n");
         }
         "loadavg" => load(kernel, text),
         "meminfo" => memory(&kernel.machine(), text),
         "stat" => times(kernel, text),
+        "swaps" => {
+            let machine = kernel.machine();
+            let _ = writeln!(text, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority");
+            if machine.swap_total > 0 {
+                let size = machine.swap_total / 1024;
+                let used = size - machine.swap_free / 1024;
+                let name = accounts::SWAP;
+                let _ = writeln!(
+                    text,
+                    "{name}                             file\t\t{size}\t\t{used}\t\t-2"
+                );
+            }
+        }
         "uptime" => {
             let machine = kernel.machine();
             let up = machine.uptime_ms / 10;
@@ -252,8 +322,8 @@ fn memory(machine: &Machine, text: &mut Text) {
         ("Buffers", 0),
         ("Cached", 0),
         ("SwapCached", 0),
-        ("SwapTotal", 0),
-        ("SwapFree", 0),
+        ("SwapTotal", machine.swap_total / 1024),
+        ("SwapFree", machine.swap_free / 1024),
         ("Shmem", 0),
         ("SReclaimable", 0),
     ];
@@ -341,6 +411,23 @@ fn program_file(
         "environ" => {
             let variables = variables.strip_prefix(&[0]).unwrap_or(variables);
             text.bytes(variables.strip_suffix(&[0]).unwrap_or(variables));
+        }
+        // Tells how long passwords are, for example.
+        "io" if reader.user != 0 && reader.user != status.user => return Err(Error::Denied),
+        "io" => {
+            let used = kernel.files(pid);
+            let lines = [
+                ("rchar", used.chars_read),
+                ("wchar", used.chars_written),
+                ("syscr", used.reads),
+                ("syscw", used.writes),
+                ("read_bytes", used.read),
+                ("write_bytes", used.written),
+                ("cancelled_write_bytes", 0),
+            ];
+            for (name, number) in lines {
+                let _ = writeln!(text, "{name}: {number}");
+            }
         }
         "statm" => {
             let pages = kib / PAGE_KIB;

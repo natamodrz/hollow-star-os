@@ -27,7 +27,7 @@ use audio::AudioCd;
 use accounts::{Caller, Change, Names, Refusal, Session};
 
 use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
-use disk::{Disk, Error, Partition, Result, SECTOR, u16_at, u32_at};
+use disk::{Disk, Error, Partition, Result, SECTOR, Unflushed, u16_at, u32_at};
 use ext2::Ext2;
 use fat32::Fat32;
 use iso9660::Iso9660;
@@ -788,6 +788,13 @@ impl<D: Disk> Vfs<D> {
 
     pub fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
         self.on(path, |fs, disk, path| fs.write_at(disk, path, offset, data))
+    }
+
+    /// As [`Self::write_at`], but does not wait until the data survives a power failure.
+    pub fn write_at_soon(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        self.on(path, |fs, disk, path| {
+            fs.write_at(&mut Unflushed(disk), path, offset, data)
+        })
     }
 
     pub fn make_dir(&mut self, path: &str) -> Result<()> {

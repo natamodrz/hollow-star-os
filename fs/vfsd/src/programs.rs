@@ -3,12 +3,14 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use libdelta::delta_abi::{ClockPacket, ProcessInfo, ProcessStatus, SysCaps};
-use vfs_core::proc::{Kernel, Machine, Processor};
+use vfs_core::proc::{DiskUse, FileUse, Kernel, Machine, Processor};
+
+use crate::counters;
 
 pub struct System;
 
 /// Most programs that run at once.
-const PROGRAMS: usize = 64;
+pub const PROGRAMS: usize = 64;
 
 /// When the system started, in seconds since 1970. Kept, because the clock only counts seconds.
 static STARTED: AtomicU32 = AtomicU32::new(0);
@@ -57,15 +59,27 @@ impl Kernel for System {
     fn machine(&self) -> Machine {
         let caps = libdelta::sys_caps().unwrap_or(SysCaps::empty());
         let (busy, cpus) = libdelta::cpu_times().unwrap_or_default();
+        let [swap_total, swap_free, ..] =
+            libdelta::swap_info().map(|pages| u64::from(pages) * 4096);
         Machine {
             ram_total: caps.ram_total_bytes,
             ram_free: caps.ram_free_bytes,
+            swap_total,
+            swap_free,
             uptime_ms: caps.uptime_ms,
             started: started(caps.uptime_ms),
             cpus,
             busy,
             load: libdelta::load().unwrap_or_default(),
         }
+    }
+
+    fn files(&self, pid: u32) -> FileUse {
+        counters::of_program(pid)
+    }
+
+    fn disks(&self, visit: &mut dyn FnMut(DiskUse)) {
+        counters::disks(visit);
     }
 
     fn processor(&self) -> Processor {

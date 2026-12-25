@@ -14,6 +14,7 @@ bench = false
 delta-abi = { path = "../userland/delta-abi" }
 sched-core = { path = "sched-core" }
 ipc-core = { path = "ipc-core" }
+swap-core = { path = "swap-core" }
 elf-core = { path = "elf-core" }
 hal-core = { path = "../hal/hal-core" }
 board-pc = { path = "../hal/board-pc" }

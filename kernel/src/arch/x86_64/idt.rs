@@ -90,6 +90,15 @@ extern "C" fn rust_exception_handler_x64(frame: &mut TrapFrame64) {
         frame.rip = ip as _;
         return;
     }
+    // The instruction `syscall` is not enabled, because our own programs use `int 0x80`.
+    const INVALID_INSTRUCTION: u64 = 6;
+    if frame.vector == INVALID_INSTRUCTION
+        && frame.cs & 3 == 3
+        && super::signal::start_foreign_call(frame)
+    {
+        super::signal::deliver(frame);
+        return;
+    }
     let address: usize;
     // SAFETY: reading CR2 in Ring 0 has no side effects.
     unsafe {

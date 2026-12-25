@@ -1,5 +1,6 @@
 //! Copies between kernel and program memory. Every page is checked first, so a bad pointer gives
-//! an error instead of a fault.
+//! an error instead of a fault. A page that is not in memory comes first, unless interrupts are off:
+//! then it is an error too, because nothing can be waited for.
 
 use core::mem::{MaybeUninit, size_of};
 
@@ -8,8 +9,10 @@ use delta_abi::{
 };
 use hal_core::PAGE_SIZE;
 
+use crate::arch;
 use crate::arch::paging::Space;
 use crate::mem::phys_to_virt;
+use crate::swap;
 
 /// Plain data exchanged with programs.
 ///
@@ -40,6 +43,8 @@ unsafe impl Plain for u32 {}
 unsafe impl Plain for [u64; 8] {}
 // SAFETY: an array of integers has no padding, and every bit pattern is valid.
 unsafe impl Plain for [u32; 2] {}
+// SAFETY: an array of integers has no padding, and every bit pattern is valid.
+unsafe impl Plain for [u8; 2] {}
 // SAFETY: an array of integers has no padding, and every bit pattern is valid.
 unsafe impl Plain for [u32; 6] {}
 // SAFETY: plain integers and bytes, with explicit padding.
@@ -99,10 +104,22 @@ fn each_page(
     let mut done = 0;
     while done < len {
         let va = start.checked_add(done).ok_or(errno::EFAULT)?;
-        let phys = space.translate(va, write).ok_or(errno::EFAULT)?;
         let chunk = (PAGE_SIZE - va % PAGE_SIZE).min(len - done);
-        copy(phys_to_virt(phys.as_usize()) as *mut u8, done, chunk);
-        done += chunk;
+        // The page could go to the swap file when this thread is not running, so nothing interrupts
+        // it between the look and the copy.
+        let flags = arch::save_flags_disable_irqs();
+        let phys = space.translate(va, write);
+        if let Some(phys) = phys {
+            copy(phys_to_virt(phys.as_usize()) as *mut u8, done, chunk);
+            done += chunk;
+        }
+        arch::restore_flags(flags);
+        if phys.is_none() {
+            if !arch::irqs_were_on(flags) {
+                return Err(errno::EFAULT);
+            }
+            swap::bring(space, va, write).map_err(|_| errno::EFAULT)?;
+        }
     }
     Ok(())
 }

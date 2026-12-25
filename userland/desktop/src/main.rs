@@ -1867,23 +1867,25 @@ impl Desktop {
         }
     }
 
-    /// Says once that little memory is left: below 5% or 32 MiB, whichever is more. It can say
-    /// it again after more than twice that came back.
+    /// Says once that little memory is left, with the swap file: below 5% or 32 MiB, whichever is
+    /// more. It can say it again after more than twice that came back.
     fn warn_of_memory(&mut self) {
         const MIB: u64 = 1024 * 1024;
         let Ok(caps) = libdelta::sys_caps() else {
             return;
         };
         let low = (caps.ram_total_bytes / 20).max(32 * MIB);
-        if caps.ram_free_bytes > 2 * low {
+        let [_, swap_free, ..] = libdelta::swap_info();
+        let free = caps.ram_free_bytes + u64::from(swap_free) * 4096;
+        if free > 2 * low {
             self.memory_warned = false;
-        } else if caps.ram_free_bytes < low && self.running && !self.memory_warned {
+        } else if free < low && self.running && !self.memory_warned {
             let mut text = Text::<160>::default();
-            let free = caps.ram_free_bytes / MIB;
+            let free = free / MIB;
             let _ = write!(
                 text,
                 "{} ({free} MiB). {}",
-                tr("Memory is almost full", "Pamięć jest prawie pełna"),
+                tr("Memory is almost full", "Mało pamięci"),
                 tr(
                     "Close programs you do not need.",
                     "Zamknij niepotrzebne programy."

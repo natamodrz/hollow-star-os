@@ -15,7 +15,7 @@ SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core elf-core delta-abi netstack libdelta-ui libneutron libaml libmedia libvector libgma libgl libvulkan libtouch vfs-core netdrive compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core swap-core elf-core delta-abi netstack libdelta-ui libneutron libaml libmedia libvector libgma libgl libvulkan libtouch vfs-core netdrive compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -99,7 +99,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs pipes $(disk_apps | cut -d' ' -f1 | grep -vx shell | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs swapd pipes linux $(disk_apps | cut -d' ' -f1 | grep -vx shell | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -605,6 +605,15 @@ start_web() {
   trap 'kill "$WEB_PID" 2>/dev/null || true' EXIT
 }
 
+# Builds a program for Linux, without a C library.
+linux_test() {
+  local cc="${DELTA_HOST_CC:-clang}" lld
+  lld="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin/rust-lld"
+  "$cc" --target=x86_64-unknown-linux-gnu -O2 -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -c compat-linux/tests/hello.c -o "$1.o"
+  "$lld" -flavor gnu -static -o "$1" "$1.o"
+}
+
 cmd_smoke() {
   cmd_build
   tools/arm64_test.py target/arm64-test.elf
@@ -623,6 +632,13 @@ cmd_smoke() {
       extra="$extra $hello32=/system/apps/Hello32.hsapp/exec"
       extra_expect=";Hex 0xbeef.*4 bytes in a pointer"
       extra_cmd=("run /system/apps/Hello32.hsapp")
+    fi
+    # A program for Linux (TBA-15).
+    if [ "$a" = "x86_64" ]; then
+      linux_test target/linux-hello
+      extra="$extra $(program_dir "$a")/linux=/user/bin/linux target/linux-hello=/user/linux/bin/hello"
+      extra_expect="$extra_expect;LINUX OK"
+      extra_cmd+=("run /user/bin/linux /bin/hello x")
     fi
     EXTRA_FILES="$extra" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live

@@ -125,6 +125,27 @@ impl Disk for Partition<'_> {
     }
 }
 
+/// A disk that ignores [`Disk::flush`].
+pub struct Unflushed<'a>(pub &'a mut dyn Disk);
+
+impl Disk for Unflushed<'_> {
+    fn sectors(&self) -> u64 {
+        self.0.sectors()
+    }
+
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        self.0.read(lba, data)
+    }
+
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        self.0.write(lba, data)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
 const SLOTS: usize = 16;
 const SLOT_SECTORS: u64 = 16;
 const SLOT_BYTES: usize = SLOT_SECTORS as usize * SECTOR;

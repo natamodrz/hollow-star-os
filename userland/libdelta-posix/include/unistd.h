@@ -29,6 +29,8 @@ extern char **environ;
 ssize_t read(int fd, void *data, size_t count);
 ssize_t write(int fd, const void *data, size_t count);
 off_t lseek(int fd, off_t offset, int whence);
+ssize_t pread(int fd, void *data, size_t count, off_t offset);
+ssize_t pwrite(int fd, const void *data, size_t count, off_t offset);
 int close(int fd);
 int dup(int fd);
 int dup2(int fd, int newfd);

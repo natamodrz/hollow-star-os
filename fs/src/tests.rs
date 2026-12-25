@@ -1548,8 +1548,14 @@ mod accounts_tests {
             assert!(may(caller, "/user/config/os.cfg", Access::Write));
             assert!(may(caller, "/user/apps/x", Access::Write));
             assert!(may(caller, "/user/accounts", Access::Read));
+            assert!(may(caller, "/user/linux/bin/sh", Access::Read));
             assert!(may(caller, "/disk1/a", Access::Write));
         }
+        assert!(!may(&jan, "/user/linux/bin/sh", Access::Write));
+        assert!(may(&ola, "/user/linux/bin/sh", Access::Write));
+        // It holds memory of all programs.
+        assert!(!may(&ola, accounts::SWAP, Access::Read));
+        assert!(may(&Caller::System, accounts::SWAP, Access::Write));
         assert!(!may(&jan, "/system/apps/x", Access::Write));
         assert!(!may(&jan, "system//apps", Access::Write));
         assert!(may(&ola, "/system/apps/x", Access::Write));
@@ -1763,12 +1769,35 @@ impl proc::Kernel for MadeUp {
         proc::Machine {
             ram_total: 256 << 20,
             ram_free: 200 << 20,
+            swap_total: 128 << 20,
+            swap_free: 100 << 20,
             uptime_ms: 100_000,
             started: 1_700_000_000,
             cpus: 2,
             busy: [2_500, 1_000, 0, 0, 0, 0, 0, 0],
             load: [2048, 1024, 20, 2],
         }
+    }
+
+    fn files(&self, pid: u32) -> proc::FileUse {
+        proc::FileUse {
+            chars_read: u64::from(pid) * 100,
+            writes: 3,
+            read: 4096,
+            ..Default::default()
+        }
+    }
+
+    fn disks(&self, visit: &mut dyn FnMut(proc::DiskUse)) {
+        visit(proc::DiskUse::default());
+        visit(proc::DiskUse {
+            reads: 5,
+            read: 40,
+            read_ms: 20,
+            writes: 2,
+            written: 16,
+            write_ms: 30,
+        });
     }
 
     fn processor(&self) -> proc::Processor {
@@ -1825,6 +1854,16 @@ fn proc_looks_as_on_linux() {
         read(&mut vfs, "/proc/40/statm").unwrap(),
         "128 128 0 0 0 128 0\n"
     );
+    assert_eq!(
+        read(&mut vfs, "/proc/40/io").unwrap(),
+        "rchar: 4000\nwchar: 0\nsyscr: 0\nsyscw: 3\nread_bytes: 4096\nwrite_bytes: 0\n\
+         cancelled_write_bytes: 0\n"
+    );
+    assert_eq!(read(&mut vfs, "/proc/1/io"), Err(Error::Denied));
+    assert_eq!(
+        read(&mut vfs, "/proc/diskstats").unwrap(),
+        "   8       0 sda 0 0 0 0 0 0 0 0 0 0 0\n   8      16 sdb 5 0 40 20 2 0 16 30 0 50 50\n"
+    );
     assert_eq!(read(&mut vfs, "/proc/40/other"), Err(Error::NotFound));
     assert_eq!(read(&mut vfs, "/proc/41/stat"), Err(Error::NotFound));
     assert_eq!(read(&mut vfs, "/proc/040/stat"), Err(Error::NotFound));
@@ -1839,6 +1878,9 @@ fn proc_looks_as_on_linux() {
     assert!(stat.contains("\nbtime 1700000000\nprocesses 40\nprocs_running 2\n"));
     let memory = read(&mut vfs, "/proc/meminfo").unwrap();
     assert!(memory.starts_with("MemTotal:         262144 kB\nMemFree:          204800 kB\n"));
+    assert!(memory.contains("\nSwapTotal:        131072 kB\nSwapFree:         102400 kB\n"));
+    let swaps = read(&mut vfs, "/proc/swaps").unwrap();
+    assert!(swaps.lines().nth(1).unwrap().starts_with("/user/.swap "));
     let processors = read(&mut vfs, "/proc/cpuinfo").unwrap();
     assert_eq!(processors.matches("model name\t: Atom N270\n").count(), 2);
     let system = read(&mut vfs, "/proc/sys/kernel/ostype").unwrap();
@@ -1855,7 +1897,7 @@ fn proc_looks_as_on_linux() {
         (1000, 0)
     );
     let len = vfs.list("/proc/self", &mut out).unwrap();
-    assert_eq!(str::from_utf8(&out[..len]).unwrap().lines().count(), 7);
+    assert_eq!(str::from_utf8(&out[..len]).unwrap().lines().count(), 8);
     let len = vfs.list("/proc/40/task", &mut out).unwrap();
     assert_eq!(&out[..len], b"[DIR]  40/\n");
     assert_eq!(vfs.stat("/proc/40/task/40"), Ok(Entry::DIR));

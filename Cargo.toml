@@ -4,6 +4,7 @@ members = [
     "kernel",
     "kernel/sched-core",
     "kernel/ipc-core",
+    "kernel/swap-core",
     "kernel/elf-core",
     "hal/hal-core",
     "hal/board-pc",
@@ -22,6 +23,7 @@ members = [
     "fs/vfsd",
     "fs/netdrive",
     "fs/netfs",
+    "fs/swapd",
     "userland/delta-abi",
     "userland/libdelta",
     "userland/netstack",
@@ -40,6 +42,7 @@ members = [
     "userland/libtouch",
     "compat-arm64",
     "compat-arm64/runner",
+    "compat-linux",
     "userland/desktop",
     "apps/calculator",
     "apps/files",
@@ -90,7 +93,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.157"
+version = "0.7.158"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

@@ -17,6 +17,7 @@ use libdelta::{
 
 static VFSD: &[u8] = include_bytes!(env!("PROGRAM_VFSD"));
 static NETFS: &[u8] = include_bytes!(env!("PROGRAM_NETFS"));
+static SWAPD: &[u8] = include_bytes!(env!("PROGRAM_SWAPD"));
 static PIPES: &[u8] = include_bytes!(env!("PROGRAM_PIPES"));
 static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
 
@@ -37,6 +38,10 @@ fn delta_main() -> usize {
     let cpus = sys_caps().map_or(0, |caps| caps.cpu_count);
     println!("[status] Milestone M5 OK ({cpus} CPUs)");
     drivers::start();
+    // After the checks, which compare free memory. It ends by itself when there is no swap file.
+    if let Err(code) = spawn_elf("swapd", SWAPD) {
+        println!("[init]   Cannot start the pager: error {code}");
+    }
     show_step(3);
     if let Ok(port) = desktop {
         let _ = port_call(port, &IpcMessage::new(MSG_DESKTOP_REFRESH_CFG));

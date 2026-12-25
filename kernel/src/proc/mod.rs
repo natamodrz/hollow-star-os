@@ -18,7 +18,7 @@ use crate::arch::paging::{Access, Space, USER_END};
 use crate::mem::{phys_to_virt, pmm};
 use crate::sched::{self, Priority, ThreadId};
 use crate::sync::IrqSpinLock;
-use crate::{arch, ipc, shm};
+use crate::{arch, foreign, ipc, shm, swap};
 
 pub const MAX_PROCESSES: usize = 64;
 const MAX_USER_THREADS: usize = 128;
@@ -36,9 +36,12 @@ const PROGRAM_AREA: Range<usize> = PAGE_SIZE..0x2000_0000;
 pub const SHM_AREA: Range<usize> = 0x2000_0000..0x5000_0000;
 const VM_AREA: Range<usize> = 0x5000_0000..0x7000_0000;
 const STACK_TOP: usize = USER_END - PAGE_SIZE;
-const STACK_PAGES: usize = 32;
+/// The stack grows up to 1 MiB; the first pages are there from the beginning.
+const STACK_PAGES: usize = 256;
+const STACK_PAGES_READY: usize = 8;
 
-const MAX_VM_PAGES: usize = 4096;
+/// 256 MiB, half of the area.
+const MAX_VM_PAGES: usize = 65_536;
 
 /// Runs ARM64 programs of the Deck edition (M7).
 static ARM64_RUNNER: &[u8] = include_bytes!(env!("PROGRAM_ARM64_RUNNER"));
@@ -62,12 +65,16 @@ struct Process {
     devices: DeviceList,
     name: [u8; PROCESS_NAME],
     /// Registers and FPU/SSE state that a copy made by [`fork`] starts with.
-    resume: Option<(arch::UserState, arch::fpu::FpuState)>,
+    resume: Option<(arch::UserState, arch::fpu::FpuState, foreign::Settings)>,
     /// The account the process works for (`0` = the system), and the one its new programs get.
     user: u32,
     child_user: u32,
     /// Pages of memory of its own.
     pages: usize,
+    /// Its pages in the swap file.
+    swapped: usize,
+    /// It was chosen by [`end_largest`].
+    ending: bool,
     /// It may use the kernel console (`SyscallId::KernelConsole`). Never inherited.
     console: bool,
     /// `true` once whole-process teardown has started so sibling threads exit cleanly.
@@ -90,6 +97,8 @@ impl Process {
         user: 0,
         child_user: 0,
         pages: 0,
+        swapped: 0,
+        ending: false,
         console: false,
         exiting: false,
     };
@@ -306,6 +315,8 @@ fn start_process(
         user: owner,
         child_user: child_owner,
         pages,
+        swapped: 0,
+        ending: false,
         console: false,
         exiting: false,
     };
@@ -362,10 +373,13 @@ fn load(space: Space, program: &Program<'_>, start: &[u8]) -> Result<(), isize> 
         core::ptr::copy_nonoverlapping(info.as_ptr(), page, 8);
         core::ptr::copy_nonoverlapping(start.as_ptr(), page.add(8), start.len());
     }
-    for page in 1..=STACK_PAGES {
+    for page in 1..=STACK_PAGES_READY {
         map_zeroed(space, STACK_TOP - page * PAGE_SIZE, Access::ReadWrite)?;
     }
-    Ok(())
+    let lowest = STACK_TOP - STACK_PAGES * PAGE_SIZE;
+    let rest = STACK_PAGES - STACK_PAGES_READY;
+    let reserved = space.reserve_at(lowest, rest, Access::ReadWrite);
+    reserved.ok_or(errno::ENOMEM)
 }
 
 /// Puts an ARM64 program where `arm64-runner` reads it.
@@ -532,6 +546,8 @@ fn with_copy<T>(
     }
     // One more page for the start information.
     let pages = len.div_ceil(PAGE_SIZE) + 1;
+    // The copy, the program itself, its tables and stacks.
+    swap::make_room(2 * pages + 64);
     let copy = pmm::alloc_contiguous(pages).ok_or(errno::ENOMEM)?;
     let buffer = phys_to_virt(copy.as_usize()) as *mut u8;
     // SAFETY: exclusive access to `pages` mapped frames; zeroing initializes them.
@@ -558,6 +574,9 @@ pub fn fork(state: arch::UserState) -> isize {
         exit(KILLED_EXIT_CODE);
     }
     let me = current();
+    // Read first: the lock must not be held while this waits.
+    let pages = TABLE.lock().get(me.pid).map_or(0, |p| p.pages);
+    swap::make_room(pages + 64);
     let fpu = arch::fpu::capture_current();
     let Some(space) = me.space.copy_private() else {
         return errno::ENOMEM;
@@ -569,6 +588,7 @@ pub fn fork(state: arch::UserState) -> isize {
         table.last_pid += 1;
         let pid = table.last_pid;
         let devices = DeviceList::NONE;
+        let swapped = table.get(me.pid).map_or(0, |p| p.swapped);
         let started = start_process(
             &mut table,
             pid,
@@ -584,7 +604,8 @@ pub fn fork(state: arch::UserState) -> isize {
         if let Ok(pid) = started
             && let Some(process) = table.get(pid)
         {
-            process.resume = Some((state, fpu));
+            process.resume = Some((state, fpu, sched::foreign()));
+            process.swapped = swapped;
         }
         started
     };
@@ -602,8 +623,9 @@ pub fn fork(state: arch::UserState) -> isize {
 fn start_copy(pid: usize) {
     let state = TABLE.lock().get(pid as u64).and_then(|p| p.resume.take());
     match state {
-        Some((state, fpu)) => {
+        Some((state, fpu, foreign)) => {
             arch::fpu::load_current(&fpu);
+            sched::set_foreign(foreign);
             // SAFETY: the scheduler activated this thread's own address space, and `state` lies on
             // its stack.
             unsafe { arch::resume_user(&raw const state) }
@@ -633,6 +655,7 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
         let mut table = TABLE.lock();
         if let Some(process) = table.get(me.pid) {
             process.pages = pages;
+            process.swapped = 0;
             process.console = false;
             process.name = [0; PROCESS_NAME];
             process.name[..len].copy_from_slice(&short[..len]);
@@ -641,6 +664,7 @@ pub fn exec(me: Current, request: SpawnRequest) -> Result<core::convert::Infalli
     ipc::release(me.pid);
     shm::release(me);
     sched::signal::forget_handlers();
+    sched::set_foreign(foreign::Settings::NONE);
     sched::switch_space(space);
     // [`status`] may read the old space until here.
     if let Some(process) = TABLE.lock().get(me.pid) {
@@ -744,6 +768,7 @@ pub fn exit(code: usize) -> ! {
     ipc::abandon(me.thread);
     ipc::release(me.pid);
     shm::release(me);
+    swap::process_ended(me.pid);
     sched::leave_space();
     for _ in 0..500 {
         if sched::space_users(me.space) == 0 {
@@ -1203,6 +1228,29 @@ fn system_pids(table: &mut Table) -> [u64; MAX_PROCESSES] {
     found
 }
 
+/// Whether the process in place `index` is a program that somebody uses, not a part of the system:
+/// one of an account, or one that was started on the kernel console. Only such programs lose pages
+/// to the swap file and end when there is no memory.
+fn is_ordinary(table: &Table, index: usize) -> bool {
+    let process = &table.processes[index];
+    let started_by_system = process.parent == 0
+        || table
+            .processes
+            .iter()
+            .any(|p| p.pid == process.parent && p.parent == 0 && p.name.starts_with(b"init"));
+    process.pid != 0
+        && process.exit_code.is_none()
+        && process.devices == DeviceList::NONE
+        && (process.user != 0 || !started_by_system)
+}
+
+/// Whether the caller is a part of the system, which may use the last memory.
+pub fn is_system(me: Current) -> bool {
+    let table = TABLE.lock();
+    let index = table.processes.iter().position(|p| p.pid == me.pid);
+    index.is_some_and(|index| !is_ordinary(&table, index))
+}
+
 /// Lets a process use the kernel console.
 pub fn allow_console(pid: u64) -> Result<(), isize> {
     let mut table = TABLE.lock();
@@ -1450,29 +1498,120 @@ pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
     Ok((frame.as_usize(), address))
 }
 
-/// Allocates `pages` zeroed, writable pages.
+/// Runs `action` with the space of the process in place `index` of the table and a page that must
+/// stay in memory, if it is an ordinary program that no CPU runs now. `None` if not.
+/// `action` returns how many pages it took away.
+pub fn with_unused_space(
+    index: usize,
+    action: impl FnOnce(Space, usize) -> usize,
+) -> Option<usize> {
+    let mut table = TABLE.lock();
+    if !is_ordinary(&table, index) {
+        return None;
+    }
+    let process = &mut table.processes[index];
+    let usual = !process.exiting
+        // Sound must not wait for a disk.
+        && process.thread.is_some_and(|t| sched::priority(t) < Priority::AUDIO);
+    let space = process.space.filter(|_| usual)?;
+    let taken = sched::while_unused(space, || action(space, START_INFO))?;
+    process.pages = process.pages.saturating_sub(taken);
+    process.swapped += taken;
+    Some(taken)
+}
+
+/// Ends the ordinary program that has the most memory, and returns its process id. `None`
+/// while the last one is still ending, or if there is none.
+pub fn end_largest() -> Option<u64> {
+    let mut table = TABLE.lock();
+    let programs = || (0..MAX_PROCESSES).filter(|i| is_ordinary(&table, *i));
+    if programs().any(|i| table.processes[i].ending) {
+        return None;
+    }
+    let size = |i: &usize| table.processes[*i].pages + table.processes[*i].swapped;
+    let largest = programs().max_by_key(size)?;
+    let largest = &mut table.processes[largest];
+    largest.ending = true;
+    let pid = largest.pid;
+    end(&mut table, pid).ok()?;
+    Some(pid)
+}
+
+/// Counts a page that the calling process got, maybe back from the swap file.
+pub fn count_page(swapped: bool) {
+    let me = current();
+    if let Some(process) = TABLE.lock().get(me.pid) {
+        process.pages += 1;
+        process.swapped = process.swapped.saturating_sub(swapped.into());
+    }
+}
+
+/// Reserves `pages` zeroed, writable pages. Their memory comes when they are used.
 pub fn vm_allocate(me: Current, pages: usize) -> Result<usize, isize> {
     if pages == 0 || pages > MAX_VM_PAGES {
         return Err(errno::EINVAL);
     }
-    let start = me
-        .space
-        .find_free(VM_AREA.start, VM_AREA.end, pages)
-        .ok_or(errno::ENOMEM)?;
+    // More than there is would only fail later, when the program can do nothing about it.
+    if pages > swap::available() {
+        return Err(errno::ENOMEM);
+    }
+    me.space
+        .reserve(VM_AREA, pages, Access::ReadWrite)
+        .ok_or(errno::ENOMEM)
+}
+
+/// Whether a program may change `pages` pages from `start` on: those from [`vm_allocate`], and with
+/// foreign code also the area of programs, where that code lies.
+fn is_changeable(start: usize, pages: usize) -> bool {
+    let within = |area: Range<usize>| {
+        let end = pages
+            .checked_mul(PAGE_SIZE)
+            .and_then(|n| n.checked_add(start));
+        area.contains(&start) && end.is_some_and(|end| end <= area.end)
+    };
+    start.is_multiple_of(PAGE_SIZE)
+        && pages != 0
+        && (within(VM_AREA) || sched::foreign().is_used() && within(PROGRAM_AREA))
+}
+
+/// Reserves zeroed, writable pages at `start`, where nothing may be yet.
+pub fn vm_map_at(me: Current, start: usize, pages: usize) -> Result<(), isize> {
+    if !is_changeable(start, pages) {
+        return Err(errno::EINVAL);
+    }
+    if pages > swap::available() {
+        return Err(errno::ENOMEM);
+    }
+    let reserved = me.space.reserve_at(start, pages, Access::ReadWrite);
+    reserved.ok_or(errno::EBUSY)
+}
+
+/// Gives pages back. Holes are fine. Another thread could still reach the frames through the TLB of
+/// its CPU, so the program must have only one.
+pub fn vm_unmap(me: Current, start: usize, pages: usize) -> Result<(), isize> {
+    if !is_changeable(start, pages) {
+        return Err(errno::EINVAL);
+    }
+    // Only this thread could start another one.
+    if THREADS
+        .lock()
+        .slots
+        .iter()
+        .any(|t| t.tid != 0 && t.pid == me.pid)
+    {
+        return Err(errno::EBUSY);
+    }
+    let mut freed = 0;
     for page in 0..pages {
-        if let Err(e) = map_zeroed(me.space, start + page * PAGE_SIZE, Access::ReadWrite) {
-            for mapped in 0..page {
-                if let Some(frame) = me.space.unmap(start + mapped * PAGE_SIZE) {
-                    pmm::free_frame(frame).expect("mapped frame was allocated");
-                }
-            }
-            return Err(e);
+        if let Some(frame) = me.space.unmap(start + page * PAGE_SIZE) {
+            pmm::free_frame(frame).expect("only frames of the program are in these areas");
+            freed += 1;
         }
     }
     if let Some(process) = TABLE.lock().get(me.pid) {
-        process.pages += pages;
+        process.pages = process.pages.saturating_sub(freed);
     }
-    Ok(start)
+    Ok(())
 }
 
 /// Changes the access rights of pages from [`vm_allocate`]. Pages are never both writable and
@@ -1490,7 +1629,7 @@ pub fn vm_protect(me: Current, start: usize, pages: usize, prot: usize) -> Resul
     if !start.is_multiple_of(PAGE_SIZE) || pages == 0 || pages > MAX_VM_PAGES {
         return Err(errno::EINVAL);
     }
-    if !VM_AREA.contains(&start) || start + pages * PAGE_SIZE > VM_AREA.end {
+    if !is_changeable(start, pages) {
         return Err(errno::EPERM);
     }
     for page in 0..pages {

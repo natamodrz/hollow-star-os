@@ -588,6 +588,36 @@ pub fn vm_allocate(pages: usize) -> Result<*mut u8> {
     call(SyscallId::VmAllocate, [pages, 0, 0, 0]).map(|address| address as *mut u8)
 }
 
+/// Size and free pages of the swap file, pages read and written since the start.
+pub fn swap_info() -> [u32; 4] {
+    let mut info = [0u32; 4];
+    let to = info.as_mut_ptr() as usize;
+    let args = [delta_abi::SWAP_INFO, to, 0, 0];
+    let _ = call(SyscallId::Swap, args);
+    info
+}
+
+/// Becomes the program that keeps the swap file, of `pages` pages. Only for the system.
+pub fn swap_start(pages: usize) -> Result<()> {
+    call(SyscallId::Swap, [delta_abi::SWAP_START, pages, 0, 0]).map(drop)
+}
+
+/// Tells the kernel whether the last job went well and waits for the next one: kind
+/// ([`delta_abi::SWAP_READ`] or [`delta_abi::SWAP_WRITE`]), first page in the file and number of
+/// pages, which are at the beginning of `buffer`.
+pub fn swap_next(buffer: &mut [u8], good: bool) -> Result<(u32, u32, u32)> {
+    assert!(buffer.len() >= delta_abi::SWAP_PAGES * 4096);
+    let mut job = [0u32; 4];
+    let args = [
+        delta_abi::SWAP_NEXT,
+        buffer.as_mut_ptr() as usize,
+        usize::from(!good),
+        job.as_mut_ptr() as usize,
+    ];
+    call(SyscallId::Swap, args)?;
+    Ok((job[0], job[1], job[2]))
+}
+
 /// Sets the access rights (`vm_prot`) of pages from [`vm_allocate`].
 ///
 /// # Safety

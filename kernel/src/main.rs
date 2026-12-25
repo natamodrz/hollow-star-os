@@ -10,6 +10,7 @@ mod console;
 mod crash;
 mod extensions;
 mod fault;
+mod foreign;
 mod hardware;
 mod ipc;
 mod irq;
@@ -22,6 +23,7 @@ mod selftest;
 mod shm;
 mod signal;
 mod smp;
+mod swap;
 mod sync;
 mod syscall;
 

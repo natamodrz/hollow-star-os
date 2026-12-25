@@ -4,11 +4,12 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use hal_core::{DeviceList, PAGE_SIZE, PhysAddr, PortRange};
-use sched_core::{MAX_THREADS, Scheduler, Switch};
-pub use sched_core::{Priority, ThreadId};
+pub use sched_core::{MAX_THREADS, Priority, ThreadId};
+use sched_core::{Scheduler, Switch};
 
 use crate::arch::paging::Space;
 use crate::arch::tss::NO_PORTS;
+use crate::foreign::Settings;
 use crate::mem::{phys_to_virt, pmm};
 use crate::sync::IrqSpinLock;
 use crate::{arch, irq, smp};
@@ -55,6 +56,8 @@ struct Extra {
     /// Another program has ended it; it exits at its next chance.
     doomed: AtomicBool,
     signals: signal::State,
+    /// Changed by the thread itself only.
+    foreign: IrqSpinLock<Settings>,
 }
 
 static EXTRA: [Extra; MAX_THREADS] = [const {
@@ -67,6 +70,7 @@ static EXTRA: [Extra; MAX_THREADS] = [const {
         cpu: AtomicU32::new(0),
         doomed: AtomicBool::new(false),
         signals: signal::State::new(),
+        foreign: IrqSpinLock::new(Settings::NONE),
     }
 }; MAX_THREADS];
 
@@ -207,6 +211,18 @@ pub fn doomed() -> bool {
     EXTRA[current().slot()].doomed.load(Ordering::Relaxed)
 }
 
+/// How the calling thread runs foreign code.
+pub fn foreign() -> Settings {
+    *EXTRA[current().slot()].foreign.lock()
+}
+
+pub fn set_foreign(settings: Settings) {
+    let flags = arch::save_flags_disable_irqs();
+    *EXTRA[current().slot()].foreign.lock() = settings;
+    arch::set_thread_pointer(settings.thread_pointer);
+    arch::restore_flags(flags);
+}
+
 /// Thread, process and address space of the caller. Only for threads of processes.
 pub fn current_process() -> (ThreadId, u64, Space) {
     let id = current();
@@ -245,6 +261,17 @@ pub fn space_users(space: Space) -> usize {
         .iter()
         .filter(|e| e.space.load(Ordering::Acquire) == raw)
         .count()
+}
+
+/// Runs `action` while no CPU uses `space` and none can begin to, or returns `None` if one uses it
+/// now. The scheduler stands still meanwhile, so it must be short. A CPU that uses the space later
+/// has nothing of it in its TLB.
+pub fn while_unused<T>(space: Space, action: impl FnOnce() -> T) -> Option<T> {
+    let sched = SCHED.lock();
+    let used = (0..hal_core::MAX_CPUS)
+        .filter_map(|cpu| sched.current(cpu))
+        .any(|id| EXTRA[id.slot()].space.load(Ordering::Acquire) == space.as_raw());
+    (!used).then(action)
 }
 
 /// Sleeps until [`wake`]. May return early, so callers re-check their condition in a loop.
@@ -472,6 +499,10 @@ fn activate(switch: Switch) {
         arch::fpu::save(FPU_STATES[switch.from].0.get());
         arch::fpu::restore(FPU_STATES[switch.to].0.get());
     }
+    let [old, new] = [from, to].map(|t| t.foreign.lock().thread_pointer);
+    if old != new {
+        arch::set_thread_pointer(new);
+    }
     let space = to.space.load(Ordering::Relaxed);
     if space != from.space.load(Ordering::Relaxed) {
         let space = match space {
@@ -524,6 +555,7 @@ fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize
     extra.ticks.store(0, Ordering::Relaxed);
     extra.doomed.store(false, Ordering::Relaxed);
     extra.signals.start(signals);
+    *extra.foreign.lock() = Settings::NONE;
     // A timer of the thread that had this slot before does not ring here.
     SIGNAL_TIMERS.lock()[id.slot()] = None;
     // SAFETY: the thread in `id.slot()` is not runnable yet, so this CPU has exclusive access.

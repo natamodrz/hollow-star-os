@@ -101,6 +101,38 @@ pub fn deliver(frame: &mut TrapFrame64) {
     frame.rflags &= !DIRECTION;
 }
 
+/// The program ran an unknown instruction. If it is `syscall` in foreign code, starts the handler
+/// for that and returns `true`.
+pub fn start_foreign_call(frame: &mut TrapFrame64) -> bool {
+    const SYSCALL: [u8; 2] = [0x0F, 0x05];
+    let Some(handler) = crate::sched::foreign().handler_for(frame.rip as usize) else {
+        return false;
+    };
+    crate::arch::enable_irqs();
+    let me = proc::current();
+    if user::read_value::<[u8; 2]>(me.space, frame.rip as usize) != Ok(SYSCALL) {
+        return false;
+    }
+    frame.rip += SYSCALL.len() as u64;
+    // What the instruction leaves in these registers.
+    frame.rcx = frame.rip;
+    frame.r11 = frame.rflags;
+    let saved = Frame {
+        registers: words(frame),
+        mask: crate::sched::signal::mask(),
+        _pad: 0,
+    };
+    let sp = frame.rsp.wrapping_sub(RED_ZONE) as usize;
+    let Some(at) = crate::foreign::save(sp, &saved) else {
+        proc::exit(SIGNALED | SEGV as usize);
+    };
+    frame.rip = handler as u64;
+    frame.rsp = at as u64;
+    frame.rdi = at as u64;
+    frame.rflags &= !DIRECTION;
+    true
+}
+
 /// `SignalReturn`: the registers from the frame at `rdi`, with the segments and privileged flags
 /// of the kernel's choice.
 pub fn restore(frame: &mut TrapFrame64) {

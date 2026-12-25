@@ -1005,6 +1005,55 @@ static void processes(void) {
               towupper(0xDF) == 0xDF && towupper(0x101) == 0x100, "wctype");
 }
 
+/* What the X server and its programs need: /tmp, the shell of Linux, the account, waiting bytes. */
+static void for_x11(void) {
+    unlink("/tmp/posix-test");
+    int fd = open("/tmp/posix-test", O_RDWR | O_CREAT | O_EXCL, 0600);
+    check(fd >= 0 && write(fd, "tmp", 3) == 3, "a file in /tmp");
+    if (fd >= 0) close(fd);
+    struct stat info;
+    check(stat("/tmp/posix-test", &info) == 0 && info.st_size == 3, "stat of a file in /tmp");
+    check(unlink("/tmp/posix-test") == 0 && stat("/tmp/posix-test", &info) == -1, "unlink in /tmp");
+
+    int out[2];
+    char text[64];
+    check(pipe2(out, O_CLOEXEC) == 0, "pipe for the shell");
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(out[1], 1);
+        execl("/bin/sh", "sh", "-c", "echo $((40 + 2))", (char *)NULL);
+        _exit(127);
+    }
+    close(out[1]);
+    /* The shell may write the line in parts. */
+    ssize_t got, total = 0;
+    while ((got = read(out[0], text + total, sizeof text - 1 - (size_t)total)) > 0) total += got;
+    text[total] = 0;
+    close(out[0]);
+    check(ended_well(pid) && !strcmp(text, "42\n"), "/bin/sh is the shell");
+
+    struct passwd user, *found = NULL;
+    char names[256];
+    check(getpwuid_r(getuid(), &user, names, sizeof names, &found) == 0 && found == &user &&
+          user.pw_name >= names && user.pw_name < names + sizeof names, "getpwuid_r");
+    check(getpwuid_r(getuid(), &user, names, 2, &found) == ERANGE && !found, "getpwuid_r without room");
+    check(setuid(getuid()) == 0 && setgid(getgid()) == 0, "setuid to the same account");
+
+    int ends[2], waiting = -1, on = 1;
+    check(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) == 0, "socketpair");
+    check(ioctl(ends[0], FIONREAD, &waiting) == 0 && waiting == 0, "FIONREAD without bytes");
+    check(write(ends[1], "12345", 5) == 5 && ioctl(ends[0], FIONREAD, &waiting) == 0 && waiting == 5,
+          "FIONREAD with five bytes");
+    check(read(ends[0], text, sizeof text) == 5, "the bytes are still there");
+    check(ioctl(ends[0], FIONBIO, &on) == 0 && read(ends[0], text, 1) == -1 && errno == EAGAIN, "FIONBIO");
+    close(ends[0]);
+    close(ends[1]);
+
+    check(remainder(5, 3) == -1 && remainder(-5, 3) == 1 && remainder(3, 2) == -1 && remainder(5, 2) == 1,
+          "remainder");
+    check(!strcmp(strerror(EMSGSIZE), "Message too long"), "text of a socket error");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
@@ -1020,6 +1069,7 @@ int main(int argc, char **argv) {
         killed_programs();
         pseudoterminals();
         processes();
+        for_x11();
         printf(failures ? "POSIX FAILED (%d)\n" : "SERVER PARTS OK\n", failures);
         return failures != 0;
     }
@@ -1302,6 +1352,7 @@ int main(int argc, char **argv) {
     pseudoterminals();
     for_commands();
     processes();
+    for_x11();
 
     /* POSIX threads: create, mutex, once, TLS key, yield, join. */
     int pth_ok = 0;

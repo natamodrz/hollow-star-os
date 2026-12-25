@@ -3,6 +3,9 @@
 #ifndef _NETDB_H
 #define _NETDB_H
 #include <netinet/in.h>
+#ifndef MAXHOSTNAMELEN
+#define MAXHOSTNAMELEN 64
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif

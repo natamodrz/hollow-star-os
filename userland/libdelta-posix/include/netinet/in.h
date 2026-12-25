@@ -38,6 +38,11 @@ struct sockaddr_in6 {
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 #define IPPROTO_IPV6 41
+/* Kinds of IPv6 addresses. */
+#define IN6_IS_ADDR_LOOPBACK(a) \
+    (!__builtin_memcmp((a), "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1", 16))
+#define IN6_IS_ADDR_V4MAPPED(a) \
+    (!__builtin_memcmp((a), "\0\0\0\0\0\0\0\0\0\0\377\377", 12))
 #define htons(x) __builtin_bswap16(x)
 #define ntohs(x) __builtin_bswap16(x)
 #define htonl(x) __builtin_bswap32(x)

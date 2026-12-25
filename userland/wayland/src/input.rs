@@ -71,7 +71,9 @@ impl Server {
                 self.configure(place, Some((input.x, input.y)));
             }
             KeyCode::CloseWindow => {
-                if let Some(client) = &mut self.clients[place.client]
+                if let (Some(window), Some(x)) = (self.x_window(place), &mut self.x11) {
+                    x.close(window);
+                } else if let Some(client) = &mut self.clients[place.client]
                     && let Some(surface) = client.surface(place.surface)
                     && let crate::surface::Role::Window(toplevel) = surface.role
                 {
@@ -91,6 +93,13 @@ impl Server {
         }
         self.focus = new;
         self.keys.down.clear();
+        let was = old.and_then(|place| self.x_window(place));
+        let is = new.and_then(|place| self.x_window(place));
+        if was.or(is).is_some()
+            && let Some(x) = &mut self.x11
+        {
+            x.focus(is);
+        }
         if let Some(place) = old {
             let serial = self.next_serial();
             if let Some(client) = &mut self.clients[place.client] {
@@ -206,6 +215,9 @@ impl Server {
         if self.pointer != Some(place) {
             self.leave_pointer();
             self.pointer = Some(place);
+            if let (Some(window), Some(x)) = (self.x_window(place), &mut self.x11) {
+                x.raise(window);
+            }
             self.enter_pointers();
         } else if old != (x, y) {
             self.send_to_pointers(|client, id, _| {

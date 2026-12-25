@@ -732,7 +732,8 @@ impl State {
         let mut listeners = self.listeners.iter();
         let found = listeners.position(|l| named(l) && l.owner.1 == user);
         // The system may use the sockets of the account in front of the computer.
-        let any = user == 0 && name.starts_with(b"/run/user/");
+        let theirs: [&[u8]; 2] = [b"/run/user/", b"/tmp/.X11-unix/"];
+        let any = user == 0 && theirs.iter().any(|folder| name.starts_with(folder));
         let found = found.or_else(|| self.listeners.iter().position(|l| any && named(l)));
         found.ok_or(errno::ECONNREFUSED)
     }

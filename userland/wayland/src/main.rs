@@ -8,6 +8,7 @@
 //! - `client.rs`: a connected program and its objects; `requests.rs`: what it asks for
 //! - `surface.rs`: pictures; `screen.rs`: windows on the desktop
 //! - `input.rs`: keyboard and pointer; `keys.rs`, `keymap.xkb`: keys
+//! - `x11.rs`: programs of X11 through Xwayland, and their window manager
 
 #![no_std]
 #![no_main]
@@ -23,6 +24,7 @@ use client::Client;
 use keys::Keys;
 use screen::Input;
 use sys::{Owned, POLLIN, POLLOUT, Pollfd};
+use x11::X11;
 
 mod client;
 mod input;
@@ -32,6 +34,7 @@ mod screen;
 mod surface;
 mod sys;
 mod wire;
+mod x11;
 
 /// Where programs look: `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, as `libdelta-posix` sets them. Names
 /// below `/run` have no files and belong to the account.
@@ -62,6 +65,10 @@ pub struct Server {
     /// Where the pointer is in the picture.
     pub at: (i32, i32),
     serial: u32,
+    /// Where programs of X11 connect.
+    pub x_socket: Owned,
+    /// Xwayland while it runs.
+    pub x11: Option<X11>,
     ended: bool,
 }
 
@@ -130,6 +137,9 @@ impl Server {
                 }
                 // Closes its windows.
                 self.clients[i] = None;
+                if self.is_x11(i) {
+                    self.end_x11();
+                }
             }
         }
     }
@@ -165,6 +175,8 @@ fn run() -> Option<()> {
         pointer: None,
         at: (0, 0),
         serial: 0,
+        x_socket: sys::listen_at(x11::SOCKET)?,
+        x11: None,
         ended: false,
     };
     let (events, writer) = sys::new_pipe()?;
@@ -179,6 +191,14 @@ fn run() -> Option<()> {
         for client in server.clients.iter_mut().flatten() {
             client.flush();
         }
+        if let Some(x) = &mut server.x11 {
+            x.flush();
+            if x.over
+                && let Some(client) = &mut server.clients[x.client]
+            {
+                client.over = true;
+            }
+        }
         server.drop_clients();
         let now = uptime_ms();
         if server.clients.iter().any(Option::is_some) {
@@ -192,7 +212,12 @@ fn run() -> Option<()> {
             events,
             revents: 0,
         };
-        let mut fds = [ready(&events, POLLIN), ready(&socket, POLLIN)].to_vec();
+        let x = match &server.x11 {
+            Some(x) if x.waits() => ready(&x.fd, POLLIN | POLLOUT),
+            Some(x) => ready(&x.fd, POLLIN),
+            None => ready(&server.x_socket, POLLIN),
+        };
+        let mut fds = [ready(&events, POLLIN), ready(&socket, POLLIN), x].to_vec();
         let mut whose = Vec::new();
         for (i, client) in server.clients.iter().enumerate() {
             if let Some(client) = client {
@@ -215,7 +240,13 @@ fn run() -> Option<()> {
         {
             server.add_client(fd);
         }
-        for (i, fd) in whose.into_iter().zip(&fds[2..]) {
+        if fds[2].revents & !POLLOUT != 0 {
+            match server.x11 {
+                Some(_) => server.manage_x11(),
+                None => server.start_x11(),
+            }
+        }
+        for (i, fd) in whose.into_iter().zip(&fds[3..]) {
             // Writing is tried at the start of the loop. A program that ended has POLLHUP.
             if fd.revents & !POLLOUT != 0 {
                 if let Some(client) = &mut server.clients[i] {

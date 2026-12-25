@@ -46,7 +46,7 @@ flowchart TB
         vfs["Files<br/>svc.vfs<br/>DeltaFS, FAT32, ext2, ISO 9660"]
         net["Network<br/>svc.net"]
         pipes["Pipes<br/>svc.pipe"]
-        wayland["Wayland server"]
+        wayland["Wayland server<br/>and Xwayland for X11"]
     end
     subgraph Drivers["Drivers (Ring 3)"]
         fb["Screen"]

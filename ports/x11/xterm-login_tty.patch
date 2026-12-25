@@ -1,0 +1,60 @@
+--- a/main.c
++++ b/main.c
+@@ -68,6 +68,9 @@
+ 
+ #define RES_OFFSET(field)	XtOffsetOf(XTERM_RESOURCE, field)
+ 
++#ifdef __hollow_star__
++#include <pty.h>
++#endif
+ #include <xterm.h>
+ #include <version.h>
+ #include <graphics.h>
+@@ -3111,7 +3114,7 @@
+     }
+ }
+ 
+-#if defined(__osf__) || (defined(__linux__) && !defined(USE_USG_PTYS)) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__APPLE__)
++#if defined(__osf__) || (defined(__linux__) && !defined(USE_USG_PTYS)) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__APPLE__) || defined(__hollow_star__)
+ #define USE_OPENPTY 1
+ static int opened_tty = -1;
+ #endif
+@@ -3131,6 +3134,10 @@
+ 
+ #if defined(USE_OPENPTY)
+     result = openpty(pty, &opened_tty, ttydev, NULL, NULL);
++#ifdef __hollow_star__
++    /* Terminals have no names here, so the child needs the descriptor. */
++    return result;
++#endif
+     if (opened_tty >= 0) {
+ 	close(opened_tty);
+ 	opened_tty = -1;
+@@ -4417,6 +4424,12 @@
+ 	if ((screen->pid = fork()) == -1)
+ 	    SysError(ERROR_FORK);
+ 
++#ifdef __hollow_star__
++	if (screen->pid > 0) {
++	    close(opened_tty);
++	    opened_tty = -1;
++	}
++#endif
+ 	if (screen->pid == 0) {
+ #ifdef USE_USG_PTYS
+ 	    int ptyfd = -1;
+@@ -4432,6 +4445,14 @@
+ #endif
+ 	    TRACE_CHILD;
+ 
++#ifdef __hollow_star__
++	    close(ConnectionNumber(screen->display));
++	    close(screen->respond);
++	    if (login_tty(opened_tty))
++		exit(ERROR_PTYS);
++	    ttyfd = 0;
++#endif
++
+ #ifdef USE_USG_PTYS
+ #ifdef HAVE_SETPGID
+ 	    setpgid(0, 0);

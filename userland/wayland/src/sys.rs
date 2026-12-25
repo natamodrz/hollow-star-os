@@ -1,5 +1,6 @@
 //! The parts of `libdelta-posix` that this server uses: sockets, descriptors and memory.
 
+use alloc::ffi::CString;
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
@@ -16,6 +17,8 @@ const SOL_SOCKET: c_int = 1;
 const SCM_RIGHTS: c_int = 1;
 const DONTWAIT: c_int = 0x40;
 const NOSIGNAL: c_int = 0x4000;
+const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
 const F_GET_SEALS: c_int = 1034;
 const PROT_READ: c_int = 1;
 const MAP_SHARED: c_int = 1;
@@ -87,6 +90,20 @@ unsafe extern "C" {
     fn write(fd: c_int, data: *const c_void, count: usize) -> isize;
     fn close(fd: c_int) -> c_int;
     fn pipe(fds: *mut c_int) -> c_int;
+    fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
+    fn setenv(name: *const c_char, value: *const c_char, replace: c_int) -> c_int;
+    fn unsetenv(name: *const c_char) -> c_int;
+    fn posix_spawn(
+        pid: *mut c_int,
+        path: *const c_char,
+        actions: *const c_void,
+        attributes: *const c_void,
+        arguments: *const *const c_char,
+        environment: *const *const c_char,
+    ) -> c_int;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    static environ: *const *const c_char;
     fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
     fn fcntl(fd: c_int, command: c_int, arg: c_int) -> c_int;
     fn memfd_create(name: *const c_char, flags: u32) -> c_int;
@@ -150,7 +167,19 @@ impl Owned {
     }
 
     fn some(fd: c_int) -> Option<Self> {
-        (fd >= 0).then_some(Self(fd))
+        (fd >= 0).then(|| Self::private(fd))
+    }
+
+    /// Programs that this one starts do not get the descriptor.
+    fn private(fd: c_int) -> Self {
+        let this = Self(fd);
+        this.pass_on(false);
+        this
+    }
+
+    fn pass_on(&self, on: bool) {
+        // SAFETY: no memory is passed.
+        unsafe { fcntl(self.0, F_SETFD, if on { 0 } else { FD_CLOEXEC }) };
     }
 }
 
@@ -255,7 +284,7 @@ pub fn receive(fd: &Owned, data: &mut Vec<u8>, fds: &mut Vec<Owned>) -> Io {
         if message.control_len as usize >= CONTROL_HEAD {
             let bytes = (control.len as usize).saturating_sub(CONTROL_HEAD);
             let count = (bytes / size_of::<c_int>()).min(PASS);
-            fds.extend(control.fds[..count].iter().map(|fd| Owned(*fd)));
+            fds.extend(control.fds[..count].iter().map(|fd| Owned::private(*fd)));
         }
     }
     result
@@ -265,7 +294,62 @@ pub fn receive(fd: &Owned, data: &mut Vec<u8>, fds: &mut Vec<Owned>) -> Io {
 pub fn new_pipe() -> Option<(Owned, Owned)> {
     let mut fds = [-1; 2];
     // SAFETY: there is room for two descriptors.
-    (unsafe { pipe(fds.as_mut_ptr()) } == 0).then(|| (Owned(fds[0]), Owned(fds[1])))
+    (unsafe { pipe(fds.as_mut_ptr()) } == 0)
+        .then(|| (Owned::private(fds[0]), Owned::private(fds[1])))
+}
+
+/// Two sockets that are connected with each other.
+pub fn new_pair() -> Option<(Owned, Owned)> {
+    let mut fds = [-1; 2];
+    // SAFETY: there is room for two descriptors.
+    (unsafe { socketpair(AF_UNIX, SOCK_STREAM, 0, fds.as_mut_ptr()) } == 0)
+        .then(|| (Owned::private(fds[0]), Owned::private(fds[1])))
+}
+
+/// Starts a program and returns its number. Some arguments are followed by the number of a
+/// descriptor, which the program gets, as well as the one in the variable.
+pub fn start(
+    path: &CStr,
+    arguments: &[(&CStr, Option<&Owned>)],
+    variable: (&CStr, &Owned),
+) -> Option<c_int> {
+    let number = |fd: &Owned| CString::new(alloc::format!("{}", fd.0)).ok();
+    let mut texts = Vec::from([CString::from(path)]);
+    let passed = || arguments.iter().filter_map(|(_, fd)| *fd);
+    for (text, fd) in arguments {
+        texts.push(CString::from(*text));
+        if let Some(fd) = fd {
+            texts.push(number(fd)?);
+        }
+    }
+    let mut list: Vec<*const c_char> = texts.iter().map(|text| text.as_ptr()).collect();
+    list.push(core::ptr::null());
+    let value = number(variable.1)?;
+    passed().chain([variable.1]).for_each(|fd| fd.pass_on(true));
+    let mut pid = 0;
+    // SAFETY: all texts end with a zero and the lists with null, and they live until the call
+    // returns. The other thread does not use the environment.
+    let error = unsafe {
+        setenv(variable.0.as_ptr(), value.as_ptr(), 1);
+        let none = core::ptr::null();
+        let error = posix_spawn(&mut pid, path.as_ptr(), none, none, list.as_ptr(), environ);
+        unsetenv(variable.0.as_ptr());
+        error
+    };
+    passed()
+        .chain([variable.1])
+        .for_each(|fd| fd.pass_on(false));
+    (error == 0).then_some(pid)
+}
+
+/// Ends a program that has lost its connection, unless it is gone already.
+pub fn end(pid: c_int) {
+    const SIGKILL: c_int = 9;
+    // SAFETY: the status is not asked for.
+    unsafe {
+        kill(pid, SIGKILL);
+        waitpid(pid, null_mut(), 0);
+    }
 }
 
 pub fn read_some(fd: &Owned, out: &mut [u8]) -> usize {

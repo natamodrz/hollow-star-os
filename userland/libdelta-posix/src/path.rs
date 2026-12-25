@@ -1,6 +1,7 @@
 //! The current folder, and paths relative to it.
 
 use core::ffi::{CStr, c_char};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::Global;
 
@@ -92,5 +93,25 @@ pub fn from_c(name: *const c_char) -> Option<Path> {
     if text.is_empty() {
         return None;
     }
-    current().join(text)
+    let path = current().join(text)?;
+    // Programs from Linux start the shell with this name.
+    if matches!(path.as_str(), "/bin/sh" | "/bin/bash") {
+        return Path::ROOT.join("/system/bin/bash");
+    }
+    match path.as_str().strip_prefix("/tmp") {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => temporary(rest),
+        _ => Some(path),
+    }
+}
+
+/// A place below `/tmp`, which every account has for itself in its own folder.
+#[cold]
+fn temporary(rest: &str) -> Option<Path> {
+    const FOLDER: &str = "/user/.tmp";
+    static MADE: AtomicBool = AtomicBool::new(false);
+    if !MADE.swap(true, Ordering::Relaxed) {
+        // It is there already except for the first program of the account.
+        let _ = libdelta::fs::make_dir(FOLDER);
+    }
+    Path::ROOT.join(FOLDER)?.join(rest.trim_start_matches('/'))
 }

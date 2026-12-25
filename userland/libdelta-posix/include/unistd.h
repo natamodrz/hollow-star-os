@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 #define _POSIX_TIMERS 200809L
+#define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
 #define _POSIX_MONOTONIC_CLOCK 200809L
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
@@ -49,6 +50,7 @@ pid_t getpgid(pid_t pid);
 int pause(void);
 pid_t setsid(void);
 int setpgid(pid_t pid, pid_t group);
+int setpgrp(void);
 pid_t tcgetpgrp(int fd);
 int tcsetpgrp(int fd, pid_t group);
 uid_t getuid(void);
@@ -109,6 +111,9 @@ long pathconf(const char *path, int name);
 long fpathconf(int fd, int name);
 #define _POSIX_VERSION 200809L
 int getgroups(int size, gid_t list[]);
+char *getusershell(void);
+void setusershell(void);
+void endusershell(void);
 #ifdef __cplusplus
 }
 #endif

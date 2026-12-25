@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- wl_fixes of Wayland 1.26, which the wayland.xml of ports/wayland does not have yet. -->
+<protocol name="wl_fixes">
+  <interface name="wl_fixes" version="2">
+    <request name="destroy" type="destructor"/>
+    <request name="destroy_registry">
+      <arg name="registry" type="object" interface="wl_registry"/>
+    </request>
+    <request name="ack_global_remove" since="2">
+      <arg name="registry" type="object" interface="wl_registry"/>
+      <arg name="name" type="uint"/>
+    </request>
+  </interface>
+</protocol>

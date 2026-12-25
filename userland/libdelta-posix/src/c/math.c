@@ -132,6 +132,19 @@ double fmod(double x, double y) {
     return copysign(r, x);
 }
 
+/* The rest of a division whose result is rounded to the nearest whole number, halves to even. */
+double remainder(double x, double y) {
+    if (isnan(x) || isnan(y) || isinf(x) || y == 0) return NAN;
+    if (isinf(y)) return x;
+    y = fabs(y);
+    double rest = fmod(fabs(x), y);
+    /* An odd count: with half a step or more it goes up, otherwise only with more than half. */
+    int odd = fmod(fabs(x), 2 * y) >= y;
+    double other = y - rest;
+    if (rest > other || (rest == other && odd)) rest -= y;
+    return signbit(x) ? -rest : rest;
+}
+float remainderf(float x, float y) { return (float)remainder((double)x, (double)y); }
 float fmodf(float x, float y) { return (float)fmod((double)x, (double)y); }
 
 double ldexp(double x, int exp) {

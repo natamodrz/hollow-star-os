@@ -63,6 +63,20 @@ extern int errno;
 #define ENOTSOCK 88
 #define EPROTONOSUPPORT 93
 #define ECANCELED 125
+#define ENOMSG 42
+#define EIDRM 43
+#define ENODATA 61
+#define EBADMSG 74
+#define EDESTADDRREQ 89
+#define EMSGSIZE 90
+#define EPROTOTYPE 91
+#define ENOPROTOOPT 92
+#define EADDRNOTAVAIL 99
+#define ENETDOWN 100
+#define ECONNABORTED 103
+#define EISCONN 106
+#define ESTALE 116
+#define EDQUOT 122
 /* The highest error number. */
 #define ELAST 125
 #ifdef __cplusplus

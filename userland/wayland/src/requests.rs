@@ -100,6 +100,9 @@ impl Server {
 
     /// A window is gone, and with it the keyboard and the pointer. The program knows that.
     fn forget(&mut self, place: Place) {
+        if let Some(x) = self.x11.as_mut().filter(|x| x.client == place.client) {
+            x.unlink(place.surface);
+        }
         if self.focus == Some(place) {
             self.focus = None;
         }
@@ -112,6 +115,12 @@ impl Server {
     pub fn configure(&mut self, place: Place, size: Option<(i32, i32)>) {
         let serial = self.next_serial();
         let active = self.focus == Some(place);
+        if let Some(window) = self.x_window(place) {
+            if let (Some(size), Some(x)) = (size, &mut self.x11) {
+                x.resize(window, size);
+            }
+            return;
+        }
         let Some(client) = &mut self.clients[place.client] else {
             return;
         };
@@ -144,6 +153,7 @@ impl Server {
 
     /// Everything that was asked for a surface counts from now on.
     fn commit(&mut self, place: Place) -> Done {
+        let from_x11 = self.is_x11(place.client);
         let Some(surface) = self.surface(place) else {
             return Ok(());
         };
@@ -169,7 +179,30 @@ impl Server {
                 self.release(place, pending.buffer.flatten().map(|b| b.0));
                 return Ok(());
             }
-            Role::None => {
+            Role::X11(_) => {
+                match pending.buffer {
+                    None => surface.shown = true,
+                    Some(None) => {
+                        surface.close_window();
+                        surface.shown = true;
+                    }
+                    Some(Some((id, buffer))) => {
+                        self.show(place, &buffer, pending.damage);
+                        self.release(place, Some(id));
+                    }
+                }
+                return Ok(());
+            }
+            Role::None if from_x11 => {
+                // The window manager hears soon whether this is a window.
+                surface.shown = true;
+                if let Some(new) = pending.buffer {
+                    let old = core::mem::replace(&mut surface.held, new);
+                    self.release(place, old.map(|b| b.0));
+                }
+                return Ok(());
+            }
+            Role::None | Role::Hidden => {
                 surface.shown = true;
                 self.release(place, pending.buffer.flatten().map(|b| b.0));
                 return Ok(());
@@ -203,7 +236,7 @@ impl Server {
     }
 
     /// The program may draw in its buffer again: the picture was copied.
-    fn release(&mut self, place: Place, buffer: Option<u32>) {
+    pub fn release(&mut self, place: Place, buffer: Option<u32>) {
         if let Some(id) = buffer
             && let Some(client) = &mut self.clients[place.client]
             && matches!(client.get(id), Some(Object::Buffer(_)))
@@ -212,7 +245,7 @@ impl Server {
         }
     }
 
-    fn show(&mut self, place: Place, buffer: &Buffer, damage: Option<Area>) {
+    pub fn show(&mut self, place: Place, buffer: &Buffer, damage: Option<Area>) {
         let number = self.free_number();
         let Some(surface) = self.surface(place) else {
             return;
@@ -337,7 +370,14 @@ impl Client {
                 }
                 _ => return unknown,
             },
-            Object::Buffer(_) if code == 0 => self.remove(id),
+            Object::Buffer(_) if code == 0 => {
+                for (_, surface) in self.surfaces() {
+                    if surface.held.as_ref().is_some_and(|held| held.0 == id) {
+                        surface.held = None;
+                    }
+                }
+                self.remove(id);
+            }
             Object::Surface(surface) => match code {
                 0 => {
                     // Its callbacks have nothing to wait for.

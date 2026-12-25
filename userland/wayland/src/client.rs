@@ -150,13 +150,14 @@ impl Client {
         self.over = true;
     }
 
-    pub fn receive(&mut self) {
+    /// Returns whether something has arrived.
+    pub fn receive(&mut self) -> bool {
         let mut fds = Vec::new();
-        if let Io::End = sys::receive(&self.fd, &mut self.input, &mut fds) {
-            self.over = true;
-        }
+        let result = sys::receive(&self.fd, &mut self.input, &mut fds);
+        self.over |= matches!(result, Io::End);
         self.fds.extend(fds);
         self.over |= self.fds.len() > FDS;
+        matches!(result, Io::Done(_)) && !self.over
     }
 
     /// Length of the first request if all of it is here.

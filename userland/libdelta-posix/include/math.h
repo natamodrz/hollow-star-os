@@ -67,6 +67,8 @@ long   lroundf(float x);
 
 double fmod(double x, double y);
 float  fmodf(float x, float y);
+double remainder(double x, double y);
+float  remainderf(float x, float y);
 double fmin(double x, double y);
 float  fminf(float x, float y);
 double fmax(double x, double y);

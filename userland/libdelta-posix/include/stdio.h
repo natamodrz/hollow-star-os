@@ -8,6 +8,7 @@ extern "C" {
 #endif
 #define EOF (-1)
 #define BUFSIZ 1024
+#define P_tmpdir "/tmp"
 #define _IOFBF 0
 #define _IOLBF 1
 #define _IONBF 2

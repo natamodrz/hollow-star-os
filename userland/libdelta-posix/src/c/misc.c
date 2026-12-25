@@ -3,6 +3,8 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <time.h>
@@ -13,6 +15,7 @@ int sigfillset(sigset_t *set) { *set = ~0UL; return 0; }
 int sigaddset(sigset_t *set, int n) { *set |= 1UL << n; return 0; }
 int sigdelset(sigset_t *set, int n) { *set &= ~(1UL << n); return 0; }
 int sigismember(const sigset_t *set, int n) { return (*set >> n) & 1; }
+int setpgrp(void) { return setpgid(0, 0); }
 gid_t getgid(void) { return 0; }
 gid_t getegid(void) { return 0; }
 mode_t umask(mode_t mask) { (void)mask; return 022; }
@@ -117,6 +120,25 @@ int ioctl(int fd, unsigned long request, ...) {
         if (__delta_pty_size(fd, &all.ws_col, &all.ws_row, request == TIOCSWINSZ)) return -1;
         *size = all;
         return 0;
+    }
+    if (request == TIOCSPGRP && out) return tcsetpgrp(fd, *(pid_t *)out);
+    if (request == TIOCGPGRP && out) {
+        pid_t group = tcgetpgrp(fd);
+        if (group < 0) return -1;
+        *(pid_t *)out = group;
+        return 0;
+    }
+    if (request == FIONREAD && out && !isatty(fd)) {
+        char waiting[4096];
+        ssize_t count = recv(fd, waiting, sizeof waiting, MSG_PEEK | MSG_DONTWAIT);
+        if (count < 0 && errno != EAGAIN) return -1;
+        *(int *)out = count < 0 ? 0 : (int)count;
+        return 0;
+    }
+    if (request == FIONBIO && out) {
+        int flags = fcntl(fd, F_GETFL);
+        if (flags < 0) return -1;
+        return fcntl(fd, F_SETFL, *(int *)out ? flags | O_NONBLOCK : flags & ~O_NONBLOCK);
     }
     if (!isatty(fd)) return -1;
     if (request == TIOCGWINSZ && out) {

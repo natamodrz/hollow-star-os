@@ -76,6 +76,8 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Waiting (0.7.147) | `epoll` (also `EPOLLET` and `EPOLLONESHOT`; at most 8 lists in a program, and a program started with `exec` does not get them), `eventfd`, `timerfd` (whole milliseconds). Pipes, Unix sockets, `eventfd` and `timerfd` wait in one request for up to 18 of them; more of them, or a mix with network sockets, the terminal or a list inside a list, is looked at every 10 ms. A program can have 256 descriptors. |
 | Pseudoterminals (0.7.152) | `<pty.h>`: `openpty`, `login_tty`, `forkpty`, with `TIOCSWINSZ`, `SIGWINCH`, `SIGHUP`, line editing and raw mode. The slave becomes a terminal only with `login_tty` or `forkpty`; before that it is a plain socket. It has no name (`/dev/pts`, `ptsname`, `posix_openpt` do not exist), and the settings given to `openpty` are ignored. |
 | Wayland (0.7.148) | A server at `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, both set for every program in C; it starts with the first `connect`. `wl_compositor`, `wl_shm`, `wl_seat` (keyboard and pointer), `wl_output`, `xdg_wm_base`, `zxdg_decoration_manager_v1` (title bars are ours). `ports/wayland/build.sh <arch>` builds `libwayland-client`, `libwayland-cursor`, `libxkbcommon`, `pixman` and `libffi` (0.7.150) with a `pkg-config` for them; `apps/wayland-test` shows the protocol without libraries. Not there yet: `xdg_popup` (closed at once), `wl_subcompositor`, clipboard, pointers of programs, buffer scales. |
+| X11 (0.7.155) | `DISPLAY=:0` is set for every program in C, and Xwayland starts with the first connection. `ports/x11/build.sh <arch>` builds `libX11`, `libxcb`, `libXext`, `libXrender`, `libXi`, `libXt`, `libXaw` and others with files for `pkg-config`. Each window of the program is a window of the desktop. Not there yet: menus and other windows with override-redirect (they stay hidden), clipboard, 3D (GLX), fonts other than the built-in `fixed`. The pointer is known only above windows of X11. |
+| Paths of Linux (0.7.155) | `/tmp` is a private folder of the account, `/bin/sh` and `/bin/bash` are `/system/bin/bash`. With the name `sh` Bash does not read its settings, so it has no commands of BusyBox (`ls`); `system` and `popen` have them. |
 | Commands (0.7.153) | `system`, `popen` and `pclose` run `/system/bin/bash -c`. `wait3`, `wait4` (the usage is zero), `scandir`, `strptime`, `strftime`, `fsync`, `/dev/zero`, `/dev/tty`. |
 | Terminal | `isatty`, `tcgetattr`/`tcsetattr` (`ICANON`, `ECHO`, `ISIG`, `ICRNL` work in the Terminal window), `ioctl(TIOCGWINSZ)` (window size), `tcgetpgrp`/`tcsetpgrp`, VT100 keys (arrows, Home, End, Delete) and since 0.7.153 `TERM=xterm-256color`: 256 colors, second screen, scroll regions, line drawing, bracketed paste. Since 0.7.154 also mouse reports (`?1000`, `?1002`, `?1003`, `?1006`). |
 | `/proc` (0.7.154) | Laid out as on Linux: `/proc/<pid>/stat`, `statm`, `status`, `cmdline`, `comm`, `environ`, `/proc/self`, and `stat`, `cpuinfo`, `meminfo`, `loadavg`, `uptime`, `sys/kernel/*`. Missing: `fd`, `maps`, `io`, other threads than the first in `task`, `exe` (except `readlink("/proc/self/exe")`), `net`. Folders have the user number of the program as `st_uid`. |
@@ -144,7 +146,15 @@ Take the usual build for games: it has 3D and talks to the desktop directly.
 `ports/havoc/build.sh x86_64` builds the terminal havoc, an ordinary Wayland program: its sources are
 as on Linux except for the shell and `TERMCAP` (`ports/havoc/havoc.patch`).
 
-### 4b3. Example: htop (a program with ncurses)
+### 4b4. Example: an X11 program
+
+`ports/x11/build.sh x86_64` builds the libraries; with
+`PKG_CONFIG_LIBDIR=<prefix>/lib/pkgconfig:<prefix>/share/pkgconfig`, where the prefix is
+`target/ports/x11-x86_64/prefix`, `pkg-config --static` answers for them. The function `package` in that script shows `configure` for `xeyes`, `xclock` and `xterm`.
+A program that opens a pseudoterminal needs a small change like `ports/x11/xterm-login_tty.patch`, because
+terminals have no names here.
+
+### 4b5. Example: htop (a program with ncurses)
 
 `ports/ncurses/build.sh x86_64` builds ncurses 6.6 into `target/ports/ncurses-x86_64/prefix`: compile
 with `-I<prefix>/include -I<prefix>/include/ncursesw` and link with `-L<prefix>/lib -lncursesw`. It

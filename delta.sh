@@ -278,8 +278,9 @@ installer_files() {
 
 # Ports on every disk: Bash is the shell of the Terminal, BusyBox gives the usual commands. Both go
 # to /system/bin, as does htop. SDL 2 is a library for programs; its test program is /system/apps/SdlTest.hsapp.
+# X11 is Xwayland, which the Wayland server starts, with xeyes to try it.
 # CxxTest checks the C++ runtime of tools/delta-cxx (exceptions, RTTI, threads, std::filesystem).
-SYSTEM_PORTS="bash busybox htop sdl2 cxx-test"
+SYSTEM_PORTS="bash busybox htop sdl2 cxx-test x11"
 
 # `<file>=<path>` of the ports in `$SYSTEM_PORTS` and those named in `$PORTS` for architecture
 # `$1`, as their recipe lists them in `install.txt`. Missing ones, and those older than their

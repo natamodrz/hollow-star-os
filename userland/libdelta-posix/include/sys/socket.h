@@ -64,6 +64,7 @@ struct linger {
 #define MSG_DONTWAIT 0x40
 #define MSG_NOSIGNAL 0x4000
 #define MSG_CTRUNC 0x08
+#define MSG_TRUNC 0x20
 #define MSG_CMSG_CLOEXEC 0x40000000
 struct sockaddr {
     sa_family_t sa_family;

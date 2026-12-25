@@ -17,6 +17,8 @@ struct passwd {
 };
 struct passwd *getpwnam(const char *name);
 struct passwd *getpwuid(uid_t uid);
+int getpwnam_r(const char *name, struct passwd *out, char *buffer, size_t size, struct passwd **result);
+int getpwuid_r(uid_t uid, struct passwd *out, char *buffer, size_t size, struct passwd **result);
 void setpwent(void);
 void endpwent(void);
 struct passwd *getpwent(void);

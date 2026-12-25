@@ -327,7 +327,7 @@ void globfree(glob_t *found) {
 }
 
 /* The only user and group. */
-static struct passwd root_user = {"root", "x", 0, 0, "root", "/user", "/system/bin/sh"};
+static struct passwd root_user = {"root", "x", 0, 0, "root", "/user", "/system/bin/bash"};
 static char *root_members[] = {NULL};
 static struct group root_group = {"root", "x", 0, root_members};
 static int user_listed, group_listed;
@@ -346,7 +346,7 @@ struct passwd *getpwnam(const char *name) { return strcmp(name, "root") ? NULL :
  * they are root. */
 static struct passwd *logged_in(uid_t uid) {
     static char name[33], home[sizeof name + 6];
-    static struct passwd user = {name, "x", 0, 0, name, home, "/system/bin/sh"};
+    static struct passwd user = {name, "x", 0, 0, name, home, "/system/bin/bash"};
     char number[16];
     int found = 0;
     FILE *names = fopen("/proc/logins", "r"), *numbers = fopen("/proc/users", "r");
@@ -363,6 +363,36 @@ static struct passwd *logged_in(uid_t uid) {
     return &user;
 }
 struct passwd *getpwuid(uid_t uid) { return uid ? logged_in(uid) : root(); }
+
+/* The shells that people may choose: only Bash. */
+static int shells_told;
+char *getusershell(void) { return shells_told++ ? NULL : "/system/bin/bash"; }
+void setusershell(void) { shells_told = 0; }
+void endusershell(void) { shells_told = 0; }
+
+/* A copy of `user` with its text in `buffer`, for programs with threads. */
+static int copy_user(const struct passwd *user, struct passwd *out, char *buffer, size_t size,
+                     struct passwd **result) {
+    *result = NULL;
+    if (!user) return 0;
+    *out = *user;
+    char **texts[] = {&out->pw_name, &out->pw_passwd, &out->pw_gecos, &out->pw_dir, &out->pw_shell};
+    for (size_t i = 0; i < sizeof texts / sizeof *texts; i++) {
+        size_t length = strlen(*texts[i]) + 1;
+        if (length > size) return ERANGE;
+        *texts[i] = memcpy(buffer, *texts[i], length);
+        buffer += length;
+        size -= length;
+    }
+    *result = out;
+    return 0;
+}
+int getpwnam_r(const char *name, struct passwd *out, char *buffer, size_t size, struct passwd **result) {
+    return copy_user(getpwnam(name), out, buffer, size, result);
+}
+int getpwuid_r(uid_t uid, struct passwd *out, char *buffer, size_t size, struct passwd **result) {
+    return copy_user(getpwuid(uid), out, buffer, size, result);
+}
 void setpwent(void) { user_listed = 0; }
 void endpwent(void) { user_listed = 0; }
 struct passwd *getpwent(void) { return user_listed++ ? NULL : root(); }
@@ -385,8 +415,9 @@ int initgroups(const char *user, gid_t group) {
     (void)group;
     return 0;
 }
-int setuid(uid_t user) { return user ? (errno = EPERM, -1) : 0; }
-int setgid(gid_t group) { return group ? (errno = EPERM, -1) : 0; }
+/* Nobody changes the account with these, but a program may ask for the one that it has. */
+int setuid(uid_t user) { return user && user != getuid() ? (errno = EPERM, -1) : 0; }
+int setgid(gid_t group) { return group && group != getgid() ? (errno = EPERM, -1) : 0; }
 int seteuid(uid_t user) { return setuid(user); }
 int setegid(gid_t group) { return setgid(group); }
 

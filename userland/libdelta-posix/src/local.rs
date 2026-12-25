@@ -28,10 +28,12 @@ const MSG_CTRUNC: c_int = 0x08;
 const MSG_CMSG_CLOEXEC: c_int = 0x4000_0000;
 /// Most descriptors in one message.
 const PASS_MOST: usize = 28;
-/// Sockets below this folder have no file, as nothing writes there on a disk.
-const WITHOUT_FILE: &str = "/run/";
+/// Sockets below these folders have no file, as nothing writes there on a disk.
+const WITHOUT_FILE: [&str; 2] = ["/run/", "/tmp/.X11-unix/"];
 /// The Wayland server of the account. The desktop starts it for the first program.
 const WAYLAND: &[u8] = b"/run/user/wayland-0";
+/// The same server listens here for programs of X11 (`DISPLAY=:0`).
+const X11: &[u8] = b"/tmp/.X11-unix/X0";
 /// How long it may take to start, and how often a program tries.
 const START_MS: u64 = 5000;
 const TRY_MS: usize = 50;
@@ -91,7 +93,7 @@ impl Name {
     /// The path of its file, if it has one.
     fn path(&self) -> Option<&str> {
         let text = core::str::from_utf8(self.bytes()).ok()?;
-        (text.starts_with('/') && !text.starts_with(WITHOUT_FILE)).then_some(text)
+        (text.starts_with('/') && !WITHOUT_FILE.iter().any(|f| text.starts_with(f))).then_some(text)
     }
 }
 
@@ -141,7 +143,9 @@ pub unsafe fn connect(fd: c_int, address: *const c_void, length: u32) -> Result<
         fs::stat(path)?;
     }
     let (read, write) = match pipe::connect(name.bytes(), nonblock) {
-        Err(code::ECONNREFUSED) if name.bytes() == WAYLAND => start_wayland(nonblock)?,
+        Err(code::ECONNREFUSED) if name.bytes() == WAYLAND || name.bytes() == X11 => {
+            start_wayland(name.bytes(), nonblock)?
+        }
         result => result?,
     };
     files::replace(
@@ -156,7 +160,7 @@ pub unsafe fn connect(fd: c_int, address: *const c_void, length: u32) -> Result<
 }
 
 /// Asks the desktop for the Wayland server, and connects as soon as it listens.
-fn start_wayland(nonblock: bool) -> Result<(u32, u32), isize> {
+fn start_wayland(name: &[u8], nonblock: bool) -> Result<(u32, u32), isize> {
     let end = uptime_ms() + START_MS;
     let request = DesktopPacket::with_text(b"Wayland");
     loop {
@@ -164,7 +168,7 @@ fn start_wayland(nonblock: bool) -> Result<(u32, u32), isize> {
         let port = service_lookup(SVC_DESKTOP).map_err(|_| code::ECONNREFUSED)?;
         port_call(port, &pack_msg(MSG_DESKTOP_LAUNCH, &request))?;
         for _ in 0..10 {
-            match pipe::connect(WAYLAND, nonblock) {
+            match pipe::connect(name, nonblock) {
                 Err(code::ECONNREFUSED) => {}
                 result => return result,
             }

@@ -165,6 +165,20 @@ char *strerror(int code) {
     case EPROTONOSUPPORT: return "Protocol not supported";
     case ENOBUFS: return "No buffer space available";
     case ENOTSUP: return "Operation not supported";
+    case ENOMSG: return "No message of desired type";
+    case EIDRM: return "Identifier removed";
+    case ENODATA: return "No data available";
+    case EBADMSG: return "Bad message";
+    case EDESTADDRREQ: return "Destination address required";
+    case EMSGSIZE: return "Message too long";
+    case EPROTOTYPE: return "Protocol wrong type for socket";
+    case ENOPROTOOPT: return "Protocol not available";
+    case EADDRNOTAVAIL: return "Cannot assign requested address";
+    case ENETDOWN: return "Network is down";
+    case ECONNABORTED: return "Software caused connection abort";
+    case EISCONN: return "Transport endpoint is already connected";
+    case ESTALE: return "Stale file handle";
+    case EDQUOT: return "Disk quota exceeded";
     default: return "Unknown error";
     }
 }

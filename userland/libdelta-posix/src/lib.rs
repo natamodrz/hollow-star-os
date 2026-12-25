@@ -141,10 +141,11 @@ fn delta_main() -> usize {
         let text = core::str::from_utf8(rest).ok()?;
         text.split('\0').find_map(|v| v.strip_prefix(key))
     };
-    // Where programs look for the Wayland server.
+    // Where programs look for the Wayland server and for X11.
     for (name, value) in [
         (c"XDG_RUNTIME_DIR", c"/run/user"),
         (c"WAYLAND_DISPLAY", c"wayland-0"),
+        (c"DISPLAY", c":0"),
     ] {
         // SAFETY: both are C strings; this program has one thread now.
         unsafe { setenv(name.as_ptr(), value.as_ptr(), 0) };

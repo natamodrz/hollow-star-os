@@ -1,5 +1,6 @@
 #ifndef _TERMIOS_H
 #define _TERMIOS_H
+#include <sys/types.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -65,6 +66,11 @@ int cfsetospeed(struct termios *settings, speed_t speed);
 #define IMAXBEL 0020000
 #define OCRNL 0000010
 #define ONLRET 0000040
+/* Tabs stay tabs, or become spaces. Neither changes anything here. */
+#define TABDLY 0014000
+#define TAB0 0000000
+#define TAB3 0014000
+#define XTABS 0014000
 #define CSIZE 0000060
 #define CS5 0000000
 #define CS6 0000020

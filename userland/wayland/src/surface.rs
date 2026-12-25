@@ -104,6 +104,10 @@ pub enum Role {
     Window(u32),
     /// `xdg_popup` with this number. Those are not shown yet.
     Popup(u32),
+    /// A window of X11 with this number (`x11.rs`).
+    X11(u32),
+    /// Something else of X11, which is not shown.
+    Hidden,
 }
 
 #[derive(Default)]
@@ -123,6 +127,8 @@ pub struct Surface {
     /// Size before the window has filled the screen.
     pub before: Option<(i32, i32)>,
     pub window: Option<Window>,
+    /// The last picture of Xwayland while nobody knows yet what the surface is for.
+    pub held: Attached,
     /// `wl_callback`s that wait until the picture is on the screen.
     pub frames: Vec<u32>,
     /// The picture is on the screen, or there is none.

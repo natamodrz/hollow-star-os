@@ -6,7 +6,9 @@
 extern "C" {
 #endif
 #define MAXPATHLEN 4096
+#ifndef MAXHOSTNAMELEN
 #define MAXHOSTNAMELEN 64
+#endif
 #define NOFILE 256
 #define NGROUPS 32
 #define HZ 100

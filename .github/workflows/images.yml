@@ -44,15 +44,22 @@ jobs:
             ~/.cargo/git
           key: cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      # The archives of the ports. Their servers do not always answer.
-      - uses: actions/cache@v4
+      # The archives of the ports. Their servers do not always answer, so also a build that failed
+      # keeps what it got.
+      - uses: actions/cache/restore@v4
         with:
           path: target/ports/downloads
-          key: ports-${{ hashFiles('ports/*/build.sh', 'ports/*/sources.txt') }}
+          key: ports-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ports-
 
       - name: CD/DVD image
         run: ./delta.sh iso
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: target/ports/downloads
+          key: ports-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: USB stick image
         run: ./delta.sh usb

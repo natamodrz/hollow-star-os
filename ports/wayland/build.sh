@@ -36,7 +36,7 @@ fetch() {
   local archive="target/ports/downloads/$3"
   if [ ! -f "$archive" ]; then
     echo "Downloading $5"
-    tools/fetch.sh "$archive.part" "$5"
+    tools/fetch.sh "$archive.part" "$5" "$4"
     mv "$archive.part" "$archive"
   fi
   [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$4" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }

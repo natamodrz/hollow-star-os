@@ -41,7 +41,7 @@ fetch() {
   local archive="$downloads/${3##*/}"
   if [ ! -f "$archive" ]; then
     echo "Downloading $3"
-    tools/fetch.sh "$archive.part" "$3"
+    tools/fetch.sh "$archive.part" "$3" "$2"
     mv "$archive.part" "$archive"
   fi
   [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$2" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }
@@ -57,7 +57,7 @@ fetch png e804e465d4b109b5ad285a8fb71f0dd3f74f0068f91ce3cdfde618180c174925 \
 fetch jpeg 04705c110cb2469caa79fb71fba3d7bf834914706e9641a4589485c1f832565b \
   https://www.ijg.org/files/jpegsrc.v9f.tar.gz
 fetch zlib 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23 \
-  https://zlib.net/fossils/zlib-1.3.1.tar.gz
+  https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
 fetch ogg 0eb4b4b9420a0f51db142ba3f9c64b333f826532dc0f48c6410ae51f4799b664 \
   https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz
 fetch vorbis 0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab \

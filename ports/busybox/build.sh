@@ -23,7 +23,7 @@ archive="target/ports/downloads/busybox-$VERSION.tar.bz2"
 mkdir -p target/ports/downloads
 if [ ! -f "$archive" ]; then
   echo "Downloading $URL"
-  tools/fetch.sh "$archive.part" "$URL"
+  tools/fetch.sh "$archive.part" "$URL" "$SHA256"
   mv "$archive.part" "$archive"
 fi
 [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$SHA256" ] || { echo "Wrong SHA-256: $archive" >&2; exit 1; }

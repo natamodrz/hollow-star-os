@@ -43,7 +43,14 @@ impl Changes {
             return;
         }
         let change = &mut self.last[(self.next % MOST as u64) as usize];
-        change.len = path.len().min(VFS_MAX_PATH);
+        // Of a path that is too long, a folder above it.
+        change.len = match path.len() {
+            len @ 0..=VFS_MAX_PATH => len,
+            _ => path[..VFS_MAX_PATH]
+                .iter()
+                .rposition(|b| *b == b'/')
+                .unwrap_or(0),
+        };
         change.path[..change.len].copy_from_slice(&path[..change.len]);
         change.pid = pid;
         self.next += 1;

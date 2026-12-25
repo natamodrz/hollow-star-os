@@ -833,6 +833,14 @@ pub struct SpawnRequest {
 
 /// Maximum VFS path bytes carried inside [`VfsPacket`].
 pub const VFS_MAX_PATH: usize = 64;
+/// Longest path in [`VFS_PATH_IN_MEMORY`] requests (Standard edition).
+pub const VFS_LONG_PATH: usize = 256;
+/// Bit of `VfsPacket::flags` in `MSG_VFS_WRITE_AT` (Standard edition): the answer comes before the
+/// data is safe from a power failure, which is faster.
+pub const VFS_WRITE_SOON: u8 = 1;
+/// Bit of `VfsPacket::flags` (Standard edition): the path has more than [`VFS_MAX_PATH`] bytes and
+/// is in shared memory. `VfsPacket::path` starts with the number of that memory (`u64`).
+pub const VFS_PATH_IN_MEMORY: u8 = 2;
 
 /// ELF `e_machine` constants used to dispatch native vs ARM64 `.hsapp` binaries.
 pub mod elf_machine {
@@ -1016,6 +1024,9 @@ pub enum SyscallId {
     /// it. [`FOREIGN_THREAD_POINTER`]: base of `fs` of the calling thread (`x86_64`).
     /// [`FOREIGN_MAP`]: zeroed, writable memory at address `arg1`, `arg2` pages, where nothing is.
     /// [`FOREIGN_UNMAP`]: gives such memory back, also that of `VmAllocate`; not with several threads.
+    /// [`FOREIGN_WAIT`]: sleeps if the `u32` at `arg1` is `arg2`, until a thread of the process wakes
+    /// it or for `arg3` milliseconds (`usize::MAX` = no limit). `EAGAIN` for another value, `ETIMEDOUT`.
+    /// [`FOREIGN_WAKE`]: wakes at most `arg2` threads that wait at `arg1` and returns how many.
     Foreign = 127,
 }
 
@@ -1109,6 +1120,8 @@ pub const FOREIGN_HANDLER: usize = 0;
 pub const FOREIGN_THREAD_POINTER: usize = 1;
 pub const FOREIGN_MAP: usize = 2;
 pub const FOREIGN_UNMAP: usize = 3;
+pub const FOREIGN_WAIT: usize = 4;
+pub const FOREIGN_WAKE: usize = 5;
 
 /// Page protection bitflags for [`SyscallId::VmProtect`] (W^X enforced: WRITE | EXEC is invalid).
 pub mod vm_prot {
@@ -2295,9 +2308,8 @@ pub struct VfsPacket {
     pub size: u32,
     pub path_len: u16,
     pub is_dir: u8,
-    /// `1` in `MSG_VFS_WRITE_AT` (Standard edition): the answer comes before the data is safe from
-    /// a power failure, which is faster.
-    pub _pad: u8,
+    /// [`VFS_WRITE_SOON`] and [`VFS_PATH_IN_MEMORY`].
+    pub flags: u8,
     pub status: i32,
     pub path: [u8; VFS_MAX_PATH],
 }
@@ -2313,7 +2325,7 @@ impl VfsPacket {
             size: 0,
             path_len: 0,
             is_dir: 0,
-            _pad: 0,
+            flags: 0,
             status: 0,
             path: [0; VFS_MAX_PATH],
         };

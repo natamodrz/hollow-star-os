@@ -12,6 +12,7 @@
 //! description=Says hello
 //! needs=other-package     any number of these lines
 //! permissions=network     any number of these lines; shown before installing
+//! folder=<path>           any number of these lines, for folders that would be empty
 //! file=<size> <sha256> <path>   one line per file, in the order of the contents
 //! ```
 //!
@@ -24,22 +25,25 @@ use crate::sha256;
 pub const MAGIC: &[u8; 8] = b"HSPKG\0\x01\0";
 /// Folders that packages may fill. Drivers ([`EXTENSIONS`]) get the hardware, so the Packages
 /// program asks twice before it installs one.
-pub const PLACES: [&str; 8] = [
+pub const PLACES: [&str; 9] = [
     "/user/apps/",
     "/user/sounds/",
     "/user/Fonts/",
     "/user/tray/",
+    LINUX,
     "/system/Library/Extensions/",
     "/system/bin/",
     "/system/etc/",
     "/system/tray/",
 ];
+/// The files that programs made for Linux see (`compat-linux`). Only administrators change them.
+pub const LINUX: &str = "/user/linux/";
 /// Drivers from disk: `<Name>.dkex/Info` and `<Name>.dkex/exec`, started by `init`.
 pub const EXTENSIONS: &str = "/system/Library/Extensions/";
 /// `<name>.list` there is the manifest of each installed package.
 pub const RECORDS: &str = "/user/packages";
-/// 64 before 0.7.157.
-const MOST_FILES: usize = 512;
+/// 64 before 0.7.157, 512 before 0.7.159. A small Linux system has 3000.
+const MOST_FILES: usize = 16384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -103,7 +107,7 @@ pub struct Package<'a> {
 /// Bytes in front of the manifest.
 pub const HEAD: usize = 12;
 /// Larger manifests are refused.
-pub const MOST_MANIFEST: usize = 64 * 1024;
+pub const MOST_MANIFEST: usize = 2 * 1024 * 1024;
 
 impl<'a> Package<'a> {
     /// Reads the header and the manifest. [`Package::check`] tells whether it can be installed.
@@ -158,6 +162,15 @@ impl<'a> Package<'a> {
         files(self.manifest)
     }
 
+    /// The files that can be read, each with where its contents start in the package.
+    pub fn placed(&self) -> impl Iterator<Item = (usize, Entry<'a>)> + 'a {
+        self.files().flatten().scan(self.start, |place, entry| {
+            let start = *place;
+            *place = start.checked_add(entry.size)?;
+            Some((start, entry))
+        })
+    }
+
     pub fn total_size(&self) -> usize {
         self.files().flatten().map(|entry| entry.size).sum()
     }
@@ -177,9 +190,10 @@ impl<'a> Package<'a> {
     }
 
     fn check_sums(&self) -> Result<(), Error> {
-        for (number, entry) in self.files().enumerate() {
-            let data = self.content(number).ok_or(Error::Damaged)?;
-            if sha256::digest(data) != entry?.sum {
+        for (number, (place, entry)) in self.placed().enumerate() {
+            let data = self.contents.get(place - self.start..);
+            let data = data.and_then(|data| data.get(..entry.size));
+            if sha256::digest(data.ok_or(Error::Damaged)?) != entry.sum {
                 return Err(Error::Sum(number));
             }
         }
@@ -208,20 +222,24 @@ impl<'a> Package<'a> {
         if self.values("needs").any(|need| !valid_name(need)) {
             return Err(Error::Manifest("needs"));
         }
+        if self.values("folder").any(|folder| !allowed(folder)) {
+            return Err(Error::Manifest("folder"));
+        }
         let mut offset = 0;
         let mut count = 0;
+        // Many files are sorted by their paths, so that this does not take long.
+        let mut last = "";
+        let mut sorted = true;
         for (number, entry) in self.files().enumerate() {
             let entry = entry?;
             if !allowed(entry.path) {
                 return Err(Error::Place(number));
             }
             // Two files with one path would leave a half-written package behind.
-            if self
-                .files()
-                .take(number)
-                .flatten()
-                .any(|e| e.path == entry.path)
-            {
+            sorted &= entry.path > last;
+            last = entry.path;
+            let mut before = self.files().take(number).flatten();
+            if !sorted && (number > 512 || before.any(|e| e.path == entry.path)) {
                 return Err(Error::Manifest("file"));
             }
             offset = entry
@@ -242,8 +260,9 @@ impl<'a> Package<'a> {
 
     /// Where file number `number` starts in the package, after [`Package::check_layout`].
     pub fn place(&self, number: usize) -> usize {
-        let before = self.files().flatten().take(number);
-        self.start + before.map(|entry| entry.size).sum::<usize>()
+        self.placed()
+            .nth(number)
+            .map_or(self.start, |(place, _)| place)
     }
 
     /// The contents of file number `number`, after [`Package::check`].
@@ -254,7 +273,8 @@ impl<'a> Package<'a> {
     }
 }
 
-fn values<'a>(manifest: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+/// The values of all lines with `key`.
+pub fn values<'a>(manifest: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     manifest.lines().filter_map(move |line| {
         let (k, value) = line.split_once('=')?;
         (k.trim() == key).then(|| value.trim())
@@ -375,6 +395,25 @@ mod tests {
         assert_eq!(package.content(1), Some(&b""[..]));
         assert_eq!(package.content(2), Some(&b"sounds"[..]));
         assert_eq!(package.content(3), None);
+    }
+
+    #[test]
+    fn takes_a_linux_system() {
+        let paths: Vec<String> = (0..3000).map(|i| format!("/user/linux/f{i:04}")).collect();
+        let mut files: Vec<(&str, &[u8])> = paths.iter().map(|p| (p.as_str(), &b"x"[..])).collect();
+        let head = format!("{HEAD}folder=/user/linux/home\n");
+        let data = pack(&head, &files);
+        let package = Package::parse(&data).unwrap();
+        assert_eq!(package.check("x86_64"), Ok(()));
+        let places: Vec<usize> = package.placed().map(|(place, _)| place).collect();
+        assert_eq!((places[0], places[2999]), (package.start, data.len() - 1));
+        files[2999].0 = &paths[0];
+        let data = pack(&head, &files);
+        let package = Package::parse(&data).unwrap();
+        assert_eq!(package.check("x86_64"), Err(Error::Manifest("file")));
+        let data = pack(&format!("{HEAD}folder=/system/x\n"), &files[..1]);
+        let package = Package::parse(&data).unwrap();
+        assert_eq!(package.check("x86_64"), Err(Error::Manifest("folder")));
     }
 
     #[test]

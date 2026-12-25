@@ -19,11 +19,8 @@ use vfs_core::{PARTITION_DELTAFS, PARTITION_FAT32, Vfs};
 const MIB: u32 = 2048;
 /// Type, first sector and number of sectors.
 type Layout = (u8, u32, u32);
-const PARTITIONS: [Layout; 3] = [
-    (PARTITION_FAT32, MIB, 64 * MIB),
-    (PARTITION_DELTAFS, 65 * MIB, 64 * MIB),
-    (PARTITION_DELTAFS, 129 * MIB, 127 * MIB),
-];
+/// The user part of a disk for QEMU, or as many MiB as `DELTA_USER_MIB` says.
+const USER_MIB: u32 = 127;
 /// The parts of a live disk have at least this many MiB, more when their files need it. The system
 /// part also holds what the installer puts on a disk (GRUB and the kernel).
 const LIVE_SYSTEM_MIB: u32 = 24;
@@ -92,10 +89,17 @@ fn main() {
         (PARTITION_DELTAFS, MIB, system),
         (PARTITION_DELTAFS, MIB + system, user),
     ];
+    let wanted = std::env::var("DELTA_USER_MIB").ok();
+    let user = wanted.map_or(USER_MIB, |n| n.parse().expect("MiB"));
+    let disk_partitions = [
+        (PARTITION_FAT32, MIB, 64 * MIB),
+        (PARTITION_DELTAFS, 65 * MIB, 64 * MIB),
+        (PARTITION_DELTAFS, 129 * MIB, user * MIB),
+    ];
     let partitions: &[Layout] = match (live, usb) {
         (true, _) => &live_partitions,
         (_, true) => &usb_partitions,
-        _ => &PARTITIONS,
+        _ => &disk_partitions,
     };
     let arguments = arguments.into_iter();
     let file = File::options()

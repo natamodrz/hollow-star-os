@@ -1596,7 +1596,7 @@ mod accounts_tests {
     fn user_is_the_folder_of_the_account() {
         let names = Names::read("ola:admin::\njan:user::\n");
         let session = Session::new("ola", true).unwrap();
-        let mut buffer = [0; 128];
+        let mut buffer = [0; accounts::PLACE_BYTES];
         let mut place =
             |rest: &str| accounts::place(Some(&session), &names, rest, &mut buffer).to_string();
         assert_eq!(place(""), "ola");
@@ -1615,7 +1615,7 @@ mod accounts_tests {
             assert_eq!(accounts::is_home(&names, path), home, "{path}");
         }
         assert_eq!(
-            accounts::place(None, &names, "config", &mut [0; 128]),
+            accounts::place(None, &names, "config", &mut [0; accounts::PLACE_BYTES]),
             "config"
         );
     }

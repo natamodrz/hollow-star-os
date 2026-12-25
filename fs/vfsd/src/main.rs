@@ -19,8 +19,8 @@ use libdelta::delta_abi::{
     MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL,
     MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE,
     MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK,
-    SVC_SD, SVC_USB, SVC_VFS, VfsPacket, VfsPartitionStat, errno, kernel_console as ask, pack_msg,
-    unpack_msg,
+    SVC_SD, SVC_USB, SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY, VFS_WRITE_SOON, VfsPacket,
+    VfsPartitionStat, errno, kernel_console as ask, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_reply, service_lookup, service_register, uptime_ms,
@@ -88,10 +88,13 @@ fn serve() -> Result<()> {
                     user,
                 });
                 let before = counters::disk_bytes();
-                let result = match permitted(&files, &caller, msg.tag, &packet) {
+                let mut long = [0; VFS_LONG_PATH];
+                let copy = packet;
+                let path = path(&copy, buffer_id, &mut long);
+                let result = match permitted(&files, &caller, msg.tag, path) {
                     Err(code) => Err(code),
                     Ok(()) if msg.tag == MSG_VFS_EJECT => {
-                        path(&packet).and_then(|path| match files.drive_of(path) {
+                        path.and_then(|path| match files.drive_of(path) {
                             Some(drive) => eject_disc(&mut files, drive),
                             None => usb.eject(&mut files, path),
                         })
@@ -102,14 +105,20 @@ fn serve() -> Result<()> {
                     }
                     Ok(()) if msg.tag == MSG_VFS_CONSOLE => {
                         let pid = msg.sender_pid as usize;
-                        open_console(&mut files, &mut packet, &caller, &mut guard, pid)
+                        path.and_then(|name| {
+                            open_console(&mut files, &mut packet, name, &caller, &mut guard, pid)
+                        })
                     }
-                    Ok(()) => handle(&mut files, msg.tag, &mut packet, &caller),
+                    Ok(()) => path
+                        .and_then(|path| handle(&mut files, msg.tag, &mut packet, path, &caller)),
                 };
                 let bytes = result.map_or(0, |()| packet.size.into());
                 counters::request(msg.sender_pid, msg.tag, bytes, before);
-                if result.is_ok() && is_change(msg.tag) {
-                    changes.add(packet.path_bytes(), msg.sender_pid);
+                if let Ok(path) = path
+                    && result.is_ok()
+                    && is_change(msg.tag)
+                {
+                    changes.add(path.as_bytes(), msg.sender_pid);
                     if msg.tag == MSG_VFS_RENAME
                         && let Ok(target) = Shm::open(packet.shm_id as usize)
                     {
@@ -118,7 +127,7 @@ fn serve() -> Result<()> {
                     }
                 }
                 // Folders of new accounts are found from now on.
-                let accounts = path(&packet).is_ok_and(|p| p.ends_with("accounts"));
+                let accounts = path.is_ok_and(|p| p.ends_with("accounts"));
                 let changes = matches!(msg.tag, MSG_VFS_WRITE_FILE | MSG_VFS_RENAME);
                 if changes && accounts && result.is_ok() {
                     files.read_accounts();
@@ -173,13 +182,12 @@ fn removable_place(files: &Files, name: &str) -> Option<usize> {
 fn open_console(
     files: &mut Files,
     packet: &mut VfsPacket,
+    name: &str,
     caller: &Caller,
     guard: &mut Guard,
     pid: usize,
 ) -> Result<()> {
     let now = uptime_ms();
-    let copy = *packet;
-    let name = path(&copy)?;
     packet.offset = guard.wait(now);
     if packet.offset > 0 && !name.is_empty() {
         return Err(errno::EAGAIN);
@@ -237,15 +245,29 @@ fn cache_memory() -> Result<&'static mut [u8]> {
     Ok(unsafe { core::slice::from_raw_parts_mut(start, CACHE_BYTES) })
 }
 
-fn path(packet: &VfsPacket) -> Result<&str> {
-    let path = packet.path.get(..packet.path_len.into());
+/// The path of a request. A long one is copied to `long`, so that it cannot change any more.
+/// `own` is the number of our own memory, which nobody may make us unmap.
+fn path<'a>(packet: &'a VfsPacket, own: u64, long: &'a mut [u8; VFS_LONG_PATH]) -> Result<&'a str> {
+    let len = usize::from(packet.path_len);
+    let path = if packet.flags & VFS_PATH_IN_MEMORY != 0 {
+        let number = u64::from_le_bytes(*packet.path.first_chunk().ok_or(errno::EINVAL)?);
+        if number == own || number == packet.shm_id {
+            return Err(errno::EINVAL);
+        }
+        let memory = Shm::open(number as usize)?;
+        let to = long.get_mut(..len).ok_or(errno::EINVAL)?;
+        to.copy_from_slice(memory.get(..len).ok_or(errno::EINVAL)?);
+        Some(&*to)
+    } else {
+        packet.path.get(..len)
+    };
     let path = path.and_then(|p| core::str::from_utf8(p).ok());
     path.ok_or(errno::EINVAL)
 }
 
 /// Whether `caller` may make the request: plain accounts do not change `/system` or look into
 /// the folders of others, only the system logs in (see `vfs_core::accounts::allowed`).
-fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Result<()> {
+fn permitted(files: &Files, caller: &Caller, tag: u64, path: Result<&str>) -> Result<()> {
     let access = match tag {
         MSG_VFS_STAT | MSG_VFS_READ_FILE | MSG_VFS_READDIR | MSG_VFS_STATFS => Access::Read,
         // Anyone can also pull it out.
@@ -259,18 +281,22 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, packet: &VfsPacket) -> Re
         _ => Access::Write,
     };
     let moves = matches!(tag, MSG_VFS_REMOVE | MSG_VFS_RENAME);
-    if moves && *caller != Caller::System && accounts::is_home(files.names(), path(packet)?) {
+    if moves && *caller != Caller::System && accounts::is_home(files.names(), path?) {
         return Err(errno::EACCES);
     }
-    match accounts::allowed(caller, files.names(), path(packet)?, access) {
+    match accounts::allowed(caller, files.names(), path?, access) {
         true => Ok(()),
         false => Err(errno::EACCES),
     }
 }
 
-fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) -> Result<()> {
-    let copy = *packet;
-    let path = path(&copy)?;
+fn handle(
+    files: &mut Files,
+    tag: u64,
+    packet: &mut VfsPacket,
+    path: &str,
+    caller: &Caller,
+) -> Result<()> {
     let memory = || Shm::open(packet.shm_id as usize);
     let size = packet.size as usize;
 
@@ -301,7 +327,7 @@ fn handle(files: &mut Files, tag: u64, packet: &mut VfsPacket, caller: &Caller) 
         MSG_VFS_WRITE_AT => {
             let memory = memory()?;
             let data = memory.get(..size).ok_or(errno::EINVAL)?;
-            match packet._pad {
+            match packet.flags & VFS_WRITE_SOON {
                 0 => files.write_at(path, packet.offset, data),
                 _ => files.write_at_soon(path, packet.offset, data),
             }

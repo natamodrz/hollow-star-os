@@ -20,7 +20,7 @@ use libdelta_ui::theme::{OK_GREEN, WARN_RED};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
 };
-use vfs_core::package::{self, Error, Package, RECORDS};
+use vfs_core::package::{self, Entry, Error, Package, RECORDS};
 use vfs_core::sha256::Sha256;
 
 const WIDTH: i32 = 540;
@@ -30,6 +30,8 @@ const ROW: i32 = 48;
 const MOST: usize = 32;
 /// A file is already there (`EEXIST`, which `delta_abi::errno` does not have).
 const EXISTS: isize = -17;
+/// The disk is full (`ENOSPC`).
+const NO_SPACE: isize = -28;
 const ARCH: &str = if cfg!(target_arch = "x86_64") {
     "x86_64"
 } else {
@@ -111,7 +113,7 @@ fn needs_admin(package: &Package) -> bool {
     package
         .files()
         .flatten()
-        .any(|entry| !entry.path.starts_with("/user/"))
+        .any(|entry| !entry.path.starts_with("/user/") || entry.path.starts_with(package::LINUX))
 }
 
 fn is_admin() -> bool {
@@ -133,16 +135,13 @@ fn read_head(path: &str) -> Result<core::result::Result<(Shm, usize), Error>> {
     }
 }
 
-/// Reads file number `number` of the package at `path` in parts, gives each with its offset to
-/// `part` and tells whether the digest is right.
+/// Reads the file `entry` of the package at `path`, whose contents start at `place`, in parts,
+/// gives each with its offset to `part` and tells whether the digest is right.
 fn each_part(
     path: &str,
-    package: &Package,
-    number: usize,
+    (place, entry): (usize, Entry),
     mut part: impl FnMut(usize, &[u8]) -> Result<()>,
 ) -> Result<bool> {
-    let entry = package.files().flatten().nth(number).ok_or(errno::EINVAL)?;
-    let place = package.place(number);
     let mut sum = Sha256::new();
     let mut done = 0;
     while done < entry.size {
@@ -159,13 +158,71 @@ fn each_part(
 }
 
 /// The digests of all files.
-fn check_sums(path: &str, package: &Package) -> Result<core::result::Result<(), Error>> {
-    for number in 0..package.files().count() {
-        if !each_part(path, package, number, |_, _| Ok(()))? {
+fn check_sums(
+    path: &str,
+    package: &Package,
+    progress: &mut Progress,
+) -> Result<core::result::Result<(), Error>> {
+    for (number, file) in package.placed().enumerate() {
+        let good = each_part(path, file, |_, data| {
+            progress.add(data.len());
+            Ok(())
+        })?;
+        if !good {
             return Ok(Err(Error::Sum(number)));
         }
+        progress.add(FILE_COST);
     }
     Ok(Ok(()))
+}
+
+/// So many bytes take as long as creating a file.
+const FILE_COST: usize = 64 * 1024;
+
+/// The work of reading or writing all files of `package`.
+fn cost(package: &Package) -> usize {
+    package.total_size() + package.files().count() * FILE_COST
+}
+
+/// Shows how much is done in the place of the button.
+struct Progress<'w> {
+    window: &'w mut Window,
+    text: &'static str,
+    done: usize,
+    all: usize,
+    shown: usize,
+}
+
+impl<'w> Progress<'w> {
+    fn new(window: &'w mut Window, text: &'static str, all: usize) -> Self {
+        let mut progress = Self {
+            window,
+            text,
+            done: 0,
+            all,
+            shown: 0,
+        };
+        progress.show();
+        progress
+    }
+
+    fn add(&mut self, amount: usize) {
+        self.done += amount;
+        let percent = (self.done as u64 * 100 / self.all.max(1) as u64).min(100) as usize;
+        if percent != self.shown {
+            self.shown = percent;
+            self.show();
+        }
+    }
+
+    fn show(&mut self) {
+        let mut text: Text<48> = Text::default();
+        let _ = match self.shown {
+            0 => write!(text, "{}...", self.text),
+            percent => write!(text, "{} {percent}%", self.text),
+        };
+        draw_busy(self.window, &text);
+    }
 }
 
 fn install_window(window: &mut Window, path: &str) -> Result<()> {
@@ -184,14 +241,17 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
         && package.total_size() > fs::PART
     {
         draw_install(window, Some(package), None, State::Ready);
-        draw_busy(window, tr("Checking...", "Sprawdzanie..."));
     }
+    let mut check = |path: &str, package: &Package| {
+        let mut progress = Progress::new(window, tr("Checking", "Sprawdzanie"), cost(package));
+        check_sums(path, package, &mut progress)
+    };
     let checked = match &parsed {
         Err(_) => Err(unreadable()),
         Ok(Err(error)) => Err(State::Refused(describe(*error))),
         Ok(Ok(package)) => match package.check_layout(ARCH) {
             Err(error) => Err(State::Refused(describe(error))),
-            Ok(()) => match check_sums(path, package) {
+            Ok(()) => match check(path, package) {
                 Err(_) => Err(unreadable()),
                 Ok(Err(error)) => Err(State::Refused(describe(error))),
                 Ok(Ok(())) => Ok(package),
@@ -227,9 +287,14 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
                 sound::play(Sound::Exclamation);
             }
             (Some(true), State::Ready | State::Warned, Some(package)) => {
-                draw_busy(window, tr("Installing...", "Instalowanie..."));
-                state = match install(path, package) {
+                let mut progress =
+                    Progress::new(window, tr("Installing", "Instalowanie"), cost(package));
+                state = match install(path, package, &mut progress) {
                     Ok(()) => State::Done,
+                    Err(NO_SPACE) => State::Failed(tr(
+                        "There is not enough free space on the disk.",
+                        "Na dysku jest za mało wolnego miejsca.",
+                    )),
                     Err(EXISTS) => State::Failed(tr(
                         "A file of the package is already there and belongs to something else.",
                         "Plik z paczki już istnieje i należy do czegoś innego.",
@@ -252,25 +317,41 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
 }
 
 /// Writes the files of a checked package and its record.
-fn install(source: &str, package: &Package) -> Result<()> {
+fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<()> {
     if !is_admin() && needs_admin(package) {
         return Err(errno::EPERM);
     }
     let old = fs::read(&record_path(package.name())).ok();
     let old_manifest = old.as_deref().and_then(|o| core::str::from_utf8(o).ok());
-    let owned = |path: &str| {
-        old_manifest.is_some_and(|m| package::files(m).flatten().any(|e| e.path == path))
-    };
+    let mut old_files = Paths::new(old_manifest.unwrap_or(""));
+    let mut owned = |path: &str| old_files.contains(path);
     // Nothing of another package or of the user is replaced.
     for entry in package.files().flatten() {
         if fs::stat(entry.path).is_ok() && !owned(entry.path) {
             return Err(EXISTS);
         }
     }
+    if !has_space(package) {
+        return Err(NO_SPACE);
+    }
+    let _ = fs::make_dir(RECORDS);
+    let record = record_path(package.name());
+    if old.is_none() {
+        // First of all: if the computer is turned off in the middle, the files that are there belong
+        // to the package, so it can be installed again or removed.
+        fs::write(&record, package.manifest.as_bytes())?;
+    }
     let mut written = 0;
     let mut result = Ok(());
-    for (number, entry) in package.files().flatten().enumerate() {
-        result = make_parents(entry.path).and_then(|()| write_file(source, package, number));
+    let mut folder = "";
+    for file in package.placed() {
+        let parent = file.1.path.rsplit_once('/').map_or("", |p| p.0);
+        if parent != folder {
+            result = make_parents(file.1.path);
+            folder = parent;
+        }
+        result = result.and_then(|()| write_file(source, file, progress));
+        progress.add(FILE_COST);
         // Also a file that is only partly there is removed.
         written += 1;
         if result.is_err() {
@@ -283,30 +364,85 @@ fn install(source: &str, package: &Package) -> Result<()> {
                 let _ = fs::remove(entry.path);
             }
         }
+        if old.is_none() {
+            let _ = fs::remove(&record);
+        }
         return Err(code);
+    }
+    for folder in package.values("folder") {
+        make_parents(folder)?;
+        if fs::stat(folder).is_err() {
+            fs::make_dir(folder)?;
+        }
     }
     // Files of the older version that the new one no longer has.
     if let Some(old) = old_manifest {
+        let mut new_files = Paths::new(package.manifest);
         for entry in package::files(old).flatten() {
-            if !package.files().flatten().any(|e| e.path == entry.path) {
+            if !new_files.contains(entry.path) {
                 remove_file(entry.path);
             }
         }
     }
-    let _ = fs::make_dir(RECORDS);
-    fs::write(&record_path(package.name()), package.manifest.as_bytes())
+    fs::write(&record, package.manifest.as_bytes())
 }
 
-/// Writes file number `number` of the package at `source`, in parts if it is large.
-fn write_file(source: &str, package: &Package, number: usize) -> Result<()> {
-    let entry = package.files().flatten().nth(number).ok_or(errno::EINVAL)?;
+/// Whether the files of `package` fit into the free space of `/user` and `/system`.
+fn has_space(package: &Package) -> bool {
+    const BLOCK: usize = 4096;
+    let mut enough = true;
+    let _ = fs::partitions(|part| {
+        let files = package.files().flatten().filter(|entry| {
+            let rest = entry.path.strip_prefix(part.path);
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        });
+        // Every file and its name also need a little.
+        let needed = files.map(|entry| (entry.size.div_ceil(BLOCK).max(1) * BLOCK + 256) as u64);
+        enough &= needed.sum::<u64>() <= part.free_bytes;
+    });
+    enough
+}
+
+/// The paths of the files in a manifest. Asked in their order, each is found at once.
+struct Paths<'a> {
+    manifest: &'a str,
+    /// Bytes in front of the line to look at first.
+    next: usize,
+}
+
+impl<'a> Paths<'a> {
+    fn new(manifest: &'a str) -> Self {
+        Self { manifest, next: 0 }
+    }
+
+    fn contains(&mut self, path: &str) -> bool {
+        for (from, to) in [(self.next, self.manifest.len()), (0, self.next)] {
+            let mut place = from;
+            while place < to {
+                let line = self.manifest[place..].lines().next().unwrap_or("");
+                place += line.len() + 1;
+                // `file=<size> <sha256> <path>`
+                if line.starts_with("file=") && line.splitn(3, ' ').nth(2) == Some(path) {
+                    self.next = place.min(self.manifest.len());
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Writes `entry` of the package at `source`, in parts if it is large.
+fn write_file(source: &str, file: (usize, Entry), progress: &mut Progress) -> Result<()> {
+    let entry = file.1;
     let large = entry.size > fs::PART;
     if large {
         fs::create(entry.path, entry.size as u64)?;
     } else if entry.size == 0 {
         fs::write(entry.path, &[])?;
     }
-    let good = each_part(source, package, number, |offset, data| {
+    let good = each_part(source, file, |offset, data| {
+        progress.add(data.len());
         if large {
             fs::write_part(entry.path, offset as u64, data)
         } else {
@@ -332,9 +468,13 @@ fn make_parents(path: &str) -> Result<()> {
 
 /// Removes a file of a package and the folders above it that it leaves empty.
 fn remove_file(path: &str) {
-    if !package::allowed(path) || fs::remove(path).is_err() {
-        return;
+    if package::allowed(path) && fs::remove(path).is_ok() {
+        remove_parents(path);
     }
+}
+
+/// Removes the folders of `path` that are empty now.
+fn remove_parents(path: &str) {
     let mut dir = path;
     while let Some((parent, _)) = dir.rsplit_once('/') {
         if !package::allowed(parent) || fs::remove(parent).is_err() {
@@ -498,8 +638,8 @@ fn draw_install(
             } else {
                 (
                     tr(
-                        "Programs go to /user/apps, commands to /system/bin, sounds to /user/sounds and fonts to /user/Fonts.",
-                        "Programy trafią do /user/apps, polecenia do /system/bin, dźwięki do /user/sounds, a czcionki do /user/Fonts.",
+                        "Programs go to /user/apps, commands to /system/bin, sounds to /user/sounds, fonts to /user/Fonts and files for Linux programs to /user/linux.",
+                        "Programy trafią do /user/apps, polecenia do /system/bin, dźwięki do /user/sounds, czcionki do /user/Fonts, a pliki programów z Linuksa do /user/linux.",
                     ),
                     MUTED,
                     tr("Install", "Zainstaluj"),
@@ -586,7 +726,7 @@ impl Installed {
     }
 
     /// Takes away the selected package, unless another one needs it.
-    fn remove(&mut self) {
+    fn remove(&mut self, window: &mut Window) {
         let name: Text<48> = Text::from(manifest_value(
             self.manifest(self.selected).as_bytes(),
             "name",
@@ -625,8 +765,25 @@ impl Installed {
             sound::play(Sound::Exclamation);
             return;
         }
-        for entry in package::files(self.manifest(self.selected)).flatten() {
-            remove_file(entry.path);
+        let manifest = self.manifest(self.selected);
+        let files = || package::files(manifest).flatten().map(|entry| entry.path);
+        let mut progress = Progress::new(window, tr("Removing", "Usuwanie"), files().count());
+        // A folder is tried after a row of files in it, not after each of them.
+        let folder = |path: &'_ str| path.rfind('/').unwrap_or(0);
+        let mut last = "";
+        for path in files() {
+            if last[..folder(last)] != path[..folder(path)] {
+                remove_parents(last);
+            }
+            if package::allowed(path) {
+                let _ = fs::remove(path);
+                last = path;
+            }
+            progress.add(1);
+        }
+        remove_parents(last);
+        for folder in package::values(manifest, "folder") {
+            remove_file(folder);
         }
         let record = record_path(name);
         let _ = fs::remove(&record);
@@ -685,9 +842,9 @@ fn manage_window(window: &mut Window) -> Result<()> {
             Some(Event::Key(KeyCode::Down, _)) if installed.selected + 1 < count => {
                 installed.selected += 1;
             }
-            Some(Event::Key(KeyCode::Backspace, _)) if count > 0 => installed.remove(),
+            Some(Event::Key(KeyCode::Backspace, _)) if count > 0 => installed.remove(window),
             Some(Event::Click { x, y, .. }) if count > 0 && button().contains(x, y) => {
-                installed.remove();
+                installed.remove(window);
             }
             Some(Event::Click { x, y, .. }) => {
                 let first = installed.selected.saturating_sub(rows() - 1);

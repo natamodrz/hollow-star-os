@@ -59,7 +59,7 @@ assert_layout! {
         lba 0, shm_id 8, count 16, status 20
     }
     crate::VfsPacket, 96 {
-        shm_id 0, offset 8, size 16, path_len 20, is_dir 22, _pad 23, status 24, path 28
+        shm_id 0, offset 8, size 16, path_len 20, is_dir 22, flags 23, status 24, path 28
     }
     crate::gpu::GpuInfoPacket, 52 {
         present 0, tech_version 1, revision 2, slices 3, qpus_per_slice 4, tmus_per_slice 5,

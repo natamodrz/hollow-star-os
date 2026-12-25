@@ -7,6 +7,8 @@
 
 use crate::sha256::{Sha256, parse_hex};
 
+/// The longest path of a request, with the name of an account in front.
+pub const PLACE_BYTES: usize = 256 + 32;
 /// The file with the accounts, outside the folders of the accounts.
 pub const FILE: &str = "/user/accounts";
 /// The swap file, which only the system may open.
@@ -345,7 +347,7 @@ pub fn place<'a>(
     session: Option<&Session>,
     names: &Names,
     rest: &'a str,
-    buffer: &'a mut [u8; 128],
+    buffer: &'a mut [u8; PLACE_BYTES],
 ) -> &'a str {
     let Some(session) = session else {
         return rest;

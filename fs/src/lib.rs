@@ -517,7 +517,7 @@ impl<D: Disk> Vfs<D> {
         if matches!(first, "" | "dev" | "proc") {
             return Err(Error::ReadOnly);
         }
-        let mut buffer = [0; 128];
+        let mut buffer = [0; accounts::PLACE_BYTES];
         let rest = match first {
             "user" => accounts::place(self.session.as_ref(), &self.names, rest, &mut buffer),
             _ => rest,
@@ -815,12 +815,12 @@ impl<D: Disk> Vfs<D> {
             return Err(Error::ReadOnly);
         }
         // In `/user` the target is in the folder of the account too.
-        let mut buffer = [0; 128];
+        let mut buffer = [0; accounts::PLACE_BYTES];
         let to = match target {
             "user" => accounts::place(self.session.as_ref(), &self.names, to, &mut buffer),
             _ => to,
         };
-        let mut copy = [0; 128];
+        let mut copy = [0; accounts::PLACE_BYTES];
         let len = to.len().min(copy.len());
         copy[..len].copy_from_slice(&to.as_bytes()[..len]);
         let to = str::from_utf8(&copy[..len]).map_err(|_| Error::BadName)?;

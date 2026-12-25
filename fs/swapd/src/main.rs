@@ -7,8 +7,8 @@
 //! has room for it.
 
 use libdelta::delta_abi::{
-    IpcMessage, MSG_VFS_READ_FILE, MSG_VFS_WRITE_AT, SVC_VFS, SWAP_PAGES, SWAP_READ, VfsPacket,
-    errno, pack_msg, unpack_msg,
+    IpcMessage, MSG_VFS_READ_FILE, MSG_VFS_WRITE_AT, SVC_VFS, SWAP_PAGES, SWAP_READ,
+    VFS_WRITE_SOON, VfsPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, println, swap_next, swap_start, sys_caps, wait_for_service,
@@ -100,7 +100,7 @@ fn transfer(server: usize, buffer: &Shm, kind: u32, first: u32, count: u32) -> R
     packet.offset = u64::from(first) * PAGE as u64;
     packet.size = count * PAGE as u32;
     // Nobody needs the pages after a power failure.
-    packet._pad = 1;
+    packet.flags = VFS_WRITE_SOON;
     let request: IpcMessage = pack_msg(tag, &packet);
     let reply = port_call(server, &request)?;
     let reply = unpack_msg::<VfsPacket>(&reply).ok_or(errno::EIO)?;

@@ -37,7 +37,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | 🟡 Częściowo (0.7.99: strumieniowy updater z paskiem postępu, SHA-256, kopia `.old` i `system-<arch>.hspkg`; brakuje podpisów TBA-9 i auto-rollbacku) |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem | 🟡 Częściowo |
 | **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | ✅ Gotowe (poradniki w `docs/guides/` + osobne repozytorium `hollow-star-os-docs` EN/PL i `agentic/`) |
-| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | 🟡 W toku (0.7.158: programy tekstowe `x86_64`, także z glibc) |
+| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | 🟡 W toku (0.7.159: Debian 13 jako paczka, z `apt` i wątkami, tylko `x86_64`) |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` | ⬜ Nierozpoczęty |
 | **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia | ⬜ Nierozpoczęty |
 | **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | 🟡 Etap 2 gotowy + instalacja per-użytkownik bez admina (0.7.97) + aplikacje w Start (0.7.95) |
@@ -274,8 +274,8 @@ Dodatkowe zasady:
 - **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu.
 - **Etapy:**
   1. **Programy tekstowe `x86_64`. Gotowe w 0.7.158:** programy statyczne i dynamiczne (glibc), `fork`, `execve`, potoki, sygnały, Bash w Terminalu. Test smoke uruchamia mały program dla Linuksa.
-  2. Paczka z Debianem do doinstalowania (`x86_64`): dowiązania symboliczne, które Debian ma w wielu miejscach, potem `apt` i `dpkg`.
-  3. Wątki (`clone`, `futex`), zapisywalne mapowania plików, `epoll`.
+  2. **Paczka z Debianem 13 (`x86_64`). Gotowa w 0.7.159:** `tools/linux-package.py` robi `Linux.hspkg` z gotowego archiwum Debiana. `linux` otwiera jego Bash, `linux -r apt install <paczka>` instaluje jako administrator. Działają dowiązania symboliczne, sieć, `dpkg` i `apt` (sprawdzone na własnym repozytorium testowym, jeszcze nie na serwerach Debiana). Dowiązania twarde są kopiami, a prawa plików nie są zapisywane.
+  3. **Wątki (`clone`, `futex`) i zapisywalne mapowania plików. Gotowe w 0.7.159.** Wywołania systemowe jednego programu wykonują się po kolei, a program widzi jeden procesor. Zostaje `epoll`, `/dev/ptmx` i przekazywanie deskryptorów.
   4. Okna: Wayland i X11 przez serwer z TBA-7, dźwięk, pozycje w menu Start.
   5. Programy 32-bitowe (`i386`): `int 0x80` i `gs`, także na netbookach 32-bitowych.
 - **Licencje:** kod powstaje z opisów wywołań (man-pages, System V ABI), nie z jądra Linuksa (GPL-2.0).

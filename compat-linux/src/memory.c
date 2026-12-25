@@ -4,8 +4,108 @@
 
 #include <errno.h>
 #include <string.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+/* Files that are mapped to be written: they are written when the program asks for it or ends. */
+#define SHARED 16
+static struct shared {
+    uintptr_t at;
+    size_t length;
+    int fd, process;
+    long offset;
+} shared[SHARED];
+
+static long save(const struct shared *file, uintptr_t from, uintptr_t to) {
+    if (from < file->at) from = file->at;
+    if (to > file->at + file->length) to = file->at + file->length;
+    /* A child of `fork` has only a copy. */
+    if (file->process != getpid()) return 0;
+    while (from < to) {
+        ssize_t n = pwrite(file->fd, (void *)from, to - from, file->offset + (from - file->at));
+        if (n <= 0) return n ? result(-1) : -EIO;
+        from += n;
+    }
+    return 0;
+}
+
+long linux_msync(uintptr_t at, size_t length) {
+    for (int i = 0; i < SHARED; i++) {
+        struct shared *file = &shared[i];
+        if (!file->length || at >= file->at + file->length || at + length <= file->at) continue;
+        long error = save(file, at, at + length);
+        if (error) return error;
+    }
+    return 0;
+}
+
+void save_mappings(void) {
+    linux_msync(0, USER_END);
+}
+
+/* The kernel takes no memory away while there are several threads, as their processors may still know
+ * it. Until then it is kept here, and used again. */
+#define KEPT 64
+#define LARGEST_KEPT (16ul << 20)
+static struct kept {
+    uintptr_t at;
+    size_t length;
+} kept[KEPT];
+
+static long give_back(uintptr_t at, size_t length) {
+    long error = delta_call(FOREIGN, FOREIGN_UNMAP, at, length / PAGE, 0);
+    if (error != -EBUSY) return error;
+    for (int i = 0; i < KEPT; i++)
+        if (!kept[i].length) {
+            kept[i] = (struct kept){at, length};
+            break;
+        }
+    return 0;
+}
+
+void unmap_kept(void) {
+    for (int i = 0; i < KEPT; i++) {
+        if (kept[i].length)
+            delta_call(FOREIGN, FOREIGN_UNMAP, kept[i].at, kept[i].length / PAGE, 0);
+        kept[i].length = 0;
+    }
+}
+
+/* Zeroed memory that was given back, or 0. */
+static uintptr_t use_kept(size_t length) {
+    for (int i = 0; i < KEPT; i++) {
+        if (kept[i].length < length || kept[i].length > LARGEST_KEPT) continue;
+        uintptr_t at = kept[i].at;
+        if (delta_call(VM_PROTECT, at, length / PAGE, PROT_READ | PROT_WRITE, 0) < 0) continue;
+        kept[i].at += length;
+        kept[i].length -= length;
+        memset((void *)at, 0, length);
+        return at;
+    }
+    return 0;
+}
+
+/* Zeroed memory at `at`, whatever was there before. */
+static long map_over(uintptr_t at, size_t length) {
+    if (!threads_used) {
+        long error = linux_munmap(at, length);
+        return error < 0 ? error : delta_call(FOREIGN, FOREIGN_MAP, at, length / PAGE, 0);
+    }
+    if (at % PAGE || (at < OWN_END && at + length > OWN_START)) return -EINVAL;
+    /* It is not free any more. */
+    for (int i = 0; i < KEPT; i++)
+        if (at < kept[i].at + kept[i].length && at + length > kept[i].at) kept[i].length = 0;
+    if (!delta_call(FOREIGN, FOREIGN_MAP, at, length / PAGE, 0)) return 0;
+    for (uintptr_t page = at; page < at + length; page += PAGE) {
+        if (!delta_call(FOREIGN, FOREIGN_MAP, page, 1, 0)) continue;
+        long error = delta_call(VM_PROTECT, page, 1, PROT_READ | PROT_WRITE, 0);
+        if (error < 0) return error;
+        memset((void *)page, 0, PAGE);
+    }
+    return 0;
+}
 
 static uintptr_t break_start, break_end;
 
@@ -18,7 +118,8 @@ long linux_brk(uintptr_t end) {
     uintptr_t old = PAGE_UP(break_end), new = PAGE_UP(end);
     if (new > old && delta_call(FOREIGN, FOREIGN_MAP, old, (new - old) / PAGE, 0) < 0)
         return break_end;
-    if (new < old) delta_call(FOREIGN, FOREIGN_UNMAP, new, (old - new) / PAGE, 0);
+    if (new < old && delta_call(FOREIGN, FOREIGN_UNMAP, new, (old - new) / PAGE, 0) < 0)
+        return break_end;
     break_end = end;
     return end;
 }
@@ -42,25 +143,36 @@ long linux_munmap(uintptr_t at, size_t length) {
     if (at % PAGE || !length || at + length < at) return -EINVAL;
     /* Our own code and shared memory are elsewhere, and the kernel refuses other addresses. */
     if (at < OWN_END && at + length > OWN_START) return -EINVAL;
-    return delta_call(FOREIGN, FOREIGN_UNMAP, at, PAGE_UP(length) / PAGE, 0);
+    linux_msync(at, length);
+    for (int i = 0; i < SHARED; i++)
+        if (shared[i].length && at <= shared[i].at &&
+            at + PAGE_UP(length) >= shared[i].at + shared[i].length) {
+            close(shared[i].fd);
+            shared[i].length = 0;
+        }
+    return give_back(at, PAGE_UP(length));
 }
 
-/* Files are read into memory. Changes of a shared mapping would not reach the file, so those that
- * can be written are refused. */
+/* Files are read into memory. Two programs do not see the changes of each other in a shared mapping,
+ * but `save` writes them to the file. */
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset) {
     int anonymous = flags & MAP_ANONYMOUS;
     if (!length || length > USER_END || offset % PAGE) return -EINVAL;
-    if ((flags & MAP_SHARED) && !anonymous && (protection & PROT_WRITE)) return -ENODEV;
+    struct shared *file = 0;
+    if ((flags & MAP_SHARED) && !anonymous && (protection & PROT_WRITE)) {
+        for (int i = 0; i < SHARED && !file; i++)
+            if (!shared[i].length) file = &shared[i];
+        if (!file) return -ENOMEM;
+    }
     long wanted = rights(protection);
     if (wanted < 0) return wanted;
     size_t pages = PAGE_UP(length) / PAGE;
     if (flags & MAP_FIXED) {
-        long error = linux_munmap(at, length);
-        if (error < 0) return error;
-        error = delta_call(FOREIGN, FOREIGN_MAP, at, pages, 0);
+        long error = map_over(at, pages * PAGE);
         if (error < 0) return error;
     } else {
-        long start = delta_call(VM_ALLOCATE, pages, 0, 0, 0);
+        long start = threads_used ? use_kept(pages * PAGE) : 0;
+        if (!start) start = delta_call(VM_ALLOCATE, pages, 0, 0, 0);
         if (start < 0) return start;
         at = start;
     }
@@ -76,6 +188,16 @@ long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, 
             if (!n) break;
             done += n;
         }
+    }
+    if (file) {
+        struct stat info;
+        int copy = fcntl(fd, F_DUPFD_CLOEXEC, 100);
+        if (copy < 0) copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (copy < 0 || fstat(copy, &info)) return result(-1);
+        /* What lies behind the end of the file is not part of it. */
+        size_t left = info.st_size > offset ? info.st_size - offset : 0;
+        *file = (struct shared){at, left < length ? left : length, copy, getpid(), offset};
+        if (!file->length) close(copy);
     }
     if (wanted != (PROT_READ | PROT_WRITE)) {
         long error = delta_call(VM_PROTECT, at, pages, wanted, 0);

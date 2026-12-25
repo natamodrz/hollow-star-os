@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Makes a package from the files of a Linux system, for programs made for Linux on Hollow Star OS.
+
+  linux-package.py <out.hspkg> <rootfs.tar.gz> <linux> [version]
+
+<rootfs.tar.gz> is a small Debian system for amd64, for example the one of the Docker image
+debian:trixie-slim (debuerreotype/docker-debian-artifacts). <linux> is the program of
+compat-linux/. The files go to /user/linux. Symbolic links become small files that
+compat-linux/src/names.c follows.
+"""
+
+import os
+import posixpath
+import sys
+import tarfile
+import tempfile
+
+import hspkg
+
+ROOT = "/user/linux/"
+MARK = b"\x7fSYMLINK\n"
+# Ours are used instead of these.
+OURS = ("dev", "proc", "sys", "tmp")
+# apt cannot give up the rights of user 0 here, and every file is written safely anyway.
+ADDED = {
+    "etc/apt/apt.conf.d/99hollow-star": b'APT::Sandbox::User "root";\n',
+    "etc/dpkg/dpkg.cfg.d/99hollow-star": b"force-unsafe-io\n",
+}
+
+
+def main():
+    if len(sys.argv) not in (4, 5):
+        sys.exit(__doc__)
+    out, rootfs, linux = sys.argv[1:4]
+    version = sys.argv[4] if len(sys.argv) == 5 else "13"
+    files, folders = dict(ADDED), set()
+    with tarfile.open(rootfs) as tar:
+        for member in tar:
+            name = posixpath.normpath(member.name)
+            if name == "." or name.startswith(("/", "../")) or name.split("/")[0] in OURS:
+                continue
+            if member.isdir():
+                folders.add(name)
+            elif member.issym():
+                files[name] = MARK + member.linkname.encode()
+            elif member.isreg() or member.islnk():
+                files[name] = tar.extractfile(member).read()
+    used = {parent for name in files for parent in parents(name)}
+    used |= {parent for name in folders for parent in parents(name)}
+    with tempfile.TemporaryDirectory() as temporary:
+        manifest = os.path.join(temporary, "manifest")
+        with open(manifest, "w", encoding="utf-8") as f:
+            f.write(f"name=linux-debian\nversion={version}\nauthor=Debian, Hollow Star OS\n"
+                    "arch=x86_64\ndescription=Runs text programs made for Linux, with Debian\n")
+            for folder in sorted(folders - used):
+                f.write(f"folder={ROOT}{folder}\n")
+        pairs = {"/system/bin/linux": linux}
+        for number, (name, data) in enumerate(files.items()):
+            path = os.path.join(temporary, str(number))
+            with open(path, "wb") as f:
+                f.write(data)
+            pairs[ROOT + name] = path
+        # Sorted, as the package manager wants it for many files.
+        order = sorted(pairs, key=str.encode)
+        hspkg.pack(out, manifest, [f"{pairs[path]}={path}" for path in order])
+
+
+def parents(name):
+    while "/" in name:
+        name = name.rsplit("/", 1)[0]
+        yield name
+
+
+if __name__ == "__main__":
+    main()

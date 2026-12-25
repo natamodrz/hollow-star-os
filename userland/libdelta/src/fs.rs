@@ -4,8 +4,8 @@ use delta_abi::{
     LOGIN_ALL_OUT, LOGIN_LOCK, MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
     MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
     MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
-    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_MAX_PATH, VfsPacket,
-    VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_LONG_PATH,
+    VFS_MAX_PATH, VFS_PATH_IN_MEMORY, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -423,11 +423,19 @@ fn request_to(
     offset: u64,
     memory: Option<&Shm>,
 ) -> Result<VfsPacket> {
-    if path.len() > VFS_MAX_PATH {
+    let long = path.len() > VFS_MAX_PATH;
+    if long && (server != SVC_VFS || path.len() > VFS_LONG_PATH) {
         return Err(errno::EINVAL);
     }
     let vfs = service_lookup(server)?;
     let mut packet = VfsPacket::for_path(path.as_bytes());
+    let long_path = if long { text_memory(path)? } else { None };
+    if let Some(memory) = &long_path {
+        memory.allow(vfs)?;
+        packet.flags |= VFS_PATH_IN_MEMORY;
+        packet.path_len = path.len() as u16;
+        packet.path[..8].copy_from_slice(&(memory.id() as u64).to_le_bytes());
+    }
     packet.offset = offset;
     if let Some(memory) = memory {
         memory.allow(vfs)?;

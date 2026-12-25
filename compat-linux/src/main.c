@@ -11,7 +11,6 @@
 
 extern char **environ;
 
-/* For /proc/self/exe. */
 char program_path[PATH_LENGTH];
 
 #ifdef __x86_64__
@@ -57,7 +56,6 @@ long delta_call(long number, long a, long b, long c, long d) {
 /* The kernel starts this instead of a system call of Linux, on the stack of the program, with the
  * saved registers there and in rdi. 105 = SignalReturn. Linux keeps the vector
  * registers, and C code uses them. */
-void linux_entry(void);
 __asm__(".global linux_entry\n"
         "linux_entry:\n"
         "    mov %rdi, %rbx\n"
@@ -159,9 +157,11 @@ static uintptr_t push_text(uintptr_t *top, const char *text) {
  * Returns the stack pointer. */
 static uintptr_t fill_stack(uintptr_t top, int count, char **arguments, const struct loaded *program,
                             uintptr_t linker) {
+    /* A note of our C library for its own programs. */
+    unsetenv("DELTA_FDS");
     size_t variables = 0;
     while (environ[variables]) variables++;
-    size_t words = 1 + count + 1 + variables + 1 + 2 * 16;
+    size_t words = 1 + count + 1 + variables + 1 + 2 * 16 + 2;
     uintptr_t platform = push_text(&top, "x86_64");
     uintptr_t name = push_text(&top, program_path);
     top = (top - 16) & ~15ul;
@@ -191,7 +191,7 @@ static uintptr_t fill_stack(uintptr_t top, int count, char **arguments, const st
     _Static_assert(sizeof notes / sizeof *notes == 16, "`words` counts them");
     memcpy(next, notes, sizeof notes);
     next += 2 * (sizeof notes / sizeof *notes);
-    *next = 0;
+    next[0] = next[1] = 0;
     return (uintptr_t)stack;
 }
 
@@ -204,7 +204,9 @@ int is_linux_program(const char *path) {
     struct segment list[MAX_SEGMENTS];
     size_t size = found ? header.segment_count * sizeof *list : 0;
     found = found && !read_all(fd, (uintptr_t)list, size, header.segments);
-    int marked = 0;
+    /* A static program may have no mark, but with the files of Linux there are none of ours. */
+    size_t root = strlen(linux_root);
+    int marked = !strncmp(path, linux_root, root) && path[root] == '/';
     enum { NOTE = 4 };
     for (int i = 0; found && i < header.segment_count; i++)
         marked |= list[i].type == INTERPRETER || list[i].type == NOTE;
@@ -217,8 +219,11 @@ long linux_execve(const char *path, char **arguments, char **variables) {
     enum { MOST = 256 };
     char real[PATH_LENGTH], line[PATH_LENGTH] = {0};
     static char *all[MOST + 8];
-    long error = real_path(AT_FDCWD, path, real);
-    if (error) return error;
+    long kind = find_file(AT_FDCWD, path, 1, real);
+    if (kind < 0) return kind;
+    if (kind == MISSING) return -ENOENT;
+    if (kind == FOLDER) return -EACCES;
+    save_mappings();
     if (!is_linux_program(real)) {
         int fd = open(real, O_RDONLY | O_CLOEXEC);
         if (fd < 0) return result(-1);
@@ -260,6 +265,22 @@ static int fail(const char *path, long error) {
     return error == -ENOENT ? 127 : 126;
 }
 
+/* A name without a folder is looked for in PATH. */
+static long find_program(const char *name, char real[PATH_LENGTH]) {
+    char path[PATH_LENGTH];
+    const char *next = strchr(name, '/') ? 0 : getenv("PATH");
+    long kind = MISSING;
+    if (!next) kind = find_file(AT_FDCWD, name, 1, real);
+    while (next && kind != OTHER) {
+        size_t length = strcspn(next, ":");
+        int whole = snprintf(path, sizeof path, "%.*s/%s", (int)length, next, name);
+        if (length && whole < (int)sizeof path) kind = find_file(AT_FDCWD, path, 1, real);
+        if (!next[length]) break;
+        next += length + 1;
+    }
+    return kind == OTHER ? 0 : kind < 0 ? kind : kind == FOLDER ? -EACCES : -ENOENT;
+}
+
 /* Before the first program for Linux, which starts others itself. */
 static void prepare_system(void) {
     static const char usual[] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -267,6 +288,10 @@ static void prepare_system(void) {
     char path[1024];
     snprintf(path, sizeof path, "%s%s%s", usual, old && *old ? ":" : "", old ? old : "");
     setenv("PATH", path, 1);
+    setenv("SHELL", "/bin/bash", 1);
+    /* Settings for our Bash, which would set the old PATH again. */
+    unsetenv("BASH_ENV");
+    unsetenv("ENV");
 }
 
 int main(int count, char **arguments) {
@@ -277,14 +302,26 @@ int main(int count, char **arguments) {
         shown = arguments[2];
         arguments += 2, count -= 2;
     }
-    if (count < 2) {
-        fprintf(stderr, "Usage: linux <program> [arguments]\n");
+    if (count > 1 && !strcmp(arguments[1], "-r")) {
+        setenv("LINUX_USER_0", "1", 1);
+        arguments++, count--;
+    }
+    static char *shell[] = {"linux", "/bin/bash", 0};
+    if (count < 2) arguments = shell, count = 2;
+    if (arguments[1][0] == '-') {
+        fprintf(stderr, "Usage: linux [-r] [program] [arguments]\n"
+                        "Runs a program made for Linux, or its shell. -r: as user 0, for apt.\n");
         return 2;
     }
     arguments++, count--;
     if (!shown) prepare_system();
-    long error = real_path(AT_FDCWD, arguments[0], program_path);
+    long error = find_program(arguments[0], program_path);
     if (error) return fail(arguments[0], error);
+    if (!shown && !is_linux_program(program_path)) {
+        /* A script, or a program of ours. */
+        arguments[0] = (char *)seen_path(program_path);
+        return fail(program_path, linux_execve(arguments[0], arguments, environ));
+    }
     if (shown) arguments[0] = shown;
     /* From here on memory at any address can be used. */
     error = delta_call(FOREIGN, FOREIGN_HANDLER, (long)linux_entry, OWN_START, OWN_END);
@@ -294,7 +331,7 @@ int main(int count, char **arguments) {
     uintptr_t entry = program.entry;
     if (program.interpreter[0]) {
         char path[PATH_LENGTH];
-        error = real_path(AT_FDCWD, program.interpreter, path);
+        error = find_program(program.interpreter, path);
         if (!error) error = load(path, 0, &linker);
         if (error) return fail(program.interpreter, error);
         entry = linker.entry;

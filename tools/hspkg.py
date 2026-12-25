@@ -8,6 +8,7 @@
 The manifest has `key=value` lines: name, version, author, arch (any, x86, x86_64), description,
 and any number of `needs=` and `permissions=`. `pack` adds a `file=<size> <sha256> <path>` line
 for each file. Paths must be below /user/apps/, /user/sounds/, /user/Fonts/,
+/user/linux/ (files for programs made for Linux),
 /system/Library/Extensions/ (drivers: <Name>.dkex/Info and <Name>.dkex/exec), /system/bin/
 (programs for the command line) or /system/etc/ (their settings). The format is
 described in fs/src/package.rs.
@@ -19,10 +20,10 @@ import struct
 import sys
 
 MAGIC = b"HSPKG\0\x01\0"
-PLACES = ("/user/apps/", "/user/sounds/", "/user/Fonts/", "/user/tray/",
+PLACES = ("/user/apps/", "/user/sounds/", "/user/Fonts/", "/user/tray/", "/user/linux/",
           "/system/Library/Extensions/", "/system/bin/", "/system/etc/", "/system/tray/")
 NAME = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,39}$")
-# VFS_MAX_PATH of delta-abi.
+# VFS_MAX_PATH of delta-abi. Only the Linux layer uses longer ones.
 LONGEST_PATH = 64
 
 
@@ -55,7 +56,7 @@ def pack(out, manifest_file, pairs):
         source, _, path = pair.partition("=")
         if not allowed(path):
             fail(f"{path}: files may only go below {', '.join(PLACES)}")
-        if len(path.encode()) > LONGEST_PATH:
+        if len(path.encode()) > LONGEST_PATH and not path.startswith("/user/linux/"):
             fail(f"{path}: the system takes at most {LONGEST_PATH} bytes")
         if path != path.strip():
             fail(f"{path}: no spaces at the ends")

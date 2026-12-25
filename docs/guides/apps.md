@@ -108,6 +108,9 @@ removes installed packages (Start > Utilities > Packages, or Settings > General 
 `arch=any` only when the package has no programs; programs are built for one architecture, so make
 one package per architecture.
 
+A line `folder=/user/linux/home` in the manifest makes an empty folder. Only `/user/linux/` (files of
+a Linux system, see `tools/linux-package.py`) may have long paths and thousands of files.
+
 ## For AI agents
 
 **Goal:** a new program `<Name>` (package `<name>`, kebab case) on the system disk of both

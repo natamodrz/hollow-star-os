@@ -12,6 +12,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
@@ -64,10 +65,11 @@ static long change_mask(struct frame *frame, int how, const unsigned long *new,
     return 0;
 }
 
-/* `fork`, `vfork` and `clone` for new processes. Threads come later. */
+/* `fork`, `vfork` and `clone`. */
 static long new_process(struct frame *frame, unsigned long flags, uintptr_t stack,
                         int *parent_id, int *child_id, uintptr_t thread_pointer) {
-    enum { VM = 0x100, VFORK = 0x4000, SET_POINTER = 0x80000, PARENT = 0x100000, CHILD = 0x1000000 };
+    enum { VM = 0x100, VFORK = 0x4000, THREAD = 0x10000, SET_POINTER = 0x80000, PARENT = 0x100000, CHILD = 0x1000000 };
+    if (flags & THREAD) return new_thread(frame, flags, stack, parent_id, child_id, thread_pointer);
     if ((flags & VM) && !(flags & VFORK)) return -ENOSYS;
     int child = fork();
     if (child < 0) return result(-1);
@@ -75,6 +77,7 @@ static long new_process(struct frame *frame, unsigned long flags, uintptr_t stac
         if (flags & PARENT) *parent_id = child;
         return child;
     }
+    forget_threads();
     if (stack) frame->rsp = stack;
     if (flags & CHILD) *child_id = getpid();
     if (flags & SET_POINTER) delta_call(FOREIGN, FOREIGN_THREAD_POINTER, thread_pointer, 0, 0);
@@ -91,19 +94,6 @@ static long name_system(char *out) {
     for (int i = 0; i < 6; i++)
         snprintf(out + i * FIELD, FIELD, "%s", names[i] ? names[i] : ours.nodename);
     return 0;
-}
-
-static long read_link(int folder, const char *path, char *out, size_t size) {
-    extern char program_path[PATH_LENGTH];
-    char real[PATH_LENGTH];
-    if (!strcmp(path, "/proc/self/exe")) {
-        size_t length = strlen(program_path);
-        if (length > size) length = size;
-        memcpy(out, program_path, length);
-        return length;
-    }
-    long error = real_path(folder, path, real);
-    return error ? error : result(readlink(real, out, size));
 }
 
 /* `sendfile` and `copy_file_range`, without offsets. */
@@ -129,25 +119,69 @@ static long wait_until(struct pollfd *list, size_t count, const struct timespec 
 #define WITH_PATH(folder, path, call)                                                              \
     ({                                                                                             \
         char real[PATH_LENGTH];                                                                    \
-        long wrong = real_path(folder, path, real);                                                \
-        wrong ? wrong : result(call);                                                              \
+        long kind = find_file(folder, path, 1, real);                                              \
+        kind < 0 ? kind : result(call);                                                            \
     })
 
-static long rename_at(int folder, const char *from, int new_folder, const char *to) {
+static long make_folder(int folder, const char *path, int mode) {
     char real[PATH_LENGTH];
-    long error = real_path(new_folder, to, real);
-    if (error) return error;
-    char *target = real;
-    return ({
-        char source[PATH_LENGTH];
-        long wrong = real_path(folder, from, source);
-        wrong ? wrong : result(rename(source, target));
-    });
+    long kind = find_file(folder, path, 0, real);
+    if (kind < 0) return kind;
+    return kind != MISSING ? -EEXIST : result(mkdir(real, mode));
 }
 
-static long unlink_at(int folder, const char *path, int flags) {
-    return WITH_PATH(folder, path, flags & AT_REMOVEDIR ? rmdir(real) : unlink(real));
+/* `struct msghdr` with the sizes of Linux. Descriptors and other additions are not passed yet. */
+struct linux_message {
+    void *name;
+    uint32_t name_length;
+    struct iovec *parts;
+    size_t count;
+    void *control;
+    size_t control_length;
+    int flags;
+};
+
+static long message(int fd, struct linux_message *theirs, int flags, int send) {
+    struct msghdr ours = {.msg_name = theirs->name,
+                          .msg_namelen = theirs->name_length,
+                          .msg_iov = theirs->parts,
+                          .msg_iovlen = theirs->count};
+    if (send) return result(sendmsg(fd, &ours, flags));
+    long length = result(recvmsg(fd, &ours, flags));
+    if (length < 0) return length;
+    theirs->name_length = ours.msg_namelen;
+    theirs->control_length = 0;
+    theirs->flags = ours.msg_flags;
+    return length;
 }
+
+/* `sendmmsg` and `recvmmsg`: the name service of glibc asks for both kinds of addresses at once. */
+static long messages(int fd, void *list, unsigned count, int flags, int send) {
+    struct {
+        struct linux_message message;
+        unsigned length;
+    } *next = list;
+    for (unsigned i = 0; i < count; i++) {
+        long length = message(fd, &next[i].message, flags, send);
+        if (length < 0) return i ? (long)i : length;
+        next[i].length = length;
+        if (!send) flags |= MSG_DONTWAIT;
+    }
+    return count;
+}
+
+/* `linux -r`: programs see user 0, which some insist on. The file server still knows better. */
+static int user(int ours) {
+    return getenv("LINUX_USER_0") ? 0 : ours;
+}
+
+static long give_ids(int id, int *real, int *effective, int *saved) {
+    *real = *effective = *saved = id;
+    return 0;
+}
+
+/* `struct rusage` of Linux. */
+#define RUSAGE_BYTES 144
 
 static long call(struct frame *f) {
     long a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10, e = f->r8, g = f->r9;
@@ -178,6 +212,7 @@ static long call(struct frame *f) {
     case 23: return result(select(a, P(b), P(c), P(d), P(e)));
     case 24: return delta_call(1, 0, 0, 0, 0), 0; /* sched_yield */
     case 25: return linux_mremap(a, b, c, d);
+    case 26: return linux_msync(a, b);
     case 28: return 0; /* madvise: only advice */
     case 32: {
         long copy = result(dup(a));
@@ -197,19 +232,30 @@ static long call(struct frame *f) {
     case 40: return c ? -EINVAL : copy_file(a, b, d); /* sendfile */
     case 41: return result(socket(a, b, c));
     case 42: return result(connect(a, P(b), c));
+    case 43: return result(accept(a, P(b), P(c)));
     case 44: return result(sendto(a, P(b), c, d, P(e), g));
     case 45: return result(recvfrom(a, P(b), c, d, P(e), P(g)));
+    case 46: return message(a, P(b), c, 1);
+    case 47: return message(a, P(b), c, 0);
     case 48: return result(shutdown(a, b));
     case 49: return result(bind(a, P(b), c));
     case 50: return result(listen(a, b));
+    case 51: return result(getsockname(a, P(b), P(c)));
+    case 52: return result(getpeername(a, P(b), P(c)));
     case 53: return result(socketpair(a, b, c, P(d)));
+    case 54: return result(setsockopt(a, b, c, P(d), e));
+    case 55: return result(getsockopt(a, b, c, P(d), P(e)));
     case 56: return new_process(f, a, b, P(c), P(d), e);
     case 57: return new_process(f, 0, 0, 0, 0, 0);
     case 58: return new_process(f, 0, 0, 0, 0, 0);
     case 59: return linux_execve(P(a), P(b), P(c));
-    case 60:
-    case 231: _exit(a);
-    case 61: return result(waitpid(a, P(b), c)); /* wait4, without the use of resources */
+    case 60: end_thread(); /* fall through */
+    case 231: save_mappings(); _exit(a);
+    case 61: { /* wait4. What programs have used is not counted yet. */
+        long child = result(waitpid(a, P(b), c));
+        if (d) memset(P(d), 0, RUSAGE_BYTES);
+        return child;
+    }
     case 62: return result(kill(a, b));
     case 63: return name_system(P(a));
     case 72: {
@@ -217,16 +263,27 @@ static long call(struct frame *f) {
         if (value >= 0 && (b == F_DUPFD || b == F_DUPFD_CLOEXEC)) folder_copied(a, value);
         return value;
     }
+    case 73: return 0; /* flock: TODO(TBA-15), two programs may change one file */
     case 74:
-    case 75: return result(fsync(a));
+    case 75: {
+        char real[PATH_LENGTH];
+        return folder_path(a, real) ? result(fsync(a)) : 0;
+    }
     case 77: return result(ftruncate(a, b));
     case 79: return linux_getcwd(P(a), b);
+    case 81: { /* fchdir */
+        char real[PATH_LENGTH];
+        long error = folder_path(a, real);
+        return error ? error : result(chdir(real));
+    }
     case 80: return WITH_PATH(AT_FDCWD, P(a), chdir(real));
-    case 82: return rename_at(AT_FDCWD, P(a), AT_FDCWD, P(b));
-    case 83: return WITH_PATH(AT_FDCWD, P(a), mkdir(real, b));
-    case 84: return unlink_at(AT_FDCWD, P(a), AT_REMOVEDIR);
-    case 87: return unlink_at(AT_FDCWD, P(a), 0);
-    case 89: return read_link(AT_FDCWD, P(a), P(b), c);
+    case 82: return linux_rename(AT_FDCWD, P(a), AT_FDCWD, P(b), 0);
+    case 83: return make_folder(AT_FDCWD, P(a), b);
+    case 84: return linux_unlink(AT_FDCWD, P(a), 1);
+    case 86: return linux_link(AT_FDCWD, P(a), AT_FDCWD, P(b), 0);
+    case 87: return linux_unlink(AT_FDCWD, P(a), 0);
+    case 88: return linux_symlink(P(a), AT_FDCWD, P(b));
+    case 89: return linux_readlink(AT_FDCWD, P(a), P(b), c);
     case 90: return WITH_PATH(AT_FDCWD, P(a), chmod(real, b));
     case 91:
     case 93: return 0; /* fchmod, fchown: every file has the rights of its folder */
@@ -241,12 +298,26 @@ static long call(struct frame *f) {
         if (out) out[0] = out[1] = a == 3 || b == 3 ? 8ul << 20 : a == 7 || b == 7 ? 256 : ~0ul;
         return 0;
     }
+    case 98: memset(P(b), 0, RUSAGE_BYTES); return 0; /* getrusage */
+    case 100: { /* times */
+        struct timespec now;
+        if (a) memset(P(a), 0, 4 * sizeof(long));
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        return now.tv_sec * 100 + now.tv_nsec / 10000000;
+    }
     case 102:
-    case 107: return getuid();
+    case 107: return user(getuid());
     case 104:
-    case 108: return getgid();
+    case 108: return user(getgid());
     case 105:
-    case 106: return 0; /* setuid, setgid: checked by the system at every file */
+    case 106:
+    case 113:
+    case 114:
+    case 116:
+    case 117:
+    case 119: return 0; /* setuid and so on: checked by the system at every file */
+    case 118: return give_ids(user(getuid()), P(a), P(b), P(c));
+    case 120: return give_ids(user(getgid()), P(a), P(b), P(c));
     case 109: return result(setpgid(a, b));
     case 110: return getppid();
     case 111: return getpgrp();
@@ -256,22 +327,33 @@ static long call(struct frame *f) {
     case 124: return getpgrp();
     case 130: return result(sigsuspend(&(sigset_t){*(unsigned long *)P(a) << 1}));
     case 131: return 0; /* sigaltstack */
+    case 137: return WITH_PATH(AT_FDCWD, P(a), statfs(real, P(b)));
+    case 138: { /* fstatfs; the structure is the same */
+        char real[PATH_LENGTH];
+        int folder = !folder_path(a, real);
+        return result(folder ? statfs(real, P(b)) : fstatfs(a, P(b)));
+    }
     case 157: return 0; /* prctl */
     case 158: { /* arch_prctl */
         enum { SET_FS = 0x1002 };
         return a == SET_FS ? delta_call(FOREIGN, FOREIGN_THREAD_POINTER, b, 0, 0) : -EINVAL;
     }
-    case 186: return getpid(); /* gettid */
-    case 200: return result(kill(a, b)); /* tkill */
+    case 186: return delta_call(GET_TID, 0, 0, 0, 0);
+    case 200: return result(kill(getpid(), b)); /* tkill: any thread may take the signal */
     case 201: { /* time */
         long now = time(0);
         if (a) *(long *)P(a) = now;
         return now;
     }
-    case 202: return 0; /* futex: nobody else could hold the lock */
+    case 202: return linux_futex(P(a), b, c, P(d));
     case 203: return 0;
+    case 204: /* sched_getaffinity: one processor: threads work, but system calls wait
+               * for each other */
+        if (b < 8) return -EINVAL;
+        *(uint64_t *)P(c) = 1;
+        return 8;
     case 217: return linux_getdents(a, P(b), c);
-    case 218: return getpid(); /* set_tid_address */
+    case 218: set_clear_address(P(a)); return delta_call(GET_TID, 0, 0, 0, 0);
     case 221: return 0;        /* fadvise64 */
     case 228: return result(clock_gettime(a, P(b)));
     case 229: { /* clock_getres */
@@ -290,15 +372,17 @@ static long call(struct frame *f) {
         }
         return result(nanosleep(&wanted, P(d)));
     }
-    case 234: return result(kill(b, c)); /* tgkill */
+    case 234: return result(kill(a, c)); /* tgkill */
     case 235:
     case 280: return 0; /* utimes, utimensat: files get the time when they are written */
     case 257: return linux_open(a, P(b), c, d);
-    case 258: return WITH_PATH(a, P(b), mkdir(real, c));
+    case 258: return make_folder(a, P(b), c);
     case 262: return linux_stat(a, P(b), P(c), d);
-    case 263: return unlink_at(a, P(b), c);
-    case 264: return rename_at(a, P(b), c, P(d));
-    case 267: return read_link(a, P(b), P(c), d);
+    case 263: return linux_unlink(a, P(b), c & AT_REMOVEDIR);
+    case 264: return linux_rename(a, P(b), c, P(d), 0);
+    case 265: return linux_link(a, P(b), c, P(d), e & 0x400);
+    case 266: return linux_symlink(P(a), b, P(c));
+    case 267: return linux_readlink(a, P(b), P(c), d);
     case 268: return WITH_PATH(a, P(b), chmod(real, c));
     case 269:
     case 439: return WITH_PATH(a, P(b), access(real, c));
@@ -309,9 +393,14 @@ static long call(struct frame *f) {
         return result(select(a, P(b), P(c), P(d), limit ? &time : 0));
     }
     case 271: return wait_until(P(a), b, P(c));
+    case 277: return result(fsync(a)); /* sync_file_range */
+    case 285: return -EOPNOTSUPP;      /* fallocate */
+    case 288: return result(accept4(a, P(b), P(c), d));
+    case 299: return messages(a, P(b), c, d, 0);
+    case 307: return messages(a, P(b), c, d, 1);
     case 273: return 0; /* set_robust_list */
     case 293: return result(pipe2(P(a), b));
-    case 316: return e ? -EINVAL : rename_at(a, P(b), c, P(d));
+    case 316: return linux_rename(a, P(b), c, P(d), e);
     case 318: return result(getrandom(P(a), b, c));
     }
     if (f->rax >= 188 && f->rax <= 199) return -EOPNOTSUPP; /* extended attributes of files */
@@ -319,11 +408,25 @@ static long call(struct frame *f) {
     return -ENOSYS;
 }
 
+/* Calls that wait and need no lock: they use nothing that others change. */
+static int runs_alone(long number) {
+    static const short list[] = {7, 23, 24, 35, 60, 61, 130, 202, 230, 270, 271};
+    for (size_t i = 0; i < sizeof list / sizeof *list; i++)
+        if (list[i] == number) return 1;
+    return 0;
+}
+
 void linux_call(struct frame *frame) {
     long number = frame->rax;
+    int locked = threads_used && !runs_alone(number);
+    if (locked) {
+        lock_for(frame);
+        locked = clean_threads();
+    }
     frame->rax = call(frame);
     const char *trace = getenv("LINUX_TRACE");
     if (trace && *trace == '2')
         dprintf(2, "linux: %ld(%lx, %lx, %lx) = %ld\n", number, (long)frame->rdi, (long)frame->rsi,
                 (long)frame->rdx, (long)frame->rax);
+    if (locked && threads_used) unlock_calls();
 }

@@ -1,5 +1,4 @@
-/* Files, folders and terminals. A program sees the files of its Linux system in `linux_root` first,
- * and those of our system where that has none, as in FreeBSD. */
+/* Open files, folders and terminals. */
 #include "linux.h"
 
 #include <dirent.h>
@@ -7,14 +6,13 @@
 #include <fcntl.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
 #define FOLDERS 32
-
-const char *linux_root = "/user/linux";
 
 /* Our C library has no descriptors for folders. */
 static struct folder {
@@ -54,67 +52,69 @@ void folder_copied(int fd, int copy) {
     if (from && fd != copy) new_folder(copy, from->path);
 }
 
-static int exists(const char *path) {
-    struct stat info;
-    return !stat(path, &info);
-}
-
-int real_path(int folder, const char *path, char out[PATH_LENGTH]) {
-    if ((uintptr_t)path < PAGE || (uintptr_t)path >= USER_END) return -EFAULT;
-    int length;
-    if (path[0] != '/') {
-        if (folder == AT_FDCWD) {
-            length = snprintf(out, PATH_LENGTH, "%s", path);
-        } else {
-            struct folder *base = folder_of(folder);
-            if (!base) return -ENOTDIR;
-            length = snprintf(out, PATH_LENGTH, "%s/%s", base->path, path);
-        }
-        return length < PATH_LENGTH ? 0 : -ENAMETOOLONG;
-    }
-    /* Our C library gives every account its own, and only administrators change `linux_root`. */
-    if (!strncmp(path, "/tmp", 4) && (!path[4] || path[4] == '/')) {
-        length = snprintf(out, PATH_LENGTH, "%s", path);
-        return length < PATH_LENGTH ? 0 : -ENAMETOOLONG;
-    }
-    size_t root = strlen(linux_root);
-    /* What the program got from us already. */
-    if (!strncmp(path, linux_root, root) && (!path[root] || path[root] == '/')) {
-        length = snprintf(out, PATH_LENGTH, "%s", path);
-        return length < PATH_LENGTH ? 0 : -ENAMETOOLONG;
-    }
-    length = snprintf(out, PATH_LENGTH, "%s%s", linux_root, path);
-    if (length >= PATH_LENGTH) return -ENAMETOOLONG;
-    if (!strcmp(path, "/")) return 0;
-    if (exists(out)) return 0;
-    if (exists(path)) {
-        strcpy(out, path);
-        return 0;
-    }
-    /* A new file goes where its folder is. */
-    char *name = strrchr(out, '/');
-    *name = 0;
-    int inside = exists(out);
-    *name = '/';
-    if (!inside) strcpy(out, path);
+long folder_path(int fd, char out[PATH_LENGTH]) {
+    if (fd == AT_FDCWD) return getcwd(out, PATH_LENGTH) ? 0 : result(-1);
+    struct folder *folder = folder_of(fd);
+    if (!folder) return -ENOTDIR;
+    strcpy(out, folder->path);
     return 0;
 }
 
+/* Files that programs expect in every Linux system and that differ here from computer to computer:
+ * a copy for this program with a line more. */
+static int open_filled(const char *seen, const char *real, int flags) {
+    char name[64], line[256] = "";
+    if ((flags & O_ACCMODE) != O_RDONLY) return -1;
+    if (!strcmp(seen, "/etc/resolv.conf")) {
+        extern uint32_t linux_name_server(void);
+        uint32_t server = linux_name_server();
+        if (server)
+            snprintf(line, sizeof line, "nameserver %u.%u.%u.%u\n", server & 255, server >> 8 & 255,
+                     server >> 16 & 255, server >> 24);
+    } else if (!strcmp(seen, "/etc/mtab")) {
+        strcpy(line, "/dev/disk / deltafs rw 0 0\n");
+    } else if (!strcmp(seen, "/etc/passwd") && getuid()) {
+        extern size_t linux_user_name(char *out, size_t size);
+        char user[32];
+        user[linux_user_name(user, sizeof user - 1)] = 0;
+        const char *home = getenv("HOME");
+        snprintf(line, sizeof line, "%s:x:%d:%d::%s:/bin/bash\n", *user ? user : "user",
+                 (int)getuid(), (int)getgid(), home ? home : "/");
+    }
+    if (!*line) return -1;
+    snprintf(name, sizeof name, "/tmp/.linux-%d", (int)getpid());
+    int copy = open(name, O_RDWR | O_CREAT | O_TRUNC, 0600), old = open(real, O_RDONLY | O_CLOEXEC);
+    char part[1024];
+    ssize_t n;
+    while (old >= 0 && copy >= 0 && (n = read(old, part, sizeof part)) > 0) write(copy, part, n);
+    if (old >= 0) close(old);
+    if (copy < 0) return -1;
+    write(copy, line, strlen(line));
+    lseek(copy, 0, SEEK_SET);
+    if (flags & O_CLOEXEC) fcntl(copy, F_SETFD, FD_CLOEXEC);
+    return copy;
+}
+
 long linux_open(int folder, const char *path, int flags, int mode) {
+    enum { ONLY_PATH = 0x200000 };
     char real[PATH_LENGTH];
-    struct stat info;
-    long error = real_path(folder, path, real);
-    if (error) return error;
-    if (!stat(real, &info) && S_ISDIR(info.st_mode)) {
-        if ((flags & O_ACCMODE) != O_RDONLY) return -EISDIR;
+    long kind = find_file(folder, path, !(flags & O_NOFOLLOW), real);
+    if (kind < 0) return kind;
+    if (kind == LINK && !(flags & ONLY_PATH)) return -ELOOP;
+    if (kind == FOLDER) {
+        if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_CREAT)) return -EISDIR;
         int fd = open("/dev/null", O_RDONLY | (flags & O_CLOEXEC));
         if (fd < 0) return result(-1);
         if (new_folder(fd, real)) return fd;
         close(fd);
         return -EMFILE;
     }
-    if (flags & O_DIRECTORY) return exists(real) ? -ENOTDIR : -ENOENT;
-    return result(open(real, flags, mode));
+    if (flags & O_DIRECTORY) return kind == MISSING ? -ENOENT : -ENOTDIR;
+    if (!strncmp(seen_path(real), "/etc/", 5)) {
+        int filled = open_filled(seen_path(real), real, flags);
+        if (filled >= 0) return filled;
+    }
+    return result(open(real, flags & ~(O_NOFOLLOW | ONLY_PATH), mode));
 }
 
 long linux_close(int fd) {
@@ -134,8 +134,10 @@ struct linux_stat {
     int64_t times[6], unused[3];
 };
 
-static long give_stat(int error, const struct stat *info, struct linux_stat *out) {
+static long give_stat(int error, struct stat *info, struct linux_stat *out) {
     if (error) return result(-1);
+    /* Our files have no rights of their own. All may be programs. */
+    if (S_ISREG(info->st_mode)) info->st_mode |= 0111;
     struct linux_stat all = {
         .dev = info->st_dev,
         .ino = info->st_ino,
@@ -159,9 +161,14 @@ long linux_stat(int folder, const char *path, void *out, int flags) {
     struct stat info;
     char real[PATH_LENGTH];
     if ((flags & EMPTY_PATH) && (!path || !*path)) return linux_fstat(folder, out);
-    long error = real_path(folder, path, real);
-    if (error) return error;
-    int failed = flags & AT_SYMLINK_NOFOLLOW ? lstat(real, &info) : stat(real, &info);
+    long kind = find_file(folder, path, !(flags & AT_SYMLINK_NOFOLLOW), real);
+    if (kind < 0) return kind;
+    int failed = stat(real, &info);
+    if (!failed && kind == LINK) {
+        char target[PATH_LENGTH];
+        info.st_mode = S_IFLNK | 0777;
+        info.st_size = read_target(real, target);
+    }
     return give_stat(failed, &info, out);
 }
 
@@ -199,7 +206,9 @@ long linux_getdents(int fd, void *out, size_t size) {
         to->ino = entry->d_ino ? entry->d_ino : 1;
         to->next = ++folder->number;
         to->length = length;
-        to->type = entry->d_type;
+        /* Links are files too, so programs have to look. */
+        enum { UNKNOWN = 0, DIRECTORY = 4 };
+        to->type = entry->d_type == DIRECTORY ? DIRECTORY : UNKNOWN;
         memcpy(to->name, entry->d_name, name);
         done += length;
     }
@@ -236,10 +245,7 @@ long linux_ioctl(int fd, unsigned long request, void *argument) {
 long linux_getcwd(char *out, size_t size) {
     char path[PATH_LENGTH];
     if (!getcwd(path, sizeof path)) return result(-1);
-    size_t root = strlen(linux_root);
-    char *shown = path;
-    if (!strncmp(path, linux_root, root) && (!path[root] || path[root] == '/')) shown += root;
-    if (!*shown) shown = "/";
+    const char *shown = seen_path(path);
     size_t length = strlen(shown) + 1;
     if (length > size) return -ERANGE;
     memcpy(out, shown, length);

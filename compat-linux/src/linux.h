@@ -24,7 +24,15 @@ struct frame {
 /* System calls of the Delta Kernel. The result is negative on errors, with the numbers of Linux. */
 long delta_call(long number, long a, long b, long c, long d);
 enum { VM_ALLOCATE = 50, VM_PROTECT = 51, FOREIGN = 127 };
-enum { FOREIGN_HANDLER, FOREIGN_THREAD_POINTER, FOREIGN_MAP, FOREIGN_UNMAP };
+enum { THREAD_CREATE = 114, THREAD_EXIT = 115, THREAD_JOIN = 116, GET_TID = 117, THREAD_SLEEP = 118 };
+enum {
+    FOREIGN_HANDLER,
+    FOREIGN_THREAD_POINTER,
+    FOREIGN_MAP,
+    FOREIGN_UNMAP,
+    FOREIGN_WAIT,
+    FOREIGN_WAKE
+};
 
 /* memory.c */
 void set_break(uintptr_t end);
@@ -32,13 +40,54 @@ long linux_brk(uintptr_t end);
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset);
 long linux_munmap(uintptr_t at, size_t length);
 long linux_mprotect(uintptr_t at, size_t length, int protection);
+/* Writes changed files of shared mappings. */
+long linux_msync(uintptr_t at, size_t length);
+void save_mappings(void);
 long linux_mremap(uintptr_t at, size_t old, size_t length, int flags);
 
-/* files.c */
+/* Really gives back what was kept while there were several threads. */
+void unmap_kept(void);
+
+/* threads.c */
+/* Whether there are other threads. Then `linux_call` holds a lock. */
+extern volatile int threads_used;
+void lock_calls(void);
+void unlock_calls(void);
+/* Waits without the lock until `call` would not wait, and takes it. */
+void lock_for(const struct frame *frame);
+/* Forgets the threads that have ended. Called with the lock; returns whether it is still held, which
+ * it is not when no thread is left. */
+int clean_threads(void);
+/* In the child of `fork`, which has only one thread. */
+void forget_threads(void);
+long new_thread(const struct frame *frame, unsigned long flags, uintptr_t stack, int *parent_id,
+                int *child_id, uintptr_t thread_pointer);
+/* The end of the calling thread. Returns if it is the last one. */
+void end_thread(void);
+void set_clear_address(int *address);
+long linux_futex(uint32_t *at, int what, uint32_t value, const void *limit);
+
+/* names.c */
 #define PATH_LENGTH 256
 extern const char *linux_root;
-/* The path of a file for our system. `folder` is a descriptor or AT_FDCWD. Returns 0 or an error. */
-int real_path(int folder, const char *path, char out[PATH_LENGTH]);
+enum kind { MISSING, OTHER, FOLDER, LINK };
+/* Finds the path of a file for our system. `folder` is a descriptor or AT_FDCWD, `follow` tells
+ * whether a link at the end is followed. Returns an `enum kind` or an error. */
+long find_file(int folder, const char *path, int follow, char real[PATH_LENGTH]);
+/* A path of our system as the program knows it. */
+const char *seen_path(const char *real);
+/* Length of the target of the link in the file `real`, or 0. */
+int read_target(const char *real, char target[PATH_LENGTH]);
+void forget_names(void);
+long linux_readlink(int folder, const char *path, char *out, size_t size);
+long linux_symlink(const char *target, int folder, const char *path);
+long linux_link(int from_folder, const char *from, int folder, const char *path, int follow);
+long linux_unlink(int folder, const char *path, int remove_folder);
+long linux_rename(int from_folder, const char *from, int folder, const char *path, int flags);
+
+/* files.c */
+/* The path of an open folder or of the current one (AT_FDCWD). */
+long folder_path(int fd, char out[PATH_LENGTH]);
 long linux_open(int folder, const char *path, int flags, int mode);
 long linux_close(int fd);
 long linux_stat(int folder, const char *path, void *out, int flags);
@@ -49,6 +98,9 @@ long linux_getcwd(char *out, size_t size);
 void folder_copied(int fd, int copy);
 
 /* main.c */
+/* For /proc/self/exe. */
+extern char program_path[PATH_LENGTH];
+void linux_entry(void);
 int is_linux_program(const char *path);
 long linux_execve(const char *path, char **arguments, char **variables);
 

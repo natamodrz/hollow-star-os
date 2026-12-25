@@ -1,7 +1,7 @@
 //! Top bar, dock, Start and pointer.
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering as Atomic};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering as Atomic};
 
 use libdelta::delta_abi::POINTER_IMAGE_SIZE;
 use libdelta::{Result, Shm};
@@ -158,11 +158,51 @@ impl StartOrder {
     }
 }
 
-/// A user-installed program found in `/user/apps` (or `/user/<account>/apps`).
+/// What a tile after those of [`APPS`] does.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// Starts the program at [`UserApp::path`].
+    #[default]
+    Program,
+    /// Opens the folder with the programs of the Linux system.
+    LinuxFolder,
+    /// A terminal of the Linux system.
+    LinuxTerminal,
+    /// The program that looks after the Linux system.
+    LinuxTool,
+    /// Runs the command in [`UserApp::path`], made for Linux, with a window or in a terminal.
+    Linux { terminal: bool },
+}
+
+/// A tile after those of [`APPS`], such as a program that the user has installed in `/user/apps`
+/// (or `/user/<account>/apps`).
 #[derive(Clone, Copy, Default)]
 pub struct UserApp {
     pub name: Text<32>,
-    pub path: Text<96>,
+    pub path: Text<160>,
+    pub kind: Kind,
+}
+
+impl UserApp {
+    fn icon(&self) -> &'static Icon {
+        match self.kind {
+            Kind::Program | Kind::Linux { .. } => &icons::APP,
+            Kind::LinuxFolder => &icons::FOLDER,
+            Kind::LinuxTerminal => &icons::TERMINAL,
+            Kind::LinuxTool => &icons::LINUX,
+        }
+    }
+
+    fn is_linux(&self) -> bool {
+        !matches!(self.kind, Kind::Program | Kind::LinuxTool)
+    }
+}
+
+/// The penguin in the upper right corner of an icon.
+pub fn linux_mark(canvas: &mut Canvas, icon: Rect) {
+    let side = (icon.w * 9 / 20).max(14);
+    let area = Rect::new(icon.x + icon.w - side + 3, icon.y - 3, side, side);
+    canvas.scaled_icon(&icons::TUX, area);
 }
 
 pub struct App {
@@ -175,7 +215,7 @@ pub struct App {
 const PINNED: usize = 6;
 
 /// Programs in Start. Those after [`FOLDER`] are inside it.
-pub const APPS: [App; 17] = [
+pub const APPS: [App; 18] = [
     App {
         name: "Terminal",
         polish: "Terminal",
@@ -261,28 +301,51 @@ pub const APPS: [App; 17] = [
         polish: "Paczki",
         icon: &icons::PACKAGES,
     },
+    App {
+        name: "Linux",
+        polish: "Linux",
+        icon: &icons::LINUX,
+    },
 ];
 
 /// Place of the folder of utilities in [`APPS`]. It opens in Start.
 pub const FOLDER: usize = 10;
-/// Whether Start shows the utilities.
-static IN_FOLDER: AtomicBool = AtomicBool::new(false);
 
-/// Shows the programs of Start or of its folder.
-pub fn open_folder(open: bool) {
-    IN_FOLDER.store(open, Atomic::Relaxed);
+/// What Start shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Folder {
+    Main,
+    Utilities,
+    /// The programs of the Linux system.
+    Linux,
+}
+
+static OPEN: AtomicU8 = AtomicU8::new(Folder::Main as u8);
+
+/// Shows all programs of Start or those of a folder.
+pub fn open_folder(folder: Folder) {
+    OPEN.store(folder as u8, Atomic::Relaxed);
+}
+
+pub fn folder() -> Folder {
+    match OPEN.load(Atomic::Relaxed) {
+        1 => Folder::Utilities,
+        2 => Folder::Linux,
+        _ => Folder::Main,
+    }
 }
 
 pub fn in_folder() -> bool {
-    IN_FOLDER.load(Atomic::Relaxed)
+    folder() != Folder::Main
 }
 
 /// Places in [`APPS`] that Start shows now.
 pub fn start_apps() -> core::ops::Range<usize> {
-    if in_folder() {
-        FOLDER + 1..APPS.len()
-    } else {
-        0..FOLDER + 1
+    match folder() {
+        Folder::Main => 0..FOLDER + 1,
+        Folder::Utilities => FOLDER + 1..APPS.len(),
+        Folder::Linux => 0..0,
     }
 }
 
@@ -540,6 +603,26 @@ pub fn dock(
     }
 }
 
+/// Eight dots in a circle, of which the brightest goes round with `step`.
+pub fn busy(canvas: &mut Canvas, area: Rect, step: u64) {
+    const PLACES: [(i32, i32); 8] = [
+        (0, -8),
+        (6, -6),
+        (8, 0),
+        (6, 6),
+        (0, 8),
+        (-6, 6),
+        (-8, 0),
+        (-6, -6),
+    ];
+    let (x, y) = (area.x + area.w / 2, area.y + area.h / 2);
+    for (i, place) in PLACES.iter().enumerate() {
+        let behind = (step + 8 - i as u64) % 8;
+        let dot = Rect::new(x + place.0 - 2, y + place.1 - 2, 4, 4);
+        canvas.rounded(dot, 2, ACCENT, 255 - behind as u8 * 28);
+    }
+}
+
 /// Dot below a program that is open.
 pub fn dock_dot(canvas: &mut Canvas, dock: &Dock, slot: usize) {
     let place = dock.slot(slot);
@@ -555,10 +638,10 @@ pub fn dock_label(canvas: &mut Canvas, dock: &Dock, slot: usize, name: &str) {
     canvas.text_centered(&font::TEXT, area, name, ACCENT_AMBER);
 }
 
-/// How many user-installed apps fit in Start on `screen`.
+/// How many tiles fit in Start on `screen` after those of [`APPS`].
 pub fn start_capacity(screen: Rect) -> usize {
     let total = start_rows_for(screen) * start_columns_for(screen);
-    total.saturating_sub(FOLDER + 1).min(MAX_USER_APPS)
+    total.saturating_sub(start_apps().len()).min(MAX_USER_APPS)
 }
 
 pub fn start_area(screen: Rect, _count: usize) -> Rect {
@@ -598,7 +681,10 @@ pub fn start(
     scratch: &mut [u32],
 ) {
     let built_in = &APPS[start_apps()];
-    let extras = if in_folder() { &[] } else { user_apps };
+    let extras = match folder() {
+        Folder::Utilities => &[],
+        _ => user_apps,
+    };
     let count = built_in.len() + extras.len();
     let area = start_area(screen, count);
     shadow::MENU.draw(canvas, area, RADIUS);
@@ -609,10 +695,10 @@ pub fn start(
         &font::BOLD,
         x,
         area.y + 17,
-        if in_folder() {
-            tr("Start - Utilities", "Start - Narzędzia")
-        } else {
-            tr("Start - Applications", "Start - Programy")
+        match folder() {
+            Folder::Main => tr("Start - Applications", "Start - Programy"),
+            Folder::Utilities => tr("Start - Utilities", "Start - Narzędzia"),
+            Folder::Linux => tr("Start - Linux programs", "Start - Programy z Linuksa"),
         },
         if theme::aurora() { TEXT } else { ACCENT_AMBER },
     );
@@ -655,7 +741,12 @@ pub fn start(
         if idx >= max_tiles {
             break;
         }
-        draw_tile(canvas, idx, &icons::APP, &app.name);
+        draw_tile(canvas, idx, app.icon(), &app.name);
+        if app.is_linux() {
+            let tile = start_tile(screen, count, idx);
+            let icon = Rect::new(tile.x + (tile.w - 48) / 2, tile.y + 9, 48, 48);
+            linux_mark(canvas, icon);
+        }
     }
     let footer = Rect::new(
         area.x,
@@ -663,10 +754,13 @@ pub fn start(
         area.w,
         START_FOOTER - 6,
     );
-    let hint = tr(
-        "[Enter] Open   [Drag] Move   [Right click] Pin to the dock",
-        "[Enter] Otwórz   [Przeciągnij] Przesuń   [Prawy] Przypnij do docka",
-    );
+    let hint = match folder() {
+        Folder::Linux => tr("[Enter] Open   [Esc] Back", "[Enter] Otwórz   [Esc] Wróć"),
+        _ => tr(
+            "[Enter] Open   [Drag] Move   [Right click] Pin to the dock",
+            "[Enter] Otwórz   [Przeciągnij] Przesuń   [Prawy] Przypnij do docka",
+        ),
+    };
     canvas.text_centered(&font::TEXT, footer, hint, CYAN);
 }
 

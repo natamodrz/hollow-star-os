@@ -67,6 +67,8 @@ pub struct Client {
     /// Those with numbers from [`OWN`] on.
     own: Vec<Option<Object>>,
     pub cursor: Option<Cursor>,
+    /// Made for Linux.
+    pub linux: bool,
     pub input: Vec<u8>,
     pub fds: VecDeque<Owned>,
     output: Vec<u8>,
@@ -101,8 +103,10 @@ pub const NO_MEMORY: u32 = 2;
 
 impl Client {
     pub fn new(fd: Owned) -> Self {
+        let linux = sys::peer(&fd).is_some_and(sys::is_linux);
         Self {
             fd,
+            linux,
             objects: [None, Some(Object::Display)].into(),
             own: Vec::new(),
             cursor: None,

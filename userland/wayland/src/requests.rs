@@ -418,8 +418,13 @@ impl Client {
             }
             Object::Compositor => {
                 let new = uint(args)?;
+                let linux = self.linux;
                 let object = match code {
-                    0 => Object::Surface(Box::default()),
+                    0 => {
+                        let mut surface = Box::<Surface>::default();
+                        surface.linux = linux;
+                        Object::Surface(surface)
+                    }
                     1 => Object::Region,
                     _ => return unknown,
                 };

@@ -146,6 +146,8 @@ pub struct Surface {
     /// Programs with rows and columns of text: size of one, and what is around them.
     pub step: (i32, i32),
     pub base: (i32, i32),
+    /// The program was made for Linux.
+    pub linux: bool,
     pub maximized: bool,
     pub fullscreen: bool,
     /// Size before the window has filled the screen.
@@ -188,6 +190,7 @@ impl Surface {
         Style {
             resizable: !fixed,
             fullscreen: self.fullscreen,
+            linux: self.linux,
         }
     }
 

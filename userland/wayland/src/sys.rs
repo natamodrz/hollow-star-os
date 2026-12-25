@@ -92,6 +92,13 @@ unsafe extern "C" {
     fn read(fd: c_int, out: *mut c_void, count: usize) -> isize;
     fn write(fd: c_int, data: *const c_void, count: usize) -> isize;
     fn close(fd: c_int) -> c_int;
+    fn getsockopt(
+        fd: c_int,
+        level: c_int,
+        name: c_int,
+        value: *mut c_void,
+        length: *mut u32,
+    ) -> c_int;
     fn pipe(fds: *mut c_int) -> c_int;
     fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
     fn setenv(name: *const c_char, value: *const c_char, replace: c_int) -> c_int;
@@ -218,6 +225,27 @@ pub fn listen_at(path: &str) -> Option<Owned> {
 pub fn accept_one(fd: &Owned) -> Option<Owned> {
     // SAFETY: the address of the other end is not asked for.
     Owned::some(unsafe { accept(fd.0, null_mut(), null_mut()) })
+}
+
+/// The process at the other end of a socket.
+pub fn peer(fd: &Owned) -> Option<u32> {
+    const SOL_SOCKET: c_int = 1;
+    const SO_PEERCRED: c_int = 17;
+    // Process, user and group.
+    let mut about = [0u32; 3];
+    let mut length = size_of_val(&about) as u32;
+    // SAFETY: `about` is writable and as long as `length` says.
+    let code = unsafe {
+        let about = about.as_mut_ptr().cast();
+        getsockopt(fd.0, SOL_SOCKET, SO_PEERCRED, about, &mut length)
+    };
+    (code == 0).then_some(about[0])
+}
+
+/// Whether `lin-compat` (`/system/bin/linux`) runs in this process, so a program made for Linux.
+pub fn is_linux(process: u32) -> bool {
+    let status = libdelta::process_status(process as usize, &mut []);
+    status.is_ok_and(|(status, _)| status.name.get(..status.name_len.into()) == Some(b"linux"))
 }
 
 /// Waits until one of `fds` is ready.

@@ -149,6 +149,37 @@ icon app 68 48 34 24
  rect 26324E 141B2C 4 4 40 40 8
  line FFD166 F4B41A 2.6 24 9 26.5 18.5 38 19 29.5 25.5 33 37 24 30.5 15 37 18.5 25.5 10 19 21.5 18.5 24 9
 
+# A small penguin on a light disk: this program was made for Linux.
+icon tux 48 32 24 20 16
+ circle 141B2C 141B2C 24 24 23.5
+ circle FFFFFF DCE5F3 24 24 21
+ rect 26324E 0C1220 14.5 6 19 25 9.5
+ rect 26324E 0C1220 11.5 16 25 24 11
+ rect FFFFFF E6EEFF 16.5 20 15 18 7.4
+ circle FFFFFF FFFFFF 20.6 14.4 2.9
+ circle FFFFFF FFFFFF 27.4 14.4 2.9
+ circle 0C1220 0C1220 21.3 14.8 1.4
+ circle 0C1220 0C1220 26.7 14.8 1.4
+ poly FFD166 F4B41A 19.5 17.6 28.5 17.6 24 22.6
+ rect FFD166 F4B41A 11.5 36.5 11.5 5.5 2.7
+ rect FFD166 F4B41A 25 36.5 11.5 5.5 2.7
+
+# Linux: the penguin in front of a window with a prompt.
+icon linux 68 48 34 24
+ rect 5CA8FF 2456B8 2 2 44 44 10
+ rect 1A2C52 0F1A33 5 5 38 38 8
+ line 8CF5D0 5CE1C6 3 9.5 11 14.5 15.5 9.5 20
+ rect 0C1220 05080F 20 11 15 20 7.5
+ rect 0C1220 05080F 17 19 21 20 9.5
+ rect FFFFFF E6EEFF 21.5 22 12 15 6
+ circle FFFFFF FFFFFF 24.8 17.6 2.4
+ circle FFFFFF FFFFFF 30.2 17.6 2.4
+ circle 0C1220 0C1220 25.4 18 1.2
+ circle 0C1220 0C1220 29.6 18 1.2
+ poly FFD166 F4B41A 23.8 20.2 31.2 20.2 27.5 24.4
+ rect FFD166 F4B41A 17 36 9.5 5 2.5
+ rect FFD166 F4B41A 28.5 36 9.5 5 2.5
+
 # Disks: two hard disks, the upper one with its parts.
 icon disks 68 48 34 24
  rect 8C9AB6 4A5670 3 6 42 16 5

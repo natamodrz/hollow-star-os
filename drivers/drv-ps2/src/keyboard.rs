@@ -169,6 +169,8 @@ impl Keyboard {
             (0x01, false) => KeyCode::Esc,
             (0x0E, false) => KeyCode::Backspace,
             (0x0F, false) if self.alt || self.right_alt => KeyCode::AltTab,
+            // The next tab of a terminal.
+            (0x0F, false) if self.ctrl => return self.send(KeyCode::Ctrl, b'\t'),
             (0x0F, false) => KeyCode::Tab,
             (0x1C, _) => KeyCode::Enter,
             (0x3B, false) => KeyCode::F1,
@@ -236,7 +238,11 @@ impl Keyboard {
                 b'x' => KeyCode::CtrlX,
                 b'y' => KeyCode::CtrlY,
                 b'z' => KeyCode::CtrlZ,
-                // Terminals need the others too (Ctrl+D, Ctrl+U, ...).
+                // Terminals need the others too (Ctrl+D, Ctrl+U, ...), and for themselves those with
+                // Shift, which are large letters.
+                b'a'..=b'z' if self.shift => {
+                    return self.send(KeyCode::Ctrl, plain.to_ascii_uppercase());
+                }
                 b'a'..=b'z' | b'\\' => return self.send(KeyCode::Ctrl, plain),
                 _ => return,
             };

@@ -1,12 +1,15 @@
 #![no_std]
 #![no_main]
 
-//! Window with Bash (`/system/bin/bash`). All programs that the shell starts use this window as
-//! their console, because the terminal offers them its own `svc.uart`. The kernel console
-//! `star>` runs on the serial port, and here as the command `star`.
+//! Window with Bash (`/system/bin/bash`) in tabs. All programs that a shell starts use its tab as
+//! their console, because the terminal offers them its own `svc.uart`; the tab of a program is that
+//! of the shell among its ancestors. The kernel console `star>` runs on the serial port, and here
+//! as the command `star`. A tab can also have a shell of the Linux system (`lin-compat`).
 
+mod pictures;
 mod screen;
 mod style;
+mod tabs;
 
 use core::fmt::Write;
 
@@ -16,15 +19,15 @@ use libdelta::delta_abi::{
     signal,
 };
 use libdelta::{
-    Result, port_create, port_recv_timeout, port_reply, service_register_for_children,
-    try_wait_pid, uptime_ms,
+    Result, port_create, port_recv_timeout, port_reply, service_register_for_children, uptime_ms,
 };
-use libdelta_ui::Text;
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::scroll::{self, ScrollBar};
+use libdelta_ui::{Text, linux};
 use line_input::{ERASE, Input};
 use screen::{CHARACTER_WIDTH, Follow, LINE_HEIGHT, Screen};
+use tabs::{Part, Tabs};
 
 impl line_input::Screen for Screen {
     fn write(&mut self, bytes: &[u8]) {
@@ -39,8 +42,12 @@ const ROWS: usize = 25;
 /// Items of the menu, with characters that no key has.
 const SELECT_ALL: char = '\u{F001}';
 const CLEAR: char = '\u{F002}';
+const NEW_TAB: char = '\u{F003}';
+const NEW_LINUX_TAB: char = '\u{F004}';
+const CLOSE_TAB: char = '\u{F005}';
+const NEXT_TAB: char = '\u{F006}';
 
-/// The shell of every Terminal.
+/// The shell of every tab but those of Linux.
 const BASH: &str = "/system/bin/bash";
 
 #[unsafe(no_mangle)]
@@ -63,52 +70,49 @@ fn run() -> Result<()> {
     let port = port_create(16)?;
     service_register_for_children(SVC_UART, port)?;
     let width = COLUMNS * CHARACTER_WIDTH + 2 * MARGIN;
-    let mut window = Window::resizable("Terminal", width, ROWS * LINE_HEIGHT + 2 * MARGIN)?;
+    let height = ROWS * LINE_HEIGHT + 2 * MARGIN + tabs::HEIGHT as usize;
+    let mut window = Window::resizable("Terminal", width, height)?;
     window.reports_close = true;
     window.set_menus(|bar| {
-        bar.menu(tr("Edit", "Edycja"))
-            .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
-            .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0')
-            .item(
-                tr("Select all", "Zaznacz wszystko"),
-                KeyCode::Function,
-                SELECT_ALL,
-            )
-            .item(tr("Clear", "Wyczyść"), KeyCode::Function, CLEAR);
-    });
-    let program = Window::argument()?;
-    let started = start_bash(&program);
-    let shell = *started.as_ref().unwrap_or(&0);
-    // The shell and what it starts are a group of their own, apart from the desktop.
-    if shell != 0 {
-        let _ = libdelta::set_process_group(shell, 0);
-    }
-
-    let screen = Screen::new()?;
-    resize(screen, window.canvas().width(), window.canvas().height());
-    let mut terminal = Terminal {
-        input: Input::new(),
-        foreground: 0,
-        shell,
-        pointer: (0, 0),
-        held: None,
-    };
-    if let Err(code) = started {
-        let text = tr(
-            "Bash cannot start from /system/bin/bash",
-            "Bash nie może wystartować z /system/bin/bash",
+        bar.menu(tr("Tab", "Karta")).item(
+            tr("New\tCtrl+Shift+T", "Nowa\tCtrl+Shift+T"),
+            KeyCode::Function,
+            NEW_TAB,
         );
-        let mut line = libdelta_ui::Text::<128>::default();
-        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("{text} (error {code}).\n"));
-        screen.write(line.as_bytes());
-    }
+        if linux::is_ready() {
+            let text = tr("New with Linux", "Nowa z Linuksem");
+            bar.item(text, KeyCode::Function, NEW_LINUX_TAB);
+        }
+        bar.item(
+            tr("Next\tCtrl+Tab", "Następna\tCtrl+Tab"),
+            KeyCode::Function,
+            NEXT_TAB,
+        )
+        .item(
+            tr("Close\tCtrl+Shift+W", "Zamknij\tCtrl+Shift+W"),
+            KeyCode::Function,
+            CLOSE_TAB,
+        )
+        .menu(tr("Edit", "Edycja"))
+        .item(tr("Copy\tCtrl+C", "Kopiuj\tCtrl+C"), KeyCode::CtrlC, '\0')
+        .item(tr("Paste\tCtrl+V", "Wklej\tCtrl+V"), KeyCode::CtrlV, '\0')
+        .item(
+            tr("Select all", "Zaznacz wszystko"),
+            KeyCode::Function,
+            SELECT_ALL,
+        )
+        .item(tr("Clear", "Wyczyść"), KeyCode::Function, CLEAR);
+    });
+    let size = (window.canvas().width(), window.canvas().height());
+    let mut tabs = Tabs::new(size, linux::is_ready());
+    tabs.open(&Window::argument()?)?;
     let mut bar = ScrollBar::default();
     let mut changed = true;
     let mut last_look = 0;
     loop {
         let mut quiet = true;
         if let Ok(msg) = port_recv_timeout(port, 1) {
-            changed |= serve(&msg, screen, &mut terminal);
+            changed |= tabs.serve(&msg);
             quiet = false;
         }
         let now = uptime_ms();
@@ -119,36 +123,89 @@ fn run() -> Result<()> {
         }
         last_look = now;
         let width = window.canvas().width();
-        let pointer = |x, _| match x < width - scroll::WIDTH {
-            true => Pointer::Text,
-            false => Pointer::Arrow,
-        };
-        while let Some(event) = window.event_over(0, pointer) {
-            if matches!(event, Event::Close) {
-                hang_up(&terminal);
+        for _ in 0..32 {
+            let pointer = |x, y| match y >= tabs::HEIGHT && x < width - scroll::WIDTH {
+                true => Pointer::Text,
+                false => Pointer::hand(tabs.part_at(x, y).is_some()),
+            };
+            let Some(event) = window.event_over(0, pointer) else {
+                break;
+            };
+            changed |= handle(event, &mut tabs, &mut bar);
+            if tabs.is_empty() {
                 return Ok(());
             }
-            let view = screen.view(window.canvas().width(), window.canvas().height());
-            if let Some(first) = bar.react(&event, &view) {
-                screen.scroll(view.first - first);
-                changed = true;
-            } else {
-                changed |= react(event, screen, &mut terminal);
-            }
+        }
+        changed |= tabs.look(now);
+        if tabs.is_empty() {
+            return Ok(());
         }
         if changed {
             changed = false;
             let canvas = &mut window.canvas();
-            screen.draw(canvas, MARGIN as i32);
-            screen
-                .view(canvas.width(), canvas.height())
-                .draw(canvas, bar.held());
+            let size = tabs.size;
+            let screen = &tabs.current().screen;
+            screen.draw(canvas, tabs::HEIGHT, MARGIN as i32);
+            screen.view(size).draw(canvas, bar.held());
+            tabs.draw(canvas);
             window.present();
         }
-        if shell != 0 && try_wait_pid(shell).is_ok() {
-            return Ok(());
-        }
     }
+}
+
+/// Returns whether the picture changed.
+fn handle(event: Event, tabs: &mut Tabs, bar: &mut ScrollBar) -> bool {
+    match event {
+        Event::Close => {
+            while !tabs.is_empty() {
+                tabs.close(0);
+            }
+            return true;
+        }
+        Event::Key(KeyCode::Function, NEW_TAB) | Event::Key(KeyCode::Ctrl, 'T') => {
+            return tabs.open_or_tell("");
+        }
+        Event::Key(KeyCode::Function, NEW_LINUX_TAB) => return tabs.open_or_tell(linux::TERMINAL),
+        Event::Key(KeyCode::Function, CLOSE_TAB) | Event::Key(KeyCode::Ctrl, 'W') => {
+            tabs.close(tabs.selected);
+            return true;
+        }
+        Event::Key(KeyCode::Function, NEXT_TAB) | Event::Key(KeyCode::Ctrl, '\t') => {
+            tabs.select((tabs.selected + 1) % tabs.count());
+            return true;
+        }
+        Event::Click { x, y, buttons } if y < tabs::HEIGHT => {
+            tabs.pressed = true;
+            match tabs.part_at(x, y) {
+                Some(Part::Tab(index)) if buttons & 4 != 0 => tabs.close(index),
+                Some(Part::Tab(index)) => tabs.select(index),
+                Some(Part::Close(index)) => tabs.close(index),
+                Some(Part::New) => return tabs.open_or_tell(""),
+                Some(Part::NewLinux) => return tabs.open_or_tell(linux::TERMINAL),
+                None => return false,
+            }
+            return true;
+        }
+        // The rest of a press on a tab is not for the program below.
+        Event::Drag { .. } if tabs.pressed => return false,
+        Event::Release { .. } if tabs.pressed => {
+            tabs.pressed = false;
+            return false;
+        }
+        Event::Resize { width, height } => {
+            tabs.resize((width, height));
+            return true;
+        }
+        _ => {}
+    }
+    let size = tabs.size;
+    let tab = tabs.current();
+    let view = tab.screen.view(size);
+    if let Some(first) = bar.react(&event, &view) {
+        tab.screen.scroll(view.first - first);
+        return true;
+    }
+    react(event, tab.screen, &mut tab.terminal)
 }
 
 /// Time between two looks at the window while a program writes without a break.
@@ -170,14 +227,25 @@ const ENVIRONMENT: [&str; 4] = [
     "LANG=C",
 ];
 
-/// Starts Bash. With `program` (a file opened in Files), Bash runs it first and then stays.
-fn start_bash(program: &str) -> Result<usize> {
-    let file = libdelta::fs::read(BASH)?;
-    let first: &[&str] = match program.is_empty() {
-        true => &[BASH],
+/// Starts the shell of a tab. With `program` (a file opened in Files), Bash runs it first and then
+/// stays. `linux:` is the shell of the Linux system, with a command after it that one.
+fn start_shell(program: &str) -> Result<usize> {
+    let mut line = Text::<160>::default();
+    if let Some(command) = program.strip_prefix(linux::TERMINAL) {
+        // What went wrong can still be read.
+        let wait = "{ printf '\\n[%s] ' \"$?\"; read x; }";
+        let _ = write!(line, "{command} || {wait}");
+    }
+    let first: &[&str] = match program.strip_prefix(linux::TERMINAL) {
+        Some("") => &[linux::PROGRAM],
+        // Its shell stays, so that what the update has said can be read.
+        Some("-u") => &[BASH, "-c", "/system/bin/linux -u; exec /system/bin/linux"],
+        Some(_) => &[linux::PROGRAM, "/bin/sh", "-c", &line],
+        None if program.is_empty() => &[BASH],
         // `$0` keeps spaces in the path.
-        false => &[BASH, "-c", "\"$0\"; exec /system/bin/bash", program],
+        None => &[BASH, "-c", "\"$0\"; exec /system/bin/bash", program],
     };
+    let file = libdelta::fs::read(first[0])?;
     // Arguments, an empty one, variables, an empty one (see `START_INFO`).
     let mut info = [0; 1024];
     let mut len = 0;
@@ -198,12 +266,13 @@ fn start_bash(program: &str) -> Result<usize> {
         *info.get_mut(len).ok_or(errno::EINVAL)? = 0;
         len += 1;
     }
-    libdelta::spawn_elf_with("bash", &file, &info[..len])
+    let name = first[0].rsplit('/').next().unwrap_or(BASH);
+    libdelta::spawn_elf_with(name, &file, &info[..len])
 }
 
-fn resize(screen: &mut Screen, width: i32, height: i32) {
+fn resize(screen: &mut Screen, (width, height): (i32, i32)) {
     let margins = 2 * MARGIN as i32;
-    screen.resize(width - margins, height - margins);
+    screen.resize(width - margins, height - margins - tabs::HEIGHT);
 }
 
 /// Answers a program. Returns whether the picture changed.
@@ -407,7 +476,7 @@ fn mouse(event: &Event, screen: &mut Screen, terminal: &mut Terminal) -> Option<
         let [columns, rows] = screen.size().map(|n| n as i32);
         (
             ((x - MARGIN as i32).div_euclid(CHARACTER_WIDTH as i32)).clamp(0, columns - 1),
-            ((y - MARGIN as i32).div_euclid(LINE_HEIGHT as i32)).clamp(0, rows - 1),
+            ((y - tabs::HEIGHT - MARGIN as i32).div_euclid(LINE_HEIGHT as i32)).clamp(0, rows - 1),
         )
     };
     let place = cell((x, y));
@@ -478,7 +547,7 @@ fn react(event: Event, screen: &mut Screen, terminal: &mut Terminal) -> bool {
         Event::Click { x, y, buttons: 1 } | Event::Drag { x, y, buttons: 1 } => {
             let margin = MARGIN as i32;
             let start = matches!(event, Event::Click { .. });
-            screen.select(x - margin, y - margin, start);
+            screen.select(x - margin, y - tabs::HEIGHT - margin, start);
             return true;
         }
         Event::Key(KeyCode::CtrlV, _) => {
@@ -494,11 +563,6 @@ fn react(event: Event, screen: &mut Screen, terminal: &mut Terminal) -> bool {
                 }
                 return terminal.input.type_bytes(marks[1].as_bytes(), screen) || changed;
             }
-        }
-        Event::Resize { width, height } => {
-            resize(screen, width, height);
-            send_foreground(terminal, signal::WINCH, false);
-            return true;
         }
         Event::Settings => return true,
         Event::Key(KeyCode::Function, SELECT_ALL) => {

@@ -283,11 +283,9 @@ static long find_program(const char *name, char real[PATH_LENGTH]) {
 
 /* Before the first program for Linux, which starts others itself. */
 static void prepare_system(void) {
-    static const char usual[] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-    const char *old = getenv("PATH");
-    char path[1024];
-    snprintf(path, sizeof path, "%s%s%s", usual, old && *old ? ":" : "", old ? old : "");
-    setenv("PATH", path, 1);
+    /* Only programs of the Linux system: ours have other options and other files. With a path they
+     * still start (`/system/bin/...`). */
+    setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
     setenv("SHELL", "/bin/bash", 1);
     /* Our OpenCL and OpenGL ES (`libs`), also when Debian has others. */
     if (!getenv("LD_LIBRARY_PATH")) setenv("LD_LIBRARY_PATH", "/usr/local/lib/x86_64-linux-gnu", 1);
@@ -296,10 +294,28 @@ static void prepare_system(void) {
     unsetenv("ENV");
 }
 
+/* The folder of the Linux system: a variable, or what the program Linux has written. */
+static void find_root(void) {
+    static char line[PATH_LENGTH];
+    if (getenv("LINUX_ROOT")) {
+        linux_root = getenv("LINUX_ROOT");
+        return;
+    }
+    int fd = open("/system/etc/linux-root", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = read(fd, line, sizeof line - 1);
+    close(fd);
+    line[n > 0 ? n : 0] = 0;
+    size_t length = strcspn(line, "\r\n");
+    while (length > 1 && line[length - 1] == '/') length--;
+    line[length] = 0;
+    if (length > 1 && line[0] == '/') linux_root = line;
+}
+
 int main(int count, char **arguments) {
     struct loaded program, linker = {0};
     char *shown = 0;
-    if (getenv("LINUX_ROOT")) linux_root = getenv("LINUX_ROOT");
+    find_root();
     if (count > 3 && !strcmp(arguments[1], "-0")) {
         shown = arguments[2];
         arguments += 2, count -= 2;
@@ -309,10 +325,17 @@ int main(int count, char **arguments) {
         arguments++, count--;
     }
     static char *shell[] = {"linux", "/bin/bash", 0};
+    static char *update[] = {"linux", "/bin/sh", "-c", "apt-get update && apt-get dist-upgrade", 0};
     if (count < 2) arguments = shell, count = 2;
+    if (!strcmp(arguments[1], "-u")) {
+        setenv("LINUX_USER_0", "1", 1);
+        arguments = update, count = 4;
+    }
     if (arguments[1][0] == '-') {
         fprintf(stderr, "Usage: linux [-r] [program] [arguments]\n"
-                        "Runs a program made for Linux, or its shell. -r: as user 0, for apt.\n");
+                        "       linux -u\n"
+                        "Runs a program made for Linux, or its shell. -r: as user 0, for apt.\n"
+                        "-u: updates the Linux system with apt.\n");
         return 2;
     }
     arguments++, count--;

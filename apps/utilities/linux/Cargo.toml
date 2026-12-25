@@ -1,0 +1,15 @@
+[package]
+name = "linux-tool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Looks after the files of programs made for Linux: where they are, updates, a terminal"
+
+[[bin]]
+name = "linux-tool"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

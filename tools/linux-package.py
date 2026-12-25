@@ -26,6 +26,8 @@ LIBRARIES = ("libEGL.so.1", "libGLESv2.so.2", "libOpenCL.so.1")
 ADDED = {
     "etc/apt/apt.conf.d/99hollow-star": b'APT::Sandbox::User "root";\n',
     "etc/dpkg/dpkg.cfg.d/99hollow-star": b"force-unsafe-io\n",
+    # Its Bash shows this in front of the prompt.
+    "etc/debian_chroot": b"Debian\n",
 }
 
 

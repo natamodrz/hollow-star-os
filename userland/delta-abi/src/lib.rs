@@ -760,6 +760,9 @@ pub const DESKTOP_ASKS_CLOSE: u32 = 32;
 /// on the screen, and in `arg` where that window is in it. It gets [`KeyCode::CloseWindow`] when the
 /// user clicks somewhere else on the desktop.
 pub const DESKTOP_POPUP: u32 = 64;
+/// [`MSG_DESKTOP_CONNECT`] flag (Standard edition): a window of a program made for Linux. Its icon
+/// gets a small penguin.
+pub const DESKTOP_LINUX: u32 = 128;
 /// Bits of `flags` for [`MSG_DESKTOP_CONNECT`] from here on: the width in pixels of a panel at the
 /// left edge of the window that the desktop may show as glass in a theme of glass, where its
 /// pixels have the color of panels (Standard edition).
@@ -1657,8 +1660,8 @@ pub enum KeyCode {
     CtrlZ = 67,
     /// Redo. Standard edition.
     CtrlY = 68,
-    /// Ctrl with a letter that has no code of its own (`ch` = the letter, `b'a'..=b'z'`), for
-    /// terminals. Standard edition.
+    /// Ctrl with a letter that has no code of its own (`ch` = the letter, `b'a'..=b'z'`, or a
+    /// large one with Shift) or with Tab (`b'\t'`), for terminals. Standard edition.
     Ctrl = 69,
     /// Standard edition.
     Home = 70,

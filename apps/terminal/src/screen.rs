@@ -6,6 +6,7 @@ use libdelta::{Result, vm_allocate};
 use libdelta_ui::scroll::{self, View};
 use libdelta_ui::{ACCENT, Canvas, Rect, TEXT, font};
 
+use crate::pictures::{Picture, Pictures};
 use crate::style::{self, Cell, Style};
 
 /// Longest possible line.
@@ -14,7 +15,7 @@ pub const CHARACTER_WIDTH: usize = 8;
 pub const LINE_HEIGHT: usize = 17;
 /// Between the top of a line and its capital letters.
 const ABOVE: i32 = 3;
-const BACKGROUND: u32 = 0x0010_1724;
+pub const BACKGROUND: u32 = 0x0010_1724;
 const SELECTION: u32 = 0x0033_4468;
 /// Lines that are kept.
 const LINES: usize = 1000;
@@ -72,7 +73,10 @@ pub struct Screen {
     /// What the program wants to know about the mouse.
     pub mouse: Mouse,
     /// Answers for the program, as if they were typed.
-    answer: libdelta_ui::Text<32>,
+    answer: libdelta_ui::Text<96>,
+    pictures: Pictures,
+    /// Pictures start in the corner of the screen and the cursor stays (mode 80).
+    pictures_stay: bool,
 }
 
 /// Which moves of the mouse a program wants to know.
@@ -104,9 +108,16 @@ enum Escape {
     /// After `ESC`.
     Started,
     /// After `ESC (`: which characters follow. After other signs the next one is left out.
-    Characters { first: bool },
+    Characters {
+        first: bool,
+    },
     /// After `ESC ]` and similar: text for the terminal, until `BEL` or `ESC \`.
-    Text { ending: bool },
+    Text {
+        ending: bool,
+    },
+    /// After `ESC P`: what the text is for. After `q` it is a picture.
+    Device,
+    Picture,
     /// After `ESC [`: numbers separated by `;`, and `?` or another sign before them.
     Control {
         numbers: [u16; NUMBERS],
@@ -119,8 +130,26 @@ impl Screen {
     /// Allocates an empty screen, which is too large for the stack.
     pub fn new() -> Result<&'static mut Self> {
         let memory = vm_allocate(size_of::<Self>().div_ceil(PAGE_SIZE))?;
-        // SAFETY: nobody else uses the new pages, and all fields may be zero.
-        Ok(unsafe { &mut *memory.cast::<Self>() })
+        let screen = memory.cast::<Self>();
+        // SAFETY: nobody else uses the new pages, and all fields may be zero but these two.
+        unsafe {
+            (&raw mut (*screen).escape).write(Escape::None);
+            (&raw mut (*screen).pictures).write(Pictures::default());
+            Ok(&mut *screen)
+        }
+    }
+
+    /// As a new one, for another shell.
+    pub fn renew(&mut self) {
+        self.write(b"\x1b\\\x1bc");
+        self.oldest = self.top;
+        self.kept = Cursor::default();
+        self.usual = Cursor::default();
+        self.selection = [0; 2];
+        self.partial_len = 0;
+        self.mouse = Mouse::default();
+        self.pictures_stay = false;
+        self.answer = libdelta_ui::Text::default();
     }
 
     /// Columns and rows that can be seen.
@@ -129,7 +158,7 @@ impl Screen {
     }
 
     /// What the program asked for, to be typed.
-    pub fn take_answer(&mut self) -> libdelta_ui::Text<32> {
+    pub fn take_answer(&mut self) -> libdelta_ui::Text<96> {
         core::mem::take(&mut self.answer)
     }
 
@@ -193,7 +222,23 @@ impl Screen {
                     ending: character == '\x1b',
                 };
             }
+            (Escape::Picture, '\x1b' | '\x07') => {
+                self.end_picture();
+                self.escape = match character {
+                    '\x1b' => Escape::Text { ending: true },
+                    _ => Escape::None,
+                };
+            }
+            (Escape::Picture, _) => self.pictures.feed(character),
+            (Escape::Device, 'q') => {
+                self.escape = match self.pictures.begin() {
+                    true => Escape::Picture,
+                    false => Escape::Text { ending: false },
+                };
+            }
+            (Escape::Device, '0'..='9' | ';') => {}
             (_, '\x1b') => self.escape = Escape::Started,
+            (Escape::Device, _) => self.escape = Escape::Text { ending: false },
             (Escape::Started, _) => self.after_escape(character),
             (Escape::Characters { first }, _) => {
                 self.escape = Escape::None;
@@ -257,7 +302,8 @@ impl Screen {
                     sign: '\0',
                 };
             }
-            ']' | 'P' | '^' | '_' | 'X' => self.escape = Escape::Text { ending: false },
+            'P' => self.escape = Escape::Device,
+            ']' | '^' | '_' | 'X' => self.escape = Escape::Text { ending: false },
             '(' => self.escape = Escape::Characters { first: true },
             ')' | '*' | '+' | '#' | '%' | ' ' => self.escape = Escape::Characters { first: false },
             '7' => self.kept = self.cursor,
@@ -277,6 +323,25 @@ impl Screen {
             'c' => self.start_again(),
             _ => {}
         }
+    }
+
+    /// Puts a finished picture where the cursor is, and the cursor below it.
+    fn end_picture(&mut self) {
+        let Some(size) = self.pictures.painted() else {
+            return;
+        };
+        let rows = size[1].div_ceil(LINE_HEIGHT);
+        let (mut row, mut column) = (0, 0);
+        if !self.pictures_stay {
+            column = self.column();
+            for _ in 0..rows {
+                self.down();
+            }
+            row = self.cursor.row as isize - rows as isize;
+        }
+        // The text may have scrolled meanwhile.
+        let line = self.first() as isize + row;
+        self.pictures.end(line, column, rows, self.full);
     }
 
     /// The cursor goes where `ESC 7` kept it.
@@ -319,6 +384,15 @@ impl Screen {
                 self.escape = Escape::None;
                 match sign {
                     '\0' => self.control(character, &numbers, count.max(1)),
+                    // What pictures may use: colors, and width and height.
+                    '?' if character == 'S' => match numbers[0] {
+                        1 => self.answers(format_args!("\x1b[?1;0;256S")),
+                        2 => {
+                            let [width, height] = self.pixels();
+                            self.answers(format_args!("\x1b[?2;0;{width};{height}S"));
+                        }
+                        n => self.answers(format_args!("\x1b[?{n};1S")),
+                    },
                     '?' => {
                         for number in &numbers[..count] {
                             self.private_mode(*number, character);
@@ -347,6 +421,7 @@ impl Screen {
             1 => self.application_keys = on,
             25 => self.hidden_cursor = !on,
             47 | 1047 | 1049 => self.use_other(on),
+            80 => self.pictures_stay = on,
             1000 | 1002 | 1003 => {
                 self.mouse.follow = match mode {
                     _ if !on => Follow::Nothing,
@@ -367,6 +442,8 @@ impl Screen {
             return;
         }
         self.full = on;
+        // Those of the usual screen come back with it.
+        self.pictures.remove(true, |_| true);
         self.selection = [0; 2];
         self.scrolled = 0;
         self.region = [0, self.size[1]];
@@ -419,10 +496,31 @@ impl Screen {
     }
 
     fn erase_rows(&mut self, rows: Range<usize>) {
+        let first = self.first();
+        self.erase_pictures(first + rows.start..first + rows.end);
         let empty = self.empty();
         for row in rows {
             self.line(row).fill(empty);
         }
+    }
+
+    /// Pictures that these lines show even in part go away.
+    fn erase_pictures(&mut self, lines: Range<usize>) {
+        let (start, end) = (lines.start as isize, lines.end as isize);
+        let gone = |p: &Picture| p.line < end && p.line + p.rows as isize > start;
+        self.pictures.remove(self.full, gone);
+    }
+
+    /// Pictures in the region go with its lines, and those that leave it end.
+    fn move_pictures(&mut self, from: usize, by: isize) {
+        let first = self.first();
+        let (start, end) = ((first + from) as isize, (first + self.region[1]) as isize);
+        self.pictures.shift(self.full, start..end, by);
+    }
+
+    /// Width and height of the screen in pixels.
+    fn pixels(&self) -> [usize; 2] {
+        [self.size[0] * CHARACTER_WIDTH, self.size[1] * LINE_HEIGHT]
     }
 
     /// The cursor goes one line down, and at the end of the region the text goes up.
@@ -452,6 +550,7 @@ impl Screen {
     fn move_down(&mut self, from: usize, count: usize) {
         let end = self.region[1];
         let count = count.min(end - from);
+        self.move_pictures(from, count as isize);
         for row in (from + count..end).rev() {
             let line = *self.line(row - count);
             *self.line(row) = line;
@@ -502,6 +601,8 @@ impl Screen {
                 // The older lines too.
                 3 if !self.full => {
                     self.oldest = self.top;
+                    let top = self.top as isize;
+                    self.pictures.remove(false, |p| p.line < top);
                     self.selection = [0; 2];
                 }
                 _ => self.erase_rows(0..rows),
@@ -543,8 +644,17 @@ impl Screen {
             'n' if numbers[0] == 6 => {
                 self.answers(format_args!("\x1b[{};{}R", row + 1, column + 1));
             }
-            // A VT100 with more.
-            'c' => self.answers(format_args!("\x1b[?1;2c")),
+            // A VT220 with pictures and colors.
+            'c' => self.answers(format_args!("\x1b[?62;4;22c")),
+            // Size of the text in pixels, of a character, and of the text in characters.
+            't' if numbers[0] == 14 => {
+                let [width, height] = self.pixels();
+                self.answers(format_args!("\x1b[4;{height};{width}t"));
+            }
+            't' if numbers[0] == 16 => {
+                self.answers(format_args!("\x1b[6;{LINE_HEIGHT};{CHARACTER_WIDTH}t"));
+            }
+            't' if numbers[0] == 18 => self.answers(format_args!("\x1b[8;{rows};{columns}t")),
             _ => {}
         }
         if matches!(character, 'E' | 'F' | 'L' | 'M') {
@@ -560,6 +670,7 @@ impl Screen {
     fn remove_lines(&mut self, from: usize, count: usize) {
         let end = self.region[1];
         let count = count.min(end - from);
+        self.move_pictures(from, -(count as isize));
         for row in from..end - count {
             let line = *self.line(row + count);
             *self.line(row) = line;
@@ -653,25 +764,45 @@ impl Screen {
     }
 
     /// What is visible in a window of this size.
-    pub fn view(&self, width: i32, height: i32) -> View {
+    pub fn view(&self, (width, height): (i32, i32)) -> View {
         let visible = self.size[1] as i32;
         let older = self.older() as i32;
         View {
-            area: Rect::new(width - scroll::WIDTH, 2, scroll::WIDTH, height - 4),
+            area: {
+                let top = crate::tabs::HEIGHT;
+                Rect::new(
+                    width - scroll::WIDTH,
+                    top + 2,
+                    scroll::WIDTH,
+                    height - top - 4,
+                )
+            },
             total: older + visible,
             visible,
             first: older - self.scrolled as i32,
         }
     }
 
-    /// Draws the last lines, with `margin` pixels around them.
-    pub fn draw(&self, canvas: &mut Canvas, margin: i32) {
-        canvas.fill(canvas.clip(), BACKGROUND);
+    /// Draws the last lines, with `margin` pixels around them, below `top`.
+    pub fn draw(&self, canvas: &mut Canvas, top: i32, margin: i32) {
+        let all = canvas.clip();
+        let area = Rect::new(all.x, top, all.w, all.h - top);
+        canvas.fill(area, BACKGROUND);
+        let first = self.first() as isize - self.scrolled as isize;
+        for picture in self.pictures.of(self.full) {
+            // Lines that were left behind long ago are gone, and so are their pictures.
+            let kept = self.first() - self.older();
+            if picture.line + picture.rows as isize > kept as isize {
+                let x = margin + (picture.column * CHARACTER_WIDTH) as i32;
+                let y = (picture.line - first) * LINE_HEIGHT as isize;
+                picture.draw(canvas, area, x, top + margin + y as i32);
+            }
+        }
         let selected = self.selected();
         let (w, h) = (CHARACTER_WIDTH as i32, LINE_HEIGHT as i32);
         let place = |column: usize| margin + column as i32 * w;
         for row in 0..self.size[1] {
-            let y = margin + row as i32 * h;
+            let y = top + margin + row as i32 * h;
             let number = self.first() + row - self.scrolled;
             let line = &self.line_at(number)[..self.size[0]];
             for (column, cell) in line.iter().enumerate() {

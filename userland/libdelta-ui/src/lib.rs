@@ -23,6 +23,7 @@ pub mod glass;
 pub mod host;
 pub mod i18n;
 pub mod icons;
+pub mod linux;
 pub mod menu;
 pub mod motion;
 pub mod network;

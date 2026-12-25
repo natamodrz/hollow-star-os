@@ -81,3 +81,5 @@ ls, cat, grep, ... = Commands of BusyBox|Polecenia BusyBox
 /system/bin = Commands, also installed ones|Polecenia, także zainstalowane
 Ctrl + C, Ctrl + Z = Stop or pause a program|Przerwij lub wstrzymaj program
 Ctrl + D = End of input or of the shell|Koniec danych lub powłoki
+Ctrl + Shift + T, W = New tab, close it|Nowa karta, zamknij ją
+Ctrl + Tab = Next tab|Następna karta

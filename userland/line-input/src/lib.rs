@@ -165,6 +165,13 @@ impl Input {
         true
     }
 
+    /// The terminal goes away: a reader that still waits learns that nothing comes.
+    pub fn end(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            let _ = Self::answer(&reader, &[], UART_ANSWER_EDITED | UART_ANSWER_END);
+        }
+    }
+
     fn edited(flags: u32) -> u32 {
         if flags & NEW_READER != 0 {
             UART_ANSWER_EDITED

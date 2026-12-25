@@ -5,11 +5,11 @@ use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BORDERLESS, DESKTOP_POLL_ALL, DESKTOP_POPUP,
-    DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket, KeyCode, MSG_DESKTOP_CLIP_GET,
-    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_MOVE,
-    MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, POINTER_IMAGE_SIZE,
-    SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BORDERLESS, DESKTOP_LINUX, DESKTOP_POLL_ALL,
+    DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket, KeyCode,
+    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
+    POINTER_IMAGE_SIZE, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
 
@@ -92,6 +92,8 @@ pub extern "C" fn listen(fd: *mut c_void) -> *mut c_void {
 pub struct Style {
     pub resizable: bool,
     pub fullscreen: bool,
+    /// The program was made for Linux.
+    pub linux: bool,
 }
 
 impl Style {
@@ -102,6 +104,9 @@ impl Style {
         }
         if self.fullscreen {
             flags |= DESKTOP_BORDERLESS;
+        }
+        if self.linux {
+            flags |= DESKTOP_LINUX;
         }
         flags
     }
@@ -119,6 +124,7 @@ pub fn room(fullscreen: bool) -> Option<(i32, i32)> {
     let style = Style {
         resizable: true,
         fullscreen,
+        linux: false,
     };
     let reply = call(MSG_DESKTOP_CONNECT, style.flags(), &DesktopPacket::empty()).ok()?;
     Some((reply.width as i32, reply.height as i32))

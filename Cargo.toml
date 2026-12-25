@@ -78,6 +78,7 @@ members = [
     "apps/utilities/network",
     "apps/utilities/fonts",
     "apps/utilities/packages",
+    "apps/utilities/linux",
     "apps/utilities/update",
     "apps/sounds",
     "apps/system",
@@ -93,7 +94,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.164"
+version = "0.7.165"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

@@ -17,25 +17,25 @@ use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
     AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
     DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_HIDDEN,
-    DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, DESKTOP_ON_TOP, DESKTOP_POLL_ALL,
-    DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW, DESKTOP_POLL_TEXT,
-    DESKTOP_POLL_WAIT, DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket,
-    IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE,
-    LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE,
-    LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS,
-    MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE, MSG_DESKTOP_GRAPHICS,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POINTER,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL,
-    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, NOTIFY_ACTION, NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT, POINTER_ABS_MAX,
-    POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POINTER_IMAGE_SIZE,
-    POINTER_LOOK_ACROSS, POINTER_LOOK_ARROW, POINTER_LOOK_DOWN, POINTER_LOOK_FALLING,
-    POINTER_LOOK_HAND, POINTER_LOOK_HIDDEN, POINTER_LOOK_IMAGE, POINTER_LOOK_MOVE,
-    POINTER_LOOK_RISING, POINTER_LOOK_TEXT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
-    SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS, errno, pack_msg, pointer_btn,
-    unpack_msg,
+    DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, DESKTOP_LINUX, DESKTOP_ON_TOP,
+    DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW,
+    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE,
+    DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR,
+    LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE,
+    LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING,
+    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE,
+    MSG_DESKTOP_GRAPHICS, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY,
+    MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
+    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP,
+    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER,
+    MSG_KBD_READ, MSG_SOUND_SETTINGS, NOTIFY_ACTION, NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT,
+    POINTER_ABS_MAX, POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD,
+    POINTER_IMAGE_SIZE, POINTER_LOOK_ACROSS, POINTER_LOOK_ARROW, POINTER_LOOK_DOWN,
+    POINTER_LOOK_FALLING, POINTER_LOOK_HAND, POINTER_LOOK_HIDDEN, POINTER_LOOK_IMAGE,
+    POINTER_LOOK_MOVE, POINTER_LOOK_RISING, POINTER_LOOK_TEXT, POWER_CMD_REBOOT,
+    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS,
+    errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -48,7 +48,7 @@ use libdelta_ui::i18n::tr;
 use libdelta_ui::icons::{self, Icon};
 use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
-use libdelta_ui::{Rect, Text, accounts, menu, settings, shadow, theme, wallpaper};
+use libdelta_ui::{Rect, Text, accounts, linux, menu, settings, shadow, theme, wallpaper};
 use notify::{Hit, NotifyStore};
 use queue::Event;
 use screen::Screen;
@@ -122,6 +122,33 @@ static NETWORK: &[u8] = include_bytes!(env!("PROGRAM_NETWORK"));
 static FONTS: &[u8] = include_bytes!(env!("PROGRAM_FONTS"));
 static UPDATE: &[u8] = include_bytes!(env!("PROGRAM_UPDATE"));
 static PACKAGES: &[u8] = include_bytes!(env!("PROGRAM_PACKAGES"));
+static LINUX_TOOL: &[u8] = include_bytes!(env!("PROGRAM_LINUX_TOOL"));
+
+/// How long a program may take until the screen says that it is starting, and when that ends if
+/// there is no window: it may be one without windows.
+const LAUNCH_HINT_MS: u64 = 350;
+const LAUNCH_MOST_MS: u64 = 45_000;
+
+/// The program that was started last and has no window yet.
+#[derive(Clone, Copy)]
+struct Launching {
+    pid: usize,
+    name: Text<32>,
+    started: u64,
+    /// Made for Linux, so its window comes from the Wayland server.
+    linux: bool,
+}
+
+impl Launching {
+    fn new(pid: usize, name: &str, linux: bool) -> Self {
+        Self {
+            pid,
+            name: Text::from(name),
+            started: uptime_ms(),
+            linux,
+        }
+    }
+}
 
 /// Program started by the desktop.
 #[derive(Clone, Copy)]
@@ -266,7 +293,9 @@ struct Desktop {
     /// User's preferred live Start glass refresh (`start_glass != 0`), restored when Game Mode ends.
     start_glass_pref: bool,
     /// Recently launched program that has not opened a window yet: `(pid, name, started_ms)`.
-    launching: Option<(usize, Text<32>, u64)>,
+    launching: Option<Launching>,
+    /// The last picture of the circle that goes round meanwhile.
+    launch_step: u64,
     /// Program of the window that got the last [`KeyCode::KeyDown`] or [`KeyCode::KeyUp`].
     raw_keys_owner: Option<u32>,
     /// Programs with several windows that wait for an event, and until when.
@@ -421,6 +450,7 @@ fn serve() -> Result<()> {
         blur_pref: 30,
         start_glass_pref: true,
         launching: None,
+        launch_step: 0,
         raw_keys_owner: None,
         readers: [None; 4],
         told_focus: None,
@@ -1261,7 +1291,10 @@ impl Desktop {
         window.used = self.last_used;
         window.away = away;
         self.windows[free] = Some(window);
-        if self.launching.is_some_and(|(lp, _, _)| lp as u64 == pid) {
+        // Windows of programs for Linux come from the Wayland server.
+        let linux = flags & DESKTOP_LINUX != 0;
+        let awaited = |l: &Launching| l.pid as u64 == pid || (l.linux && linux);
+        if self.launching.as_ref().is_some_and(awaited) {
             self.launching = None;
             self.screen.change(self.launch_hint_area());
         }
@@ -1392,6 +1425,7 @@ impl Desktop {
             "Fonts" => FONTS,
             "Update" => UPDATE,
             "Packages" => PACKAGES,
+            "Linux" => LINUX_TOOL,
             "Setup" => SETUP_PROGRAM,
             "Login" => LOGIN_PROGRAM,
             _ => return Err(errno::ENOENT),
@@ -1421,7 +1455,7 @@ impl Desktop {
             && !matches!(name, "Setup" | "Login" | "Sounds")
             && !(name == "Files" && argument == "desktop")
         {
-            self.launching = Some((pid, Text::from(name), uptime_ms()));
+            self.launching = Some(Launching::new(pid, name, false));
         }
         Ok(())
     }
@@ -1807,13 +1841,14 @@ impl Desktop {
     /// Draws the next pictures of everything that appears or vanishes.
     fn animate(&mut self, now: u64) {
         self.sync_game_mode();
-        if let Some((pid, _, started)) = self.launching {
+        if let Some(Launching { pid, started, .. }) = self.launching {
             let elapsed = now.saturating_sub(started);
             let alive = self.children.iter().flatten().any(|c| c.pid == pid);
-            if !alive || elapsed >= 12_000 {
+            if !alive || elapsed >= LAUNCH_MOST_MS {
                 self.launching = None;
                 self.screen.change(self.launch_hint_area());
-            } else if elapsed >= 350 {
+            } else if elapsed >= LAUNCH_HINT_MS && elapsed / 60 != self.launch_step {
+                self.launch_step = elapsed / 60;
                 self.screen.change(self.launch_hint_area());
             }
         }
@@ -2389,18 +2424,81 @@ impl Desktop {
     /// Number of tiles currently shown in Start.
     fn start_count(&self) -> usize {
         shell::start_apps().len()
-            + if shell::in_folder() {
-                0
-            } else {
-                self.user_app_count
+            + match shell::folder() {
+                shell::Folder::Utilities => 0,
+                _ => self.user_app_count,
             }
+    }
+
+    /// The programs of the Linux system, from its `.desktop` files.
+    fn find_linux_apps(&mut self) {
+        let cap = shell::start_capacity(self.screen.area);
+        let mut list = [shell::UserApp::default(); shell::MAX_USER_APPS];
+        list[0] = shell::UserApp {
+            name: Text::from("Terminal"),
+            path: Text::default(),
+            kind: shell::Kind::LinuxTerminal,
+        };
+        list[1] = shell::UserApp {
+            name: Text::from("Linux"),
+            path: Text::default(),
+            kind: shell::Kind::LinuxTool,
+        };
+        let mut count = 2;
+        let mut folder = Text::<140>::from(&*linux::root());
+        folder.push_str("/usr/share/applications");
+        let names = fs::list(&folder).ok();
+        let names = names.as_deref().and_then(|n| core::str::from_utf8(n).ok());
+        for line in names.unwrap_or("").lines() {
+            let Some(name) = line.strip_prefix("[FILE] ") else {
+                continue;
+            };
+            let name = name.rsplit_once(" (").map_or(name, |(name, _)| name);
+            if count >= cap || !name.ends_with(".desktop") {
+                continue;
+            }
+            let mut path = Text::<240>::from(&*folder);
+            let _ = write!(path, "/{name}");
+            let Ok(file) = fs::read(&path) else {
+                continue;
+            };
+            let text = core::str::from_utf8(&file).unwrap_or("");
+            if let Some(entry) = linux::entry(text, libdelta_ui::i18n::polish()) {
+                list[count] = shell::UserApp {
+                    name: Text::from(entry.name),
+                    path: entry.command,
+                    kind: shell::Kind::Linux {
+                        terminal: entry.terminal,
+                    },
+                };
+                count += 1;
+            }
+        }
+        list[2..count].sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+        self.user_apps = list;
+        self.user_app_count = count;
     }
 
     /// Scans `/user/apps` (and `/user/<account>/apps`) for user-installed `.hsapp` bundles or ELFs.
     fn refresh_user_apps(&mut self) {
+        match shell::folder() {
+            shell::Folder::Main => {}
+            shell::Folder::Utilities => return,
+            shell::Folder::Linux => return self.find_linux_apps(),
+        }
         let cap = shell::start_capacity(self.screen.area);
         let mut list = [shell::UserApp::default(); shell::MAX_USER_APPS];
         let mut count = 0usize;
+        // First, so that it is always at the same place.
+        let first = usize::from(cap > 0 && linux::is_ready());
+        if first > 0 {
+            list[0] = shell::UserApp {
+                name: Text::from("Linux"),
+                path: Text::default(),
+                kind: shell::Kind::LinuxFolder,
+            };
+            count = 1;
+        }
         let mut account_dir = Text::<64>::default();
         if let Some(session) = &self.session {
             account_dir.push_str("/user/");
@@ -2428,7 +2526,7 @@ impl Desktop {
                     if stem.is_empty() || stem.starts_with('.') {
                         continue;
                     }
-                    let mut p = Text::<96>::from(dir);
+                    let mut p = Text::<160>::from(dir);
                     p.push_str("/");
                     p.push_str(raw);
                     p.push_str("/exec");
@@ -2452,7 +2550,7 @@ impl Desktop {
                         .strip_suffix(".hsapp")
                         .or_else(|| raw.strip_suffix(".elf"))
                         .unwrap_or(raw);
-                    let mut p = Text::<96>::from(dir);
+                    let mut p = Text::<160>::from(dir);
                     p.push_str("/");
                     p.push_str(raw);
                     (Text::<32>::from(stem), p)
@@ -2462,40 +2560,33 @@ impl Desktop {
                 if list[..count].iter().any(|a| *a.name == *name) {
                     continue;
                 }
-                list[count] = shell::UserApp { name, path };
+                let kind = shell::Kind::Program;
+                list[count] = shell::UserApp { name, path, kind };
                 count += 1;
             }
         }
-        list[..count].sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+        list[first..count].sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
         self.user_apps = list;
         self.user_app_count = count;
     }
 
     fn launch_user_app(&mut self, app: shell::UserApp) {
-        let started = fs::read(&app.path).and_then(|elf| {
-            if !elf.starts_with(b"\x7fELF") {
-                return Err(errno::EINVAL);
+        let started = match app.kind {
+            shell::Kind::Program => self.launch_program(&app),
+            shell::Kind::LinuxTool => self.launch("Linux", ""),
+            shell::Kind::LinuxTerminal => self.launch("Terminal", linux::TERMINAL),
+            shell::Kind::Linux { terminal: true } => {
+                let mut argument = Text::<64>::from(linux::TERMINAL);
+                argument.push_str(&app.path);
+                match argument.len() == linux::TERMINAL.len() + app.path.len() {
+                    true => self.launch("Terminal", &argument),
+                    false => Err(errno::EINVAL),
+                }
             }
-            let user = self.user();
-            let free = self.children.iter_mut().find(|c| c.is_none());
-            let slot = free.ok_or(errno::ENOMEM)?;
-            // Its path as the first argument, so that a C program knows where its files are
-            // (`argv[0]`, `readlink("/proc/self/exe")`, `SDL_GetBasePath`).
-            let mut info = [0u8; 100];
-            let path = (*app.path).as_bytes();
-            let len = path.len().min(info.len() - 3);
-            info[..len].copy_from_slice(&path[..len]);
-            let pid = spawn_elf_with(&app.name, &elf, &info[..len + 3])?;
-            *slot = Some(Child {
-                pid,
-                app: None,
-                argument: Text::default(),
-                kind: 0,
-                user,
-            });
-            self.launching = Some((pid, Text::from(&*app.name), uptime_ms()));
-            Ok(())
-        });
+            shell::Kind::Linux { terminal: false } => self.launch_linux(&app),
+            // It opens in Start.
+            shell::Kind::LinuxFolder => Ok(()),
+        };
         if let Err(code) = started {
             println!("[screen] {} did not start: error {code}", &*app.name);
             let mut msg = Text::<96>::default();
@@ -2507,6 +2598,63 @@ impl Desktop {
             );
             let _ = self.message(LAUNCH_ERROR, &msg);
         }
+    }
+
+    /// A program of the Linux system that opens windows.
+    fn launch_linux(&mut self, app: &shell::UserApp) -> Result<()> {
+        // The system starts it with the rights and the folder of the account.
+        let elf = fs::read(linux::PROGRAM)?;
+        let user = self.user();
+        let home = fs::home();
+        let free = self.children.iter_mut().find(|c| c.is_none());
+        let slot = free.ok_or(errno::ENOMEM)?;
+        // Arguments, an empty one, variables, an empty one.
+        let mut info = Text::<400>::default();
+        let _ = write!(
+            info,
+            "{}\0/bin/sh\0-c\0exec {}\0\0HOME={}\0PWD={}\0\0",
+            linux::PROGRAM,
+            &*app.path,
+            &*home,
+            &*home
+        );
+        let pid = spawn_elf_with("linux", &elf, info.as_bytes())?;
+        *slot = Some(Child {
+            pid,
+            app: None,
+            argument: Text::default(),
+            kind: 0,
+            user,
+        });
+        self.launching = Some(Launching::new(pid, &app.name, true));
+        Ok(())
+    }
+
+    fn launch_program(&mut self, app: &shell::UserApp) -> Result<()> {
+        fs::read(&app.path).and_then(|elf| {
+            if !elf.starts_with(b"\x7fELF") {
+                return Err(errno::EINVAL);
+            }
+            let user = self.user();
+            let free = self.children.iter_mut().find(|c| c.is_none());
+            let slot = free.ok_or(errno::ENOMEM)?;
+            // Its path as the first argument, so that a C program knows where its files are
+            // (`argv[0]`, `readlink("/proc/self/exe")`, `SDL_GetBasePath`).
+            let mut info = [0u8; 164];
+            let path = (*app.path).as_bytes();
+            let len = path.len().min(info.len() - 3);
+            info[..len].copy_from_slice(&path[..len]);
+            let pid = spawn_elf_with(&app.name, &elf, &info[..len + 3])?;
+            *slot = Some(Child {
+                pid,
+                app: None,
+                argument: Text::default(),
+                kind: 0,
+                user,
+            });
+            self.launching = Some(Launching::new(pid, &app.name, false));
+            Ok(())
+        })
     }
 
     fn menu_area(&self, menu: Menu) -> Rect {
@@ -2579,7 +2727,7 @@ impl Desktop {
             self.refresh_user_apps();
         }
         if menu == Menu::None {
-            shell::open_folder(false);
+            shell::open_folder(shell::Folder::Main);
         }
         let counts = |menu| matches!(menu, Menu::System(_) | Menu::Security(_));
         if counts(menu) && !counts(self.menu) {
@@ -2634,19 +2782,31 @@ impl Desktop {
         }
     }
 
+    /// Shows a folder in Start, which was at `old_cover`.
+    fn enter_folder(&mut self, folder: shell::Folder, old_cover: Rect) {
+        shell::open_folder(folder);
+        self.start_glass.forget();
+        self.screen.change_top(old_cover);
+        self.set_menu(Menu::Start(0));
+    }
+
     fn choose(&mut self, menu: Menu) {
         // Closing the menu leaves the folder, so find the program first.
         let in_folder = shell::in_folder();
+        let in_utilities = shell::folder() == shell::Folder::Utilities;
         let built_in = shell::start_apps();
         let old_cover = self.menu_cover(self.menu);
         self.set_menu(Menu::None);
         sound::play(Sound::Command);
         match menu {
             Menu::Start(index) => {
-                if !in_folder && index >= built_in.len() {
+                if !in_utilities && index >= built_in.len() {
                     let user_idx = index - built_in.len();
                     if user_idx < self.user_app_count {
                         let app = self.user_apps[user_idx];
+                        if app.kind == shell::Kind::LinuxFolder {
+                            return self.enter_folder(shell::Folder::Linux, old_cover);
+                        }
                         self.launch_user_app(app);
                     }
                     return;
@@ -2657,10 +2817,7 @@ impl Desktop {
                     self.start_order.app_at(index)
                 };
                 if app == shell::FOLDER {
-                    shell::open_folder(true);
-                    self.start_glass.forget();
-                    self.screen.change_top(old_cover);
-                    return self.set_menu(Menu::Start(0));
+                    return self.enter_folder(shell::Folder::Utilities, old_cover);
                 }
                 self.open(APPS[app].name)
             }
@@ -2994,11 +3151,18 @@ impl Desktop {
                     if matches!(self.menu, Menu::Start(_)) && shell::in_folder() =>
                 {
                     let old_cover = self.menu_cover(self.menu);
-                    shell::open_folder(false);
+                    let from = shell::folder();
+                    shell::open_folder(shell::Folder::Main);
+                    self.refresh_user_apps();
                     self.start_glass.forget();
                     self.screen.change_top(old_cover);
                     self.screen.change_top(self.menu_cover(Menu::Start(0)));
-                    return self.set_menu(Menu::Start(shell::FOLDER));
+                    // The tile of the folder: that of Linux is the first one after the programs.
+                    let tile = match from {
+                        shell::Folder::Linux => shell::FOLDER + 1,
+                        _ => shell::FOLDER,
+                    };
+                    return self.set_menu(Menu::Start(tile.min(self.start_count() - 1)));
                 }
                 KeyCode::Esc => return self.set_menu(Menu::None),
                 _ => return,
@@ -3987,6 +4151,10 @@ impl Desktop {
             let app = self.slot_app(i + 1).filter(|_| i < slots);
             app.map_or(&icons::APP, |app| APPS[app].icon)
         });
+        let linux: [bool; APPS.len() + MAX_WINDOWS] = core::array::from_fn(|i| {
+            let window = self.slot_window(i + 1).filter(|_| i < slots);
+            window.is_some_and(|w| w.flags & DESKTOP_LINUX != 0)
+        });
 
         let menu_area = match self.menu_cover(self.menu).intersect(area) {
             visible if visible.is_empty() => Rect::new(0, 0, 0, 0),
@@ -4126,6 +4294,9 @@ impl Desktop {
                 &mut self.dock_glass,
                 scratch,
             );
+            for (i, _) in linux.iter().enumerate().filter(|linux| *linux.1) {
+                shell::linux_mark(&mut canvas, dock.slot(i + 1));
+            }
             for (slot, _) in dots.iter().enumerate().filter(|dot| *dot.1) {
                 shell::dock_dot(&mut canvas, &dock, slot);
             }
@@ -4195,25 +4366,29 @@ impl Desktop {
                 .draw(&mut canvas, screen, user, area, blur, flight, scratch);
         }
         if !locked
-            && let Some((_, name, started)) = self.launching
-            && self.now.saturating_sub(started) >= 350
+            && let Some(Launching { name, started, .. }) = self.launching
+            && self.now.saturating_sub(started) >= LAUNCH_HINT_MS
         {
             let pill = launch_hint_rect(screen);
             if !pill.intersect(area).is_empty() {
                 canvas.rounded(pill, 10, libdelta_ui::PANEL, 240);
                 canvas.outline(pill, 10, libdelta_ui::ACCENT);
-                let dots = match (self.now.saturating_sub(started) / 300) % 3 {
-                    0 => ".",
-                    1 => "..",
-                    _ => "...",
+                let elapsed = self.now.saturating_sub(started);
+                let ring = Rect::new(pill.x + 8, pill.y + (pill.h - 20) / 2, 20, 20);
+                shell::busy(&mut canvas, ring, elapsed / 60);
+                let mut text = Text::<96>::default();
+                let name = shell::translated(&name);
+                let _ = match elapsed {
+                    // Long enough to wonder whether anything happens.
+                    5000.. => write!(
+                        text,
+                        "{} {name}… {} s",
+                        tr("Still starting", "Nadal uruchamiam:"),
+                        elapsed / 1000
+                    ),
+                    _ => write!(text, "{} {name}…", tr("Starting", "Uruchamiam:")),
                 };
-                let mut text = Text::<64>::default();
-                let _ = write!(
-                    text,
-                    "★ {} {}{dots}",
-                    tr("Starting", "Uruchamianie"),
-                    &*name
-                );
+                let pill = Rect::new(pill.x + 30, pill.y, pill.w - 38, pill.h);
                 canvas.text_centered(&libdelta_ui::font::BOLD, pill, &text, libdelta_ui::TEXT);
             }
         }
@@ -4221,7 +4396,7 @@ impl Desktop {
 }
 
 fn launch_hint_rect(screen: Rect) -> Rect {
-    let w = 260.min(screen.w - 24);
+    let w = 340.min(screen.w - 24);
     Rect::new((screen.w - w) / 2, TOPBAR_HEIGHT + 10, w, 30)
 }
 

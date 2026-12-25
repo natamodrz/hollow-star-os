@@ -14,3 +14,4 @@ bench = false
 line-input = { path = "../../userland/line-input" }
 libdelta = { path = "../../userland/libdelta" }
 libdelta-ui = { path = "../../userland/libdelta-ui" }
+libmedia = { path = "../../userland/libmedia" }

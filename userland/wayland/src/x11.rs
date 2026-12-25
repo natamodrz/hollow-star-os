@@ -88,6 +88,8 @@ const QUERY_VERSION: u8 = 0;
 const REDIRECT_SUBWINDOWS: u8 = 2;
 /// Of the extension XFixes.
 const WATCH_SELECTION: u8 = 2;
+/// Of the extension X-Resource.
+const QUERY_CLIENTS: u8 = 4;
 
 // Events.
 const CREATED: u8 = 16;
@@ -142,6 +144,8 @@ struct Window {
     size: (u32, u32),
     surface: Option<u32>,
     title: String,
+    /// The program was made for Linux.
+    linux: bool,
     /// The title comes from `_NET_WM_NAME`, which is better than `WM_NAME`.
     modern: bool,
     /// It wants a message before it closes, and when it gets the keyboard.
@@ -164,6 +168,9 @@ enum Wait {
     /// The text that a program has copied.
     Text,
     Property(u32, u32),
+    Resources,
+    /// The process that this window belongs to.
+    Process(u32),
 }
 
 /// What happened, for the Wayland side.
@@ -189,6 +196,8 @@ pub struct X11 {
     waits: VecDeque<(u16, Wait)>,
     atoms: [u32; ATOMS.len()],
     composite: u8,
+    /// Of the extension X-Resource, which knows the processes of programs.
+    resources: Option<u8>,
     /// The event that tells who has copied something.
     copies: Option<u8>,
     /// The last text that came from X.
@@ -216,6 +225,7 @@ impl X11 {
             waits: VecDeque::new(),
             atoms: [0; ATOMS.len()],
             composite: 0,
+            resources: None,
             copies: None,
             text: String::new(),
             root: 0,
@@ -520,6 +530,9 @@ impl X11 {
         let name = b"XFIXES";
         self.request_with(QUERY_EXTENSION, 0, &[name.len() as u32], name);
         self.expect(Wait::Fixes);
+        let name = b"X-Resource";
+        self.request_with(QUERY_EXTENSION, 0, &[name.len() as u32], name);
+        self.expect(Wait::Resources);
         self.ready = true;
     }
 
@@ -544,6 +557,13 @@ impl X11 {
                 self.request(code, WATCH_SELECTION, &words);
             }
             Wait::Fixes | Wait::Version => {}
+            Wait::Resources => self.resources = (packet[8] != 0).then_some(packet[9]),
+            Wait::Process(id) => {
+                // One answer: which program, that it is a process, four bytes, and the number.
+                let known = word(packet, 8) == 1 && packet.len() >= PACKET + 16;
+                self.find(id)?.linux = known && sys::is_linux(word(packet, PACKET + 12));
+                return Some(News::Changed(id));
+            }
             Wait::Text => self.take_text(packet),
             Wait::Property(id, name) => {
                 let size = usize::from(packet[1] / 8);
@@ -628,6 +648,12 @@ impl X11 {
     fn show(&mut self, id: u32) {
         const NORMAL: u32 = 1;
         self.request(CHANGE_ATTRIBUTES, 0, &[id, 1 << 11, PROPERTIES]);
+        // Before the window can appear, so that it looks right from the start.
+        if let Some(code) = self.resources {
+            const PROCESS: u32 = 2;
+            self.request(code, QUERY_CLIENTS, &[1, id, PROCESS]);
+            self.expect(Wait::Process(id));
+        }
         for name in [
             NAME,
             NORMAL_HINTS,
@@ -853,6 +879,7 @@ impl Server {
             None => Role::X11(window),
         };
         (surface.step, surface.base) = (found.step, found.base);
+        surface.linux = found.linux;
         (surface.least, surface.most) = (found.least, found.most);
         if surface.title != found.title {
             surface.title.clone_from(&found.title);

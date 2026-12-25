@@ -271,12 +271,12 @@ Dodatkowe zasady:
 **Stan:** 🟡 W toku. Kierunek zmieniony 2026-12-25: zamiast jądra Linuksa w Ring 3 tłumaczymy jego wywołania systemowe, podobnie jak FreeBSD. Warstwa nazywa się **lin-compat**. Zużywa to mniej pamięci, a programy widzą te same pliki, okna i sieć co nasze.
 
 - **Jak działa:** `linux <program>` (`lin-compat`) ładuje program i `ld-linux` do swojego procesu. Jądro odsyła jego `syscall` do obsługi w tym samym procesie, a ta używa `libdelta-posix`. Wszystko działa w Ring 3, z prawami konta.
-- **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu.
+- **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu, ale `PATH` ma tylko programy Linuksa. Inny folder wybiera program Linux.
 - **Etapy:**
   1. **Programy tekstowe `x86_64`. Gotowe w 0.7.158:** programy statyczne i dynamiczne (glibc), `fork`, `execve`, potoki, sygnały, Bash w Terminalu. Test smoke uruchamia mały program dla Linuksa.
   2. **Paczka z Debianem 13 (`x86_64`). Gotowa w 0.7.159:** `tools/linux-package.py` robi `Linux.hspkg` z gotowego archiwum Debiana. `linux` otwiera jego Bash, `linux -r apt install <paczka>` instaluje jako administrator. Działają dowiązania symboliczne, sieć, `dpkg` i `apt` (sprawdzone na własnym repozytorium testowym, jeszcze nie na serwerach Debiana). Dowiązania twarde są kopiami, a prawa plików nie są zapisywane.
   3. **Wątki (`clone`, `futex`) i zapisywalne mapowania plików. Gotowe w 0.7.159.** Wywołania systemowe jednego programu wykonują się po kolei, a program widzi jeden procesor. Zostaje `epoll`, `/dev/ptmx` i przekazywanie deskryptorów.
-  4. Okna: Wayland i X11 przez serwer z TBA-7, dźwięk, pozycje w menu Start. **Okna X11 działają od 0.7.164** (`es2gears_x11` z Ubuntu bez zmian); Wayland czeka na przekazywanie deskryptorów.
+  4. Okna: Wayland i X11 przez serwer z TBA-7, dźwięk, pozycje w menu Start. **Okna X11 działają od 0.7.164** (`es2gears_x11` z Ubuntu bez zmian); Wayland czeka na przekazywanie deskryptorów. **Folder Linux w Start, znaczek z pingwinem i program Linux (miejsce systemu, kopia, aktualizacja, terminal). Gotowe w 0.7.165.** Zostają ikony z plików `.desktop`.
   6. **Grafika i obliczenia** (prośba użytkownika z 25 grudnia 2026). Programy z Linuksa korzystają z naszych bibliotek, więc w Hollow Star VM liczy i rysuje Mac:
      - **OpenCL 1.2, OpenGL ES 2.0 i EGL. Gotowe w 0.7.164.**
      - ⬜ Kilka kontekstów naraz i okna Wayland w EGL.

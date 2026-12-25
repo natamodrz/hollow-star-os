@@ -67,7 +67,7 @@ hollow-star-os/
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── user-eh.ld            # The same for C++ programs of tools/delta-cxx: keeps .eh_frame for exceptions
-│   ├── libmedia/             # AAC/MP3 music (mp3.rs), MP4 files, texts of WAV files, JPEG covers and photos without a heap
+│   ├── libmedia/             # AAC/MP3 music (mp3.rs), MP4 files, texts of WAV files, JPEG covers and photos, sixels (sixel.rs) without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Intel GMA/HD blitter, VSync flip, 64×64 HW cursor, and Gen7.5 Haswell 3D RCS0/pipeline (rcs.rs, gen75.rs)
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor, or by the Mac of a virtual machine (remote.rs)
@@ -122,7 +122,7 @@ hollow-star-os/
 │   ├── login/                # Login screen: accounts, password, Restart and Switch off (glass.rs: frame and star, look.rs: accounts, both themes)
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds); freedesktop/: the standard ones
 │   ├── system/               # Window with facts about the computer
-│   ├── terminal/             # Window with a shell (screen.rs: text and xterm sequences; style.rs: colors and lines)
+│   ├── terminal/             # Window with a shell (tabs.rs: tabs and their programs; screen.rs: text and xterm sequences; pictures.rs: sixels; style.rs: colors and lines)
 │   ├── tests/                # Tests sound, graphics, load and input (only with TESTS=1)
 │   ├── tray/                 # Independent system-tray applet daemons spawned from /system/tray and /user/tray
 │   │   ├── clock/            # tray-clock: local time, date menu, automatic SNTP sync
@@ -140,7 +140,8 @@ hollow-star-os/
 │       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs, also used by update), ftp, ntp (ntp.rs, also used by settings/shell), netcfg
 │       ├── systools/         # Commands ps, top, free, df, uptime, pidof and killall
 │       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
-│       └── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts, /user/linux
+│       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts, /user/linux
+│       └── linux/            # Program "Linux" (package linux-tool): where the system for lin-compat is, copy.rs copies it, update, terminal
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)

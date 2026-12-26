@@ -2,14 +2,14 @@
 
 use libdelta::delta_abi::{
     CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_GAME_MODE,
-    DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK,
-    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DESKTOP_SIDE_SHIFT, DesktopPacket,
-    KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE,
-    MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE,
-    MSG_DESKTOP_TRAY_SET, NOTIFY_ACTION, NOTIFY_INFO, NOTIFY_MAX_TEXT, SVC_DESKTOP, errno,
-    pack_msg, unpack_msg,
+    DESKTOP_GUARDIAN, DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
+    DESKTOP_POLL_LOCK, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DESKTOP_SIDE_SHIFT,
+    DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
+    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_TRAY_POLL,
+    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, NOTIFY_ACTION, NOTIFY_INFO, NOTIFY_MAX_TEXT,
+    SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
@@ -207,10 +207,25 @@ impl Window {
         Self::connect("Desktop", 0, 0, DESKTOP_BACKGROUND)
     }
 
+    /// Opens the window of Guardian (`DESKTOP_GUARDIAN`), which asks the account with this user
+    /// number. It gets [`Event::Close`] when the account leaves.
+    pub fn guardian(width: usize, height: usize, user: u32) -> Result<Self> {
+        let mut window = Self::connect_for("", width, height, DESKTOP_GUARDIAN, user.into())?;
+        window.reports_close = true;
+        Ok(window)
+    }
+
     fn connect(title: &str, width: usize, height: usize, flags: u32) -> Result<Self> {
+        Self::connect_for(title, width, height, flags, 0)
+    }
+
+    fn connect_for(title: &str, width: usize, height: usize, flags: u32, arg: u64) -> Result<Self> {
         settings::load();
         let port = service_lookup(SVC_DESKTOP)?;
-        let (frame, picture, width) = Self::new_frame(port, title, width, height, flags)?;
+        let mut request = DesktopPacket::with_text(title.as_bytes());
+        (request.width, request.height) = (width as u32, height as u32);
+        request.arg = arg;
+        let (frame, picture, width) = Self::new_frame(port, request, flags)?;
         Ok(Self {
             port,
             frame,
@@ -243,17 +258,9 @@ impl Window {
         menus(bar);
     }
 
-    /// Gives the desktop a picture of about this size. Returns it, one to draw to, and their width.
-    fn new_frame(
-        port: usize,
-        title: &str,
-        width: usize,
-        height: usize,
-        flags: u32,
-    ) -> Result<(Shm, Shm, usize)> {
-        let mut request = DesktopPacket::with_text(title.as_bytes());
-        request.width = width as u32;
-        request.height = height as u32;
+    /// Gives the desktop a picture of about the size in `request`. Returns it, one to draw to, and
+    /// their width.
+    fn new_frame(port: usize, mut request: DesktopPacket, flags: u32) -> Result<(Shm, Shm, usize)> {
         let granted = call(port, MSG_DESKTOP_CONNECT, flags, &request)?;
         request.width = granted.width;
         request.height = granted.height;
@@ -286,8 +293,9 @@ impl Window {
 
     /// Asks for another size. The window changes with the next picture.
     pub fn resize(&mut self, width: usize, height: usize) -> Result<()> {
-        (self.frame, self.picture, self.width) =
-            Self::new_frame(self.port, "", width, height, self.flags)?;
+        let mut request = DesktopPacket::empty();
+        (request.width, request.height) = (width as u32, height as u32);
+        (self.frame, self.picture, self.width) = Self::new_frame(self.port, request, self.flags)?;
         Ok(())
     }
 
@@ -390,7 +398,7 @@ impl Window {
     }
 
     /// Next event. Waits for one at most `ms` milliseconds. Ends the program when the window was
-    /// closed or the desktop is gone.
+    /// closed or the desktop is gone, unless [`Self::reports_close`] is set.
     pub fn event(&mut self, ms: u32) -> Option<Event> {
         let mut request = DesktopPacket::empty();
         request.arg = ms.into();
@@ -406,8 +414,10 @@ impl Window {
             0
         };
         let flags = wait | pointer | DESKTOP_POLL_HOVER | lock;
-        let Ok(reply) = call(self.port, MSG_DESKTOP_POLL_KEY, flags, &request) else {
-            exit(0)
+        let reply = match call(self.port, MSG_DESKTOP_POLL_KEY, flags, &request) {
+            Ok(reply) => reply,
+            Err(_) if self.reports_close => return Some(Event::Close),
+            Err(_) => exit(0),
         };
         let (x, y) = reply.pointer_xy();
         let (x, y, buttons) = (x as i32, y as i32, reply.key_ch);
@@ -456,8 +466,7 @@ impl Window {
                 let limit = |size, least, most| usize::max(size, least).min(most);
                 let width = limit(x as usize, self.least.0, self.most.0);
                 let height = limit(y as usize, self.least.1, self.most.1);
-                let frame = Self::new_frame(self.port, "", width, height, self.flags);
-                (self.frame, self.picture, self.width) = frame.ok()?;
+                self.resize(width, height).ok()?;
                 let canvas = self.canvas();
                 let (width, height) = (canvas.width(), canvas.height());
                 Some(Event::Resize { width, height })

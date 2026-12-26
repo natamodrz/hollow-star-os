@@ -9,7 +9,8 @@ use delta_abi::elf_machine::EM_386;
 use delta_abi::elf_machine::EM_AARCH64;
 use delta_abi::{
     ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, ProcessStatus, START_INFO,
-    START_INFO_MAX, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig, vm_prot,
+    START_INFO_MAX, SVC_GUARDIAN, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig,
+    vm_prot,
 };
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr, PortRange};
@@ -103,6 +104,11 @@ impl Process {
         exiting: false,
     };
 
+    /// Started by the kernel. Others whose parent has ended have a home.
+    fn kernel_started(&self) -> bool {
+        self.parent == 0 && self.home == 0
+    }
+
     /// Where the search for private services goes on.
     fn above(&self) -> u64 {
         match self.parent {
@@ -188,6 +194,17 @@ pub fn current() -> Current {
 /// The process id of `init`.
 pub const INIT_PID: u64 = 1;
 
+/// Whose child a new program is.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// `init`, which nobody started and which always has the same process id.
+    Init,
+    /// Works for the account that its parent chose for its children.
+    ChildOf(u64),
+    /// Works for the system, whatever its parent does ([`spawn_for`]).
+    SystemChildOf(u64),
+}
+
 /// Starts a program. Only drivers get `devices`.
 pub fn spawn(
     name: &[u8],
@@ -196,27 +213,19 @@ pub fn spawn(
     priority: Priority,
     devices: DeviceList,
 ) -> Result<u64, isize> {
-    spawn_as(None, name, elf, parent, priority, devices, &[])
+    let origin = Origin::ChildOf(parent);
+    spawn_as(origin, name, elf, priority, devices, &[])
 }
 
 /// Like [`spawn`], with a fixed process id for `init`.
 pub fn spawn_init(elf: &[u8], priority: Priority) -> Result<u64, isize> {
-    spawn_as(
-        Some(INIT_PID),
-        b"init",
-        elf,
-        0,
-        priority,
-        DeviceList::NONE,
-        &[],
-    )
+    spawn_as(Origin::Init, b"init", elf, priority, DeviceList::NONE, &[])
 }
 
 fn spawn_as(
-    fixed: Option<u64>,
+    origin: Origin,
     name: &[u8],
     elf: &[u8],
-    parent: u64,
     priority: Priority,
     devices: DeviceList,
     start: &[u8],
@@ -235,16 +244,28 @@ fn spawn_as(
     };
     let started = {
         let mut table = TABLE.lock();
-        let pid = match fixed {
-            Some(pid) => pid,
-            None => {
+        let (pid, parent) = match origin {
+            Origin::Init => (INIT_PID, 0),
+            Origin::ChildOf(parent) | Origin::SystemChildOf(parent) => {
                 table.last_pid += 1;
-                table.last_pid
+                (table.last_pid, parent)
             }
         };
-        start_process(
-            &mut table, pid, parent, false, space, priority, devices, name, enter, entry,
-        )
+        let system = matches!(origin, Origin::SystemChildOf(_));
+        // A program without a parent would look like a part of the system that nobody can end.
+        let waits = |p: &mut Process| parent != 0 && p.exit_code.is_none() && !p.exiting;
+        if system && !table.get(parent).is_some_and(waits) {
+            Err(errno::ESRCH)
+        } else {
+            let started = start_process(
+                &mut table, pid, parent, false, space, priority, devices, name, enter, entry,
+            );
+            // Its thread can ask for nothing before the table is free again.
+            if system && let Some(process) = table.get(pid) {
+                (process.user, process.child_user) = (0, 0);
+            }
+            started
+        }
     };
     if started.is_err() {
         // SAFETY: no thread ever ran in this space.
@@ -491,6 +512,28 @@ pub fn spawn_driver(me: Current, request: SpawnRequest, device: Device) -> Resul
     spawn_with_devices(me, name, elf, info, devices, Priority::URGENT)
 }
 
+/// Starts a program from the caller's memory as a child of process `parent`, but with the rights of
+/// the system. Only for Guardian, which has asked an administrator.
+pub fn spawn_for(me: Current, request: SpawnRequest, parent: u64) -> Result<u64, isize> {
+    if user(me, 0) != Ok(0) || !ipc::offers(me.pid, SVC_GUARDIAN.as_bytes()) {
+        return Err(errno::EPERM);
+    }
+    let SpawnRequest {
+        name,
+        name_len,
+        elf,
+        elf_len,
+        info,
+        info_len,
+    } = request;
+    with_copy(me, (elf, elf_len), (info, info_len), |elf, start| {
+        let mut short = [0; PROCESS_NAME];
+        let name = read_name(me, (name, name_len), &mut short);
+        let origin = Origin::SystemChildOf(parent);
+        spawn_as(origin, name, elf, Priority::NORMAL, DeviceList::NONE, start)
+    })
+}
+
 /// Whether process `pid` exists and has not ended.
 pub fn running(pid: u64) -> bool {
     let table = TABLE.lock();
@@ -520,7 +563,8 @@ fn spawn_with_devices(
     with_copy(me, elf, info, |buffer, start| {
         let mut short = [0; PROCESS_NAME];
         let named = read_name(me, name, &mut short);
-        spawn_as(None, named, buffer, me.pid, priority, devices, start)
+        let origin = Origin::ChildOf(me.pid);
+        spawn_as(origin, named, buffer, priority, devices, start)
     })
 }
 
@@ -1211,11 +1255,11 @@ fn system_pids(table: &mut Table) -> [u64; MAX_PROCESSES] {
     let mut found = [0; MAX_PROCESSES];
     let started_by_kernel: [u64; MAX_PROCESSES] = core::array::from_fn(|i| {
         Some(&table.processes[i])
-            .filter(|p| p.parent == 0)
+            .filter(|p| p.kernel_started())
             .map_or(0, |p| p.pid)
     });
     for (place, process) in found.iter_mut().zip(&table.processes) {
-        let parent_is_kernel = process.parent == 0;
+        let parent_is_kernel = process.kernel_started();
         let parent_is_init = started_by_kernel.contains(&process.parent)
             && table
                 .processes
@@ -1233,11 +1277,11 @@ fn system_pids(table: &mut Table) -> [u64; MAX_PROCESSES] {
 /// to the swap file and end when there is no memory.
 fn is_ordinary(table: &Table, index: usize) -> bool {
     let process = &table.processes[index];
-    let started_by_system = process.parent == 0
+    let started_by_system = process.kernel_started()
         || table
             .processes
             .iter()
-            .any(|p| p.pid == process.parent && p.parent == 0 && p.name.starts_with(b"init"));
+            .any(|p| p.pid == process.parent && p.kernel_started() && p.name.starts_with(b"init"));
     process.pid != 0
         && process.exit_code.is_none()
         && process.devices == DeviceList::NONE
@@ -1353,10 +1397,10 @@ pub fn signal(me: Current, target: isize, n: u32) -> Result<(), isize> {
         return Err(errno::EPERM);
     }
     if n != 0 {
-        threads
-            .into_iter()
-            .flatten()
-            .for_each(|t| sched::signal::raise(t, n));
+        // Not `into_iter`, which copies the list several times on the small stack of the kernel.
+        for thread in threads.iter().flatten() {
+            sched::signal::raise(*thread, n);
+        }
     }
     Ok(())
 }
@@ -1401,15 +1445,27 @@ pub fn group(me: Current, pid: u64) -> Result<u64, isize> {
     process.map(|p| p.group).ok_or(errno::ESRCH)
 }
 
+/// Stands for an ancestor that does not count. No process has this number.
+const NOBODY: u64 = u64::MAX;
+
 /// Parent, grandparent and so on, as far as they still run. `0` marks the end.
-pub fn ancestors(pid: u64) -> [u64; 8] {
+///
+/// `trusted`: for a program of the system, only those that work for the system too. Guardian starts
+/// such a program below one of an account, which must not pass off its own services as those of the
+/// system.
+pub fn ancestors(pid: u64, trusted: bool) -> [u64; 8] {
     let mut table = TABLE.lock();
+    let system = table.get(pid).is_some_and(|process| process.user == 0);
     let mut current = pid;
     core::array::from_fn(|_| {
         if current != 0 {
             current = table.get(current).map_or(0, |process| process.above());
         }
-        current
+        let of_system = current == 0 || table.get(current).is_some_and(|p| p.user == 0);
+        match trusted && system && !of_system {
+            true => NOBODY,
+            false => current,
+        }
     })
 }
 

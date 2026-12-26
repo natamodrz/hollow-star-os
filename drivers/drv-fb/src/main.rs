@@ -268,11 +268,15 @@ fn serve() -> Result<()> {
             Some(mut packet) => {
                 let result = match msg.tag {
                     MSG_FB_GET_INFO => Ok(()),
-                    MSG_FB_PRESENT => screen.present(&packet),
-                    // The desktop must know the size.
-                    MSG_FB_SET_MODE if process_user(msg.sender_pid as usize) != Ok(0) => {
+                    // Only the desktop changes what is on the screen. Another program could draw
+                    // over the question of Guardian.
+                    MSG_FB_PRESENT | MSG_FB_SET_MODE | MSG_FB_SET_POSITION
+                    | MSG_FB_CURSOR_IMAGE | MSG_FB_CURSOR_MOVE
+                        if process_user(msg.sender_pid as usize) != Ok(0) =>
+                    {
                         Err(errno::EPERM)
                     }
+                    MSG_FB_PRESENT => screen.present(&packet),
                     MSG_FB_SET_MODE => {
                         // The frame is too small or large now.
                         (screen.frame, screen.shift) = (None, [0; 2]);

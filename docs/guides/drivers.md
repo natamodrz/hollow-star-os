@@ -40,6 +40,10 @@ loop {
 }
 ```
 
+   Only programs of the system (user `0`) may register a name that starts with `svc.`. A driver that
+   can show or change private things checks who asks: `drv-ps2` and `drv-fb` answer a caller only if
+   `libdelta::process_user(msg.sender_pid as usize)` is `Ok(0)`.
+
 4. **Using the hardware:** `in`/`out` instructions in an `unsafe` block with a `// SAFETY:` comment
    (the kernel granted these ports to this program).
 

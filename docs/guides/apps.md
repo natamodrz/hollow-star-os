@@ -146,5 +146,11 @@ and receive `TrayEvent::SessionEnd` on logout. Use `order >= 100` for third-part
 bell. `client::notify_ask` adds up to two buttons; keep a `TrayIcon` (it need not be visible) and wait
 for `TrayEvent::Notice(<button>)`. The question vanishes when the program ends.
 
+**Rights of an administrator:** a program cannot take them for itself. It starts
+`/system/bin/sudo <command> [arguments]`; Guardian then shows the whole command in its own window,
+asks for the password and starts exactly this command. Never ask for a password in a window of your
+own. Exit code `1` means that it was not allowed. Programs of accounts cannot offer services whose
+name starts with `svc.`: use another prefix, or a private service.
+
 **Done when:** `./delta.sh ci` passes and the image built by `./delta.sh build` contains
 `/system/apps/<Name>.hsapp/exec` (`apps/disk-apps.txt` has the line that puts it there).

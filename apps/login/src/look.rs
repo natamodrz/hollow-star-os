@@ -585,8 +585,19 @@ fn chosen(canvas: &mut Canvas, login: &Login, layout: &Layout, now: u64) {
     );
     round_button(canvas, ball, edge, colors);
     if wrong {
-        let text = tr("The password is wrong.", "Hasło jest złe.");
-        canvas.text(&font::TEXT, x, field.y + field.h + 12, text, colors.wrong);
+        let mut text = Text::<64>::default();
+        let _ = match login.waits {
+            0 => write!(text, "{}", tr("The password is wrong.", "Hasło jest złe.")),
+            seconds => write!(
+                text,
+                "{} {seconds} s.",
+                tr(
+                    "Too many wrong passwords. Wait",
+                    "Za dużo złych haseł. Poczekaj"
+                )
+            ),
+        };
+        canvas.text(&font::TEXT, x, field.y + field.h + 12, &text, colors.wrong);
     } else if login.locked == Some(login.chosen) {
         let text = tr("The screen is locked.", "Ekran jest zablokowany.");
         canvas.text(

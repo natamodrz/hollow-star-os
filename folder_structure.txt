@@ -56,6 +56,9 @@ hollow-star-os/
 │   ├── netstack/             # TCP/IP stack of svc.net: ARP, IPv4, ICMP, UDP, TCP, DHCP, SNTP (ntp.rs) (no heap, host tests)
 │   ├── libdelta-posix/       # C/C++ library (stdio, stdlib, math.h/libm, cxxabi, GLES/gl.h + libGLESv1_CM.a, GLES2/gl2.h + libGLESv2.a in src/gles2, CL/cl.h + libOpenCL.a in src/cl, files, pipes, fork/exec, posix_spawn, folders, time, pthread 1:1 SMP, signal.rs, terminal.rs, socket.rs, local.rs (AF_UNIX), events.rs (epoll, eventfd, timerfd), audio.rs, window.rs with raw keys, random.rs) and C headers (delta/window.h, delta/audio.h, delta/program.h)
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc
+│   ├── guardian/             # Guardian: guardian-core (who may ask, what is shown and passed on; no system, host tests)
+│   │   ├── server/           # Ring-3 server svc.guardian: the question in its window, starts the program after the answer
+│   │   └── sudo/             # The command sudo
 │   ├── pipes/                # Pipes, AF_UNIX sockets, shared memory and timers (svc.pipe) for programs in C
 │   ├── wayland/              # Wayland server: windows of programs from Linux on the desktop (client.rs, requests.rs, surface.rs, screen.rs, input.rs, popup.rs, cursor.rs, clipboard.rs, keymap.xkb), and the window manager of X11 programs (x11.rs)
 │   ├── pty/                  # Terminal of programs in a pseudoterminal (forkpty): their svc.uart
@@ -63,7 +66,7 @@ hollow-star-os/
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Kernel console star> (serial port, and /system/bin/star in the Terminal; login.rs, hardware.rs)
-│   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), notifications with their panel (notify.rs) and help (svc.desktop)
+│   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), notifications with their panel (notify.rs), the window of Guardian (guard.rs) and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── user-eh.ld            # The same for C++ programs of tools/delta-cxx: keeps .eh_frame for exceptions

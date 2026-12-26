@@ -77,6 +77,7 @@ Ctrl+N = New picture|Nowy obrazek
 icon = terminal
 group = programs
 Bash = The shell of every Terminal|Powłoka każdego Terminala
+sudo <command>|sudo <polecenie> = Run one command as administrator; Guardian asks for the password in its own window|Uruchom jedno polecenie jako administrator; o hasło pyta Guardian we własnym oknie
 ls, cat, grep, ... = Commands of BusyBox|Polecenia BusyBox
 /system/bin = Commands, also installed ones|Polecenia, także zainstalowane
 Ctrl + C, Ctrl + Z = Stop or pause a program|Przerwij lub wstrzymaj program

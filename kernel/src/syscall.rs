@@ -220,6 +220,8 @@ fn run(
 
         SyscallId::Foreign => foreign::control(me, [a, b, c, d]),
 
+        SyscallId::SpawnFor => spawn_for(me, a, b as u64, compat32),
+
         SyscallId::ShmPages => shm_pages(me, a, b, c, d),
         SyscallId::ShmAllowProcess => shm::allow(me, a, b as u64).map(done),
         SyscallId::ShmGrow => shm::grow(me, a, b).map(done),
@@ -282,6 +284,13 @@ fn process_list(me: Current, to: usize, most: usize) -> Result<usize, isize> {
         user::write_value(me.space, to + i * size_of::<ProcessInfo>(), info)?;
     }
     Ok(count)
+}
+
+/// See [`SyscallId::SpawnFor`].
+#[inline(never)]
+fn spawn_for(me: Current, request: usize, parent: u64, compat32: bool) -> Result<usize, isize> {
+    let request = read_spawn_request(me, request, compat32)?;
+    proc::spawn_for(me, request, parent).map(|pid| pid as usize)
 }
 
 /// See [`SyscallId::ProcessStatus`].

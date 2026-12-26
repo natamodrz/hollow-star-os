@@ -31,7 +31,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
 | **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (POSIX + `fork`/`exec` + Bash/BusyBox + `mmap`/`socketpair` + 1:1 SMP `pthread` 0.7.100 + API C audio/okna/entropia 0.7.98 + 32-bit na `x86_64` 0.7.103; serwer Wayland 0.7.148, `libwayland` 0.7.150, X11 przez Xwayland 0.7.155, schowek, menu, kursory i paczki 0.7.156) |
 | **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` | ⬜ Nierozpoczęty |
-| **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall, skaner integralności i `sudo` z oknem na pulpicie | ⬜ Nierozpoczęty |
+| **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall, skaner integralności i `sudo` z oknem na pulpicie | 🟡 Etap 1: `svc.guardian` i `sudo` z chronionym oknem |
 | **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet | ⬜ Nierozpoczęty |
 | **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI | 🟡 Częściowo |
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | 🟡 Częściowo (0.7.99: strumieniowy updater z paskiem postępu, SHA-256, kopia `.old` i `system-<arch>.hspkg`; brakuje podpisów TBA-9 i auto-rollbacku) |
@@ -199,15 +199,15 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 
 ## TBA-9 — Guardian
 
-**Stan:** ⬜ Nierozpoczęty.
+**Stan:** 🟡 Etap 1 gotowy: `svc.guardian`, `sudo` i chronione okno (opis w `docs/architecture.md`, „Guardian”). Następny etap: podpisy, potem firewall. Skaner i TPM później.
 - Podpisy Ed25519 dla sterowników `.dkex`, bibliotek i aplikacji, z trybem deweloperskim dla `root`.
 - Firewall z regułami dla każdej aplikacji.
 - Skaner plików z pendrive'ów i sumy kontrolne `/system`, z niskim priorytetem.
 - **Sprzętowy TPM (nie wymagany, ale zalecany):** jeśli komputer ma TPM 1.2 lub 2.0, Guardian zapisuje w nim pomiary jądra i sterowników (PCR) i trzyma klucze, np. do szyfrowania `/user`. Bez TPM wszystko działa tak samo, tylko bez tej ochrony; Ustawienia pokazują, czy TPM jest używany.
-- **`sudo` z oknem na pulpicie (życzenie z 2026-12-24, na później):** `sudo <polecenie>` w terminalu nie pyta o hasło w terminalu, tylko Guardian pokazuje okno na pulpicie. Okno mówi, który program prosi i jakie polecenie ma się wykonać.
+- ✅ **`sudo` z oknem na pulpicie (życzenie z 2026-12-24, etap 1):** `sudo <polecenie>` w terminalu nie pyta o hasło w terminalu, tylko Guardian pokazuje okno na pulpicie. Okno mówi, który program prosi i jakie polecenie ma się wykonać.
   - Hasło wpisuje się tylko w tym oknie, więc terminal ani uruchomiony w nim program go nie widzą. Inne programy nie mogą tego okna zasłonić, kliknąć ani czytać z niego klawiszy.
-  - Prosić mogą tylko konta administratorów. Zgoda dotyczy jednego polecenia; krótkie zapamiętanie zgody jest do ustalenia.
-  - Sposób potwierdzenia jest wymienny: najpierw hasło, potem **odcisk palca** (potrzebny sterownik czytnika), a hasło zostaje jako zapas. Z tego samego skorzystają ekran logowania i blokada.
+  - Prosić mogą tylko konta administratorów. Zgoda dotyczy jednego polecenia i nie jest zapamiętywana.
+  - Sposób potwierdzenia jest wymienny: najpierw hasło, potem **odcisk palca** (potrzebny sterownik czytnika), a hasło zostaje jako zapas. Ekran logowania i blokada już pytają Guardiana o hasło (`MSG_GUARDIAN_CONFIRM`), ze wspólnym limitem prób.
   - Bez pulpitu (konsola tekstowa i szeregowa, `star>`) `sudo` pyta zwyczajnie w konsoli: `Password: `, a wpisywanych znaków nie widać.
 - **Gotowe, gdy:** zmieniony `.dkex` nie zostanie załadowany, a `sudo` w terminalu wykona polecenie dopiero po haśle w oknie na pulpicie.
 

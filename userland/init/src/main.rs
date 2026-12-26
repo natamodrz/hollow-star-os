@@ -8,7 +8,7 @@ mod drivers;
 
 use libdelta::delta_abi::{
     DesktopPacket, IpcMessage, MSG_DESKTOP_CONNECT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_START_STEP, SVC_DESKTOP, SVC_UART, SVC_VFS, pack_msg,
+    MSG_DESKTOP_START_STEP, SVC_DESKTOP, SVC_GUARDIAN, SVC_UART, SVC_VFS, pack_msg,
 };
 use libdelta::{
     fs, port_call, println, service_lookup, sleep_ms, spawn_elf, sys_caps, wait_for_service,
@@ -19,6 +19,7 @@ static VFSD: &[u8] = include_bytes!(env!("PROGRAM_VFSD"));
 static NETFS: &[u8] = include_bytes!(env!("PROGRAM_NETFS"));
 static SWAPD: &[u8] = include_bytes!(env!("PROGRAM_SWAPD"));
 static PIPES: &[u8] = include_bytes!(env!("PROGRAM_PIPES"));
+static GUARDIAN: &[u8] = include_bytes!(env!("PROGRAM_GUARDIAN"));
 static SHELL: &[u8] = include_bytes!(env!("PROGRAM_SHELL"));
 
 #[unsafe(no_mangle)]
@@ -79,6 +80,12 @@ fn start_files() {
     // Connects to other computers only when the user asks for it.
     if let Err(code) = spawn_elf("netfs", NETFS) {
         println!("[init]   Cannot start the server of network drives: error {code}");
+    }
+    // Asks before a program gets the rights of the system.
+    match spawn_elf("guardian", GUARDIAN) {
+        // The checks after this look at the free memory.
+        Ok(_) => _ = wait_for_service(SVC_GUARDIAN),
+        Err(code) => println!("[init]   Cannot start Guardian: error {code}"),
     }
     wait_for_service(SVC_VFS);
     let mut count = 0;

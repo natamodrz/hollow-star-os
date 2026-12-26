@@ -12,8 +12,11 @@ mod look;
 use core::cell::Cell;
 use glass::Overlay;
 
-use libdelta::delta_abi::{ClockPacket, KeyCode, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, errno};
-use libdelta::{Shm, clock, fs, println, uptime_ms};
+use libdelta::delta_abi::{
+    ClockPacket, GUARDIAN_WAIT, GUARDIAN_WRONG, KeyCode, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    errno,
+};
+use libdelta::{Shm, clock, fs, guardian, println, uptime_ms};
 use libdelta_ui::accounts::{People, login_settings, people};
 use libdelta_ui::aurora::{self, Look, blend, sine};
 use libdelta_ui::client::{self, Event, Pointer, Window, pixels};
@@ -62,6 +65,8 @@ pub struct Login {
     menu: Option<usize>,
     /// When the password was wrong.
     wrong: Option<u64>,
+    /// Seconds until Guardian looks at the next one, after too many wrong ones.
+    waits: u32,
     /// When the screen appeared, and since when it fades after logging in.
     started: u64,
     leaving: Option<u64>,
@@ -176,6 +181,7 @@ fn show(
         marked: 0,
         menu: None,
         wrong: None,
+        waits: 0,
         started: uptime_ms(),
         leaving: None,
         effects,
@@ -566,10 +572,25 @@ impl Login {
         self.scroll = self.scroll.clamp(least, top * 16);
     }
 
+    /// Logs in after Guardian has checked the password, which slows down guessing. The file server
+    /// checks it too.
+    fn confirm(&mut self, name: &str) -> libdelta::Result<()> {
+        match guardian::confirm(name, &self.password) {
+            Ok(reply) if reply.code == GUARDIAN_WRONG => Err(errno::EACCES),
+            Ok(reply) if reply.code == GUARDIAN_WAIT => {
+                self.waits = reply.number().div_ceil(1000);
+                Err(errno::EACCES)
+            }
+            // Nobody is locked out if Guardian does not run.
+            _ => fs::log_in(name, &self.password),
+        }
+    }
+
     fn log_in(&mut self) {
         let person = self.people.all[self.chosen];
         keep_last(&person.name);
-        match fs::log_in(&person.name, &self.password) {
+        self.waits = 0;
+        match self.confirm(&person.name) {
             Ok(()) => {
                 // With the volume and the sounds of this account.
                 sound::settings_changed();

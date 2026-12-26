@@ -180,6 +180,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "guardian"
+version = "0.7.166"
+dependencies = [
+ "guardian-core",
+ "libdelta",
+ "libdelta-ui",
+ "vfs-core",
+]
+
+[[package]]
+name = "guardian-core"
+version = "0.7.166"
+dependencies = [
+ "delta-abi",
+ "vfs-core",
+]
+
+[[package]]
 name = "hal-core"
 version = "0.7.166"
 
@@ -530,6 +548,16 @@ version = "0.7.166"
 dependencies = [
  "libdelta",
  "libdelta-ui",
+]
+
+[[package]]
+name = "sudo"
+version = "0.7.166"
+dependencies = [
+ "guardian-core",
+ "libdelta",
+ "libdelta-ui",
+ "vfs-core",
 ]
 
 [[package]]

@@ -1,0 +1,13 @@
+[package]
+name = "guardian-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rules of Guardian: who may run something as the system, what is shown and what is passed on"
+
+[lib]
+name = "guardian_core"
+
+[dependencies]
+delta-abi = { path = "../delta-abi" }
+vfs-core = { path = "../../fs" }

@@ -5,6 +5,7 @@
 
 mod auto;
 mod graphics;
+mod guardian;
 mod input;
 mod load;
 mod sound;
@@ -95,6 +96,9 @@ fn delta_main() -> usize {
 }
 
 fn run() -> Result<()> {
+    if let Some(mode) = guardian::wanted() {
+        return guardian::run(mode);
+    }
     let mut window = Window::growable("Tests", WIDTH, HEIGHT)?;
     if auto::wanted() {
         return auto::run(&mut window);

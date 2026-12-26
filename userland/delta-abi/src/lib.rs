@@ -308,6 +308,9 @@ pub const MSG_GUARDIAN_RUN: u64 = 0x7E0;
 /// Checks a password as Guardian does, for the login screen and the screen lock: only for programs of
 /// the system. Reply as for [`MSG_GUARDIAN_RUN`], without `data`.
 pub const MSG_GUARDIAN_CONFIRM: u64 = 0x7E1;
+/// The network server asks whether the application of process `flags` may use the network. There is
+/// no reply: Guardian asks the person at the computer and sends [`MSG_NET_RULE`].
+pub const MSG_GUARDIAN_NETWORK: u64 = 0x7E2;
 pub const GUARDIAN_OK: u32 = 0;
 /// The window was closed.
 pub const GUARDIAN_CANCELLED: u32 = 1;
@@ -569,6 +572,14 @@ pub const MSG_NET_SHARE: u64 = 0x5AD;
 /// Reads [`NET_CONFIG`] again and uses it. Anyone may ask: only administrators may write the
 /// file (Standard edition).
 pub const MSG_NET_RELOAD: u64 = 0x5AE;
+/// What the firewall does with an application (Standard edition). To the network server, only from the
+/// system: `flags` = `1` to let the one in `data` use the network, `0` to stop it, until the rules are
+/// read again. An empty one: the file with the rules has changed.
+pub const MSG_NET_RULE: u64 = 0x5AF;
+/// Application number `flags` that has used the network since the start (Standard edition). Reply:
+/// its text, and `1` in `flags` if it may, `0` if not, [`NET_NO_APP`] if there is none.
+pub const MSG_NET_APPS: u64 = 0x5B0;
+pub const NET_NO_APP: u32 = u32::MAX;
 /// Settings of the network for the whole computer: lines `mode=auto|manual|off`, and for
 /// `manual` also `address=`, `mask=`, `gateway=` and `dns=` (`a.b.c.d`).
 pub const NET_CONFIG: &str = "/system/config/network.cfg";
@@ -983,6 +994,7 @@ pub enum SyscallId {
     /// [`SpawnRequest`]. Returns only on errors. Standard edition.
     Exec = 9,
     PortCreate = 10,
+    /// Waits for room at the port, unless the third argument is [`PORT_NO_WAIT`] (Standard edition).
     PortSend = 11,
     PortRecv = 12,
     PortCall = 13,
@@ -1136,6 +1148,14 @@ pub enum SyscallId {
     /// edition): `arg0` points to a [`SpawnRequest`], `arg1` = the parent. Only for the process that
     /// offers [`SVC_GUARDIAN`], else `EPERM`.
     SpawnFor = 128,
+    /// Which application process `arg0` belongs to (Standard edition): writes the text of
+    /// [`Self::SetChildApp`] to `arg1` (at most [`APP_NAME`] bytes) and returns its length, `0` if the
+    /// system started it without one. `EPERM` for processes of other users, unless the system asks.
+    ProcessApp = 129,
+    /// Text at `arg0` with `arg1` bytes (at most [`APP_NAME`]) that programs started by the caller get
+    /// from now on (Standard edition). They pass it on to all of theirs. Only processes of the
+    /// system (user `0`) may call it; others get `EPERM`.
+    SetChildApp = 130,
 }
 
 impl SyscallId {
@@ -1211,6 +1231,8 @@ impl SyscallId {
             126 => Some(Self::Swap),
             127 => Some(Self::Foreign),
             128 => Some(Self::SpawnFor),
+            129 => Some(Self::ProcessApp),
+            130 => Some(Self::SetChildApp),
             _ => None,
         }
     }
@@ -1307,6 +1329,10 @@ pub struct ProcessInfo {
 }
 
 pub const PROCESS_NAME: usize = 24;
+/// [`SyscallId::PortSend`] returns `EAGAIN` instead of waiting.
+pub const PORT_NO_WAIT: usize = 1;
+/// Longest text of [`SyscallId::SetChildApp`].
+pub const APP_NAME: usize = 96;
 
 /// More about one running program (Standard edition), see [`SyscallId::ProcessStatus`].
 #[repr(C)]

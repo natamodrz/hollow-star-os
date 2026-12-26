@@ -31,10 +31,10 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-6** | Pamięć wymiany i oszczędzanie energii | M5 | Dużo okien przy 256 MiB – 1 GiB RAM, uśpienie, stan baterii | 🟡 Częściowo |
 | **TBA-7** | Portowanie z Linuksa, BusyBox i Bash, X11 i Wayland | M5, TBA-1 | Programy z kodu źródłowego, także okienkowe, jako `.hsapp` dla `x86` i `x86_64` | 🟡 W toku (POSIX + `fork`/`exec` + Bash/BusyBox + `mmap`/`socketpair` + 1:1 SMP `pthread` 0.7.100 + API C audio/okna/entropia 0.7.98 + 32-bit na `x86_64` 0.7.103; serwer Wayland 0.7.148, `libwayland` 0.7.150, X11 przez Xwayland 0.7.155, schowek, menu, kursory i paczki 0.7.156) |
 | **TBA-8** | Receptury budowania | M5 | Jedno polecenie od źródeł do obrazu `.iso` | ⬜ Nierozpoczęty |
-| **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall, skaner integralności i `sudo` z oknem na pulpicie | 🟡 Etap 1: `svc.guardian` i `sudo` z chronionym oknem |
+| **TBA-9** | Guardian | TBA-5 | Podpisy sterowników, firewall, skaner integralności i `sudo` z oknem na pulpicie | 🟡 Etapy 1 i 2: `sudo` z chronionym oknem, podpisy, firewall; brakuje skanera i TPM |
 | **TBA-10** | SDK i zdalny debugger | Sieć | Wgrywanie i debugowanie aplikacji przez Ethernet | ⬜ Nierozpoczęty |
 | **TBA-11** | Kod czytelny dla ludzi | — | Projekt da się utrzymać bez AI | 🟡 Częściowo |
-| **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | 🟡 Częściowo (0.7.99: strumieniowy updater z paskiem postępu, SHA-256, kopia `.old` i `system-<arch>.hspkg`; brakuje podpisów TBA-9 i auto-rollbacku) |
+| **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | 🟡 Częściowo (0.7.99: strumieniowy updater z paskiem postępu, SHA-256, kopia `.old` i `system-<arch>.hspkg`; podpisy Ed25519 z TBA-9; brakuje auto-rollbacku) |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem | 🟡 Częściowo |
 | **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | ✅ Gotowe (poradniki w `docs/guides/` + osobne repozytorium `hollow-star-os-docs` EN/PL i `agentic/`) |
 | **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | 🟡 W toku (0.7.159: Debian 13 jako paczka, z `apt` i wątkami, tylko `x86_64`) |
@@ -199,9 +199,10 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 
 ## TBA-9 — Guardian
 
-**Stan:** 🟡 Etap 1 gotowy: `svc.guardian`, `sudo` i chronione okno (opis w `docs/architecture.md`, „Guardian”). Następny etap: podpisy, potem firewall. Skaner i TPM później.
-- Podpisy Ed25519 dla sterowników `.dkex`, bibliotek i aplikacji, z trybem deweloperskim dla `root`.
-- Firewall z regułami dla każdej aplikacji.
+**Stan:** 🟡 Etapy 1 i 2 gotowe (opis w `docs/architecture.md`, „Guardian”): `svc.guardian`, `sudo` i chronione okno, podpisy, tryb deweloperski, firewall. Skaner i TPM później.
+- ✅ **Podpisy Ed25519 (etap 2)** dla sterowników `.dkex`, paczek i aktualizacji. Klucze prywatne są na dwóch komputerach autora, nigdy w repozytorium ani na GitHubie. Sterownik bez podpisu nie startuje, a paczka bez podpisu, która zmienia system, wymaga zgody w oknie Guardiana. Biblioteki nie mają osobnych podpisów, bo system nie ładuje bibliotek z dysku; chronią je podpisy paczek i aktualizacji.
+- ✅ **Tryb deweloperski (etap 2):** `sudo guard developer on` i `sudo guard trust <klucz> <nazwa>` albo Ustawienia → Guardian. Wtedy liczą się też własne klucze. Bez podpisu nadal nic nie startuje.
+- ✅ **Firewall dla każdej aplikacji (etap 2):** wpuść, pytaj albo zablokuj; `sudo guard firewall ...` albo Ustawienia → Guardian. Domyślnie wszystko jest wpuszczane.
 - Skaner plików z pendrive'ów i sumy kontrolne `/system`, z niskim priorytetem.
 - **Sprzętowy TPM (nie wymagany, ale zalecany):** jeśli komputer ma TPM 1.2 lub 2.0, Guardian zapisuje w nim pomiary jądra i sterowników (PCR) i trzyma klucze, np. do szyfrowania `/user`. Bez TPM wszystko działa tak samo, tylko bez tej ochrony; Ustawienia pokazują, czy TPM jest używany.
 - ✅ **`sudo` z oknem na pulpicie (życzenie z 2026-12-24, etap 1):** `sudo <polecenie>` w terminalu nie pyta o hasło w terminalu, tylko Guardian pokazuje okno na pulpicie. Okno mówi, który program prosi i jakie polecenie ma się wykonać.
@@ -230,9 +231,10 @@ W Decku aplikacje w tle są zamrażane. Na PC okna w tle mają działać dalej, 
 ## TBA-12 — Aktualizacje OTA
 
 **Stan:** 🟡 Częściowo (0.7.139).
-- **Zrobione (0.7.139):** aktualizacja prosto z wydań na GitHubie (HTTPS, wybór wersji testowych), podmiana wszystkich programów w `/system`, aktualizacja systemu w Hollow Star VM. Pliki sprawdza SHA-256 z tego samego wydania; osobnego podpisu jeszcze nie ma.
+- **Zrobione (0.7.139):** aktualizacja prosto z wydań na GitHubie (HTTPS, wybór wersji testowych), podmiana wszystkich programów w `/system`, aktualizacja systemu w Hollow Star VM. Pliki sprawdza SHA-256 z tego samego wydania.
+- **Zrobione (z etapem 2 Guardiana):** lista sum musi mieć podpis Ed25519 i zawierać `version`. Każde wydanie trzeba podpisać poleceniem `tools/sign-release.sh <wersja> --publish`, bo GitHub nie ma klucza; bez tego Aktualizacja je odrzuca.
 - **Zrobione (0.7.99):** nieblokująca aplikacja `Aktualizacja` (`apps/utilities/update`) ze strumieniowym pobieraniem/kopiowaniem w porcjach `256 KiB` i paskiem postępu, weryfikacją SHA-256 i nagłówka ELF przed zapisem, atomową podmianą `kernel-<arch>.elf` (z zachowaniem `kernel-<arch>.old.elf`), synchronizacją `/system/tray/*`, `/system/bin/*` i `/system/etc/*` przez `system-<arch>.hspkg` oraz zachowaniem `/user` i innych partycji.
-- **Brakuje:** podpisów Ed25519 przez Guardiana (TBA-9) i automatycznego powrotu w GRUB-ie po nieudanym starcie.
+- **Brakuje:** automatycznego powrotu w GRUB-ie po nieudanym starcie.
 - Pobieranie z GitHub Releases, osobno dla `x86` i `x86_64`.
 - Weryfikacja podpisu przez Guardiana przed zapisem.
 - Dwa zestawy systemu na dysku. Po nieudanym starcie program rozruchowy wraca do poprzedniego.
@@ -313,7 +315,8 @@ Małe programy na pulpicie, które pokazują dane i reagują na kliknięcia, prz
 
 **Stan:** 🟡 Etap 2 (dodatki) gotowy w 0.7.29, etap 1 (sterowniki) czeka na ładowanie `.dkex`.
 - **Zrobione (0.7.29):** format `.hspkg` w `fs/src/package.rs` (nagłówek `HSPKG`, opis `klucz=wartość`, `file=<rozmiar> <sha256> <ścieżka>`, potem pliki), `tools/hspkg.py` i `./delta.sh pack` do pakowania, program Paczki (Narzędzia, Ustawienia > Ogólne > Paczki). Pliki trafiają tylko do `/user/apps`, `/user/sounds` i `/user/Fonts`, więc paczka nie zmienia systemu. Wszystkie sumy SHA-256 są sprawdzane przed zapisem, a nieudana instalacja usuwa zapisane pliki. Opis zainstalowanej paczki zostaje w `/user/packages/<nazwa>.list`. Usuwanie pyta drugi raz i odmawia, gdy inna paczka jej potrzebuje.
-- **Brakuje:** podpisów (TBA-9), egzekwowania uprawnień (TBA-5; teraz tylko pokazane) oraz stron paczek w Ustawieniach i Pomocy. Paczki mogą mieć dowolny rozmiar od 0.7.123. (Ikony aplikacji użytkownika w Start działają od 0.7.95, instalacja per-użytkownik bez administratora od 0.7.97, a paczki `arch=x86` na `x86_64` od 0.7.103.)
+- **Zrobione (z etapem 2 Guardiana):** podpisy paczek i sterowników, polecenie `hspkg`.
+- **Brakuje:** egzekwowania uprawnień (TBA-5; teraz tylko pokazane) oraz stron paczek w Ustawieniach i Pomocy. Paczki mogą mieć dowolny rozmiar od 0.7.123. (Ikony aplikacji użytkownika w Start działają od 0.7.95, instalacja per-użytkownik bez administratora od 0.7.97, a paczki `arch=x86` na `x86_64` od 0.7.103.)
 
 Docelowo usługa `svc.installer` w Ring 3 instaluje paczki `.hspkg`. Tylko ona może zapisywać zainstalowane składniki systemu.
 - **Etap 1, sterowniki:** paczka zawiera sterownik `.dkex` dla `x86` i `x86_64` oraz listę obsługiwanych urządzeń PCI i USB. Instalator proponuje tylko sterowniki pasujące do komputera.

@@ -21,6 +21,16 @@ pub fn send(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
     blocking(|ipc| ipc.send(me.pid, me.thread, port, msg, &mut sched::wake))
 }
 
+/// Like [`send`], but `EAGAIN` if the port has no room now.
+pub fn try_send(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
+    let mut ipc = IPC.lock();
+    let sent = ipc.send(me.pid, me.thread, port, msg, &mut sched::wake)?;
+    sent.ok_or_else(|| {
+        ipc.abandon(me.thread);
+        errno::EAGAIN
+    })
+}
+
 /// Waits for a message, but at most `timeout_ms` unless that is `0`.
 pub fn receive(me: Current, port: usize, timeout_ms: usize) -> Result<IpcMessage, isize> {
     let next = |ipc: &mut Ipc| ipc.receive(me.pid, port, &mut sched::wake);

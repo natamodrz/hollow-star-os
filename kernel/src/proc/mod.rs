@@ -8,9 +8,9 @@ use core::ops::Range;
 use delta_abi::elf_machine::EM_386;
 use delta_abi::elf_machine::EM_AARCH64;
 use delta_abi::{
-    ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, ProcessStatus, START_INFO,
-    START_INFO_MAX, SVC_GUARDIAN, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig,
-    vm_prot,
+    APP_NAME, ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, ProcessStatus,
+    START_INFO, START_INFO_MAX, SVC_GUARDIAN, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno,
+    signal as sig, vm_prot,
 };
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr, PortRange};
@@ -47,6 +47,9 @@ const MAX_VM_PAGES: usize = 65_536;
 /// Runs ARM64 programs of the Deck edition (M7).
 static ARM64_RUNNER: &[u8] = include_bytes!(env!("PROGRAM_ARM64_RUNNER"));
 
+/// Text with zero bytes after it.
+type App = [u8; APP_NAME];
+
 struct Process {
     /// `0` = unused.
     pid: u64,
@@ -70,6 +73,9 @@ struct Process {
     /// The account the process works for (`0` = the system), and the one its new programs get.
     user: u32,
     child_user: u32,
+    /// The application it belongs to, for the firewall, and the one that its new programs get.
+    app: App,
+    child_app: App,
     /// Pages of memory of its own.
     pages: usize,
     /// Its pages in the swap file.
@@ -97,6 +103,8 @@ impl Process {
         resume: None,
         user: 0,
         child_user: 0,
+        app: [0; APP_NAME],
+        child_app: [0; APP_NAME],
         pages: 0,
         swapped: 0,
         ending: false,
@@ -304,6 +312,11 @@ fn start_process(
         Some(p) => (p.child_user, p.child_user),
         None => (0, 0),
     };
+    let (app, child_app) = match table.get(parent) {
+        Some(p) if keep_handlers => (p.app, p.child_app),
+        Some(p) => (p.child_app, p.child_app),
+        None => ([0; APP_NAME], [0; APP_NAME]),
+    };
     let signals = match keep_handlers {
         true => signals,
         false => signals.without_handlers(),
@@ -335,6 +348,8 @@ fn start_process(
         resume: None,
         user: owner,
         child_user: child_owner,
+        app,
+        child_app,
         pages,
         swapped: 0,
         ending: false,
@@ -1434,6 +1449,33 @@ pub fn set_child_user(me: Current, user: u32) -> Result<(), isize> {
         return Err(errno::EPERM);
     }
     process.child_user = user;
+    Ok(())
+}
+
+/// The application that process `pid` belongs to, and the length of its text.
+pub fn app(me: Current, pid: u64) -> Result<(App, usize), isize> {
+    let mut table = TABLE.lock();
+    let mine = table.get(me.pid).map_or(u32::MAX, |p| p.user);
+    let process = table.get(pid).filter(|p| pid != 0 && p.exit_code.is_none());
+    let process = process.ok_or(errno::ESRCH)?;
+    if mine != 0 && mine != process.user {
+        return Err(errno::EPERM);
+    }
+    let app = process.app;
+    let len = app.iter().position(|b| *b == 0).unwrap_or(APP_NAME);
+    Ok((app, len))
+}
+
+/// Sets the application of the programs that the caller starts. Only the system may.
+pub fn set_child_app(me: Current, at: usize, len: usize) -> Result<(), isize> {
+    let mut app = [0; APP_NAME];
+    user::read(me.space, at, app.get_mut(..len).ok_or(errno::EINVAL)?)?;
+    let mut table = TABLE.lock();
+    let process = table.get(me.pid).ok_or(errno::ESRCH)?;
+    if process.user != 0 {
+        return Err(errno::EPERM);
+    }
+    process.child_app = app;
     Ok(())
 }
 

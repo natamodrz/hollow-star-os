@@ -10,8 +10,10 @@
 pub mod access;
 pub mod command;
 pub mod files;
+pub mod firewall;
 pub mod limits;
 pub mod method;
+pub mod signed;
 
 use core::fmt;
 

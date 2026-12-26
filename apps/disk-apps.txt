@@ -15,6 +15,8 @@ shell /system/bin/star
 wayland /system/bin/wayland
 pty /system/bin/pty
 sudo /system/bin/sudo
+guard /system/bin/guard
+hspkg /system/bin/hspkg
 snake /system/apps/Snake.hsapp/exec
 bounce /system/apps/Bounce.hsapp/exec
 demo3d /system/apps/Demo3D.hsapp/exec

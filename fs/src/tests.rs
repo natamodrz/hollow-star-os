@@ -1823,6 +1823,12 @@ mod accounts_tests {
         assert!(!may(&jan, "/system/apps/x", Access::Write));
         assert!(!may(&jan, "system//apps", Access::Write));
         assert!(may(&ola, "/system/apps/x", Access::Write));
+        // Guardian changes this for administrators.
+        for path in ["/system/guardian", "/system//./guardian/keys", "/system/"] {
+            assert!(may(&jan, path, Access::Read));
+            assert!(!may(&jan, path, Access::Write) && !may(&ola, path, Access::Write));
+            assert!(may(&Caller::System, path, Access::Write));
+        }
         assert!(!may(&jan, "/user/ola/desktop/a.txt", Access::Read));
         assert!(!may(&jan, "/user//ola", Access::Write));
         assert!(may(&jan, "/user/jan/desktop", Access::Write));

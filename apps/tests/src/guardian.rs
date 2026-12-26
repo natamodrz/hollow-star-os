@@ -5,19 +5,23 @@
 //!   `shown` must appear, not `swapped`.
 //! - `exec guardian cover &`, then `sudo id`: after a while a window tries to cover the question and to
 //!   get its keys. It says which ones it got while it was hidden.
+//! - `exec guardian net` tries to get a socket and says how that ended, as every program does that
+//!   uses the network.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use libdelta::delta_abi::{
-    DESKTOP_GUARDIAN, DesktopPacket, FbPacket, GUARDIAN_NOT_ADMIN, GUARDIAN_OK, GuardianRequest,
-    IpcMessage, KbdPacket, KeyCode, MSG_DESKTOP_CONNECT, MSG_FB_PRESENT, MSG_GUARDIAN_RUN,
-    MSG_KBD_READ, MSG_KBD_USB_KEY, START_INFO, SVC_DESKTOP, SVC_FB, SVC_GUARDIAN, SVC_KBD, errno,
-    pack_msg, unpack_msg,
+    APP_NAME, DESKTOP_GUARDIAN, DesktopPacket, FbPacket, GUARDIAN_NOT_ADMIN, GUARDIAN_OK,
+    GuardianRequest, IpcMessage, KbdPacket, KeyCode, MSG_DESKTOP_CONNECT, MSG_FB_PRESENT,
+    MSG_GUARDIAN_NETWORK, MSG_GUARDIAN_RUN, MSG_KBD_READ, MSG_KBD_USB_KEY, MSG_NET_RULE,
+    START_INFO, SVC_DESKTOP, SVC_FB, SVC_GUARDIAN, SVC_KBD, SVC_NET, errno, pack_msg, unpack_msg,
 };
+use libdelta::net::Socket;
 use libdelta::{
-    Result, Shm, fs, guardian, port_call, port_create, println, process_user, service_lookup,
-    service_register, service_register_for_children, sleep, thread_create, uptime_ms, wait_pid,
+    Result, Shm, fs, guardian, port_call, port_create, println, process_app, process_user,
+    service_lookup, service_register, service_register_for_children, sleep, thread_create,
+    uptime_ms, wait_pid,
 };
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::{Rect, WARN_RED};
@@ -35,6 +39,7 @@ pub fn run(mode: &str) -> Result<()> {
     match mode {
         "swap" => swap(),
         "cover" => cover(),
+        "net" => net(),
         _ => refused(),
     }
 }
@@ -98,10 +103,46 @@ fn refused() -> Result<()> {
     let drawn = port_call(service_lookup(SVC_FB)?, &pack_msg(MSG_FB_PRESENT, &picture))?;
     let status = unpack_msg::<FbPacket>(&drawn).map_or(0, |packet| packet.status);
     check("drawing on the screen", status as isize == errno::EPERM);
+    // What Guardian and the firewall go by.
+    for path in ["/system/guardian/keys", "/system/guardian/firewall"] {
+        check(path, fs::write(path, b"developer=on\nnew=allow\n").is_err());
+    }
+    check(
+        "a folder in the place of the rules",
+        fs::make_dir("/system/guardian/x").is_err() && fs::remove("/system/guardian/keys").is_err(),
+    );
+    check(
+        "another name for the firewall",
+        libdelta::set_child_app("Update") == Err(errno::EPERM),
+    );
+    // As the network server has it from the kernel, not from the name of this program.
+    let mut app = [0; APP_NAME];
+    let len = process_app(libdelta::getpid(), &mut app)?;
+    println!("app: {}", core::str::from_utf8(&app[..len]).unwrap_or("?"));
+    if let Ok(server) = service_lookup(SVC_NET) {
+        let mut rule = IpcMessage::from_bytes(MSG_NET_RULE, &app[..len]);
+        rule.flags = 1;
+        let answer = port_call(server, &rule)?;
+        check("a rule from a program", answer.flags != 0);
+    }
+    let mut question = IpcMessage::new(MSG_GUARDIAN_NETWORK);
+    question.flags = libdelta::getpid() as u32;
+    let answer = port_call(service_lookup(SVC_GUARDIAN)?, &question)?;
+    check(
+        "a question about the network",
+        answer.flags == GUARDIAN_NOT_ADMIN,
+    );
     match failed {
         0 => println!("GUARDIAN ATTACKS REFUSED"),
         failed => println!("GUARDIAN: {failed} ATTACKS WORKED"),
     }
+    Ok(())
+}
+
+fn net() -> Result<()> {
+    let start = uptime_ms();
+    let result = Socket::udp().map(drop);
+    println!("NET: {result:?} after {} ms", uptime_ms() - start);
     Ok(())
 }
 

@@ -8,7 +8,10 @@
 //! file server, and the password from the keyboard, in a window that only Guardian can open
 //! (`userland/desktop/src/guard.rs`). Everything that the answer is about is read before the
 //! question, and nothing is read again after it.
+//!
+//! It also asks for the firewall whether an application may use the network (`network.rs`).
 
+mod network;
 mod programs;
 mod question;
 
@@ -22,8 +25,8 @@ use guardian_core::method::{self, Proof};
 use libdelta::delta_abi::{
     GUARDIAN_ASK, GUARDIAN_AWAY, GUARDIAN_BUSY, GUARDIAN_CANCELLED, GUARDIAN_FAILED,
     GUARDIAN_FILES, GUARDIAN_NOT_ADMIN, GUARDIAN_NOT_FOUND, GUARDIAN_OK, GUARDIAN_WAIT,
-    GUARDIAN_WRONG, GuardianRequest, IpcMessage, MSG_GUARDIAN_CONFIRM, MSG_GUARDIAN_RUN,
-    START_INFO_MAX, SVC_GUARDIAN, errno, signal,
+    GUARDIAN_WRONG, GuardianRequest, IpcMessage, MSG_GUARDIAN_CONFIRM, MSG_GUARDIAN_NETWORK,
+    MSG_GUARDIAN_RUN, START_INFO_MAX, SVC_GUARDIAN, errno, signal,
 };
 use libdelta::{
     Result, Shm, fs, guardian, port_create, port_recv_timeout, port_reply, println, process_status,
@@ -96,6 +99,13 @@ impl Server {
         let Ok(mut msg) = port_recv_timeout(self.port, ms) else {
             return;
         };
+        if msg.tag == MSG_GUARDIAN_NETWORK {
+            // From the network server, which does not wait. Others could only annoy.
+            return match process_user(msg.sender_pid as usize) {
+                Ok(0) => self.network(msg.flags as usize),
+                _ => self.answer(&msg, (GUARDIAN_NOT_ADMIN, 0)),
+            };
+        }
         let mut data = msg.data;
         // The password does not stay in memory.
         clear(&mut msg.data);

@@ -1,0 +1,17 @@
+[package]
+name = "hspkg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command that shows, checks and installs packages (.hspkg)"
+
+[[bin]]
+name = "hspkg"
+test = false
+bench = false
+
+[dependencies]
+guardian-core = { path = "../../../userland/guardian" }
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }
+vfs-core = { path = "../../../fs" }

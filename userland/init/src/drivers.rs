@@ -8,12 +8,21 @@
 //! ```
 //!
 //! A driver gets one device; a second matching device starts the driver again.
+//!
+//! A driver can do everything with its device, and through it often with the whole computer. So only
+//! drivers with a right signature start (`guardian_core::signed`): those of Hollow Star OS, and in
+//! developer mode those of the keys that the owner of the computer trusts.
 
+use guardian_core::signed::{self, Author, DRIVER_SIGNATURE, OWN_KEYS, Own};
 use libdelta::delta_abi::PciDeviceInfo;
-use libdelta::{Result, fs, pci_devices, println, spawn_driver};
+use libdelta::{Result, Shm, fs, pci_devices, println, spawn_driver};
+use vfs_core::sha256;
 
 const FOLDER: &str = "/system/Library/Extensions";
 const MOST: usize = 32;
+/// Bundle and digests of `Info` and `exec` of the drivers that were built with this program.
+const OWN_DRIVERS: &[(&str, [u8; 32], [u8; 32])] =
+    include!(concat!(env!("OUT_DIR"), "/drivers.rs"));
 
 pub fn start() {
     let mut devices = [PciDeviceInfo::default(); MOST];
@@ -24,8 +33,9 @@ pub fn start() {
     let Ok(list) = fs::list(FOLDER) else {
         return;
     };
-    let text = core::str::from_utf8(&list).unwrap_or("");
-    for line in text.lines() {
+    let keys = fs::read(OWN_KEYS);
+    let own = Own(keys.as_deref().map_or("", text_of));
+    for line in text_of(&list).lines() {
         let Some(bundle) = line
             .strip_prefix("[DIR]")
             .map(|name| name.trim().trim_end_matches('/'))
@@ -33,17 +43,29 @@ pub fn start() {
         else {
             continue;
         };
+        let mut wanted = None;
         for (index, place) in devices[..count].iter_mut().enumerate() {
             let device = *place;
             if device.owner != 0 {
                 continue;
             }
-            match matches(bundle, &device) {
-                Ok(true) => {}
-                _ => continue,
+            let info = match &wanted {
+                Some(info) => info,
+                None => wanted.insert(read(bundle, "Info")),
+            };
+            let Ok(info) = info else { break };
+            if !matches(text_of(info), &device) {
+                continue;
             }
             let name = bundle.trim_end_matches(".dkex");
-            match start_one(bundle, name, index) {
+            // What is checked is what starts: nothing is read again.
+            let program = read(bundle, "exec");
+            if let Ok(program) = &program
+                && !is_trusted(bundle, info, program, own)
+            {
+                break;
+            }
+            match program.and_then(|program| spawn_driver(name, &program, index)) {
                 Ok(pid) => {
                     place.owner = pid as u64;
                     println!(
@@ -57,6 +79,41 @@ pub fn start() {
     }
 }
 
+/// Whether the driver may start, with a line in the log if not.
+fn is_trusted(bundle: &str, info: &[u8], program: &[u8], own: Own) -> bool {
+    let digests = (sha256::digest(info), sha256::digest(program));
+    let built_in = |(name, info, exec): &(&str, _, _)| *name == bundle && (*info, *exec) == digests;
+    if OWN_DRIVERS.iter().any(built_in) {
+        return true;
+    }
+    let signature = read(bundle, DRIVER_SIGNATURE);
+    let signature = signature.as_deref().map_or("", text_of);
+    let author = signed::driver(signature, bundle, info, program, own);
+    match author {
+        Author::System => println!("[init]   {bundle}: signed by Hollow Star OS"),
+        Author::Own(name) => {
+            println!("[init]   {bundle}: signed by {name}, a key of this computer")
+        }
+        Author::Unknown(key) => {
+            println!("[init]   {bundle}: refused, signed by an unknown key {key}")
+        }
+        Author::Nobody => println!("[init]   {bundle}: refused, it has no signature"),
+        Author::Forged => {
+            println!("[init]   {bundle}: refused, it was changed or the signature is wrong")
+        }
+    }
+    author.is_trusted()
+}
+
+fn read(bundle: &str, file: &str) -> Result<Shm> {
+    let mut buffer = [0; 64];
+    fs::read(path(&mut buffer, bundle, file))
+}
+
+fn text_of(bytes: &[u8]) -> &str {
+    core::str::from_utf8(bytes).unwrap_or("")
+}
+
 fn path<'a>(buffer: &'a mut [u8; 64], bundle: &str, file: &str) -> &'a str {
     let parts = [FOLDER, "/", bundle, "/", file];
     let mut at = 0;
@@ -68,15 +125,11 @@ fn path<'a>(buffer: &'a mut [u8; 64], bundle: &str, file: &str) -> &'a str {
     core::str::from_utf8(&buffer[..at]).unwrap_or("")
 }
 
-/// Whether `Info` of the bundle names the device.
-fn matches(bundle: &str, device: &PciDeviceInfo) -> Result<bool> {
-    let mut buffer = [0; 64];
-    let info = fs::read(path(&mut buffer, bundle, "Info"))?;
-    let text = core::str::from_utf8(&info).unwrap_or("");
-    Ok(text
-        .lines()
+/// Whether the text of `Info` names the device.
+fn matches(info: &str, device: &PciDeviceInfo) -> bool {
+    info.lines()
         .filter_map(|line| line.trim().strip_prefix("match="))
-        .any(|rule| fits(rule.trim(), device)))
+        .any(|rule| fits(rule.trim(), device))
 }
 
 fn fits(rule: &str, device: &PciDeviceInfo) -> bool {
@@ -92,10 +145,4 @@ fn fits(rule: &str, device: &PciDeviceInfo) -> bool {
         return false;
     };
     hex(vendor) == Some(device.vendor.into()) && hex(product) == Some(device.product.into())
-}
-
-fn start_one(bundle: &str, name: &str, index: usize) -> Result<usize> {
-    let mut buffer = [0; 64];
-    let program = fs::read(path(&mut buffer, bundle, "exec"))?;
-    spawn_driver(name, &program, index)
 }

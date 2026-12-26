@@ -305,3 +305,70 @@ fn big_numbers() {
     let m = Modulus::new(&Big::small(7)).unwrap();
     assert!(m.from(&m.invert(&m.to(&Big::small(3)))) == Big::small(5));
 }
+
+/// Tests 1 to 3 of RFC 8032, section 7.1.
+#[test]
+fn ed25519_signatures() {
+    use crate::ed25519::verify;
+    let examples: [(&str, &[u8], &str); 3] = [
+        (
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            &[],
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155
+             5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        ),
+        (
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            &[0x72],
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da
+             085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        ),
+        (
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+            &[0xaf, 0x82],
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac
+             18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+        ),
+    ];
+    for (key, message, signature) in examples {
+        let (key, signature) = (hex::<32>(key), hex::<64>(signature));
+        assert!(verify(&key, &[message], &signature));
+        for byte in 0..64 {
+            let mut wrong = signature;
+            wrong[byte] ^= 1 << (byte % 8);
+            assert!(!verify(&key, &[message], &wrong), "byte {byte}");
+        }
+        let mut other = key;
+        other[5] ^= 1;
+        assert!(!verify(&other, &[message], &signature));
+        assert!(!verify(&key, &[message, b"more"], &signature));
+    }
+    // The parts are read as one text.
+    let (key, _, signature) = examples[2];
+    assert!(verify(&hex(key), &[&[0xaf], &[], &[0x82]], &hex(signature)));
+}
+
+/// The same signature with the order of the curve added, and keys that are no points or are written
+/// in an unusual way.
+#[test]
+fn ed25519_has_one_way_to_write_things() {
+    use crate::ed25519::verify;
+    let key = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    let mut signature = hex::<64>(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155
+         5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    );
+    let order = hex::<32>("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
+    let mut carry = 0;
+    for (byte, more) in signature[32..].iter_mut().zip(order) {
+        let sum = u16::from(*byte) + u16::from(more) + carry;
+        (*byte, carry) = (sum as u8, sum >> 8);
+    }
+    assert!(!verify(&key, &[], &signature));
+    // y = 2 is on no point, and p + 1 stands for 1.
+    let two: [u8; 32] = core::array::from_fn(|i| if i == 0 { 2 } else { 0 });
+    let one = hex("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+    for wrong in [two, one] {
+        assert!(!verify(&wrong, &[], &signature));
+    }
+}

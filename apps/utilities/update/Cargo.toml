@@ -11,6 +11,7 @@ test = false
 bench = false
 
 [dependencies]
+guardian-core = { path = "../../../userland/guardian" }
 libcrypto = { path = "../../../userland/libcrypto" }
 libdelta = { path = "../../../userland/libdelta" }
 libdelta-ui = { path = "../../../userland/libdelta-ui" }

@@ -14,10 +14,12 @@ use guardian_core::files;
 use libdelta::delta_abi::{
     GUARDIAN_ASK, GUARDIAN_AWAY, GUARDIAN_BUSY, GUARDIAN_CANCELLED, GUARDIAN_FILES,
     GUARDIAN_NOT_ADMIN, GUARDIAN_NOT_FOUND, GUARDIAN_OK, GUARDIAN_WAIT, GUARDIAN_WRONG, IpcMessage,
-    MSG_PIPE_GIVE, START_INFO, START_INFO_MAX, SVC_PIPE, SyscallId, errno, signal,
+    MSG_PIPE_GIVE, START_INFO_MAX, SVC_PIPE, SyscallId, errno, signal,
 };
 use libdelta::guardian::{self, Reply};
-use libdelta::{Result, port_call, print, println, read_char, service_lookup, syscall, wait_pid};
+use libdelta::{
+    Result, port_call, print, println, read_char, service_lookup, start_info, syscall, wait_pid,
+};
 use libdelta_ui::i18n::{polish, tr};
 use vfs_core::accounts::PASSWORD_MAX;
 
@@ -98,17 +100,6 @@ fn delta_main() -> usize {
 fn usage() -> usize {
     println!("{}", tr(HELP, HELP_PL));
     FAILED
-}
-
-/// Arguments and variables of this program.
-fn start_info() -> &'static [u8] {
-    // SAFETY: the kernel maps this page in every program, and nothing ever writes to it.
-    let page = unsafe { core::slice::from_raw_parts(START_INFO as *const u8, 4096) };
-    let len = u32::from_le_bytes([page[4], page[5], page[6], page[7]]) as usize;
-    match &page[..4] {
-        b"ARGS" => page[8..].get(..len).unwrap_or(&[]),
-        _ => &[],
-    }
 }
 
 /// Asks Guardian, and on the console for the password.

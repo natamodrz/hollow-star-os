@@ -109,6 +109,7 @@ dependencies = [
 name = "drv-net"
 version = "0.7.166"
 dependencies = [
+ "guardian-core",
  "libdelta",
  "netstack",
 ]
@@ -180,6 +181,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "guard"
+version = "0.7.166"
+dependencies = [
+ "guardian-core",
+ "libdelta",
+ "libdelta-ui",
+]
+
+[[package]]
 name = "guardian"
 version = "0.7.166"
 dependencies = [
@@ -194,6 +204,7 @@ name = "guardian-core"
 version = "0.7.166"
 dependencies = [
  "delta-abi",
+ "libcrypto",
  "vfs-core",
 ]
 
@@ -232,10 +243,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hspkg"
+version = "0.7.166"
+dependencies = [
+ "guardian-core",
+ "libdelta",
+ "libdelta-ui",
+ "vfs-core",
+]
+
+[[package]]
 name = "init"
 version = "0.7.166"
 dependencies = [
+ "guardian-core",
  "libdelta",
+ "vfs-core",
 ]
 
 [[package]]
@@ -446,6 +469,7 @@ dependencies = [
 name = "packages"
 version = "0.7.166"
 dependencies = [
+ "guardian-core",
  "libdelta",
  "libdelta-ui",
  "vfs-core",
@@ -512,6 +536,7 @@ dependencies = [
 name = "settings"
 version = "0.7.166"
 dependencies = [
+ "guardian-core",
  "libdelta",
  "libdelta-ui",
  "netstack",
@@ -575,6 +600,7 @@ dependencies = [
 name = "system"
 version = "0.7.166"
 dependencies = [
+ "guardian-core",
  "libdelta",
  "libdelta-ui",
 ]
@@ -677,6 +703,7 @@ dependencies = [
 name = "update"
 version = "0.7.166"
 dependencies = [
+ "guardian-core",
  "libcrypto",
  "libdelta",
  "libdelta-ui",

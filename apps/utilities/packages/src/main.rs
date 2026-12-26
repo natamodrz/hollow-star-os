@@ -5,15 +5,26 @@
 //!
 //! Everything is checked before the first file is written: the manifest, the processor, the
 //! places of the files (only those of `vfs_core::package::PLACES`: programs, sounds, fonts,
-//! drivers, and commands in `/system/bin`) and the SHA-256
-//! digest of each file. The manifest of an installed package stays in `/user/packages`, so that
-//! removing it takes away exactly its files.
+//! drivers, and commands in `/system/bin`), the SHA-256 digest of each file and who signed the
+//! package. One from Hollow Star OS is installed here (`install.rs`). For one from somebody else
+//! that changes the system, Guardian asks and then runs the command `hspkg`, and a driver of somebody
+//! else is refused, as `init` would not start it. The manifest of an installed package stays in
+//! `/user/packages`, so that removing it takes away exactly its files.
+
+mod install;
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{KeyCode, errno};
+use guardian_core::signed::{Author, OWN_KEYS};
+use install::{
+    ARCH, EXISTS, NO_SPACE, author, check_sums, cost, install, installed_version, is_admin,
+    manifest_value, missing_need, needs_admin, read_head, record_path, remove_file, remove_parents,
+};
+use libdelta::delta_abi::{
+    GUARDIAN_AWAY, GUARDIAN_BUSY, GUARDIAN_CANCELLED, GUARDIAN_OK, GUARDIAN_WAIT, KeyCode, errno,
+};
 use libdelta::fs::Batch;
-use libdelta::{Result, Shm, fs, println};
+use libdelta::{Result, Shm, fs, guardian, println, try_wait_pid};
 use libdelta_ui::client::{Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::sound::{self, Sound};
@@ -21,31 +32,19 @@ use libdelta_ui::theme::{OK_GREEN, WARN_RED};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
 };
-use vfs_core::package::{self, Entry, Error, Package, RECORDS};
-use vfs_core::sha256::Sha256;
+use vfs_core::package::{self, Error, Package, RECORDS};
+use vfs_core::sha256;
 
 const WIDTH: i32 = 540;
 const HEIGHT: i32 = 400;
 const MARGIN: i32 = 20;
 const ROW: i32 = 48;
 const MOST: usize = 32;
-/// A file is already there (`EEXIST`, which `delta_abi::errno` does not have).
-const EXISTS: isize = -17;
-/// The disk is full (`ENOSPC`).
-const NO_SPACE: isize = -28;
-const ARCH: &str = if cfg!(target_arch = "x86_64") {
-    "x86_64"
-} else {
-    "x86"
-};
-
-type Path = Text<220>;
-
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     /// The package can be installed.
     Ready,
-    /// It has a driver, and the user was warned once.
+    /// It has a driver or is from somebody unknown, and the user was warned once.
     Warned,
     /// It cannot, and why.
     Refused(&'static str),
@@ -75,114 +74,9 @@ fn run() -> Result<()> {
     }
 }
 
-/// The first package that `package` needs and that is not installed.
-fn missing_need(package: &Package) -> Option<Text<48>> {
-    package.values("needs").find_map(|need| {
-        let record = record_path(need);
-        fs::stat(&record).is_err().then(|| Text::from(need))
-    })
-}
-
-fn record_path(name: &str) -> Path {
-    let mut path = Path::default();
-    let _ = write!(path, "{RECORDS}/{name}.list");
-    path
-}
-
-/// Version of `name` already recorded in [`RECORDS`], if installed.
-fn installed_version(name: &str) -> Option<Text<32>> {
-    let data = fs::read(&record_path(name)).ok()?;
-    let manifest = core::str::from_utf8(&data).ok()?;
-    let version = manifest
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once('=')?;
-            (k.trim() == "version").then(|| v.trim())
-        })
-        .filter(|v| !v.is_empty())
-        .unwrap_or("?");
-    Some(Text::from(version))
-}
-
 fn describe(error: Error) -> &'static str {
     let (english, polish) = error.describe();
     tr(english, polish)
-}
-
-/// Whether installing `package` touches `/system/` (drivers, system binaries, etc.).
-fn needs_admin(package: &Package) -> bool {
-    package
-        .files()
-        .flatten()
-        .any(|entry| !entry.path.starts_with("/user/") || entry.path.starts_with(package::LINUX))
-}
-
-fn is_admin() -> bool {
-    fs::session().is_none_or(|session| session.admin)
-}
-
-/// The beginning of a package, with its manifest, and the size of the whole file. The contents
-/// are read in parts, so that a package may be larger than the memory.
-fn read_head(path: &str) -> Result<core::result::Result<(Shm, usize), Error>> {
-    let size = fs::stat(path)?.size;
-    if size < package::HEAD {
-        return Ok(Err(Error::NotPackage));
-    }
-    let head = fs::read_part(path, 0, package::HEAD)?;
-    match Package::head_len(&head) {
-        Ok(len) if len <= size => Ok(Ok((fs::read_part(path, 0, len)?, size))),
-        Ok(_) => Ok(Err(Error::Damaged)),
-        Err(error) => Ok(Err(error)),
-    }
-}
-
-/// Reads the file `entry` of the package at `path`, whose contents start at `place`, in parts,
-/// gives each with its offset to `part` and tells whether the digest is right.
-fn each_part(
-    path: &str,
-    (place, entry): (usize, Entry),
-    mut part: impl FnMut(usize, &[u8]) -> Result<()>,
-) -> Result<bool> {
-    let mut sum = Sha256::new();
-    let mut done = 0;
-    while done < entry.size {
-        let len = fs::PART.min(entry.size - done);
-        let data = fs::read_part(path, (place + done) as u64, len)?;
-        if data.len() != len {
-            return Err(errno::EIO);
-        }
-        sum.update(&data);
-        part(done, &data)?;
-        done += len;
-    }
-    Ok(sum.finish() == entry.sum)
-}
-
-/// The digests of all files.
-fn check_sums(
-    path: &str,
-    package: &Package,
-    progress: &mut Progress,
-) -> Result<core::result::Result<(), Error>> {
-    for (number, file) in package.placed().enumerate() {
-        let good = each_part(path, file, |_, data| {
-            progress.add(data.len());
-            Ok(())
-        })?;
-        if !good {
-            return Ok(Err(Error::Sum(number)));
-        }
-        progress.add(FILE_COST);
-    }
-    Ok(Ok(()))
-}
-
-/// So many bytes take as long as creating a file.
-const FILE_COST: usize = 64 * 1024;
-
-/// The work of reading or writing all files of `package`.
-fn cost(package: &Package) -> usize {
-    package.total_size() + package.files().count() * FILE_COST
 }
 
 /// Shows how much is done in the place of the button.
@@ -241,12 +135,16 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
     if let Ok(Ok(package)) = &parsed
         && package.total_size() > fs::PART
     {
-        draw_install(window, Some(package), None, State::Ready);
+        draw_install(window, Some(package), Author::Nobody, None, State::Ready);
     }
     let mut check = |path: &str, package: &Package| {
         let mut progress = Progress::new(window, tr("Checking", "Sprawdzanie"), cost(package));
-        check_sums(path, package, &mut progress)
+        check_sums(path, package, &mut |amount| progress.add(amount))
     };
+    let keys = fs::read(OWN_KEYS).ok();
+    let keys = keys
+        .as_deref()
+        .map_or("", |keys| core::str::from_utf8(keys).unwrap_or(""));
     let checked = match &parsed {
         Err(_) => Err(unreadable()),
         Ok(Err(error)) => Err(State::Refused(describe(*error))),
@@ -269,12 +167,29 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
             "First install the packages that this one needs.",
             "Najpierw zainstaluj paczki, których ta potrzebuje.",
         )),
+        Ok(package) if author(package, keys) == Author::Forged => State::Refused(tr(
+            "The package was changed after it was signed. Do not install it.",
+            "Paczka została zmieniona po podpisaniu. Nie instaluj jej.",
+        )),
+        Ok(package) if package.has_driver() && !author(package, keys).is_trusted() => {
+            State::Refused(tr(
+                "Only drivers signed by Hollow Star OS start. Developers can sign them with a key of their own, see the command: guard -h",
+                "Uruchamiają się tylko sterowniki podpisane przez Hollow Star OS. Programiści mogą podpisać je własnym kluczem, opisuje to polecenie: guard -h",
+            ))
+        }
         Ok(_) => State::Ready,
     };
     let package = parsed.ok().and_then(|p| p.ok());
+    let author = package.as_ref().map_or(Author::Nobody, |p| author(p, keys));
     let installed = package.as_ref().and_then(|p| installed_version(p.name()));
     loop {
-        draw_install(window, package.as_ref(), installed.as_deref(), state);
+        draw_install(
+            window,
+            package.as_ref(),
+            author,
+            installed.as_deref(),
+            state,
+        );
         let pressed = match window.event(60_000) {
             Some(Event::Key(KeyCode::Esc, _)) => return Ok(()),
             Some(Event::Key(KeyCode::Enter, _)) => Some(true),
@@ -283,14 +198,31 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
             _ => None,
         };
         match (pressed, state, &package) {
-            (Some(true), State::Ready, Some(package)) if package.has_driver() => {
+            (Some(true), State::Ready, Some(package))
+                if package.has_driver() || !(author.is_trusted() || needs_admin(package)) =>
+            {
                 state = State::Warned;
                 sound::play(Sound::Exclamation);
             }
             (Some(true), State::Ready | State::Warned, Some(package)) => {
-                let mut progress =
-                    Progress::new(window, tr("Installing", "Instalowanie"), cost(package));
-                state = match install(path, package, &mut progress) {
+                let text = tr("Installing", "Instalowanie");
+                let installed = if author.is_trusted() || !needs_admin(package) {
+                    let mut progress = Progress::new(window, text, cost(package));
+                    install(path, package, &mut |amount| progress.add(amount))
+                } else {
+                    draw_busy(window, tr("Guardian asks...", "Pyta Guardian..."));
+                    match ask_guardian(path, package) {
+                        Ok(pid) => {
+                            draw_busy(window, text);
+                            wait_for(pid, window)
+                        }
+                        Err(why) => {
+                            state = State::Failed(why);
+                            continue;
+                        }
+                    }
+                };
+                state = match installed {
                     Ok(()) => State::Done,
                     Err(NO_SPACE) => State::Failed(tr(
                         "There is not enough free space on the disk.",
@@ -317,183 +249,47 @@ fn install_window(window: &mut Window, path: &str) -> Result<()> {
     }
 }
 
-/// Writes the files of a checked package and its record.
-fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<()> {
-    if !is_admin() && needs_admin(package) {
-        return Err(errno::EPERM);
+/// Asks Guardian to run `hspkg` for the package, which takes only the one with this manifest, also if
+/// the file changes until then. Returns the process.
+fn ask_guardian(path: &str, package: &Package) -> core::result::Result<usize, &'static str> {
+    // Arguments, an empty one, and no variables.
+    let mut info = Text::<400>::default();
+    let _ = write!(info, "hspkg\0install\0{path}\0--unsigned\0--sum\0");
+    for byte in sha256::digest(package.manifest.as_bytes()) {
+        let _ = write!(info, "{byte:02x}");
     }
-    let old = fs::read(&record_path(package.name())).ok();
-    let old_manifest = old.as_deref().and_then(|o| core::str::from_utf8(o).ok());
-    let mut old_files = Paths::new(old_manifest.unwrap_or(""));
-    let mut owned = |path: &str| old_files.contains(path);
-    // Nothing of another package or of the user is replaced.
-    for entry in package.files().flatten() {
-        if fs::stat(entry.path).is_ok() && !owned(entry.path) {
-            return Err(EXISTS);
-        }
+    let _ = write!(info, "\0\0\0");
+    if !info.ends_with("\0\0\0") {
+        return Err(tr("The path is too long.", "Ścieżka jest za długa."));
     }
-    if !has_space(package) {
-        return Err(NO_SPACE);
+    let failed = || tr("Guardian does not answer.", "Guardian nie odpowiada.");
+    let reply = guardian::run(info.as_bytes(), "", "").map_err(|_| failed())?;
+    match reply.code {
+        GUARDIAN_OK => Ok(reply.number() as usize),
+        GUARDIAN_CANCELLED => Err(tr(
+            "Guardian did not get your permission. Nothing was changed.",
+            "Guardian nie dostał Twojej zgody. Nic nie zmieniono.",
+        )),
+        GUARDIAN_BUSY | GUARDIAN_WAIT | GUARDIAN_AWAY => Err(tr(
+            "Guardian cannot ask now. Try again in a while.",
+            "Guardian nie może teraz zapytać. Spróbuj za chwilę.",
+        )),
+        _ => Err(failed()),
     }
-    let _ = fs::make_dir(RECORDS);
-    let record = record_path(package.name());
-    if old.is_none() {
-        // First of all: if the computer is turned off in the middle, the files that are there belong
-        // to the package, so it can be installed again or removed.
-        fs::write(&record, package.manifest.as_bytes())?;
-    }
-    let mut written = 0;
-    let mut result = Ok(());
-    let mut batch = Batch::new()?;
-    let mut folder = "";
-    for file in package.placed() {
-        let parent = file.1.path.rsplit_once('/').map_or("", |p| p.0);
-        if parent != folder {
-            result = make_parents(&mut batch, file.1.path);
-            folder = parent;
-        }
-        result = result.and_then(|()| write_file(source, file, &mut batch, progress));
-        progress.add(FILE_COST);
-        // Also a file that is only partly there is removed.
-        written += 1;
-        if result.is_err() {
-            break;
-        }
-    }
-    if let Err(code) = result.and_then(|()| batch.finish()) {
-        for entry in package.files().flatten().take(written) {
-            if !owned(entry.path) {
-                batch.remove(entry.path)?;
+}
+
+/// Waits for `hspkg` and returns how it ended.
+fn wait_for(pid: usize, window: &mut Window) -> Result<()> {
+    loop {
+        match try_wait_pid(pid) {
+            Ok(0) => return Ok(()),
+            Ok(code) => return Err(-(code as isize)),
+            Err(errno::EAGAIN) => {
+                window.event(100);
             }
-        }
-        batch.finish()?;
-        if old.is_none() {
-            let _ = fs::remove(&record);
-        }
-        return Err(code);
-    }
-    for folder in package.values("folder") {
-        make_parents(&mut batch, folder)?;
-        batch.make_dir(folder)?;
-    }
-    // Files of the older version that the new one no longer has.
-    if let Some(old) = old_manifest {
-        let mut new_files = Paths::new(package.manifest);
-        for entry in package::files(old).flatten() {
-            if !new_files.contains(entry.path) {
-                remove_file(&mut batch, entry.path)?;
-            }
+            Err(code) => return Err(code),
         }
     }
-    batch.finish()?;
-    fs::write(&record, package.manifest.as_bytes())
-}
-
-/// Whether the files of `package` fit into the free space of `/user` and `/system`.
-fn has_space(package: &Package) -> bool {
-    const BLOCK: usize = 4096;
-    let mut enough = true;
-    let _ = fs::partitions(|part| {
-        let files = package.files().flatten().filter(|entry| {
-            let rest = entry.path.strip_prefix(part.path);
-            rest.is_some_and(|rest| rest.starts_with('/'))
-        });
-        // Every file and its name also need a little.
-        let needed = files.map(|entry| (entry.size.div_ceil(BLOCK).max(1) * BLOCK + 256) as u64);
-        enough &= needed.sum::<u64>() <= part.free_bytes;
-    });
-    enough
-}
-
-/// The paths of the files in a manifest. Asked in their order, each is found at once.
-struct Paths<'a> {
-    manifest: &'a str,
-    /// Bytes in front of the line to look at first.
-    next: usize,
-}
-
-impl<'a> Paths<'a> {
-    fn new(manifest: &'a str) -> Self {
-        Self { manifest, next: 0 }
-    }
-
-    fn contains(&mut self, path: &str) -> bool {
-        for (from, to) in [(self.next, self.manifest.len()), (0, self.next)] {
-            let mut place = from;
-            while place < to {
-                let line = self.manifest[place..].lines().next().unwrap_or("");
-                place += line.len() + 1;
-                // `file=<size> <sha256> <path>`
-                if line.starts_with("file=") && line.splitn(3, ' ').nth(2) == Some(path) {
-                    self.next = place.min(self.manifest.len());
-                    return true;
-                }
-            }
-        }
-        false
-    }
-}
-
-/// Writes `entry` of the package at `source`, in parts if it is large.
-fn write_file(
-    source: &str,
-    file: (usize, Entry),
-    batch: &mut Batch,
-    progress: &mut Progress,
-) -> Result<()> {
-    let entry = file.1;
-    let large = entry.size > fs::PART;
-    if large {
-        // Its folder may still be missing.
-        batch.finish()?;
-        fs::create(entry.path, entry.size as u64)?;
-    } else if entry.size == 0 {
-        batch.write(entry.path, &[])?;
-    }
-    let good = each_part(source, file, |offset, data| {
-        progress.add(data.len());
-        if large {
-            fs::write_part(entry.path, offset as u64, data)
-        } else {
-            batch.write(entry.path, data)
-        }
-    })?;
-    // Checked before, so the package changed in the meantime.
-    if good { Ok(()) } else { Err(errno::EIO) }
-}
-
-/// Creates the folders above `path` that are missing.
-fn make_parents(batch: &mut Batch, path: &str) -> Result<()> {
-    let mut end = 0;
-    while let Some(next) = path[end + 1..].find('/') {
-        end += 1 + next;
-        let dir = &path[..end];
-        if fs::stat(dir).is_err() {
-            batch.make_dir(dir)?;
-        }
-    }
-    Ok(())
-}
-
-/// Removes a file of a package and the folders above it that it leaves empty.
-fn remove_file(batch: &mut Batch, path: &str) -> Result<()> {
-    if package::allowed(path) {
-        batch.remove(path)?;
-        remove_parents(batch, path)?;
-    }
-    Ok(())
-}
-
-/// Removes the folders of `path` that are empty now.
-fn remove_parents(batch: &mut Batch, path: &str) -> Result<()> {
-    let mut dir = path;
-    while let Some((parent, _)) = dir.rsplit_once('/')
-        && package::allowed(parent)
-    {
-        batch.remove(parent)?;
-        dir = parent;
-    }
-    Ok(())
 }
 
 fn button() -> Rect {
@@ -549,6 +345,7 @@ fn wrapped(canvas: &mut libdelta_ui::Canvas, mut y: i32, text: &str, color: u32)
 fn draw_install(
     window: &mut Window,
     package: Option<&Package>,
+    author: Author,
     installed: Option<&str>,
     state: State,
 ) {
@@ -571,6 +368,34 @@ fn draw_install(
             canvas.text(&font::TEXT, MARGIN, y, &line, MUTED);
             y += 22;
         }
+        let mut signer: Text<96> = Text::default();
+        let (text, color) = match author {
+            Author::System => (
+                tr("Signed by Hollow Star OS", "Podpis: Hollow Star OS"),
+                OK_GREEN,
+            ),
+            Author::Own(name) => {
+                let _ = write!(
+                    signer,
+                    "{} {name}",
+                    tr("Signed with your key", "Podpis Twoim kluczem")
+                );
+                (&*signer, OK_GREEN)
+            }
+            Author::Unknown(key) => {
+                let start = &key[..16];
+                let _ = write!(
+                    signer,
+                    "{} {start}",
+                    tr("Signed by an unknown key", "Podpis nieznanym kluczem")
+                );
+                (&*signer, ACCENT_AMBER)
+            }
+            Author::Nobody => (tr("Not signed", "Bez podpisu"), ACCENT_AMBER),
+            Author::Forged => (tr("Wrong signature", "Zły podpis"), WARN_RED),
+        };
+        canvas.text(&font::BOLD, MARGIN, y, text, color);
+        y += 22;
         y = wrapped(canvas, y, package.get("description").unwrap_or(""), TEXT) + 8;
 
         let files = package.files().flatten().count();
@@ -647,6 +472,15 @@ fn draw_install(
                     );
                     (&*note, ACCENT_AMBER, tr("Update", "Aktualizuj"))
                 }
+            } else if !author.is_trusted() && package.is_some_and(needs_admin) {
+                (
+                    tr(
+                        "This package changes the system, and Hollow Star OS has not signed it. Guardian will ask for your permission.",
+                        "Ta paczka zmienia system, a Hollow Star OS jej nie podpisał. O zgodę zapyta Guardian.",
+                    ),
+                    ACCENT_AMBER,
+                    tr("Install", "Zainstaluj"),
+                )
             } else {
                 (
                     tr(
@@ -658,6 +492,14 @@ fn draw_install(
                 )
             }
         }
+        State::Warned if !package.is_some_and(|p| p.has_driver()) => (
+            tr(
+                "Nobody knows who made this package and whether it was changed. Install it only if you trust the place it comes from.",
+                "Nie wiadomo, kto zrobił tę paczkę i czy ktoś jej nie zmienił. Zainstaluj ją tylko, jeśli ufasz miejscu, z którego pochodzi.",
+            ),
+            WARN_RED,
+            tr("Install anyway", "Zainstaluj mimo to"),
+        ),
         State::Warned => (
             tr(
                 "This package has a driver. A driver gets direct access to the hardware and starts with the next restart. Install it only if you trust its author.",
@@ -824,16 +666,6 @@ impl Installed {
 fn sort_key(record: &Option<Shm>) -> (bool, &str) {
     let name = record.as_deref().map_or("", |r| manifest_value(r, "name"));
     (record.is_none(), name)
-}
-
-fn manifest_value<'a>(manifest: &'a [u8], key: &str) -> &'a str {
-    let text = core::str::from_utf8(manifest).unwrap_or("");
-    text.lines()
-        .find_map(|line| {
-            let (k, value) = line.split_once('=')?;
-            (k.trim() == key).then(|| value.trim())
-        })
-        .unwrap_or("")
 }
 
 fn row(index: usize) -> Rect {

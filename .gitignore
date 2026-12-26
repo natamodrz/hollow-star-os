@@ -29,3 +29,7 @@ __pycache__/
 
 # Local prompt privacy
 first-prompt.txt
+
+# Private keys (tools/sign.py keeps its own outside of the repository)
+*.key
+signing.*

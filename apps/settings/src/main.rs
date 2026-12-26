@@ -5,6 +5,7 @@
 //! pages (see `libdelta_ui::pages`).
 
 mod accounts;
+mod guardian;
 mod network;
 #[path = "../../utilities/nettools/src/ntp.rs"]
 mod ntp;
@@ -597,6 +598,7 @@ fn rows<'a>(
 enum Special {
     Accounts(accounts::Page),
     Network(network::Page),
+    Guardian(guardian::Page),
 }
 
 impl Special {
@@ -605,6 +607,8 @@ impl Special {
             Some(Self::Accounts(accounts::Page::new()))
         } else if pages::same(title, network::TITLE) {
             Some(Self::Network(network::Page::new()))
+        } else if pages::same(title, guardian::TITLE) {
+            Some(Self::Guardian(guardian::Page::new()))
         } else {
             None
         }
@@ -614,6 +618,7 @@ impl Special {
         match self {
             Self::Accounts(page) => page.typing(),
             Self::Network(page) => page.typing(),
+            Self::Guardian(_) => false,
         }
     }
 
@@ -621,6 +626,7 @@ impl Special {
         match self {
             Self::Accounts(page) => page.clickable(area, x, y),
             Self::Network(page) => page.clickable(area, x, y),
+            Self::Guardian(page) => page.clickable(area, x, y),
         }
     }
 
@@ -628,6 +634,7 @@ impl Special {
         match self {
             Self::Accounts(page) => page.handle(event, area),
             Self::Network(page) => page.handle(event, area),
+            Self::Guardian(page) => page.handle(event, area),
         }
     }
 
@@ -635,6 +642,7 @@ impl Special {
         match self {
             Self::Accounts(page) => page.hint(),
             Self::Network(page) => page.hint(),
+            Self::Guardian(page) => page.hint(),
         }
     }
 
@@ -642,6 +650,10 @@ impl Special {
         match self {
             Self::Accounts(page) => page.draw(canvas, area),
             Self::Network(page) => {
+                page.refresh();
+                page.draw(canvas, area);
+            }
+            Self::Guardian(page) => {
                 page.refresh();
                 page.draw(canvas, area);
             }
@@ -703,7 +715,7 @@ fn delta_main() -> usize {
     let mut tested = 0;
     // Last volume given to the driver.
     let mut sent_volume = None;
-    // The page with the accounts or the network, while it is shown.
+    // The page with the accounts, the network or Guardian, while it is shown.
     let mut special: Option<Special> = None;
     let mut ntp_notice: Option<(Text<80>, u32)> = None;
     loop {

@@ -3,10 +3,10 @@
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
-    NET_RTL8169, PCI_DEVICE, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo,
-    ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX, SWAP_INFO,
-    SWAP_NEXT, SWAP_START, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI,
-    USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
+    NET_RTL8169, PCI_DEVICE, PORT_NO_WAIT, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
+    PciDeviceInfo, ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX,
+    SWAP_INFO, SWAP_NEXT, SWAP_START, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
+    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -102,7 +102,11 @@ fn run(
         SyscallId::PortCreate => ipc::create_port(me, a),
         SyscallId::PortSend => {
             let msg = user::read_value(me.space, b)?;
-            ipc::send(me, a, msg).map(done)
+            let sent = match c {
+                PORT_NO_WAIT => ipc::try_send(me, a, msg),
+                _ => ipc::send(me, a, msg),
+            };
+            sent.map(done)
         }
         SyscallId::PortRecv => {
             let msg = ipc::receive(me, a, c)?;
@@ -182,6 +186,12 @@ fn run(
         SyscallId::SignalAlarm => Ok(sched::signal_timer(a, b, c == 1)),
         SyscallId::ProcessUser => proc::user(me, a as u64).map(|user| user as usize),
         SyscallId::SetChildUser => proc::set_child_user(me, a as u32).map(done),
+        SyscallId::ProcessApp => {
+            let (app, len) = proc::app(me, a as u64)?;
+            user::write_value(me.space, b, &app)?;
+            Ok(len)
+        }
+        SyscallId::SetChildApp => proc::set_child_app(me, a, b).map(done),
         SyscallId::CpuTimes => {
             let times: [u64; 8] = core::array::from_fn(sched::busy_ticks);
             user::write_value(me.space, a, &times)?;

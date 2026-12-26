@@ -23,10 +23,10 @@ use vfs_core::accounts::{self, Account};
 use crate::programs::Program;
 use crate::{Server, text_of};
 
-const WIDTH: i32 = 540;
-const EDGE: i32 = 14;
+pub const WIDTH: i32 = 540;
+pub const EDGE: i32 = 14;
 const ROOM: i32 = WIDTH - 2 * EDGE;
-const ICON: i32 = 48;
+pub const ICON: i32 = 48;
 /// Width of the names in front of the facts.
 const NAMES: i32 = 84;
 /// Height of a line of the command, and of a fact.
@@ -38,14 +38,14 @@ const PAD: i32 = 10;
 /// Width of a character of the monospace font.
 const CELL: i32 = 8;
 const COLUMNS: usize = ((ROOM - 2 * PAD - 8) / CELL) as usize;
-const BUTTON: (i32, i32) = (126, 34);
+pub const BUTTON: (i32, i32) = (126, 34);
 
 /// Keys that were meant for another window do not answer.
-const DEAF_MS: u64 = 500;
+pub const DEAF_MS: u64 = 500;
 /// The same for the button of accounts without a password, which is all that they need.
 const DEAF_BUTTON_MS: u64 = 1000;
 /// How long the window waits for keys before it looks at requests of other programs.
-const LOOK_MS: u32 = 80;
+pub const LOOK_MS: u32 = 80;
 
 pub struct Question<'a> {
     pub command: &'a Command<'a>,
@@ -402,19 +402,12 @@ impl View<'_> {
             (layout.cancel, tr("Cancel", "Anuluj"), Focus::Cancel),
             (layout.allow, tr("Allow", "Zezwól"), Focus::Allow),
         ] {
-            let golden = focus == Focus::Allow && ready;
-            canvas.rounded(area, 8, if golden { ACCENT } else { PANEL_ALT }, 255);
-            let color = match focus {
-                Focus::Allow if golden => BG,
-                Focus::Allow => MUTED,
-                _ => TEXT,
+            let kind = match focus {
+                Focus::Allow if ready => Button::Main,
+                Focus::Allow => Button::NotYet,
+                _ => Button::Plain,
             };
-            if self.focus == focus {
-                canvas.outline(area.grow(3), 10, ACCENT);
-            } else if !golden {
-                canvas.outline(area, 8, BORDER);
-            }
-            canvas.text_centered(&font::BOLD, area, text, color);
+            button(canvas, area, text, kind, self.focus == focus);
         }
     }
 
@@ -446,6 +439,29 @@ impl View<'_> {
             canvas.rounded(Rect::new(bar.x, place, bar.w, length), 2, ACCENT, 255);
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Main,
+    Plain,
+    /// Something else has to happen first.
+    NotYet,
+}
+
+pub fn button(canvas: &mut Canvas, area: Rect, text: &str, kind: Button, has_focus: bool) {
+    let (back, color) = match kind {
+        Button::Main => (ACCENT, BG),
+        Button::Plain => (PANEL_ALT, TEXT),
+        Button::NotYet => (PANEL_ALT, MUTED),
+    };
+    canvas.rounded(area, 8, back, 255);
+    if has_focus {
+        canvas.outline(area.grow(3), 10, ACCENT);
+    } else if kind != Button::Main {
+        canvas.outline(area, 8, BORDER);
+    }
+    canvas.text_centered(&font::BOLD, area, text, color);
 }
 
 /// Where everything is.

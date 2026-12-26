@@ -113,6 +113,7 @@ Features planned on top of these milestones: [features_tba.md](features_tba.md).
   - `userland/libgl` is an OpenGL ES 1.0 for programs, drawn by the processor. The 3D page of Tests shows it and measures its speed.
   - Synaptics touchpads scroll with two fingers or at the right edge, and a tap with two fingers is a right click.
   - Guardian, stage 1 (TBA-9): `sudo <command>` for administrators. The password is asked in a window of Guardian above everything, and in the console on `star>`; one approval is for one command. The login screen counts wrong passwords together with it.
+  - Guardian, stage 2 (TBA-9): drivers, packages and updates have Ed25519 signatures. Unsigned drivers and updates are refused, and an unsigned package needs a second click or the password. With developer mode (`guard`, Settings → Guardian) own keys count too. A firewall allows, asks or blocks the network for each application.
   - Computers can start the system from the network: `./delta.sh netboot` and `sudo tools/netboot.py target/netboot` on a computer in the same network (BIOS and UEFI, checked in QEMU).
   - Files and the desktop: a rectangle selects several icons (also `Ctrl+A`), which can be dragged, copied and put into the Trash together.
   - The charge of the battery is beside the clock (read through ACPI), with a flash while it charges.

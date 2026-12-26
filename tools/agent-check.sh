@@ -61,6 +61,10 @@ done | grep -vE '^tools/(netboot|ipxe-server)\.py$' || true)"
 [ -n "$private" ] && warn "addresses of a home network in: $(echo "$private" | tr '\n' ' ')- never commit a real server address"
 bad="$(echo "$changed" | grep -iE '\.(ttf|otf|m4a|mp3|aml|dat)$|cookies\.txt' || true)"
 [ -n "$bad" ] && fail "files that may not be committed (fonts, music, ACPI tables, cookies): $bad"
+# Private keys of tools/sign.py, also those already in Git.
+keys="$( (git ls-files; git ls-files --others --exclude-standard) | tr '\n' '\0' \
+  | xargs -0 grep -IlE '^ed25519 [0-9a-f]{64}|BEGIN [A-Z ]*PRIVATE KEY' 2>/dev/null || true)"
+[ -n "$keys" ] && { fail "private keys, which must never be in Git: $keys"; bad="$keys"; }
 if [ -z "$bad" ] && ! git ls-files | grep -q '^releases/'; then pass "no forbidden files"; fi
 
 # New folders belong in folder_structure.txt.

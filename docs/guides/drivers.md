@@ -78,8 +78,9 @@ Since 0.7.35 a driver for a **PCI device without a built-in driver** does not ne
 
 ```text
 /system/Library/Extensions/<Name>.dkex/
-├── Info     name=<Name>, description=..., match=<vendor>:<product> or match=class:<cc><ss>
-└── exec     the driver (x86 or x86_64)
+├── Info       name=<Name>, description=..., match=<vendor>:<product> or match=class:<cc><ss>
+├── exec       the driver (x86 or x86_64)
+└── Signature  who made these two files (tools/sign.py)
 ```
 
 1. While the kernel starts, `hal/board-pc` lists the PCI devices that no built-in driver uses
@@ -94,6 +95,29 @@ Since 0.7.35 a driver for a **PCI device without a built-in driver** does not ne
 4. Drivers are packed as `.hspkg` with files below `/system/Library/Extensions/`. The Packages
    program warns that a driver gets the hardware and asks a second time; the driver starts with
    the next restart.
+
+**Signatures.** A driver can reach all memory through its device, so only drivers with a known signature
+start; the kernel log says why one was refused (`[init]   <Name>.dkex: refused, ...`, also with the
+command `log` of the kernel console). On a computer with the private key of Hollow Star OS,
+`tools/hspkg.py pack` signs the driver and the package by itself. Everybody else uses a key of their own:
+
+```bash
+python3 tools/sign.py keygen "Ann"
+```
+
+This makes `~/.hollow-star/signing.key` (never copy, print or commit it) and prints the public key.
+Packages made afterwards are signed with it. On the computer that shall start the driver, once:
+
+```bash
+sudo guard trust <public key> Ann
+```
+
+```bash
+sudo guard developer on
+```
+
+There is no way to start a driver without a signature, also not in developer mode. For a test with
+QEMU, a bundle that is not in a package gets its file with `python3 tools/sign.py driver <Name>.dkex`.
 
 Drivers live in their own repository, `~/project/hollow-star-drivers` (example `drv-edu` for
 `qemu -device edu`): `./build.sh` builds every `drv-*` folder for both architectures against the
@@ -152,7 +176,8 @@ revisions. But most of them are GPL-2.0 only, which cannot be mixed with GPL-3.0
 6. Update `docs/architecture.md` (one entry), `folder_structure.txt` (new driver), raise `PATCH`,
    `cargo fmt --all`, then `tools/agent-check.sh --full`.
 
-**Forbidden:** `./delta.sh run`, testing on real disks, committing ACPI tables or firmware blobs
+**Forbidden:** making, reading or copying private keys without being asked (`tools/sign.py keygen`,
+`~/.hollow-star/`), `./delta.sh run`, testing on real disks, committing ACPI tables or firmware blobs
 from the user's computer.
 
 **Done when:** `./delta.sh ci` passes, the driver prints that it found the device in QEMU (or the

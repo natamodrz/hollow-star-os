@@ -11,4 +11,9 @@ test = false
 bench = false
 
 [dependencies]
+guardian-core = { path = "../guardian" }
 libdelta = { path = "../libdelta" }
+vfs-core = { path = "../../fs" }
+
+[build-dependencies]
+vfs-core = { path = "../../fs" }

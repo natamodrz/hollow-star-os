@@ -6,10 +6,10 @@
 
 use core::arch::asm;
 
-use libdelta::delta_abi::{IpcMessage, SyscallId, errno, kernel_console, vm_prot};
+use libdelta::delta_abi::{APP_NAME, IpcMessage, SyscallId, errno, kernel_console, vm_prot};
 use libdelta::{
-    port_call, port_create, port_recv, service_lookup, service_register, shm_map, shm_unmap,
-    syscall, vm_allocate, vm_protect,
+    getpid, port_call, port_create, port_recv, port_recv_timeout, port_try_send, service_lookup,
+    service_register, shm_map, shm_unmap, syscall, vm_allocate, vm_protect,
 };
 
 include!("jobs.rs");
@@ -89,6 +89,15 @@ fn run_return_instruction(page: *mut u8) {
 /// System calls must refuse addresses the program itself could not use.
 fn bad_pointers() {
     let port = port_create(1).expect("port");
+    // A full port says so instead of waiting, and nothing is left of that later.
+    assert_eq!(port_try_send(port, &IpcMessage::new(READY)), Ok(()));
+    assert_eq!(
+        port_try_send(port, &IpcMessage::new(READY)),
+        Err(errno::EAGAIN)
+    );
+    assert_eq!(port_recv(port).map(|msg| msg.tag), Ok(READY));
+    let empty = port_recv_timeout(port, 20).map(|msg| msg.tag);
+    assert_eq!(empty, Err(errno::EAGAIN));
     let read_only = &raw const CONSTANT as usize;
     // The last one runs past the end of the program's memory (after the start information).
     for address in [0, KERNEL_ADDRESS, usize::MAX - 8, 0x8000_0000 - 8] {
@@ -100,6 +109,18 @@ fn bad_pointers() {
         // SAFETY: as above.
         let written = unsafe { syscall(SyscallId::GetSysCaps, [address, 0, 0, 0]) };
         assert_eq!(written, Err(errno::EFAULT));
+        // SAFETY: as above.
+        let name = unsafe { syscall(SyscallId::ProcessApp, [getpid(), address, 0, 0]) };
+        assert_eq!(name, Err(errno::EFAULT));
+    }
+    for (address, len, code) in [
+        (KERNEL_ADDRESS, 8, errno::EFAULT),
+        (read_only, APP_NAME + 1, errno::EINVAL),
+        (read_only, usize::MAX, errno::EINVAL),
+    ] {
+        // SAFETY: as above.
+        let set = unsafe { syscall(SyscallId::SetChildApp, [address, len, 0, 0]) };
+        assert_eq!(set, Err(code));
     }
     // SAFETY: takes no pointers.
     let unknown = unsafe { syscall(SyscallId::MapFbPhys, [0xB8000, 4096, 0, 0]) };

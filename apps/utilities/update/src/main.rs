@@ -15,6 +15,11 @@
 //! `kernel-<arch>.new.elf`, read back and verified against `sums` before swapping atomically; the
 //! previous kernel remains as `kernel-<arch>.old.elf` ("Previous version" in the boot menu).
 //!
+//! `sums` ends with a signature of Hollow Star OS (`tools/sign.py`), or of a key of the owner in
+//! developer mode. Without one nothing is installed: whoever controls the server, the network or the
+//! stick could put anything into the system. It has the digest of `version` too, so that nobody can
+//! offer an old system with known faults as a new one.
+//!
 //! In Hollow Star VM the app starts the kernel from a file of its own. It gets the new one with
 //! `MSG_HOST_KERNEL`, and keeps the old one too.
 
@@ -25,6 +30,7 @@ use core::fmt::Write;
 mod https;
 mod source;
 
+use guardian_core::signed::{self, Author, Kind, OWN_KEYS, Own};
 use libdelta::delta_abi::{
     HOST_KERNEL_FAILED, HOST_KERNEL_FILE, HOST_KERNEL_NONE, HOST_KERNEL_TAKE, HOST_KERNEL_TAKEN,
     KeyCode, POWER_CMD_REBOOT, errno,
@@ -182,6 +188,7 @@ impl Update {
         let what = tr("Downloading the checksums", "Pobieranie sum kontrolnych");
         let sums = fetch_one(window, &url, "sums", what, 1, STEPS, failed)?;
         let sums = core::str::from_utf8(&sums).map_err(|_| failed)?;
+        self.check_author(sums, &data)?;
         let what = tr("Downloading the boot menu", "Pobieranie menu startowego");
         fetch_one(window, &url, "grub.cfg", what, 2, STEPS, failed)?;
         let what = tr("Downloading the system", "Pobieranie systemu");
@@ -199,6 +206,30 @@ impl Update {
         Ok(true)
     }
 
+    /// Whether somebody trusted has signed the list `sums`, and for this version. `version` is the
+    /// file of that name.
+    fn check_author(&self, sums: &str, version: &[u8]) -> core::result::Result<(), &'static str> {
+        let keys = fs::read(OWN_KEYS);
+        let keys = keys
+            .as_deref()
+            .map_or("", |keys| core::str::from_utf8(keys).unwrap_or(""));
+        let author = signed::author(Kind::Update, sums, Own(keys));
+        println!("[update] signed by: {author:?}");
+        let right = sha256::expected(sums, "version") == Some(sha256::digest(version))
+            && Version::find(core::str::from_utf8(version).unwrap_or("")) == Some(self.offered);
+        match author {
+            Author::Nobody | Author::Unknown(_) => Err(tr(
+                "Hollow Star OS has not signed this version yet. Nothing was changed.",
+                "Hollow Star OS nie podpisał jeszcze tej wersji. Nic nie zmieniono.",
+            )),
+            Author::System | Author::Own(_) if right => Ok(()),
+            _ => Err(tr(
+                "Somebody changed the files of the update. Nothing was changed.",
+                "Ktoś zmienił pliki aktualizacji. Nic nie zmieniono.",
+            )),
+        }
+    }
+
     /// Verifies every file in chunks, atomically replaces the kernel and boot menu while keeping
     /// the old kernel for rollback, and syncs `/system/tray/*`, `/system/bin/*` and `/system/etc/*`.
     fn run(&mut self, window: &mut Window) -> core::result::Result<(), &'static str> {
@@ -214,6 +245,8 @@ impl Update {
             Progress::new(window, tr("Checking the files", "Sprawdzanie plików"), 0, 5);
         let sums = fs::read(&path(&[&self.source, "/sums"])).map_err(|_| unreadable)?;
         let sums = core::str::from_utf8(&sums).map_err(|_| damaged)?;
+        let version = fs::read(&path(&[&self.source, "/version"])).map_err(|_| unreadable)?;
+        self.check_author(sums, &version)?;
 
         let mut kernel_name: Text<32> = Text::default();
         let _ = write!(kernel_name, "kernel-{}.elf", self.arch);
@@ -229,7 +262,7 @@ impl Update {
         }
 
         // Those that are there and right.
-        let mut packages = [false; PACKAGES.len()];
+        let mut packages = [None; PACKAGES.len()];
         for (package, is_there) in PACKAGES.iter().zip(&mut packages) {
             let name = package_name(package, self.arch);
             let file = path(&[&self.source, "/", &name]);
@@ -242,7 +275,7 @@ impl Update {
                 println!("[update] {}: wrong SHA-256", &*name);
                 return Err(damaged);
             }
-            *is_there = true;
+            *is_there = Some(expected);
         }
         progress.show(1, 1);
 
@@ -270,9 +303,10 @@ impl Update {
             5,
         );
         let mut fine = true;
-        for (package, _) in PACKAGES.iter().zip(packages).filter(|(_, there)| *there) {
+        for (package, sum) in PACKAGES.iter().zip(packages) {
+            let Some(sum) = sum else { continue };
             let file = path(&[&self.source, "/", &package_name(package, self.arch)]);
-            fine &= install_package(&file, self.arch, &mut progress);
+            fine &= install_package(&file, self.arch, sum, &mut progress);
         }
         if has_installer {
             let copied =
@@ -639,11 +673,17 @@ fn make_parents(file_path: &str) {
 }
 
 /// Puts the files of a package in their places, one after another. Returns whether all are there.
-fn install_package(pkg_path: &str, arch: &str, progress: &mut Progress) -> bool {
+/// `sum` is its digest.
+fn install_package(pkg_path: &str, arch: &str, sum: [u8; 32], progress: &mut Progress) -> bool {
     let Ok(raw) = fs::read(pkg_path) else {
         println!("[update] cannot read {pkg_path}");
         return false;
     };
+    // Other programs can write to the folder of downloads, also since the first check.
+    if sha256::digest(&raw) != sum {
+        println!("[update] {pkg_path}: it has changed");
+        return false;
+    }
     let Ok(package) = Package::parse(&raw) else {
         println!("[update] {pkg_path}: invalid package");
         return false;

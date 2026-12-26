@@ -132,7 +132,7 @@ Both images start on x86 and x86_64, with a BIOS or UEFI.
 
 ## Updates
 
-An installed system updates itself from GitHub: **Start → Utilities → Update → Check online**. It takes the newest release, downloads the kernel and all programs of the system over HTTPS, checks them with SHA-256 and installs them. Your files in `/user` stay, and the old kernel stays in the boot menu as *Previous version*.
+An installed system updates itself from GitHub: **Start → Utilities → Update → Check online**. It takes the newest release, downloads the kernel and all programs of the system over HTTPS, checks their signature (Ed25519) and SHA-256 digests and installs them. Your files in `/user` stay, and the old kernel stays in the boot menu as *Previous version*.
 
 - *Also test versions* is on at first, because all versions so far are test versions. Turn it off to get only finished ones.
 - The system also looks for updates by itself, every hour, every 2 or 4 hours, or never (*Settings → General*). When there is one, administrators get a notification with *Install* and *Remind me later*. All notifications stay under the bell in the top bar (Super+N).

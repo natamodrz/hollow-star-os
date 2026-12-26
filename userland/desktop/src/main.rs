@@ -17,7 +17,7 @@ use core::fmt::Write as _;
 use guard::Guard;
 use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
-    AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
+    APP_NAME, AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
     DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_GUARDIAN, DESKTOP_HIDDEN,
     DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, DESKTOP_LINUX, DESKTOP_ON_TOP,
     DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW,
@@ -41,8 +41,8 @@ use libdelta::delta_abi::{
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
-    power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf,
-    spawn_elf_with, try_wait_pid, uptime_ms,
+    power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf_with,
+    try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::host::{self, Host};
@@ -419,6 +419,13 @@ struct Desktop {
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     serve().map_or(1, |()| 0)
+}
+
+/// Starts a program for the application `app`, by which the firewall knows it and everything that it
+/// starts. A name that may have been cut off is none.
+fn spawn(app: &str, name: &str, elf: &[u8], info: &[u8]) -> Result<usize> {
+    libdelta::set_child_app(if app.len() < APP_NAME { app } else { "" })?;
+    spawn_elf_with(name, elf, info)
 }
 
 /// Memory for windows or notifications, which is never freed. The stack has no room for them.
@@ -1458,7 +1465,7 @@ impl Desktop {
         let user = self.user();
         let free = self.children.iter_mut().find(|c| c.is_none());
         let slot = free.ok_or(errno::ENOMEM)?;
-        let pid = spawn_elf(name, program)?;
+        let pid = spawn(name, name, program, &[])?;
         *slot = Some(Child {
             pid,
             app: APPS.iter().position(|app| app.name == name),
@@ -1492,7 +1499,7 @@ impl Desktop {
         })?;
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
-            pid: spawn_elf("Tests", &program)?,
+            pid: spawn("Tests", "Tests", &program, &[])?,
             app: None,
             argument: Text::from("auto"),
             kind: 0,
@@ -1546,8 +1553,12 @@ impl Desktop {
         let free = self.children.iter_mut().find(|c| c.is_none());
         if let Some(free) = free.filter(|_| fs::stat(OLD).is_ok())
             && let Ok(elf) = fs::read(BUSYBOX)
-            && let Ok(pid) =
-                spawn_elf_with("busybox", &elf, b"busybox\0rm\0-rf\0/user/.tmp-old\0\0\0")
+            && let Ok(pid) = spawn(
+                "clean",
+                "busybox",
+                &elf,
+                b"busybox\0rm\0-rf\0/user/.tmp-old\0\0\0",
+            )
         {
             *free = Some(Child {
                 pid,
@@ -1598,10 +1609,11 @@ impl Desktop {
                 if !elf.starts_with(b"\x7fELF") {
                     continue;
                 }
+                let app = self.app_name(&path);
                 let Some(free) = self.children.iter_mut().find(|c| c.is_none()) else {
                     break;
                 };
-                match spawn_elf(name, &elf) {
+                match spawn(&app, name, &elf, &[]) {
                     Ok(pid) => {
                         *free = Some(Child {
                             pid,
@@ -1627,7 +1639,7 @@ impl Desktop {
         let elf = fs::read("/system/bin/wayland")?;
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
-            pid: spawn_elf("wayland", &elf)?,
+            pid: spawn("Wayland", "wayland", &elf, &[])?,
             app: None,
             argument: Text::from(WAYLAND),
             kind: 0,
@@ -2642,7 +2654,9 @@ impl Desktop {
             &*home,
             &*home
         );
-        let pid = spawn_elf_with("linux", &elf, info.as_bytes())?;
+        let mut name = Text::<APP_NAME>::from("linux:");
+        name.push_str(&app.name);
+        let pid = spawn(&name, "linux", &elf, info.as_bytes())?;
         *slot = Some(Child {
             pid,
             app: None,
@@ -2654,12 +2668,29 @@ impl Desktop {
         Ok(())
     }
 
+    /// What the firewall calls the program at `path`. Paths such as `/user/desktop/...` are different
+    /// files for each account.
+    fn app_name(&self, path: &str) -> Text<APP_NAME> {
+        let mut name = Text::default();
+        let session = self.session.as_ref().map_or("", |session| session.name());
+        let own = path.strip_prefix("/user/").filter(|rest| {
+            let first = rest.split('/').next().unwrap_or("");
+            first != session && !vfs_core::accounts::SHARED.contains(&first)
+        });
+        let _ = match own {
+            Some(rest) => write!(name, "/user/{session}/{rest}"),
+            None => write!(name, "{path}"),
+        };
+        name
+    }
+
     fn launch_program(&mut self, app: &shell::UserApp) -> Result<()> {
         fs::read(&app.path).and_then(|elf| {
             if !elf.starts_with(b"\x7fELF") {
                 return Err(errno::EINVAL);
             }
             let user = self.user();
+            let name = self.app_name(&app.path);
             let free = self.children.iter_mut().find(|c| c.is_none());
             let slot = free.ok_or(errno::ENOMEM)?;
             // Its path as the first argument, so that a C program knows where its files are
@@ -2668,7 +2699,7 @@ impl Desktop {
             let path = (*app.path).as_bytes();
             let len = path.len().min(info.len() - 3);
             info[..len].copy_from_slice(&path[..len]);
-            let pid = spawn_elf_with(&app.name, &elf, &info[..len + 3])?;
+            let pid = spawn(&name, &app.name, &elf, &info[..len + 3])?;
             *slot = Some(Child {
                 pid,
                 app: None,

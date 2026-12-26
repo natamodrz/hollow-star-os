@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -78,6 +79,25 @@ static enum kind kind_of(const char *real, char target[PATH_LENGTH]) {
     return read_target(real, target) ? LINK : OTHER;
 }
 
+/* Whether programs see a file of our system. With LINUX_FILES=own these are only the folder of the
+ * user, what this layer brings, and the folders above them. It keeps programs from mixing up two
+ * systems and is no protection: they could ask the kernel themselves. */
+static int is_shown(const char *seen) {
+    const char *wish = getenv("LINUX_FILES"), *home = getenv("HOME");
+    if (!wish || strcmp(wish, "own")) return 1;
+    return is_in(seen, OWN_FILES) || is_in(OWN_FILES, seen) ||
+           (home && home[0] == '/' && home[1] && (is_in(seen, home) || is_in(home, seen)));
+}
+
+/* Whether a folder shows this entry, by the same rule. */
+int is_listed(const char *folder, const char *name) {
+    char seen[PATH_LENGTH];
+    if (!strcmp(name, ".") || !strcmp(name, "..") || is_in(folder, linux_root)) return 1;
+    if (is_in(folder, "/tmp") || is_in(folder, "/proc") || is_in(folder, "/dev")) return 1;
+    snprintf(seen, sizeof seen, "%s/%s", strcmp(folder, "/") ? folder : "", name);
+    return is_shown(seen);
+}
+
 /* What `seen` is, a name as the program knows it, without links in front of the last part. */
 static enum kind look(const char *seen, char real[PATH_LENGTH], char target[PATH_LENGTH]) {
     struct known *entry = place_of(seen);
@@ -99,7 +119,7 @@ static enum kind look(const char *seen, char real[PATH_LENGTH], char target[PATH
     if (kind == MISSING) {
         inside = 0;
         snprintf(real, PATH_LENGTH, "%s", seen);
-        kind = kind_of(real, target);
+        if (ours || is_shown(seen)) kind = kind_of(real, target);
     }
     if (kind != LINK) *target = 0;
     if ((kind == FOLDER || kind == LINK) && strlen(seen) < sizeof entry->seen &&

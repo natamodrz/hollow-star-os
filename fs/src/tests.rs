@@ -2091,6 +2091,7 @@ mod accounts_tests {
             assert!(may(caller, "/disk1/a", Access::Write));
         }
         assert!(!may(&jan, "/user/linux/bin/sh", Access::Write));
+        assert!(!may(&jan, "/user/linux-systems/a/bin/sh", Access::Write));
         assert!(may(&ola, "/user/linux/bin/sh", Access::Write));
         // It holds memory of all programs.
         assert!(!may(&ola, accounts::SWAP, Access::Read));

@@ -23,6 +23,5 @@ fn main() {
         "fonts",
         "update",
         "packages",
-        "linux-tool",
     ]);
 }

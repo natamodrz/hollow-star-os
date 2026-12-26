@@ -16,9 +16,10 @@ use crate::{arch, irq, smp};
 
 pub mod signal;
 
-/// Kernel stack of each thread. Debug builds need about 23 KiB for `fork` on `x86_64`; there is
-/// no guard page below it, so [`STACK_GUARD`] catches an overflow at the next switch.
-const STACK_PAGES: usize = 8;
+/// Kernel stack of each thread. Debug builds need more, as their frames are several times larger,
+/// and an interrupt may come at the deepest place. There is no guard page below it, so
+/// [`STACK_GUARD`] catches an overflow at the next switch.
+const STACK_PAGES: usize = if cfg!(debug_assertions) { 16 } else { 8 };
 /// Lowest word of every kernel stack. A thread that changed it went past its stack and has
 /// damaged the memory below it.
 const STACK_GUARD: usize = 0x57AC_C0DE;
@@ -216,6 +217,11 @@ pub fn foreign() -> Settings {
     *EXTRA[current().slot()].foreign.lock()
 }
 
+/// Whether any thread runs foreign code.
+pub fn any_foreign() -> bool {
+    EXTRA.iter().any(|extra| extra.foreign.lock().is_used())
+}
+
 pub fn set_foreign(settings: Settings) {
     let flags = arch::save_flags_disable_irqs();
     *EXTRA[current().slot()].foreign.lock() = settings;
@@ -297,40 +303,47 @@ pub fn block_until(tick: u64) {
 pub fn ring_alarms(now: u64) {
     // Collect woken/signaled threads before calling `wake()` / `signal::raise()` so we never hold
     // `ALARMS` or `SIGNAL_TIMERS` while acquiring `SCHED` or sending SMP IPIs.
-    if now < NEXT_ALARM.load(Ordering::Acquire) && now < NEXT_SIGNAL.load(Ordering::Acquire) {
-        return;
-    }
-    let mut to_wake = [None; MAX_THREADS];
-    let mut n_wake = 0usize;
     if now >= NEXT_ALARM.load(Ordering::Acquire) {
+        wake_sleepers(now);
+    }
+    if now >= NEXT_SIGNAL.load(Ordering::Acquire) {
+        ring_signals(now);
+    }
+}
+
+// Two functions, so that an interrupt never needs the stack for both lists.
+#[inline(never)]
+fn wake_sleepers(now: u64) {
+    let mut to_wake = [None; MAX_THREADS];
+    {
         let mut alarms = ALARMS.lock();
         let mut next = u64::MAX;
-        for alarm in alarms.iter_mut() {
-            if let Some((_, thread)) = alarm.take_if(|(tick, _)| *tick <= now) {
-                to_wake[n_wake] = Some(thread);
-                n_wake += 1;
+        for (alarm, thread) in alarms.iter_mut().zip(&mut to_wake) {
+            if let Some((_, sleeper)) = alarm.take_if(|(tick, _)| *tick <= now) {
+                *thread = Some(sleeper);
             } else if let Some((tick, _)) = alarm {
                 next = next.min(*tick);
             }
         }
         NEXT_ALARM.store(next, Ordering::Release);
     }
-    for thread in to_wake[..n_wake].iter().flatten() {
+    for thread in to_wake.iter().flatten() {
         wake(*thread);
     }
+}
 
+#[inline(never)]
+fn ring_signals(now: u64) {
     let mut to_signal = [None; MAX_THREADS];
-    let mut n_signal = 0usize;
-    if now >= NEXT_SIGNAL.load(Ordering::Acquire) {
+    {
         let mut timers = SIGNAL_TIMERS.lock();
         let mut next = u64::MAX;
-        for timer in timers.iter_mut() {
+        for (timer, target) in timers.iter_mut().zip(&mut to_signal) {
             if let Some((tick, every, thread)) = *timer
                 && tick <= now
             {
                 *timer = (every > 0).then_some((now + every, every, thread));
-                to_signal[n_signal] = Some(thread);
-                n_signal += 1;
+                *target = Some(thread);
             }
             if let Some((tick, _, _)) = *timer {
                 next = next.min(tick);
@@ -338,7 +351,7 @@ pub fn ring_alarms(now: u64) {
         }
         NEXT_SIGNAL.store(next, Ordering::Release);
     }
-    for thread in to_signal[..n_signal].iter().flatten() {
+    for thread in to_signal.iter().flatten() {
         signal::raise(*thread, delta_abi::signal::ALRM);
     }
 }
@@ -369,6 +382,8 @@ pub fn restore_priority(id: ThreadId) {
 }
 
 pub fn exit() -> ! {
+    // `any_foreign` counts only threads that still run.
+    set_foreign(Settings::NONE);
     reschedule(
         |sched, cpu| {
             sched.exit(cpu);

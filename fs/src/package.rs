@@ -13,8 +13,6 @@
 //! needs=other-package     any number of these lines
 //! permissions=network     any number of these lines; shown before installing
 //! folder=<path>           any number of these lines, for folders that would be empty
-//! state=<path>            see [`Kept`]
-//! kept=<path>             any number of these lines, a file, or a folder with `/` at the end
 //! file=<size> <sha256> <path>   one line per file, in the order of the contents
 //! ```
 //!
@@ -27,24 +25,21 @@ use crate::sha256;
 pub const MAGIC: &[u8; 8] = b"HSPKG\0\x01\0";
 /// Folders that packages may fill. Drivers ([`EXTENSIONS`]) get the hardware, so the Packages
 /// program asks twice before it installs one.
-pub const PLACES: [&str; 9] = [
+pub const PLACES: [&str; 8] = [
     "/user/apps/",
     "/user/sounds/",
     "/user/Fonts/",
     "/user/tray/",
-    LINUX,
     "/system/Library/Extensions/",
     "/system/bin/",
     "/system/etc/",
     "/system/tray/",
 ];
-/// The files that programs made for Linux see (`lin-compat`). Only administrators change them.
-pub const LINUX: &str = "/user/linux/";
 /// Drivers from disk: `<Name>.dkex/Info` and `<Name>.dkex/exec`, started by `init`.
 pub const EXTENSIONS: &str = "/system/Library/Extensions/";
 /// `<name>.list` there is the manifest of each installed package.
 pub const RECORDS: &str = "/user/packages";
-/// 64 before 0.7.157, 512 before 0.7.159. A small Linux system has 3000.
+/// 64 before 0.7.157, 512 before 0.7.159.
 const MOST_FILES: usize = 16384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,9 +222,6 @@ impl<'a> Package<'a> {
         if self.values("folder").any(|folder| !allowed(folder)) {
             return Err(Error::Manifest("folder"));
         }
-        if self.values("kept").count() > MOST_KEPT {
-            return Err(Error::Manifest("kept"));
-        }
         let mut offset = 0;
         let mut count = 0;
         // Many files are sorted by their paths, so that this does not take long.
@@ -275,44 +267,6 @@ impl<'a> Package<'a> {
         let entry = self.files().nth(number)?.ok()?;
         let offset = self.place(number) - self.start;
         self.contents.get(offset..offset.checked_add(entry.size)?)
-    }
-}
-
-const MOST_KEPT: usize = 192;
-
-/// What a newer version of a package leaves as it is. A package may bring a whole system that
-/// installs its own programs, as Debian does with `apt`. Its file `state=` lists them, so once that
-/// has changed, the `kept=` files of the package belong to that system.
-pub struct Kept<'a> {
-    list: [&'a str; MOST_KEPT],
-    len: usize,
-}
-
-impl<'a> Kept<'a> {
-    /// `state` is the digest of the file `state=` as it is now.
-    pub fn new(package: &Package<'a>, installed: &str, state: Option<[u8; 32]>) -> Self {
-        let mut kept = Self {
-            list: [""; _],
-            len: 0,
-        };
-        let path = package.get("state");
-        let before = files(installed)
-            .flatten()
-            .find(|entry| Some(entry.path) == path);
-        if before.is_some_and(|before| state.is_some_and(|now| now != before.sum)) {
-            for (place, path) in kept.list.iter_mut().zip(package.values("kept")) {
-                *place = path;
-                kept.len += 1;
-            }
-        }
-        kept
-    }
-
-    pub fn contains(&self, path: &str) -> bool {
-        self.list[..self.len].iter().any(|kept| {
-            let rest = path.strip_prefix(kept);
-            rest.is_some_and(|rest| rest.is_empty() || kept.ends_with('/'))
-        })
     }
 }
 
@@ -417,40 +371,6 @@ mod tests {
         out
     }
 
-    #[test]
-    fn keeps_what_another_system_takes_care_of() {
-        const STATE: &str = "/user/linux/var/status";
-        let head = format!(
-            "name=l\nversion=2\nstate={STATE}\nkept=/user/linux/var/\nkept=/user/linux/etc/passwd\n"
-        );
-        let new = pack(&head, &[(STATE, b"new")]);
-        let new = Package::parse(&new).unwrap();
-        assert_eq!(new.check("x86_64"), Ok(()));
-        let old = pack("name=l\nversion=1\n", &[(STATE, b"old")]);
-        let old = Package::parse(&old).unwrap().manifest;
-        let contains = |installed, state: &[u8], path| {
-            Kept::new(&new, installed, Some(sha256::digest(state))).contains(path)
-        };
-        for path in [STATE, "/user/linux/etc/passwd"] {
-            assert!(contains(old, b"with more programs", path));
-            // Nothing was installed there, or the package itself was not.
-            assert!(!contains(old, b"old", path));
-            assert!(!contains("", b"with more programs", path));
-            assert!(!Kept::new(&new, old, None).contains(path));
-        }
-        for path in [
-            "/user/linux/usr/a",
-            "/user/linux/etc/passwd-",
-            "/user/linux/var",
-        ] {
-            assert!(!contains(old, b"with more programs", path));
-        }
-        let many = "name=l\nversion=2\n".to_string() + &"kept=/user/linux/a\n".repeat(200);
-        let many = pack(&many, &[(STATE, b"new")]);
-        let refused = Package::parse(&many).unwrap().check("x86_64");
-        assert_eq!(refused, Err(Error::Manifest("kept")));
-    }
-
     const HEAD: &str = "name=hello\nversion=1.0\narch=any\nneeds=base\npermissions=network\n";
 
     #[test]
@@ -475,10 +395,10 @@ mod tests {
     }
 
     #[test]
-    fn takes_a_linux_system() {
-        let paths: Vec<String> = (0..3000).map(|i| format!("/user/linux/f{i:04}")).collect();
+    fn takes_thousands_of_files() {
+        let paths: Vec<String> = (0..3000).map(|i| format!("/user/apps/f{i:04}")).collect();
         let mut files: Vec<(&str, &[u8])> = paths.iter().map(|p| (p.as_str(), &b"x"[..])).collect();
-        let head = format!("{HEAD}folder=/user/linux/home\n");
+        let head = format!("{HEAD}folder=/user/apps/home\n");
         let data = pack(&head, &files);
         let package = Package::parse(&data).unwrap();
         assert_eq!(package.check("x86_64"), Ok(()));

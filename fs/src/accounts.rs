@@ -15,10 +15,21 @@ pub const FILE: &str = "/user/accounts";
 pub const SWAP: &str = "/user/.swap";
 /// Names in `/user` that are the same for all accounts: programs, packages, fonts and sounds that
 /// were added, commands, the folder of the computer that runs a virtual machine (`drv-host`),
-/// the system for programs made for Linux, downloads of updates, temporary files and the swap file.
-pub const SHARED: [&str; 12] = [
-    ".swap", "accounts", "apps", "bin", "Fonts", "linux", "Mac", "packages", "run", "sounds",
-    "tmp", "update",
+/// systems for programs made for Linux, downloads of updates, temporary files and the swap file.
+pub const SHARED: [&str; 13] = [
+    ".swap",
+    "accounts",
+    "apps",
+    "bin",
+    "Fonts",
+    "linux",
+    "linux-systems",
+    "Mac",
+    "packages",
+    "run",
+    "sounds",
+    "tmp",
+    "update",
 ];
 /// Longest name of an account.
 pub const NAME_MAX: usize = 16;
@@ -643,7 +654,7 @@ pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bo
         // Memory of all programs, also of other accounts.
         ("user", Some(".swap")) => false,
         // Programs that all accounts run.
-        ("user", Some("linux")) => admin || access == Access::Read,
+        ("user", Some("linux" | "linux-systems")) => admin || access == Access::Read,
         ("user", Some("accounts")) => access == Access::Read,
         ("user", Some(other)) if names.contains(other) && other != session.name() => admin,
         _ => true,

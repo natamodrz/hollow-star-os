@@ -4,15 +4,18 @@
 //! address space and says with [`delta_abi::FOREIGN_HANDLER`] where its own code lies. A system
 //! call from anywhere else goes to its handler, as a signal does, and the handler does the work with
 //! usual system calls. So all of it stays in Ring 3, with the rights of the program.
+//!
+//! All of this is off until the system turns it on ([`FOREIGN_SWITCH`]), as an administrator wishes.
 
 #[cfg(target_arch = "x86_64")]
 use core::ops::Range;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_arch = "x86_64")]
 use delta_abi::signal::Frame;
 use delta_abi::{
-    FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_THREAD_POINTER, FOREIGN_UNMAP, FOREIGN_WAIT,
-    FOREIGN_WAKE, errno,
+    FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_SWITCH, FOREIGN_THREAD_POINTER, FOREIGN_UNMAP,
+    FOREIGN_WAIT, FOREIGN_WAKE, errno,
 };
 
 use crate::arch::paging::USER_END;
@@ -54,20 +57,46 @@ impl Settings {
     }
 }
 
+/// Whether programs may have foreign code.
+static ALLOWED: AtomicBool = AtomicBool::new(false);
+
+fn switch(me: Current, wish: usize) -> Result<usize, isize> {
+    if wish <= 1 {
+        if proc::user(me, 0) != Ok(0) {
+            return Err(errno::EPERM);
+        }
+        // First the switch, then the look: a program sets its handler and then looks at the switch.
+        let before = ALLOWED.swap(wish == 1, Ordering::SeqCst);
+        if wish == 0 && sched::any_foreign() {
+            ALLOWED.store(before, Ordering::SeqCst);
+            return Err(errno::EBUSY);
+        }
+    }
+    Ok(ALLOWED.load(Ordering::SeqCst).into())
+}
+
 /// `Foreign`: see [`delta_abi::SyscallId::Foreign`].
 pub fn control(me: Current, [what, a, b, c]: [usize; 4]) -> Result<usize, isize> {
     let mut settings = sched::foreign();
     match what {
         // TODO(TBA-15): 32-bit programs, with `int 0x80` and `gs`.
-        FOREIGN_HANDLER if cfg!(target_arch = "x86") => return Err(errno::ENOSYS),
+        FOREIGN_HANDLER | FOREIGN_SWITCH if cfg!(target_arch = "x86") => {
+            return Err(errno::ENOSYS);
+        }
+        FOREIGN_SWITCH => return switch(me, a),
         FOREIGN_HANDLER => {
             let inside = b < c && c <= USER_END && (b..c).contains(&a);
             if a != 0 && !inside {
                 return Err(errno::EINVAL);
             }
+            let old = settings;
             settings.handler = a;
             settings.own = (b, c);
             sched::set_foreign(settings);
+            if a != 0 && !ALLOWED.load(Ordering::SeqCst) {
+                sched::set_foreign(old);
+                return Err(errno::EPERM);
+            }
         }
         FOREIGN_THREAD_POINTER => {
             if a >= USER_END {

@@ -1,0 +1,17 @@
+[package]
+name = "linux-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Installs systems for programs made for Linux and keeps the settings of lin-compat"
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+libcrypto = { path = "../../userland/libcrypto" }
+libdelta = { path = "../../userland/libdelta" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }
+libunpack = { path = "../../userland/libunpack" }
+vfs-core = { path = "../../fs" }

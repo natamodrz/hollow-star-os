@@ -52,8 +52,20 @@ void folder_copied(int fd, int copy) {
     if (from && fd != copy) new_folder(copy, from->path);
 }
 
+/* The folder of the program. Our C library has /tmp in another place, which it also tells. */
+static long current_folder(char out[PATH_LENGTH]) {
+    static const char place[] = "/user/.tmp";
+    size_t length = sizeof place - 1;
+    if (!getcwd(out, PATH_LENGTH)) return result(-1);
+    if (!strncmp(out, place, length) && (!out[length] || out[length] == '/')) {
+        memmove(out + 4, out + length, strlen(out + length) + 1);
+        memcpy(out, "/tmp", 4);
+    }
+    return 0;
+}
+
 long folder_path(int fd, char out[PATH_LENGTH]) {
-    if (fd == AT_FDCWD) return getcwd(out, PATH_LENGTH) ? 0 : result(-1);
+    if (fd == AT_FDCWD) return current_folder(out);
     struct folder *folder = folder_of(fd);
     if (!folder) return -ENOTDIR;
     strcpy(out, folder->path);
@@ -199,6 +211,7 @@ long linux_getdents(int fd, void *out, size_t size) {
         struct dirent *entry = folder->waiting ? folder->waiting : readdir(folder->list);
         folder->waiting = 0;
         if (!entry) return done;
+        if (!is_listed(folder->path, entry->d_name)) continue;
         size_t name = strlen(entry->d_name) + 1;
         size_t length = (offsetof(struct linux_dirent, name) + name + 7) & ~7ul;
         if (done + length > size) {
@@ -250,7 +263,8 @@ long linux_ioctl(int fd, unsigned long request, void *argument) {
 
 long linux_getcwd(char *out, size_t size) {
     char path[PATH_LENGTH];
-    if (!getcwd(path, sizeof path)) return result(-1);
+    long error = current_folder(path);
+    if (error) return error;
     const char *shown = seen_path(path);
     size_t length = strlen(shown) + 1;
     if (length > size) return -ERANGE;

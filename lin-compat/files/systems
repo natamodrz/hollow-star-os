@@ -1,0 +1,6 @@
+# Systems that lin-compat and the program Linux can download: a short name, the name, the size in
+# MiB and the address of an archive of the files (tar, tar.gz or tar.xz) for x86_64. An
+# administrator can add others in /system/etc/linux-systems.
+debian | Debian 13 | 29 | https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-amd64/trixie/slim/oci/blobs/rootfs.tar.gz
+ubuntu | Ubuntu 26.04 | 30 | https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04.1-base-amd64.tar.gz
+alpine | Alpine 3.25 | 4 | https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz

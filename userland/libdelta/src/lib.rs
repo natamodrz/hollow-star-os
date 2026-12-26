@@ -256,6 +256,19 @@ pub fn kernel_console(what: u32, size: u32, place: u64, value: u64) -> Result<u6
     Ok(request.value)
 }
 
+/// Whether programs made for Linux may run. `ENOSYS` if this computer cannot run them. An administrator
+/// changes it with [`fs::allow_linux`].
+pub fn linux_allowed() -> Result<bool> {
+    let ask = [delta_abi::FOREIGN_SWITCH, usize::MAX, 0, 0];
+    call(SyscallId::Foreign, ask).map(|state| state == 1)
+}
+
+/// [`linux_allowed`] from now on. Only for the system.
+pub fn allow_linux(on: bool) -> Result<()> {
+    let ask = [delta_abi::FOREIGN_SWITCH, on.into(), 0, 0];
+    call(SyscallId::Foreign, ask).map(drop)
+}
+
 /// Programs started from now on work for user `user`. Only the system may call it.
 pub fn set_child_user(user: u32) -> Result<()> {
     call(SyscallId::SetChildUser, [user as usize, 0, 0, 0]).map(drop)

@@ -228,7 +228,8 @@ const ENVIRONMENT: [&str; 4] = [
 ];
 
 /// Starts the shell of a tab. With `program` (a file opened in Files), Bash runs it first and then
-/// stays. `linux:` is the shell of the Linux system, with a command after it that one.
+/// stays. `linux:` is the shell of the Linux system. Behind it may be a command for that shell, or
+/// options for `linux`, after which the shell stays.
 fn start_shell(program: &str) -> Result<usize> {
     let mut line = Text::<160>::default();
     if let Some(command) = program.strip_prefix(linux::TERMINAL) {
@@ -238,8 +239,10 @@ fn start_shell(program: &str) -> Result<usize> {
     }
     let first: &[&str] = match program.strip_prefix(linux::TERMINAL) {
         Some("") => &[linux::PROGRAM],
-        // Its shell stays, so that what the update has said can be read.
-        Some("-u") => &[BASH, "-c", "/system/bin/linux -u; exec /system/bin/linux"],
+        Some(options) if options.starts_with('-') => {
+            let shell = "/system/bin/linux \"$0\"; exec /system/bin/linux";
+            &[BASH, "-c", shell, options]
+        }
         Some(_) => &[linux::PROGRAM, "/bin/sh", "-c", &line],
         None if program.is_empty() => &[BASH],
         // `$0` keeps spaces in the path.

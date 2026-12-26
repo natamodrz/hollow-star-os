@@ -1367,10 +1367,10 @@ pub fn signal(me: Current, target: isize, n: u32) -> Result<(), isize> {
         return Err(errno::EPERM);
     }
     if n != 0 {
-        threads
-            .into_iter()
-            .flatten()
-            .for_each(|t| sched::signal::raise(t, n));
+        // Not `into_iter()`: copies of the array would take most of the kernel stack.
+        for thread in threads.iter().flatten() {
+            sched::signal::raise(*thread, n);
+        }
     }
     Ok(())
 }

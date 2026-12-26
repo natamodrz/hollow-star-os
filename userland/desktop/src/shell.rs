@@ -344,7 +344,8 @@ pub fn in_folder() -> bool {
 pub fn start_apps() -> core::ops::Range<usize> {
     match folder() {
         Folder::Main => 0..FOLDER + 1,
-        Folder::Utilities => FOLDER + 1..APPS.len(),
+        // The last one is Linux, whose programs need 64 bits.
+        Folder::Utilities => FOLDER + 1..APPS.len() - usize::from(cfg!(target_arch = "x86")),
         Folder::Linux => 0..0,
     }
 }

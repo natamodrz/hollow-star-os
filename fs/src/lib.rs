@@ -13,6 +13,7 @@ pub mod ext2;
 pub mod fat32;
 pub mod install;
 pub mod iso9660;
+pub mod linux;
 pub mod package;
 pub mod proc;
 pub mod releases;

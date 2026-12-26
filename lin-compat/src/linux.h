@@ -31,7 +31,8 @@ enum {
     FOREIGN_MAP,
     FOREIGN_UNMAP,
     FOREIGN_WAIT,
-    FOREIGN_WAKE
+    FOREIGN_WAKE,
+    FOREIGN_SWITCH
 };
 
 /* memory.c */
@@ -72,6 +73,8 @@ long linux_futex(uint32_t *at, int what, uint32_t value, const void *limit);
 
 /* names.c */
 #define PATH_LENGTH 256
+/* Files of this layer: libraries, `sudo` and `debian-full` (lin-compat/files). Always shown. */
+#define OWN_FILES "/system/share/linux"
 extern const char *linux_root;
 enum kind { MISSING, OTHER, FOLDER, LINK };
 /* Finds the path of a file for our system. `folder` is a descriptor or AT_FDCWD, `follow` tells
@@ -79,6 +82,7 @@ enum kind { MISSING, OTHER, FOLDER, LINK };
 long find_file(int folder, const char *path, int follow, char real[PATH_LENGTH]);
 /* A path of our system as the program knows it. */
 const char *seen_path(const char *real);
+int is_listed(const char *folder, const char *name);
 /* Length of the target of the link in the file `real`, or 0. */
 int read_target(const char *real, char target[PATH_LENGTH]);
 void forget_names(void);

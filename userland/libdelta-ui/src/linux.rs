@@ -2,18 +2,18 @@
 //! that runs them is `lin-compat`.
 
 #[cfg(target_os = "none")]
-use libdelta::{Result, fs};
+use libdelta::fs;
 
 use crate::Text;
 
-/// The layer itself, which a package brings.
+/// The layer itself. Only computers with 64 bits have it.
 pub const PROGRAM: &str = "/system/bin/linux";
-/// Has the folder in its first line if it is not [`USUAL`]. Only administrators change `/system`.
+/// Has the folder in its first line if it is not [`USUAL`], and other systems in the next ones. Only
+/// administrators change `/system`.
 pub const SETTING: &str = "/system/etc/linux-root";
 pub const USUAL: &str = "/user/linux";
-/// Inside the system: what `linux -f` runs.
-pub const FULL: &str = "/usr/local/sbin/debian-full";
-/// [`crate::client::Window::argument`] of the Terminal: the rest is what [`PROGRAM`] gets.
+/// [`crate::client::Window::argument`] of the Terminal: the rest is a command for the shell of the
+/// system, or options for [`PROGRAM`].
 pub const TERMINAL: &str = "linux:";
 
 pub type Root = Text<96>;
@@ -31,29 +31,20 @@ pub fn root() -> Root {
     })
 }
 
-/// Uses another folder from now on.
-#[cfg(target_os = "none")]
-pub fn set_root(path: &str) -> Result<()> {
-    let mut line = Text::<100>::from(path);
-    line.push_str("\n");
-    fs::write(SETTING, line.as_bytes())
-}
-
 /// Whether a folder has a Linux system.
 #[cfg(target_os = "none")]
 pub fn is_system(root: &str) -> bool {
-    let mut path = Text::<128>::from(root);
-    path.push_str("/etc");
-    let etc = fs::stat(&path).is_ok_and(|stat| stat.is_dir);
-    let mut path = Text::<128>::from(root);
-    path.push_str("/usr/bin");
-    etc && fs::stat(&path).is_ok_and(|stat| stat.is_dir)
+    ["/etc", "/usr/bin"].iter().all(|folder| {
+        let mut path = Text::<128>::from(root);
+        path.push_str(folder);
+        fs::stat(&path).is_ok_and(|stat| stat.is_dir)
+    })
 }
 
 /// Whether programs made for Linux can run.
 #[cfg(target_os = "none")]
 pub fn is_ready() -> bool {
-    fs::stat(PROGRAM).is_ok() && is_system(&root())
+    libdelta::linux_allowed().unwrap_or(false) && is_system(&root())
 }
 
 /// What a `.desktop` file says about a program.

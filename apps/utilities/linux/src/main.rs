@@ -1,10 +1,10 @@
 #![no_std]
 #![no_main]
 
-//! Linux: looks after the files of programs made for Linux (`lin-compat`). It chooses the folder
-//! that they see as `/`, copies the system there, opens its terminal and updates it with `apt`.
+//! Linux: turns on programs made for Linux (`lin-compat`), installs systems whose files they see,
+//! and changes what they get. The command `lin-compat` does the same in a terminal.
 
-mod copy;
+mod draw;
 
 use core::fmt::Write;
 
@@ -13,71 +13,81 @@ use libdelta::{Result, fs, println, uptime_ms};
 use libdelta_ui::client::{self, Event, Pointer, Window};
 use libdelta_ui::field::Field;
 use libdelta_ui::i18n::tr;
-use libdelta_ui::linux::{self, Root};
-use libdelta_ui::{
-    ACCENT, ACCENT_AMBER, BG, BORDER, Canvas, MUTED, OK_GREEN, PANEL, PANEL_ALT, Rect, TEXT, Text,
-    WARN_RED, font, icons,
-};
+use libdelta_ui::linux;
+use libdelta_ui::{ACCENT_AMBER, OK_GREEN, Text, WARN_RED};
+use linux_manager::install::{self, Offer};
+use linux_manager::options::{self, Options};
+use linux_manager::systems::{self, Partitions, State, System};
+use linux_manager::{Failure, Step, files};
 
-const WIDTH: i32 = 600;
-const HEIGHT: i32 = 470;
-const MARGIN: i32 = 20;
-const LIST: i32 = 196;
-const ROW: i32 = 40;
-const MOST: usize = 4;
-/// Time between two pictures while copying.
+/// As many as the window has place for.
+const MOST: usize = 6;
+const MOST_OFFERS: usize = 5;
+/// Time between two pictures of the progress.
 const PICTURE_MS: u64 = 100;
 
-#[derive(Clone, Copy, Default)]
-struct Place {
-    root: Root,
-    /// It has a Linux system, and a complete one.
-    system: bool,
-    /// Free space of its partition, if that is known.
-    free: Option<u64>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Systems,
+    Install,
+    Options,
 }
 
-impl Place {
-    fn new(root: &str, free: Option<u64>) -> Self {
-        let mut mark = Text::<128>::from(root);
-        mark.push_str(copy::MARK);
-        Self {
-            root: Root::from(root),
-            system: linux::is_system(root) && fs::stat(&mark).is_err(),
-            free,
-        }
-    }
-}
+const PAGES: [Page; 3] = [Page::Systems, Page::Install, Page::Options];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Open(Page),
+    /// Turns the programs on or off.
+    Switch,
+    /// One of the systems.
+    Select(usize),
+    Use,
     Terminal,
     Update,
-    /// Adds what the small Debian of the package leaves out.
+    Remove,
+    /// What to install, and where.
+    Source(usize),
+    Place(usize),
+    TypeSource,
+    TypePlace,
+    Install,
+    /// One of `options::CHOICES`, and whether it gets its second value.
+    Choose(usize, bool),
+    Mesa,
     Full,
-    /// Uses the chosen folder, or copies the system there first.
-    Use,
-    Select(usize),
-    Type,
+}
+
+/// The field that takes the keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Typing {
+    Source,
+    Place,
 }
 
 struct Tool {
-    layer: bool,
-    /// Whether the system has the script of `linux -f`.
-    can_grow: bool,
+    page: Page,
     admin: bool,
-    /// The folder that is used now.
-    root: Root,
-    name: Text<64>,
-    places: [Place; MOST],
-    count: usize,
+    options: Options,
+    /// What the kernel does now.
+    on: bool,
+    systems: [System; MOST],
+    system_count: usize,
     selected: usize,
-    /// Another folder, typed or dropped here.
-    field: Field,
-    typing: bool,
+    offers: [Offer; MOST_OFFERS],
+    offer_count: usize,
+    /// One of the offers, then a copy of the system in use. After them comes what is typed.
+    source: usize,
+    source_field: Field<240>,
+    places: [(linux::Root, u64); MOST],
+    place_count: usize,
+    /// One of the places, or after them what is typed.
+    place: usize,
+    place_field: Field,
+    typing: Option<Typing>,
     /// The user was asked and has to press the button again.
-    asked: bool,
-    message: Option<(Text<120>, u32)>,
+    asked: Option<Action>,
+    message: Option<(Text<160>, u32)>,
 }
 
 #[unsafe(no_mangle)]
@@ -92,49 +102,53 @@ fn delta_main() -> usize {
 }
 
 fn run() -> Result<()> {
-    let mut window = Window::open("Linux", WIDTH as usize, HEIGHT as usize)?;
+    let mut window = Window::open("Linux", draw::WIDTH as usize, draw::HEIGHT as usize)?;
     let mut tool = Tool {
-        layer: false,
-        can_grow: false,
+        page: Page::Systems,
         admin: fs::session().is_none_or(|session| session.admin),
-        root: Root::default(),
-        name: Text::default(),
-        places: [Place::default(); MOST],
-        count: 0,
+        options: Options::default(),
+        on: false,
+        systems: [System::default(); MOST],
+        system_count: 0,
         selected: 0,
-        field: Field::default(),
-        typing: false,
-        asked: false,
+        offers: [Offer::default(); MOST_OFFERS],
+        offer_count: 0,
+        source: 0,
+        source_field: Field::default(),
+        places: [(linux::Root::default(), 0); MOST],
+        place_count: 0,
+        place: 0,
+        place_field: Field::default(),
+        typing: None,
+        asked: None,
         message: None,
     };
     tool.look();
+    if tool.system().is_none() {
+        tool.page = Page::Install;
+    }
     loop {
-        draw(&mut window.canvas(), &tool);
+        draw::window(&mut window.canvas(), &tool);
         window.present();
-        let hand = |x, y| Pointer::hand(action_at(&tool, x, y).is_some());
+        let hand = |x, y| Pointer::hand(draw::action_at(&tool, x, y).is_some());
         match window.event_over(30_000, hand) {
-            Some(Event::Key(KeyCode::Esc, _)) if tool.typing => tool.typing = false,
-            Some(Event::Key(KeyCode::Esc, _)) => return Ok(()),
-            Some(Event::Key(KeyCode::Enter, _)) if tool.typing => tool.take_field(),
-            Some(Event::Key(key, character)) if tool.typing => {
-                tool.field.key(key, character);
-            }
-            Some(Event::Key(KeyCode::Up, _)) => tool.select(tool.selected.saturating_sub(1)),
-            Some(Event::Key(KeyCode::Down, _)) => tool.select(tool.selected + 1),
-            Some(Event::Key(KeyCode::Enter, _)) => tool.act(Action::Use, &mut window),
-            Some(Event::Click { x, y, buttons: 1 }) => {
-                tool.typing = false;
-                if let Some(action) = action_at(&tool, x, y) {
+            Some(Event::Key(key, character)) => {
+                if tool.typing.is_some() {
+                    tool.type_key(key, character);
+                } else if key == KeyCode::Esc {
+                    return Ok(());
+                } else if let Some(action) = tool.key_action(key) {
                     tool.act(action, &mut window);
                 }
             }
-            Some(Event::Drop { path, .. }) => {
-                if fs::stat(&path).is_ok_and(|stat| stat.is_dir) {
-                    tool.field.text = Text::from(&*path);
-                    tool.take_field();
+            Some(Event::Click { x, y, buttons: 1 }) => {
+                tool.typing = None;
+                if let Some(action) = draw::action_at(&tool, x, y) {
+                    tool.act(action, &mut window);
                 }
             }
-            // Something may have been installed meanwhile.
+            Some(Event::Drop { path, .. }) => tool.take_dropped(&path),
+            // Something may have changed meanwhile.
             None | Some(Event::Settings) => tool.look(),
             _ => {}
         }
@@ -144,404 +158,285 @@ fn run() -> Result<()> {
 impl Tool {
     /// Finds out what is there.
     fn look(&mut self) {
-        self.layer = fs::stat(linux::PROGRAM).is_ok();
-        self.root = linux::root();
-        self.name = system_name(&self.root);
-        let mut script = self.root;
-        script.push_str(linux::FULL);
-        self.can_grow = fs::stat(&script).is_ok();
-        let chosen = self.places[self.selected].root;
-        let mut places = [Place::default(); MOST];
-        let mut count = 0;
-        let mut add = |root: &str, free: Option<u64>| {
-            if count < MOST && !places[..count].iter().any(|p: &Place| *p.root == *root) {
-                places[count] = Place::new(root, free);
-                count += 1;
-            }
-        };
-        let mut found = [(Root::default(), 0); 8];
-        let mut partitions = 0;
-        let _ = fs::partitions(|part| {
-            // FAT32 cannot have all the names that Linux uses.
-            if part.writable && !part.kind.starts_with("FAT") && partitions < found.len() {
-                found[partitions] = (Root::from(part.path.trim_end_matches('/')), part.free_bytes);
-                partitions += 1;
-            }
-        });
-        let found = &found[..partitions];
-        // The longest one that fits is its partition.
-        let free = |path: &str| {
-            let on = |mount: &str| {
-                let rest = path.strip_prefix(mount);
-                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            };
-            let its = found.iter().filter(|(mount, _)| on(mount));
-            its.max_by_key(|(mount, _)| mount.len()).map(|f| f.1)
-        };
-        add(&self.root, free(&self.root));
-        add(linux::USUAL, free(linux::USUAL));
-        if !self.field.text.is_empty() {
-            add(&self.field.text, free(&self.field.text));
-        }
-        for (mount, bytes) in found {
-            // That of the accounts has the usual place already, and that of our system is small.
-            let ours = linux::USUAL.starts_with(&**mount) || linux::PROGRAM.starts_with(&**mount);
-            if !mount.is_empty() && !ours {
-                let mut path = *mount;
-                path.push_str("/linux");
-                add(&path, Some(*bytes));
-            }
-        }
-        (self.places, self.count) = (places, count);
-        let same = places[..count].iter().position(|p| *p.root == *chosen);
-        self.selected = same.unwrap_or(0);
+        let partitions = Partitions::now();
+        self.on = options::is_switched_on();
+        self.options = Options::read();
+        (self.systems, self.system_count) = systems::list(&partitions);
+        self.selected = self.selected.min(self.system_count.saturating_sub(1));
+        (self.offers, self.offer_count) = install::offers();
+        self.source = self.source.min(self.typed_source());
+        self.find_places(&partitions);
     }
 
-    fn select(&mut self, index: usize) {
-        self.selected = index.min(self.count - 1);
-        self.asked = false;
-        self.message = None;
+    fn find_places(&mut self, partitions: &Partitions) {
+        let offer = self.offers[..self.offer_count].get(self.source);
+        let id = offer.map_or(Text::from("system"), |offer| offer.id);
+        let (places, count) = systems::places::<MOST>(partitions, &id);
+        self.places = places.map(|root| (root, partitions.free(&root).unwrap_or(0)));
+        self.place_count = count;
+        self.place = self.place.min(count);
     }
 
-    /// The folder that was typed becomes one of the list.
-    fn take_field(&mut self) {
-        self.typing = false;
-        let path = Text::<96>::from(self.field.text.trim_end_matches('/'));
-        let parts = path.split('/').skip(1);
-        let safe = parts.clone().count() > 0
-            && path.starts_with('/')
-            && parts.clone().all(|part| !matches!(part, "" | "." | ".."));
-        if !safe {
-            self.say(
-                tr(
-                    "Type a whole path, such as /usb1/linux.",
-                    "Wpisz całą ścieżkę, na przykład /usb1/linux.",
-                ),
-                WARN_RED,
-            );
-            return;
-        }
-        self.field.text = path;
-        self.look();
-        let place = self.places[..self.count]
-            .iter()
-            .position(|p| *p.root == *path);
-        self.select(place.unwrap_or(self.selected));
+    /// The selected system, if it is one.
+    fn system(&self) -> Option<&System> {
+        let system = self.systems[..self.system_count].get(self.selected)?;
+        matches!(system.state, State::Ready | State::Unfinished).then_some(system)
+    }
+
+    /// The system in use, if there is one.
+    fn used(&self) -> Option<&System> {
+        let first = self.systems[..self.system_count].first()?;
+        (first.state == State::Ready).then_some(first)
+    }
+
+    /// The number of the source that is typed. In front of it are the offers and the copy.
+    fn typed_source(&self) -> usize {
+        self.offer_count + usize::from(self.used().is_some())
     }
 
     fn say(&mut self, text: &str, color: u32) {
         self.message = Some((Text::from(text), color));
     }
 
-    fn act(&mut self, action: Action, window: &mut Window) {
-        match action {
-            Action::Select(index) => self.select(index),
-            Action::Type => self.typing = true,
-            Action::Terminal => self.open_terminal(""),
-            Action::Update if !self.admin => self.refuse(),
-            Action::Update => self.open_terminal("-u"),
-            Action::Full if !self.admin => self.refuse(),
-            Action::Full => self.open_terminal("-f"),
-            Action::Use if !self.admin => self.refuse(),
-            Action::Use => self.use_selected(window),
+    fn fail(&mut self, failure: Failure) {
+        self.message = Some((failure.describe(), WARN_RED));
+    }
+
+    fn type_key(&mut self, key: KeyCode, character: char) {
+        match (key, self.typing) {
+            (KeyCode::Esc | KeyCode::Enter, _) | (_, None) => self.typing = None,
+            (KeyCode::Tab, Some(Typing::Source)) => {
+                self.typing = Some(Typing::Place);
+                self.place = self.place_count;
+            }
+            (KeyCode::Tab, Some(Typing::Place)) => self.typing = None,
+            (_, Some(Typing::Source)) => {
+                self.source_field.key(key, character);
+            }
+            (_, Some(Typing::Place)) => {
+                self.place_field.key(key, character);
+            }
         }
     }
 
-    fn refuse(&mut self) {
-        self.say(
-            tr(
-                "Only an administrator can do this.",
-                "Tylko administrator może to zrobić.",
-            ),
-            WARN_RED,
+    fn key_action(&self, key: KeyCode) -> Option<Action> {
+        let page = PAGES.iter().position(|page| *page == self.page)?;
+        let up = key == KeyCode::Up;
+        let next = |now: usize| if up { now.saturating_sub(1) } else { now + 1 };
+        Some(match (key, self.page) {
+            (KeyCode::Tab, _) => Action::Open(PAGES[(page + 1) % PAGES.len()]),
+            (KeyCode::Up | KeyCode::Down, Page::Systems) => {
+                Action::Select(next(self.selected).min(self.system_count.saturating_sub(1)))
+            }
+            (KeyCode::Up | KeyCode::Down, Page::Install) => {
+                Action::Source(next(self.source).min(self.typed_source()))
+            }
+            (KeyCode::Enter, Page::Systems) => Action::Use,
+            (KeyCode::Enter, Page::Install) => Action::Install,
+            _ => return None,
+        })
+    }
+
+    /// A folder is a place, a file has a system.
+    fn take_dropped(&mut self, path: &str) {
+        self.page = Page::Install;
+        match fs::stat(path) {
+            Ok(stat) if stat.is_dir => {
+                self.place_field.text = Text::from(path);
+                self.place = self.place_count;
+            }
+            Ok(_) => {
+                self.source_field.text = Text::from(path);
+                self.source = self.typed_source();
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn act(&mut self, action: Action, window: &mut Window) {
+        let asked = self.asked.take() == Some(action);
+        self.message = None;
+        let changes = !matches!(
+            action,
+            Action::Open(_)
+                | Action::Select(_)
+                | Action::Source(_)
+                | Action::Place(_)
+                | Action::TypeSource
+                | Action::TypePlace
+                | Action::Terminal
         );
+        if changes && !self.admin {
+            return self.fail(Failure::Code(errno::EPERM));
+        }
+        match action {
+            Action::Open(page) => self.page = page,
+            Action::Switch => self.switch(!self.on),
+            Action::Select(index) => self.selected = index,
+            Action::Use => self.use_selected(),
+            Action::Terminal => self.open_terminal(""),
+            Action::Update => self.open_terminal("-u"),
+            Action::Mesa => self.open_terminal("-m"),
+            Action::Full => self.open_terminal("-f"),
+            Action::Remove => self.remove(asked, window),
+            Action::Source(index) => {
+                self.source = index;
+                self.find_places(&Partitions::now());
+            }
+            Action::TypeSource => {
+                self.source = self.typed_source();
+                self.typing = Some(Typing::Source);
+            }
+            Action::Place(index) => self.place = index,
+            Action::TypePlace => {
+                self.place = self.place_count;
+                self.typing = Some(Typing::Place);
+            }
+            Action::Install => self.install(window),
+            Action::Choose(choice, second) => {
+                self.options.second[choice] = second;
+                match self.options.save() {
+                    Ok(()) => self.say(
+                        tr(
+                            "Programs that start from now on get this.",
+                            "Dotyczy programów uruchamianych od teraz.",
+                        ),
+                        OK_GREEN,
+                    ),
+                    Err(code) => self.fail(Failure::Code(code)),
+                }
+            }
+        }
+    }
+
+    fn switch(&mut self, on: bool) {
+        match options::switch(on) {
+            Ok(true) => {}
+            Ok(false) => self.say(
+                tr(
+                    "This was not saved, so it lasts until the computer restarts.",
+                    "Nie zapisano tego, więc działa do ponownego uruchomienia.",
+                ),
+                ACCENT_AMBER,
+            ),
+            Err(code) => self.fail(Failure::Code(code)),
+        }
+        self.look();
     }
 
     fn open_terminal(&mut self, argument: &str) {
         let mut text = Text::<64>::from("Terminal:");
         let _ = write!(text, "{}{argument}", linux::TERMINAL);
-        if client::open_path(0, &text).is_err() {
-            self.say(
-                tr("The Terminal did not start.", "Terminal nie uruchomił się."),
-                WARN_RED,
-            );
+        if let Err(code) = client::open_path(0, &text) {
+            self.fail(Failure::Code(code));
         }
     }
 
-    fn use_selected(&mut self, window: &mut Window) {
-        let place = self.places[self.selected];
-        if *place.root == *self.root {
+    fn use_selected(&mut self) {
+        let Some(system) = self.system().copied() else {
+            return;
+        };
+        if system.state != State::Ready || self.selected == 0 {
             return;
         }
-        if !place.system {
-            if !self.asked {
-                self.asked = true;
-                self.say(
-                    tr(
-                        "This copies the system there and uses the copy. Press the button again.",
-                        "System zostanie tam skopiowany i użyty. Naciśnij przycisk jeszcze raz.",
-                    ),
-                    ACCENT_AMBER,
-                );
-                return;
-            }
-            self.asked = false;
-            if let Err(code) = self.copy_to(&place.root, window) {
-                let mut text = Text::<120>::default();
-                let _ = match code {
-                    errno::EINTR => write!(text, "{}", tr("Stopped.", "Przerwano.")),
-                    code => write!(
-                        text,
-                        "{} {code}.",
-                        tr("The copy failed: error", "Kopiowanie nie udało się: błąd")
-                    ),
-                };
-                self.say(&text, WARN_RED);
-                return;
-            }
-        }
-        match linux::set_root(&place.root) {
+        match systems::select(&system.root) {
             Ok(()) => {
+                self.selected = 0;
                 self.look();
                 self.say(
                     tr(
-                        "New Linux programs use this folder.",
-                        "Nowe programy z Linuksa używają tego folderu.",
+                        "New Linux programs use this system.",
+                        "Nowe programy z Linuksa używają tego systemu.",
                     ),
                     OK_GREEN,
                 );
             }
-            Err(_) => self.say(
-                tr("The choice was not saved.", "Nie zapisano wyboru."),
-                WARN_RED,
-            ),
+            Err(code) => self.fail(Failure::Code(code)),
         }
     }
 
-    /// Copies the present system and shows how far it is. Esc stops it.
-    fn copy_to(&mut self, to: &str, window: &mut Window) -> Result<()> {
-        let from = self.root;
-        let inside = |path: &str, folder: &str| {
-            let rest = path.strip_prefix(folder);
-            rest.is_some_and(|rest| rest.starts_with('/'))
+    fn remove(&mut self, asked: bool, window: &mut Window) {
+        let Some(root) = self.system().map(|system| system.root) else {
+            return;
         };
-        if !linux::is_system(&from) || inside(to, &from) || inside(&from, to) {
-            return Err(errno::EINVAL);
+        if !asked {
+            self.asked = Some(Action::Remove);
+            return self.say(
+                tr(
+                    "This deletes the system with all its programs. Press the button again.",
+                    "To usunie system ze wszystkimi programami. Naciśnij przycisk jeszcze raz.",
+                ),
+                ACCENT_AMBER,
+            );
         }
-        let mut show = |part: usize, all: usize| {
-            draw_progress(&mut window.canvas(), part, all);
-            window.present();
-            !matches!(
-                window.event(0),
-                Some(Event::Key(KeyCode::Esc, _) | Event::Click { .. })
-            )
-        };
-        show(0, 1);
-        let all = copy::count(&from)?;
-        let (mut part, mut last) = (0, 0);
-        copy::all(&from, to, &mut || {
-            part += 1;
-            let now = uptime_ms();
-            if now - last < PICTURE_MS {
-                return true;
-            }
-            last = now;
-            show(part, all)
-        })
-    }
-}
-
-/// `PRETTY_NAME` of `os-release`.
-fn system_name(root: &str) -> Text<64> {
-    // The one in `etc` is a link to this one.
-    for name in ["usr/lib/os-release", "etc/os-release"] {
-        let Ok(file) = copy::joined(root, name).and_then(|path| fs::read(&path)) else {
-            continue;
-        };
-        let text = core::str::from_utf8(&file).unwrap_or("");
-        let mut names = text.lines().filter_map(|l| l.strip_prefix("PRETTY_NAME="));
-        if let Some(name) = names.next() {
-            return Text::from(name.trim_matches('"'));
+        let mut result = files::remove(&root, &mut progress(window));
+        if result.is_ok() {
+            result = systems::forget(&root).map_err(Failure::Code);
+        }
+        self.look();
+        match result {
+            Ok(()) => self.say(tr("The system was removed.", "Usunięto system."), OK_GREEN),
+            Err(failure) => self.fail(failure),
         }
     }
-    Text::default()
-}
 
-fn terminal_button() -> Rect {
-    Rect::new(WIDTH - MARGIN - 288, 104, 138, 36)
-}
-
-fn update_button() -> Rect {
-    Rect::new(WIDTH - MARGIN - 140, 104, 140, 36)
-}
-
-fn full_button() -> Rect {
-    Rect::new(WIDTH - MARGIN - 436, 104, 138, 36)
-}
-
-fn row(index: usize) -> Rect {
-    let y = LIST + index as i32 * ROW;
-    Rect::new(MARGIN, y, WIDTH - 2 * MARGIN, ROW - 6)
-}
-
-fn field_area() -> Rect {
-    let y = LIST + MOST as i32 * ROW + 6;
-    Rect::new(MARGIN, y, WIDTH - 2 * MARGIN, 32)
-}
-
-fn use_button() -> Rect {
-    Rect::new(WIDTH - MARGIN - 190, HEIGHT - 50, 190, 36)
-}
-
-fn action_at(tool: &Tool, x: i32, y: i32) -> Option<Action> {
-    let ready = tool.layer && tool.places[0].system;
-    let buttons = [
-        (terminal_button(), Action::Terminal, ready),
-        (update_button(), Action::Update, ready),
-        (full_button(), Action::Full, ready && tool.can_grow),
-        (use_button(), Action::Use, can_use(tool)),
-        (field_area(), Action::Type, true),
-    ];
-    let rows = (0..tool.count).map(|i| (row(i), Action::Select(i), true));
-    let mut all = buttons.into_iter().chain(rows);
-    all.find(|(area, _, active)| *active && area.contains(x, y))
-        .map(|(_, action, _)| action)
-}
-
-fn can_use(tool: &Tool) -> bool {
-    let place = &tool.places[tool.selected];
-    *place.root != *tool.root && (place.system || tool.places[0].system)
-}
-
-fn draw_button(canvas: &mut Canvas, area: Rect, text: &str, active: bool, main: bool) {
-    let (back, color) = match (active, main) {
-        (false, _) => (PANEL, MUTED),
-        (true, false) => (PANEL_ALT, TEXT),
-        (true, true) => (ACCENT, BG),
-    };
-    canvas.rounded(area, 8, back, 255);
-    if !main || !active {
-        canvas.outline(area, 8, BORDER);
-    }
-    canvas.text_centered(&font::BOLD, area, text, color);
-}
-
-fn draw(canvas: &mut Canvas, tool: &Tool) {
-    canvas.fill(canvas.clip(), BG);
-    canvas.scaled_icon(&icons::LINUX, Rect::new(MARGIN, 18, 60, 60));
-    let x = MARGIN + 76;
-    let ready = tool.layer && tool.places[0].system;
-    let name = match &*tool.name {
-        "" => tr("No Linux system", "Brak systemu Linux"),
-        name => name,
-    };
-    canvas.text(&font::TITLE, x, 22, name, TEXT);
-    let line = match (tool.layer, ready) {
-        (false, _) => tr(
-            "Install the package Linux.hspkg first. It needs a 64-bit computer.",
-            "Najpierw zainstaluj paczkę Linux.hspkg. Wymaga komputera 64-bitowego.",
-        ),
-        (true, false) => tr(
-            "Choose a folder with a Linux system.",
-            "Wybierz folder z systemem Linux.",
-        ),
-        (true, true) => tr(
-            "Programs from Linux are in Start, in the folder Linux.",
-            "Programy z Linuksa są w menu Start, w folderze Linux.",
-        ),
-    };
-    canvas.text(&font::TEXT, x, 54, line, MUTED);
-    let terminal = tr("Terminal", "Terminal");
-    draw_button(canvas, terminal_button(), terminal, ready, false);
-    let update = tr("Update", "Aktualizuj");
-    draw_button(canvas, update_button(), update, ready && tool.admin, false);
-    if tool.can_grow {
-        let full = tr("Full Debian", "Pełny Debian");
-        draw_button(canvas, full_button(), full, ready && tool.admin, false);
-    } else {
-        let hint = tr("Its shell and its packages:", "Jego powłoka i paczki:");
-        canvas.text(&font::TEXT, MARGIN, 114, hint, TEXT);
-    }
-    canvas.fill(Rect::new(MARGIN, 156, WIDTH - 2 * MARGIN, 1), BORDER);
-    let title = tr("Where the system is", "Gdzie jest system");
-    canvas.text(&font::BOLD, MARGIN, 170, title, ACCENT_AMBER);
-    for (i, place) in tool.places[..tool.count].iter().enumerate() {
-        draw_place(canvas, row(i), place, i == tool.selected, i == 0);
-    }
-    let hint = tr(
-        "Another folder: type its path or drop it here",
-        "Inny folder: wpisz ścieżkę albo upuść go tutaj",
-    );
-    tool.field.draw(canvas, field_area(), tool.typing, hint);
-    if let Some((text, color)) = &tool.message {
-        let width = use_button().x - MARGIN - 12;
-        canvas.text_wrapped(
-            &font::TEXT,
-            Rect::new(MARGIN, HEIGHT - 50, width, 40),
-            text,
-            *color,
-            libdelta_ui::Align::Left,
-        );
-    }
-    let text = match tool.places[tool.selected].system {
-        true => tr("Use this folder", "Użyj tego folderu"),
-        false => tr("Copy it here", "Skopiuj tutaj"),
-    };
-    let active = can_use(tool) && tool.admin;
-    draw_button(canvas, use_button(), text, active, true);
-}
-
-fn draw_place(canvas: &mut Canvas, area: Rect, place: &Place, selected: bool, used: bool) {
-    canvas.rounded(area, 8, if selected { PANEL_ALT } else { PANEL }, 255);
-    canvas.outline(area, 8, if selected { ACCENT } else { BORDER });
-    let (x, y) = (area.x + 18, area.y + area.h / 2);
-    canvas.rounded(Rect::new(x - 6, y - 6, 12, 12), 6, BORDER, 255);
-    if used {
-        canvas.rounded(Rect::new(x - 4, y - 4, 8, 8), 4, ACCENT, 255);
-    }
-    let y = area.y + 9;
-    canvas.text(&font::BOLD, x + 16, y, &place.root, TEXT);
-    let mut about = Text::<64>::default();
-    let state = match (used, place.system) {
-        (true, true) => tr("used now", "używany teraz"),
-        (false, true) => tr("has a system", "ma system"),
-        (_, false) => tr("empty", "pusty"),
-    };
-    about.push_str(state);
-    if let Some(free) = place.free {
-        let free = free >> 20;
-        let label = tr("free", "wolne");
-        let _ = match free {
-            0..1024 => write!(about, "  •  {free} MiB {label}"),
-            _ => write!(
-                about,
-                "  •  {}.{} GiB {label}",
-                free >> 10,
-                ((free & 1023) * 10) >> 10
-            ),
+    fn install(&mut self, window: &mut Window) {
+        let place = match self.places[..self.place_count].get(self.place) {
+            Some((root, _)) => *root,
+            None => Text::from(self.place_field.text.trim_end_matches('/')),
         };
+        let offer = self.offers[..self.offer_count].get(self.source);
+        let typed = self.source == self.typed_source();
+        let address = offer.map_or(self.source_field.text, |offer| offer.url);
+        let result = if offer.is_some() || typed {
+            install::install(address.trim(), &place, &mut progress(window))
+        } else {
+            self.copy_used(&place, window)
+        };
+        let result = result.and_then(|()| Ok(systems::select(&place)?));
+        if let Err(failure) = result {
+            self.look();
+            return self.fail(failure);
+        }
+        self.page = Page::Systems;
+        self.selected = 0;
+        self.switch(true);
+        if self.message.is_none() {
+            let text = tr(
+                "The system is installed. Its programs are in Start, in the folder Linux.",
+                "Zainstalowano system. Jego programy są w menu Start, w folderze Linux.",
+            );
+            self.say(text, OK_GREEN);
+        }
     }
-    let x = area.x + area.w - 12 - font::TEXT.width(&about);
-    let color = if used { OK_GREEN } else { MUTED };
-    canvas.text(&font::TEXT, x, y, &about, color);
+
+    fn copy_used(&self, to: &str, window: &mut Window) -> core::result::Result<(), Failure> {
+        let from = self.used().ok_or(Failure::NoSystem)?.root;
+        if !systems::is_place(to) {
+            return Err(Failure::Path);
+        }
+        if !matches!(systems::state(to), State::Empty | State::Unfinished) {
+            return Err(Failure::Taken);
+        }
+        files::copy(&from, to, &mut progress(window))
+    }
 }
 
-fn draw_progress(canvas: &mut Canvas, part: usize, all: usize) {
-    let area = Rect::new(0, HEIGHT - 62, WIDTH, 62);
-    canvas.fill(area, BG);
-    let mut text = Text::<96>::default();
-    let _ = match part {
-        0 => write!(text, "{}", tr("Counting the files…", "Liczenie plików…")),
-        _ => write!(
-            text,
-            "{} {part} / {all}   {}",
-            tr("Copying files:", "Kopiowanie plików:"),
-            tr("[Esc] Stop", "[Esc] Przerwij")
-        ),
-    };
-    canvas.text(&font::TEXT, MARGIN, area.y + 8, &text, TEXT);
-    let bar = Rect::new(MARGIN, area.y + 34, WIDTH - 2 * MARGIN, 8);
-    canvas.rounded(bar, 4, PANEL_ALT, 255);
-    let done = (bar.w as usize * part.min(all) / all.max(1)) as i32;
-    canvas.rounded(Rect::new(bar.x, bar.y, done.max(8), bar.h), 4, ACCENT, 255);
+/// Shows how far something is. Esc or a click on the button stops it.
+fn progress(window: &mut Window) -> impl FnMut(Step) -> bool {
+    let mut last = 0;
+    move |step| {
+        let now = uptime_ms();
+        if now - last < PICTURE_MS {
+            return true;
+        }
+        last = now;
+        draw::progress(&mut window.canvas(), step);
+        window.present();
+        match window.event(0) {
+            Some(Event::Key(KeyCode::Esc, _)) => false,
+            Some(Event::Click { x, y, .. }) => !draw::stops(x, y),
+            _ => true,
+        }
+    }
 }

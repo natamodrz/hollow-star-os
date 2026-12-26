@@ -3,7 +3,7 @@ name = "linux-tool"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Looks after the files of programs made for Linux: where they are, updates, a terminal"
+description = "Turns on programs made for Linux, installs systems for them and changes what they get"
 
 [[bin]]
 name = "linux-tool"
@@ -13,3 +13,4 @@ bench = false
 [dependencies]
 libdelta = { path = "../../../userland/libdelta" }
 libdelta-ui = { path = "../../../userland/libdelta-ui" }
+linux-manager = { path = "../../../lin-compat/manager" }

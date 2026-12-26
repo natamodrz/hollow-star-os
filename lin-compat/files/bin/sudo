@@ -1,0 +1,14 @@
+#!/bin/sh
+# Hollow Star OS: starts a program that sees user 0. The file server decides what it may change.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -u|-g|-p) shift; [ $# -gt 0 ] && shift ;;
+    -i|-s) shift; [ $# -gt 0 ] || set -- "$SHELL" ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *=*) export "$1"; shift ;;
+    *) break ;;
+  esac
+done
+if [ $# -eq 0 ]; then echo "Usage: sudo [-i] <program> [arguments]" >&2; exit 1; fi
+LINUX_USER_0=1 exec "$@"

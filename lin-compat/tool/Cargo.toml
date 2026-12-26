@@ -1,0 +1,17 @@
+[package]
+name = "lin-compat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The command lin-compat: turns on programs made for Linux and installs systems for them"
+
+[[bin]]
+name = "lin-compat"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../userland/libdelta" }
+libdelta-posix = { path = "../../userland/libdelta-posix" }
+libdelta-ui = { path = "../../userland/libdelta-ui" }
+linux-manager = { path = "../manager" }

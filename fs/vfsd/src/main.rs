@@ -17,7 +17,7 @@ use disk::{BUFFER, RemoteDisk};
 use libdelta::delta_abi::{
     FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
     MSG_VFS_BATCH, MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
-    MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
+    MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
     MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WRITE_AT,
     MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY,
     VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno, kernel_console as ask, pack_msg,
@@ -33,7 +33,7 @@ use vfs_core::deltafs::Waiting;
 use vfs_core::disk::{CACHE_BYTES, Cached, Error, LARGE_BYTES, MOST_LARGE};
 use vfs_core::proc::Reader;
 use vfs_core::table::Table;
-use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs};
+use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs, linux};
 
 const PAGE: usize = 4096;
 /// How often the drives are asked for their disc.
@@ -80,6 +80,7 @@ fn serve() -> Result<()> {
     }
     files.read_accounts();
     files.set_kernel(&programs::System);
+    start_linux(&mut files);
     let mut usb = Usb::new(&buffer)?;
     let mut changes = Changes::new();
     let mut guard = Guard::default();
@@ -194,6 +195,23 @@ fn is_change(tag: u64) -> bool {
             | MSG_VFS_REMOVE
             | MSG_VFS_RENAME
     )
+}
+
+/// Allows programs made for Linux if an administrator has chosen that. Before 0.7.168 a package with
+/// Debian brought them, and they always ran. Its files stay, but not as a package.
+fn start_linux(files: &mut Files) {
+    if files.stat(linux::OLD_PACKAGE).is_ok() {
+        if files.stat(linux::SETTINGS).is_err() {
+            let _ = files.write(linux::SETTINGS, linux::ON.as_bytes());
+        }
+        let _ = files.remove(linux::OLD_PACKAGE);
+    }
+    let mut text = [0; 1024];
+    let len = files.read(linux::SETTINGS, 0, &mut text).unwrap_or(0);
+    if core::str::from_utf8(&text[..len]).is_ok_and(linux::is_on) {
+        // Computers with 32 bits cannot do it.
+        let _ = libdelta::allow_linux(true);
+    }
 }
 
 /// Text of `size` bytes, without the zeros behind it.
@@ -340,6 +358,13 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, path: Result<&str>) -> Re
         MSG_VFS_EJECT => Access::Read,
         MSG_VFS_FORMAT | MSG_VFS_LABEL => Access::Disk,
         MSG_VFS_SYNC => return Ok(()),
+        MSG_VFS_LINUX => {
+            return match caller {
+                Caller::System => Ok(()),
+                Caller::Account(session) if session.admin => Ok(()),
+                _ => Err(errno::EPERM),
+            };
+        }
         MSG_VFS_LOGIN | MSG_VFS_CHANGES if *caller == Caller::System => return Ok(()),
         MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE if *caller != Caller::Nobody => return Ok(()),
         MSG_VFS_LOGIN | MSG_VFS_CHANGES | MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE => {
@@ -368,6 +393,7 @@ fn handle(
     let size = packet.size as usize;
 
     match tag {
+        MSG_VFS_LINUX => libdelta::allow_linux(packet.offset == 1)?,
         MSG_VFS_STAT => {
             let entry = files.stat(path).map_err(Error::errno)?;
             packet.size = u32::try_from(entry.size).unwrap_or(u32::MAX);

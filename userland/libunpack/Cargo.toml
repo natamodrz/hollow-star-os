@@ -1,0 +1,9 @@
+[package]
+name = "libunpack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unpacks tar archives, also in gzip and xz"
+
+[dependencies]
+vfs-core = { path = "../../fs" }

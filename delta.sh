@@ -10,12 +10,14 @@ export PATH="/opt/homebrew/bin:$PATH"
 ARCH="${ARCH:-all}"                         # x86 | x86_64 | all
 PROFILE="${PROFILE:-debug}"                 # debug | release
 QEMU_DISPLAY="${QEMU_DISPLAY:-none}"        # none | default
-SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-45}"
+# Only for a system that hangs: a test ends as soon as all is there, after about 30 seconds on a free
+# computer with 4 cores.
+SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}"
 SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core swap-core elf-core delta-abi netstack libdelta-ui libneutron libaml libmedia libvector libgma libgl libvulkan libtouch vfs-core netdrive compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core swap-core elf-core delta-abi netstack libdelta-ui libneutron libaml libmedia libvector libgma libgl libvulkan libtouch libunpack vfs-core netdrive compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -99,7 +101,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs swapd pipes linux $(disk_apps | cut -d' ' -f1 | grep -vx shell | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages linux-tool sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs swapd pipes linux lin-compat $(disk_apps | cut -d' ' -f1 | grep -vx shell | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages linux-tool sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -127,6 +129,8 @@ build_one() {
       exit 1
     fi
     "$objcopy" -O elf32-i386 "target/kernel-x86_64.elf" "target/kernel-x86_64.mb.elf"
+    # The libraries of lin-compat, for `linux_files`.
+    tools/linux-libs.sh target/linux-libs
     ok "Built target/kernel-x86_64.elf and QEMU Multiboot wrapper target/kernel-x86_64.mb.elf"
   fi
 }
@@ -231,6 +235,22 @@ root_files() {
   echo "target/roots.der=/system/config/roots.der"
 }
 
+# `<file>=<path>` of lin-compat, which runs programs made for Linux. No Linux system is part of it.
+linux_files() {
+  local built name
+  built="$(program_dir x86_64)"
+  for name in linux lin-compat linux-tool; do
+    echo "$built/$name=/system/bin/$name"
+  done
+  for name in bin/sudo debian-full systems; do
+    echo "lin-compat/files/$name=/system/share/linux/$name"
+  done
+  for name in libEGL.so.1 libGLESv2.so.2 libOpenCL.so.1; do
+    echo "target/linux-libs/$name=/system/share/linux/$name"
+  done
+  echo "target/linux-libs/libGLX.so.0=/system/share/linux/glx/libGLX.so.0"
+}
+
 # `<file>=<path>` of all files below /system for architecture `$1`, which are on every disk and which
 # an update replaces.
 system_files() {
@@ -245,6 +265,7 @@ system_files() {
   echo "apps/utilities/systools/systools.applets=/system/bin/systools.applets"
   # Default values of settings, which Settings shows and goes back to.
   echo "userland/libdelta-ui/defaults.cfg=/system/config/defaults.cfg"
+  [ "$arch" = "x86_64" ] && linux_files
   root_files
   port_files "$arch"
 }
@@ -614,6 +635,19 @@ linux_test() {
   "$lld" -flavor gnu -static -o "$1" "$1.o" "${@:3}"
 }
 
+# linux_archive <archive>: a system for lin-compat that has only the two test programs.
+linux_archive() {
+  local folder="target/smoke-linux"
+  rm -rf "$folder"
+  mkdir -p "$folder"/{etc,usr/bin}
+  printf 'NAME="Smoke Linux"\nPRETTY_NAME="Smoke Linux"\n' >"$folder/etc/os-release"
+  cp target/linux-hello "$folder/usr/bin/hello"
+  cp target/linux-graphics "$folder/usr/bin/graphics"
+  ln -s usr/bin "$folder/bin"
+  tar -C "$folder" -czf "$1" .
+  rm -rf "$folder"
+}
+
 cmd_smoke() {
   cmd_build
   tools/arm64_test.py target/arm64-test.elf
@@ -636,12 +670,14 @@ cmd_smoke() {
     # A program for Linux (TBA-15).
     if [ "$a" = "x86_64" ]; then
       linux_test target/linux-hello lin-compat/tests/hello.c
-      tools/linux-libs.sh target/linux-libs
       linux_test target/linux-graphics lin-compat/tests/graphics.c \
         target/linux-libs/objects/{opencl,gles2,egl_calls}.o
-      extra="$extra $(program_dir "$a")/linux=/user/bin/linux target/linux-hello=/user/linux/bin/hello target/linux-graphics=/user/linux/bin/graphics"
-      extra_expect="$extra_expect;LINUX OK;LINUX GRAPHICS OK"
-      extra_cmd+=("run /user/bin/linux /bin/hello x" "run /user/bin/linux /bin/graphics")
+      # Off at first. Then a small system comes from the web server.
+      linux_archive target/smoke-www/system.tar.gz
+      extra_expect="$extra_expect;linux: programs made for Linux are turned off;.*Smoke Linux is installed;LINUX OK;LINUX GRAPHICS OK"
+      extra_cmd+=("run /system/bin/linux /bin/hello x"
+        "run /system/bin/lin-compat install http://10.0.2.2:$WEB_PORT/system.tar.gz /user/linux-systems/smoke"
+        "run /system/bin/linux /bin/hello x" "run /system/bin/linux /bin/graphics")
     fi
     EXTRA_FILES="$extra" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live
@@ -776,7 +812,7 @@ case "${1:-}" in
     echo "  PROFILE=debug|release   Cargo build profile (default: debug)"
     echo "  QEMU_DISPLAY=none|...   QEMU display mode (default: none)"
     echo "  EXPECT_MARKER='...'     Expected serial smoke marker"
-    echo "  SMOKE_TIMEOUT=45        Smoke timeout in seconds"
+    echo "  SMOKE_TIMEOUT=120       Smoke timeout in seconds"
     echo "  SMOKE_CPUS=4            CPUs in the smoke test"
     echo "  SMOKE_CPU_MODEL=n270    QEMU CPU model in the smoke test"
     echo "  TESTS=1                 Puts test programs on the desktop (with run, usb and netboot)"

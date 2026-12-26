@@ -281,19 +281,45 @@ static long find_program(const char *name, char real[PATH_LENGTH]) {
     return kind == OTHER ? 0 : kind < 0 ? kind : kind == FOLDER ? -EACCES : -ENOENT;
 }
 
+/* What a folder of the Linux system is for our system. */
+static int has(const char *seen) {
+    char real[PATH_LENGTH];
+    long kind = find_file(AT_FDCWD, seen, 1, real);
+    return kind > MISSING && !strncmp(real, linux_root, strlen(linux_root));
+}
+
+/* What `lin-compat` has written (fs/src/linux.rs, lin-compat/manager/src/options.rs) becomes
+ * variables, which the programs hand on. Those that are set already stay. */
+static void read_settings(void) {
+    static const char *const known[][3] = {
+        {"graphics=mesa", "LINUX_GL", "mesa"},
+        {"files=own", "LINUX_FILES", "own"},
+        {"user=root", "LINUX_USER_0", "1"},
+        {"missing=tell", "LINUX_TRACE", "1"},
+    };
+    char text[1024];
+    int fd = open("/system/etc/lin-compat.cfg", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = read(fd, text, sizeof text - 1);
+    close(fd);
+    text[n > 0 ? n : 0] = 0;
+    for (char *line = strtok(text, "\r\n"); line; line = strtok(0, "\r\n"))
+        for (size_t i = 0; i < sizeof known / sizeof *known; i++)
+            if (!strcmp(line, known[i][0])) setenv(known[i][1], known[i][2], 0);
+}
+
 /* Before the first program for Linux, which starts others itself. */
 static void prepare_system(void) {
-    /* Only programs of the Linux system: ours have other options and other files. With a path they
-     * still start (`/system/bin/...`). */
-    setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
-    setenv("SHELL", "/bin/bash", 1);
-    /* Our OpenCL, OpenGL ES and GLX (`libs`), also when Debian has others. LINUX_GL=mesa: of these
-     * only GLX, which Debian's own OpenGL needs here. */
-#define LIBRARIES "/usr/local/lib/x86_64-linux-gnu"
+    /* Our `sudo`, and only programs of the Linux system: ours have other options and other files.
+     * With a path they still start (`/system/bin/...`). */
+    setenv("PATH", OWN_FILES "/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
+    setenv("SHELL", has("/bin/bash") ? "/bin/bash" : "/bin/sh", 1);
+    /* Our OpenCL, OpenGL ES and GLX (`libs`), also when the system has others. LINUX_GL=mesa: of
+     * these only GLX, which its own OpenGL needs here. */
     const char *wish = getenv("LINUX_GL");
     int mesa = wish && !strcmp(wish, "mesa");
     if (!getenv("LD_LIBRARY_PATH"))
-        setenv("LD_LIBRARY_PATH", mesa ? LIBRARIES "/glx" : LIBRARIES "/glx:" LIBRARIES, 1);
+        setenv("LD_LIBRARY_PATH", mesa ? OWN_FILES "/glx" : OWN_FILES "/glx:" OWN_FILES, 1);
     /* Settings for our Bash, which would set the old PATH again. */
     unsetenv("BASH_ENV");
     unsetenv("ENV");
@@ -302,13 +328,13 @@ static void prepare_system(void) {
 /* These change the Linux system and insist on user 0. The file server decides who may do it: every
  * administrator. */
 static void check_user(void) {
-    static const char *const names[] = {"apt",      "apt-get",     "apt-mark",
-                                        "aptitude", "dpkg-divert", "update-alternatives",
-                                        "dpkg",     "dpkg-statoverride"};
-    const char *seen = seen_path(program_path);
-    if (strncmp(seen, "/usr/bin/", 9)) return;
+    static const char *const names[] = {
+        "apk",         "apt",  "apt-get",           "apt-mark",           "aptitude",
+        "dpkg-divert", "dpkg", "dpkg-statoverride", "update-alternatives"};
+    const char *seen = seen_path(program_path), *name = strrchr(seen, '/');
+    if (!name || !strncmp(seen, "/usr/local/", 11) || seen == program_path) return;
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
-        if (!strcmp(seen + 9, names[i])) setenv("LINUX_USER_0", "1", 1);
+        if (!strcmp(name + 1, names[i])) setenv("LINUX_USER_0", "1", 1);
 }
 
 /* The folder of the Linux system: a variable, or what the program Linux has written. */
@@ -323,43 +349,114 @@ static void find_root(void) {
     ssize_t n = read(fd, line, sizeof line - 1);
     close(fd);
     line[n > 0 ? n : 0] = 0;
+    /* The other lines have those that are not in use. */
     size_t length = strcspn(line, "\r\n");
     while (length > 1 && line[length - 1] == '/') length--;
     line[length] = 0;
     if (length > 1 && line[0] == '/') linux_root = line;
 }
 
+static const char usage[] =
+    "Usage: linux [options] [program] [arguments]\n"
+    "Runs a program made for Linux, or a shell.\n"
+    "  -r           show user 0 to the program, which gives it no rights\n"
+    "  -d <folder>  use the Linux system in this folder\n"
+    "  -w <folder>  start in this folder\n"
+    "  -g own|mesa  OpenGL and Vulkan of Hollow Star OS or of the Linux system\n"
+    "  -i           hide the files of Hollow Star OS but your folder; -a shows them\n"
+    "  -t           tell which system calls are missing; -T shows all calls\n"
+    "  -c <line>    run a line with the shell\n"
+    "  -u           update the Linux system with its package manager\n"
+    "  -m           install its OpenGL and Vulkan (Mesa) with its package manager\n"
+    "  -f           add manuals, languages and the usual programs of Debian\n"
+    "lin-compat turns this on, installs systems and changes the defaults.\n";
+
+static int complain(const char *text) {
+    fprintf(stderr, "linux: %s\n", text);
+    return 2;
+}
+
 int main(int count, char **arguments) {
+    static char *shell[] = {"linux", "/bin/sh", 0, 0, 0};
+    static char *full[] = {"linux", "/bin/sh", OWN_FILES "/debian-full", 0};
+    /* The first package manager that the system has. */
+#define HAS "has() { command -v $1 > /dev/null; }\n"
+#define NONE "else echo 'linux: no known package manager is in this system' >&2; exit 1; fi\n"
+    static char update[] = HAS "if has apt-get; then apt-get update && apt-get dist-upgrade\n"
+                               "elif has apk; then apk upgrade -U\n"
+                               "elif has dnf; then dnf upgrade\n"
+                               "elif has pacman; then pacman -Syu\n"
+                               "elif has zypper; then zypper dup\n"
+                               "elif has xbps-install; then xbps-install -Su\n" NONE;
+    static char mesa[] =
+        HAS "if has apt-get; then apt-get update && apt-get install libgl1 libgl1-mesa-dri libglx-mesa0"
+            " libegl1 libegl-mesa0 libgles2 libvulkan1 mesa-vulkan-drivers\n"
+            "elif has apk; then apk add -U mesa-gl mesa-egl mesa-gles mesa-dri-gallium vulkan-loader"
+            " mesa-vulkan-swrast\n"
+            "elif has dnf; then dnf install mesa-dri-drivers mesa-libGL mesa-libEGL"
+            " mesa-vulkan-drivers\n"
+            "elif has pacman; then pacman -S --needed mesa vulkan-swrast\n" NONE;
     struct loaded program, linker = {0};
-    char *shown = 0;
-    find_root();
+    char *shown = 0, *start = 0;
     if (count > 3 && !strcmp(arguments[1], "-0")) {
         shown = arguments[2];
         arguments += 2, count -= 2;
     }
-    if (count > 1 && !strcmp(arguments[1], "-r")) {
-        setenv("LINUX_USER_0", "1", 1);
+    while (!shown && count > 1 && arguments[1][0] == '-') {
+        char option = arguments[1][1], *value = count > 2 ? arguments[2] : 0;
+        if (!option || (arguments[1][2] && option != '-')) return complain("one option at a time");
         arguments++, count--;
+        if (option == '-' && !arguments[0][2]) break;
+        if (strchr("dwgc", option)) {
+            if (!value) return complain("an option needs a value");
+            arguments++, count--;
+        }
+        switch (option) {
+        case 'r': setenv("LINUX_USER_0", "1", 1); break;
+        case 'd':
+            if (value[0] != '/' || !value[1]) return complain("-d needs a whole path");
+            setenv("LINUX_ROOT", value, 1);
+            break;
+        case 'w': start = value; break;
+        case 'g':
+            if (strcmp(value, "own") && strcmp(value, "mesa")) return complain("-g own or -g mesa");
+            setenv("LINUX_GL", value, 1);
+            unsetenv("LD_LIBRARY_PATH");
+            break;
+        case 'i': setenv("LINUX_FILES", "own", 1); break;
+        case 'a': setenv("LINUX_FILES", "all", 1); break;
+        case 't': setenv("LINUX_TRACE", "1", 1); break;
+        case 'T': setenv("LINUX_TRACE", "2", 1); break;
+        case 'c': shell[2] = "-c", shell[3] = value; break;
+        case 'f': setenv("LINUX_USER_0", "1", 1); shell[2] = full[2]; break;
+        case 'm': setenv("LINUX_USER_0", "1", 1); shell[2] = "-c", shell[3] = mesa; break;
+        case 'u': setenv("LINUX_USER_0", "1", 1); shell[2] = "-c", shell[3] = update; break;
+        default: fputs(usage, stderr); return strcmp(arguments[0], "--help") ? 2 : 0;
+        }
     }
-    static char *shell[] = {"linux", "/bin/bash", 0};
-    static char *update[] = {"linux", "/bin/sh", "-c", "apt-get update && apt-get dist-upgrade", 0};
-    static char *full[] = {"linux", "/bin/sh", "/usr/local/sbin/debian-full", 0};
-    if (count < 2) arguments = shell, count = 2;
-    if (!strcmp(arguments[1], "-f")) {
-        setenv("LINUX_USER_0", "1", 1);
-        arguments = full, count = 3;
+    enum { ASK = 2 };
+    if (!delta_call(FOREIGN, FOREIGN_SWITCH, ASK, 0, 0)) {
+        fprintf(stderr, "linux: programs made for Linux are turned off. An administrator turns them on "
+                        "with: lin-compat on\n");
+        return 126;
     }
-    if (!strcmp(arguments[1], "-u")) {
-        setenv("LINUX_USER_0", "1", 1);
-        arguments = update, count = 4;
+    find_root();
+    if (!shown) read_settings();
+    if (shell[2] || count < 2) {
+        if (!has("/usr/bin") && !has("/bin")) {
+            fprintf(stderr, "linux: there is no Linux system in %s. Install one with: lin-compat install\n",
+                    linux_root);
+            return 127;
+        }
+        if (!shell[2] && has("/bin/bash")) shell[1] = "/bin/bash";
+        arguments = shell;
+        for (count = 2; shell[count]; count++) {}
     }
-    if (arguments[1][0] == '-') {
-        fprintf(stderr, "Usage: linux [-r] [program] [arguments]\n"
-                        "       linux -u | -f\n"
-                        "Runs a program made for Linux, or its shell. -r: as user 0.\n"
-                        "-u: updates the Linux system with apt.\n"
-                        "-f: adds manuals, languages and the usual programs of Debian.\n");
-        return 2;
+    if (start) {
+        char real[PATH_LENGTH];
+        long kind = find_file(AT_FDCWD, start, 1, real);
+        if (kind != FOLDER) return fail(start, kind < 0 ? kind : -ENOENT);
+        if (chdir(real)) return fail(start, -errno);
     }
     arguments++, count--;
     if (!shown) prepare_system();

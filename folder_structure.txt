@@ -74,10 +74,14 @@ hollow-star-os/
 │   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
+│   ├── libunpack/            # Unpacks tar, gzip and xz (tests/make.py makes its samples)
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts), host.rs (drawing by the computer of a virtual machine), examples/bdf.rs and ttf.rs (the console font for X11 and as TrueType); defaults.cfg = default values of settings (/system/config/defaults.cfg)
 │   └── libneutron/           # Neutron declarative UI framework (TBA-3): CSS-like StyleSheet, Flex/Grid responsive layout, widgets, dialogs, NeutronApp
 ├── lin-compat/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files, names.c (symbolic links), threads.c, terminals.c (/dev/ptmx), graphics.c (calls from libs/: libEGL, libGLESv2, libOpenCL and libGLX for those programs); tests/ for the smoke test
+│   ├── manager/              # Library of lin-compat and the program Linux: the switch, options.rs, systems.rs (where they are), install.rs (from an archive), files.rs (copy and remove)
+│   ├── tool/                 # The command lin-compat
+│   └── files/                # For /system/share/linux: sudo, debian-full and the list of systems to download
 ├── compat-arm64/             # Runs ARM64 programs of the Deck edition (M7)
 │   ├── src/cpu.rs            # AArch64 interpreter
 │   ├── src/image.rs          # Places the program in memory
@@ -140,15 +144,13 @@ hollow-star-os/
 │       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs, also used by update), ftp, ntp (ntp.rs, also used by settings/shell), netcfg
 │       ├── systools/         # Commands ps, top, free, df, uptime, pidof and killall
 │       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
-│       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts, /user/linux
-│       └── linux/            # Program "Linux" (package linux-tool): where the system for lin-compat is, copy.rs copies it, update, terminal
+│       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
+│       └── linux/            # Program "Linux" (package linux-tool): turns on lin-compat, installs and chooses systems, options (draw.rs: what it shows)
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── wayland-scanner.py    # Makes C files of Wayland protocols (XML), like wayland-scanner
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
-    ├── linux-package.py      # Makes the package with Debian for lin-compat from a rootfs archive
-    ├── debian-fetch.py      # Downloads packages of Debian and what they need, for linux-package.py
     ├── fetch.sh             # Downloads sources of ports: several tries, and a mirror
     ├── linux-libs.sh        # Builds the graphics libraries of lin-compat/libs for programs made for Linux
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c

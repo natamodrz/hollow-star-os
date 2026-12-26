@@ -385,7 +385,7 @@ impl<'a> Row<'a> {
             let field_rect = self.field_area();
             match typing {
                 Some(field) => field.draw(canvas, field_rect, true, settings::DEFAULT_NTP_SERVER),
-                None => Field::new(settings::ntp_server(all), None).draw(
+                None => <Field>::new(settings::ntp_server(all), None).draw(
                     canvas,
                     field_rect,
                     false,

@@ -40,9 +40,12 @@ members = [
     "userland/libcrypto",
     "userland/libvulkan",
     "userland/libtouch",
+    "userland/libunpack",
     "compat-arm64",
     "compat-arm64/runner",
     "lin-compat",
+    "lin-compat/manager",
+    "lin-compat/tool",
     "userland/desktop",
     "apps/calculator",
     "apps/files",
@@ -94,7 +97,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.167"
+version = "0.7.168"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

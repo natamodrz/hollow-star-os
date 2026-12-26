@@ -1,0 +1,37 @@
+#!/bin/sh
+# `linux -f`: adds to the small Debian what other ones have too: manuals, other languages and
+# the usual programs. What starts the computer is not among them, as Hollow Star OS does that.
+usual="adduser apt-listchanges apt-utils bash-completion bind9-dnsutils bind9-host bzip2
+  ca-certificates cpio curl debconf-i18n debian-faq dialog doc-debian file gettext-base gpgv
+  groff-base inetutils-telnet iproute2 iputils-ping krb5-locales less libc-l10n locales lsof man-db
+  manpages media-types nano ncurses-term netbase netcat-openbsd openssh-client openssl pciutils perl
+  procps psmisc python3 readline-common sensible-utils traceroute ucf vim-common vim-tiny wamerican
+  wget whiptail xz-utils"
+# Tells dpkg to leave out manuals. It does not read names with a dot.
+small=/etc/dpkg/dpkg.cfg.d/docker
+
+if ! grep -qs "^ID=debian" /etc/os-release; then
+  echo "This is no Debian. Nothing was changed." >&2
+  exit 1
+fi
+[ "$(id -u)" = 0 ] || exec sudo sh "$0"
+apt-get update || exit
+new=$(apt-cache pkgnames | grep -xF "$(printf '%s\n' $usual)")
+# `apt-get update` ends well without a network too. The small Debian knows only its own packages.
+case "$new" in
+  *man-db*) ;;
+  *) echo "The packages of Debian cannot be reached. Nothing was changed." >&2; exit 1 ;;
+esac
+old=$(dpkg-query -W -f '${Package}\n' | sort -u)
+auto=$(apt-mark showauto)
+[ ! -e $small ] || mv $small $small.off
+# Those that are here once more, for their manuals.
+if apt-get install --reinstall $new $old; then
+  rm -f $small.off
+  [ -z "$auto" ] || apt-mark auto $auto > /dev/null
+  echo debconf debconf/frontend select Dialog | debconf-set-selections
+else
+  code=$?
+  [ ! -e $small.off ] || mv $small.off $small
+  exit $code
+fi

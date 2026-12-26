@@ -122,7 +122,8 @@ static NETWORK: &[u8] = include_bytes!(env!("PROGRAM_NETWORK"));
 static FONTS: &[u8] = include_bytes!(env!("PROGRAM_FONTS"));
 static UPDATE: &[u8] = include_bytes!(env!("PROGRAM_UPDATE"));
 static PACKAGES: &[u8] = include_bytes!(env!("PROGRAM_PACKAGES"));
-static LINUX_TOOL: &[u8] = include_bytes!(env!("PROGRAM_LINUX_TOOL"));
+/// Only computers with 64 bits have it, so it is a file of the system.
+const LINUX_TOOL: &str = "/system/bin/linux-tool";
 
 /// How long a program may take until the screen says that it is starting, and when that ends if
 /// there is no window: it may be one without windows.
@@ -1406,6 +1407,7 @@ impl Desktop {
     }
 
     fn start(&mut self, name: &str, argument: &str, kind: u64) -> Result<()> {
+        let file;
         let program = match name {
             "Wayland" => return self.start_wayland(),
             "Terminal" => TERMINAL,
@@ -1425,7 +1427,10 @@ impl Desktop {
             "Fonts" => FONTS,
             "Update" => UPDATE,
             "Packages" => PACKAGES,
-            "Linux" => LINUX_TOOL,
+            "Linux" => {
+                file = fs::read(LINUX_TOOL)?;
+                &file
+            }
             "Setup" => SETUP_PROGRAM,
             "Login" => LOGIN_PROGRAM,
             _ => return Err(errno::ENOENT),

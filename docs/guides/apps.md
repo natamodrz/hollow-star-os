@@ -108,8 +108,8 @@ removes installed packages (Start > Utilities > Packages, or Settings > General 
 `arch=any` only when the package has no programs; programs are built for one architecture, so make
 one package per architecture.
 
-A line `folder=/user/linux/home` in the manifest makes an empty folder. Only `/user/linux/` (files of
-a Linux system, see `tools/linux-package.py`) may have long paths and thousands of files.
+Systems for programs made for Linux are no packages: `lin-compat install` takes an archive of their
+files.
 
 ## For AI agents
 

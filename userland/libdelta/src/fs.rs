@@ -3,10 +3,11 @@
 use delta_abi::{
     BATCH_HEAD, BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE, LOGIN_ALL_OUT, LOGIN_LOCK,
     MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_BATCH, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
-    MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
-    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC,
-    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_LONG_PATH,
-    VFS_MAX_PATH, VFS_PATH_IN_MEMORY, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
+    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
+    MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS,
+    SVC_VFS, VFS_LONG_PATH, VFS_MAX_PATH, VFS_PATH_IN_MEMORY, VfsPacket, VfsPartitionStat, errno,
+    pack_msg, unpack_msg,
 };
 
 use crate::{Result, Shm, port_call, service_lookup};
@@ -157,10 +158,19 @@ pub fn read_part(path: &str, offset: u64, len: usize) -> Result<Shm> {
 
 /// Text with one line for each entry of a directory.
 pub fn list(path: &str) -> Result<Shm> {
-    let mut text = Shm::new(MAX_LIST)?;
-    let reply = request(MSG_VFS_READDIR, path, Some(&text))?;
-    text.truncate(reply.size as usize);
-    Ok(text)
+    /// Longest line. With less room left, one may be missing.
+    const LINE: usize = 512;
+    let mut room = MAX_LIST;
+    loop {
+        let mut text = Shm::new(room)?;
+        let reply = request(MSG_VFS_READDIR, path, Some(&text))?;
+        let len = reply.size as usize;
+        if len + LINE <= room || room > 32 * MAX_LIST {
+            text.truncate(len);
+            return Ok(text);
+        }
+        room *= 4;
+    }
 }
 
 /// Creates or replaces a file.
@@ -264,6 +274,11 @@ impl Batch {
 /// changes in `/user` for about a second, as that is much faster.
 pub fn sync() -> Result<()> {
     request(MSG_VFS_SYNC, "", None).map(drop)
+}
+
+/// Lets programs made for Linux run or not, until the computer is restarted (see `MSG_VFS_LINUX`).
+pub fn allow_linux(on: bool) -> Result<()> {
+    request_at(MSG_VFS_LINUX, "", on.into(), None).map(drop)
 }
 
 pub fn make_dir(path: &str) -> Result<()> {

@@ -37,7 +37,7 @@ Plan funkcji po kamieniach milowych z [MILESTONES.md](MILESTONES.md). Dokument p
 | **TBA-12** | Aktualizacje OTA | TBA-9, sieć | Podpisane aktualizacje z powrotem do poprzedniej wersji | 🟡 Częściowo (0.7.99: strumieniowy updater z paskiem postępu, SHA-256, kopia `.old` i `system-<arch>.hspkg`; brakuje podpisów TBA-9 i auto-rollbacku) |
 | **TBA-13** | Kompozycje systemu | TBA-1 | Motywy `.hstheme` zgodne z Deckiem | 🟡 Częściowo |
 | **TBA-14** | Dokumentacja dla ludzi i agentów AI | M6; rozdziały o portowaniu: TBA-7 | Poradniki portowania sterowników oraz tworzenia i portowania aplikacji | ✅ Gotowe (poradniki w `docs/guides/` + osobne repozytorium `hollow-star-os-docs` EN/PL i `agentic/`) |
-| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | 🟡 W toku (0.7.159: Debian 13 jako paczka, z `apt` i wątkami, tylko `x86_64`) |
+| **TBA-15** | Programy z Linuksa w oknach | TBA-1, TBA-6, TBA-7 | Gotowe programy z Linuksa na pulpicie Hollow Star OS | 🟡 W toku (0.7.168: `lin-compat` włącza zgodność w jądrze i instaluje systemy z archiwów, tylko `x86_64`) |
 | **TBA-16** | Programy z macOS w oknach | TBA-15 | To samo dla macOS, tylko na `x86_64` | ⬜ Nierozpoczęty |
 | **TBA-17** | Interaktywne widżety | TBA-1, TBA-3; udostępnianie: TBA-5 | Własne widżety na pulpicie, które reagują na kliknięcia | ⬜ Nierozpoczęty |
 | **TBA-18** | Usługa instalatora `.hspkg` | M6; podpisy: TBA-9 | Instalowanie sterowników, a później kompozycji, dźwięków i aplikacji z jednej paczki | 🟡 Etap 2 gotowy + instalacja per-użytkownik bez admina (0.7.97) + aplikacje w Start (0.7.95) |
@@ -271,18 +271,20 @@ Dodatkowe zasady:
 **Stan:** 🟡 W toku. Kierunek zmieniony 2026-12-25: zamiast jądra Linuksa w Ring 3 tłumaczymy jego wywołania systemowe, podobnie jak FreeBSD. Warstwa nazywa się **lin-compat**. Zużywa to mniej pamięci, a programy widzą te same pliki, okna i sieć co nasze.
 
 - **Jak działa:** `linux <program>` (`lin-compat`) ładuje program i `ld-linux` do swojego procesu. Jądro odsyła jego `syscall` do obsługi w tym samym procesie, a ta używa `libdelta-posix`. Wszystko działa w Ring 3, z prawami konta.
-- **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu, ale `PATH` ma tylko programy Linuksa. Inny folder wybiera program Linux.
+- **Pliki:** system Linuksa leży w `/user/linux`, wspólny dla kont, a zmienia go tylko administrator. Czego tam nie ma, bierze się z naszego systemu, ale `PATH` ma tylko programy Linuksa. Inny folder wybiera program Linux albo `lin-compat`.
 - **Etapy:**
   1. **Programy tekstowe `x86_64`. Gotowe w 0.7.158:** programy statyczne i dynamiczne (glibc), `fork`, `execve`, potoki, sygnały, Bash w Terminalu. Test smoke uruchamia mały program dla Linuksa.
-  2. **Paczka z Debianem 13 (`x86_64`). Gotowa w 0.7.159:** `tools/linux-package.py` robi `Linux.hspkg` z gotowego archiwum Debiana. `linux` otwiera jego Bash, `apt install <paczka>` instaluje, gdy konto jest administratorem (od 0.7.166 bez `linux -r`). Działają dowiązania symboliczne, sieć, `dpkg` i `apt` (sprawdzone na własnym repozytorium testowym, jeszcze nie na serwerach Debiana). Dowiązania twarde są kopiami, a prawa plików nie są zapisywane.
-     - **Pełny Debian:** `linux -f` albo przycisk „Pełny Debian” w programie Linux (0.7.167) dodaje podręczniki, języki i zwykłe programy (`man`, `nano`, `python3`, `perl`, `ssh`, `curl`…). Sprawdzone na próbnym repozytorium. ⬜ Próba na serwerach Debiana. Bez systemd i jądra, bo komputer uruchamia Hollow Star OS.
-     - **Nowsza paczka zostawia programy z `apt`** (0.7.167).
+  2. **Systemy z archiwów. Gotowe w 0.7.168** (od 0.7.159 do 0.7.167 była to paczka z Debianem). `lin-compat` jest częścią systemu bez żadnego Linuksa: włącza zgodność w jądrze (domyślnie wyłączona, zmienia ją tylko administrator), pobiera archiwum z plikami (Debian, Ubuntu, Alpine, własny adres albo plik tar, tar.gz, tar.xz) i instaluje je tam, gdzie wskaże użytkownik. To samo robi program Linux w oknie. Można mieć kilka systemów. Dowiązania twarde są kopiami, a prawa plików nie są zapisywane.
+     - `linux` otwiera powłokę systemu, a `apt install <paczka>` instaluje, gdy konto jest administratorem.
+     - **Opcje:** `linux --help` i `lin-compat set`: czyj OpenGL, jakie pliki widać, użytkownik `root`, zgłaszanie brakujących wywołań, folder startowy, inny system.
+     - **Pełny Debian:** `linux -f` albo przycisk w programie Linux dodaje podręczniki, języki i zwykłe programy (`man`, `nano`, `python3`, `perl`, `ssh`, `curl`…). Sprawdzone na próbnym repozytorium. ⬜ Próba na serwerach Debiana. Bez systemd i jądra, bo komputer uruchamia Hollow Star OS.
+     - ⬜ Próba z Ubuntu i Alpine (sprawdzony jest Debian).
   3. **Wątki (`clone`, `futex`) i zapisywalne mapowania plików. Gotowe w 0.7.159.** Wywołania systemowe jednego programu wykonują się po kolei, a program widzi jeden procesor. `/dev/ptmx` i `memfd_create` działają od 0.7.166. Zostaje `epoll` i przekazywanie deskryptorów.
   4. Okna: Wayland i X11 przez serwer z TBA-7, dźwięk, pozycje w menu Start. **Okna X11 działają od 0.7.164** (`es2gears_x11` z Ubuntu bez zmian); Wayland czeka na przekazywanie deskryptorów. **Folder Linux w Start, znaczek z pingwinem i program Linux (miejsce systemu, kopia, aktualizacja, terminal). Gotowe w 0.7.165.** Zostają ikony z plików `.desktop`.
   6. **Grafika i obliczenia** (prośba użytkownika z 25 grudnia 2026). Programy z Linuksa korzystają z naszych bibliotek, więc w Hollow Star VM liczy i rysuje Mac:
      - **OpenCL 1.2, OpenGL ES 2.0 i EGL. Gotowe w 0.7.164.**
      - ⬜ Kilka kontekstów naraz i okna Wayland w EGL.
-     - **Zwykły OpenGL 4.5 (`libGL.so.1`, GLX) na Mesie z Debiana. Gotowe w 0.7.166** w większej paczce (`glxgears`, `glxinfo`), rysuje procesor. ⬜ Potem własny na wspólnym kodzie z ES, żeby rysował Mac.
+     - **Zwykły OpenGL 4.5 (`libGL.so.1`, GLX) na Mesie z Debiana. Gotowe w 0.7.166** (`glxgears`, `glxinfo`), rysuje procesor. Od 0.7.168 instaluje ją `linux -m`. ⬜ Potem własny na wspólnym kodzie z ES, żeby rysował Mac.
      - **Vulkan 1.4 przez lavapipe z Mesy (procesor). Gotowe w 0.7.166** (`vkcube`). ⬜ Potem własny sterownik dla `libvulkan.so.1` z tłumaczeniem SPIR-V na kod, który już umie Mac i procesor.
   5. Programy 32-bitowe (`i386`): `int 0x80` i `gs`, także na netbookach 32-bitowych.
 - **Licencje:** kod powstaje z opisów wywołań (man-pages, System V ABI), nie z jądra Linuksa (GPL-2.0).

@@ -181,6 +181,10 @@ pub const MSG_VFS_BATCH: u64 = 0x38A;
 /// Returns when all changes made so far survive a power failure (Standard edition). Without it that
 /// takes about a second. The path is empty.
 pub const MSG_VFS_SYNC: u64 = 0x38B;
+/// [`FOREIGN_SWITCH`] for administrators: programs made for Linux may run (`offset` = 1) or not (0)
+/// until the computer is restarted. `EBUSY` while one of them runs, `EPERM` for other accounts. The
+/// path is empty. Standard edition.
+pub const MSG_VFS_LINUX: u64 = 0x38C;
 /// Creates or replaces a file with the data.
 pub const BATCH_WRITE: u32 = 1;
 /// Creates a folder unless it exists.
@@ -1052,6 +1056,9 @@ pub enum SyscallId {
     /// [`FOREIGN_WAIT`]: sleeps if the `u32` at `arg1` is `arg2`, until a thread of the process wakes
     /// it or for `arg3` milliseconds (`usize::MAX` = no limit). `EAGAIN` for another value, `ETIMEDOUT`.
     /// [`FOREIGN_WAKE`]: wakes at most `arg2` threads that wait at `arg1` and returns how many.
+    /// [`FOREIGN_SWITCH`]: `arg1` = `1` allows [`FOREIGN_HANDLER`], which is `EPERM` when the computer
+    /// starts, `0` forbids it (`EBUSY` while a program uses it). Only the system may do that, but any
+    /// program may ask with another number. Returns `1` if it is allowed.
     Foreign = 127,
 }
 
@@ -1147,6 +1154,7 @@ pub const FOREIGN_MAP: usize = 2;
 pub const FOREIGN_UNMAP: usize = 3;
 pub const FOREIGN_WAIT: usize = 4;
 pub const FOREIGN_WAKE: usize = 5;
+pub const FOREIGN_SWITCH: usize = 6;
 
 /// Page protection bitflags for [`SyscallId::VmProtect`] (W^X enforced: WRITE | EXEC is invalid).
 pub mod vm_prot {

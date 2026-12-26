@@ -254,7 +254,7 @@ fn get(
         } else if name.eq_ignore_ascii_case("location") {
             location = Some(value);
         } else if name.eq_ignore_ascii_case("content-length") {
-            length = value.parse().ok();
+            length = Some(net::body_length(value)?);
         }
     }
     if matches!(code, 301 | 302 | 303 | 307 | 308)

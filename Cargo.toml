@@ -102,7 +102,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.170"
+version = "0.7.171"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

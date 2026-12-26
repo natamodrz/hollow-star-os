@@ -18,6 +18,7 @@ use libdelta::delta_abi::{
     NET_E1000, NET_IGB, NET_MANUAL, NET_NONBLOCK, NET_OFF, NET_RTL8139, NET_RTL8169, NetStatus,
     SVC_NET, errno,
 };
+use libdelta::fs::NewFile;
 use libdelta::net::{self, Ip, Socket};
 use libdelta::{fs, port_call, service_lookup, sleep, uptime_ms};
 use netstack::config::{Config, parse_ip};
@@ -26,7 +27,6 @@ unsafe extern "C" {
     fn write(fd: c_int, data: *const c_void, count: usize) -> isize;
     fn getcwd(out: *mut c_char, size: usize) -> *mut c_char;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
-    fn creat(path: *const c_char, mode: u32) -> c_int;
     fn read(fd: c_int, data: *mut c_void, count: usize) -> isize;
     fn close(fd: c_int) -> c_int;
 }
@@ -67,18 +67,33 @@ impl fmt::Display for Shown {
     }
 }
 
-/// Text of an error number.
-fn reason(code: isize) -> &'static str {
-    match code {
-        errno::ETIMEDOUT => "no answer in time",
-        errno::ECONNREFUSED => "connection refused",
-        errno::ENOENT => "not found",
-        errno::EACCES | errno::EPERM => "permission denied",
-        errno::ENETUNREACH | errno::EHOSTUNREACH => "network unreachable",
-        errno::EINVAL => "invalid argument",
-        errno::ENOMEM => "too large",
-        errno::ENOSYS => "no network card",
-        _ => "error",
+/// An error number in words.
+struct Reason(isize);
+
+fn reason(code: isize) -> Reason {
+    Reason(code)
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self.0 {
+            errno::ETIMEDOUT | errno::EAGAIN => "no answer in time",
+            errno::ECONNREFUSED => "connection refused",
+            errno::ECONNRESET => "the server has ended the connection",
+            errno::ENOENT => "not found",
+            errno::EACCES | errno::EPERM => "permission denied",
+            errno::ENETUNREACH | errno::EHOSTUNREACH => "network unreachable",
+            errno::EINVAL => "invalid argument",
+            errno::ENOMEM => "not enough memory",
+            errno::EIO => "reading or writing failed",
+            errno::ENOSYS => "no network card",
+            -20 => "a part of the path is not a folder",
+            -21 => "there is a folder with this name",
+            -27 => "the file is too large",
+            -28 => "not enough space on the disk",
+            -30 => "nothing can be written there",
+            code => return write!(f, "error {}", -code),
+        })
     }
 }
 
@@ -406,7 +421,7 @@ fn wget(args: &[&str]) -> c_int {
     let start = uptime_ms();
     let result = match url.starts_with("https://") {
         true => https_download(url, path, options),
-        false => net::download(url, path),
+        false => http_download(url, path),
     };
     match result {
         Ok(size) => {
@@ -415,6 +430,7 @@ fn wget(args: &[&str]) -> c_int {
             say!("Saved {file}: {size} bytes in {ms} ms ({speed} KiB/s)");
             0
         }
+        Err(TOLD) => 1,
         Err(code) => {
             complain!("wget: {}", reason(code));
             1
@@ -424,21 +440,111 @@ fn wget(args: &[&str]) -> c_int {
 
 mod https;
 
-/// Writes a download into a file.
-struct FileSink(c_int);
+/// Instead of an error number: the user knows the reason already.
+const TOLD: isize = 0;
 
-impl https::Sink for FileSink {
-    fn begin(&mut self, _: Option<usize>) -> Result<(), isize> {
+/// Writes a download into a file, which may be larger than the memory. Ctrl+C leaves nothing of it.
+struct FileSink<'a> {
+    path: &'a str,
+    /// `None` before the start, and for `/dev/null`.
+    file: Option<NewFile>,
+}
+
+impl<'a> FileSink<'a> {
+    fn new(path: &'a str) -> Self {
+        Self { path, file: None }
+    }
+
+    /// Puts the file at its place.
+    fn finish(self) -> Result<(), isize> {
+        let result = self.file.map_or(Ok(0), NewFile::finish);
+        unfinished::set(None);
+        result.map(drop)
+    }
+}
+
+impl https::Sink for FileSink<'_> {
+    fn begin(&mut self, length: Option<usize>) -> Result<(), isize> {
+        if self.path != "/dev/null" {
+            unfinished::remove_at_end();
+            let file = NewFile::new(self.path, length.map(|length| length as u64))?;
+            unfinished::set(file.unfinished());
+            self.file = Some(file);
+        }
         Ok(())
     }
 
     fn save(&mut self, data: &[u8]) -> Result<(), isize> {
-        // SAFETY: the slice is valid for its length.
-        match unsafe { write(self.0, data.as_ptr().cast(), data.len()) } == data.len() as isize {
-            true => Ok(()),
-            false => Err(errno::EIO),
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        let had_none = file.unfinished().is_none();
+        file.write(data)?;
+        if had_none {
+            unfinished::set(file.unfinished());
+        }
+        Ok(())
+    }
+}
+
+/// The file of a download that is not complete, for signals that end the program.
+mod unfinished {
+    use core::ffi::c_int;
+    use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+    static PATH: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" {
+        fn signal(number: c_int, handler: usize) -> usize;
+        fn _exit(code: c_int) -> !;
+    }
+
+    pub fn set(path: Option<&str>) {
+        LEN.store(0, Ordering::SeqCst);
+        let path = path.unwrap_or("").as_bytes();
+        for (place, byte) in PATH.iter().zip(path) {
+            place.store(*byte, Ordering::Relaxed);
+        }
+        LEN.store(path.len(), Ordering::SeqCst);
+    }
+
+    /// Hangup, Ctrl+C and `kill`.
+    pub fn remove_at_end() {
+        for number in [1, 2, 15] {
+            // SAFETY: `stop` is a function for signals: it only uses atomics and calls the system.
+            unsafe { signal(number, stop as extern "C" fn(c_int) as usize) };
         }
     }
+
+    extern "C" fn stop(number: c_int) {
+        let mut path = [0; 256];
+        let len = LEN.load(Ordering::SeqCst).min(path.len());
+        for (byte, place) in path[..len].iter_mut().zip(&PATH) {
+            *byte = place.load(Ordering::Relaxed);
+        }
+        if len > 0
+            && let Ok(path) = core::str::from_utf8(&path[..len])
+        {
+            let _ = libdelta::fs::remove(path);
+        }
+        // SAFETY: ends the program at once.
+        unsafe { _exit(128 + number) }
+    }
+}
+
+/// `wget http://...` into the file `path`. Returns the size.
+fn http_download(url: &str, path: &str) -> Result<usize, isize> {
+    let mut sink = FileSink::new(path);
+    let mut begun = false;
+    let size = net::http_get(url, |length, part| {
+        if !core::mem::replace(&mut begun, true) {
+            https::Sink::begin(&mut sink, length)?;
+        }
+        https::Sink::save(&mut sink, part)
+    })?;
+    sink.finish()?;
+    Ok(size)
 }
 
 /// `wget https://...` into the file `path`. Returns the size.
@@ -450,34 +556,28 @@ fn https_download(url: &str, path: &str, options: https::Options) -> Result<usiz
     } else if !https::clock_known() {
         complain!("wget: the clock is not set, so dates of certificates are not checked");
     }
-    let mut name = [0; 257];
-    let name = c_path(path, &mut name).ok_or(errno::EINVAL)?;
-    // SAFETY: the path ends with zero.
-    let fd = unsafe { creat(name, 0o644) };
-    if fd < 0 {
-        return Err(errno::EACCES);
-    }
+    let mut sink = FileSink::new(path);
     let mut moved = |to: &str, plain: bool| match plain {
         true => complain!("wget: moved to an address without encryption: {to}"),
         false => say!("Moved to {to}"),
     };
-    let result = https::fetch(url, options, &mut FileSink(fd), &mut moved);
-    // SAFETY: the file was opened above.
-    unsafe { close(fd) };
-    result.map_err(|failure| {
+    let result = https::fetch(url, options, &mut sink, &mut moved);
+    let size = result.map_err(|failure| {
         let text = match failure {
             https::Failure::Code(code) => return code,
             https::Failure::Status(code) => {
                 complain!("wget: the server answered {code}");
-                return errno::EIO;
+                return TOLD;
             }
             https::Failure::NoRoots => "no root certificates (use --ca-certificate)",
             https::Failure::TooManyRedirects => "too many redirects",
             https::Failure::Secure(error) => secure_failure(error),
         };
         complain!("wget: {text}");
-        errno::EIO
-    })
+        TOLD
+    })?;
+    sink.finish()?;
+    Ok(size)
 }
 
 /// What went wrong with a secure connection, in words.
@@ -579,6 +679,17 @@ impl Control {
             return Err(errno::EIO);
         }
         Ok(answer)
+    }
+
+    /// The length of a file, if the server knows it. `text` is the command.
+    fn size(&mut self, text: &str) -> Result<Option<usize>, isize> {
+        for part in [text, "\r\n"] {
+            self.socket.send_all(part.as_bytes())?;
+        }
+        let (code, line, len) = self.answer()?;
+        let size = core::str::from_utf8(&line[..len]).ok();
+        let size = size.and_then(|text| text.split(' ').nth(1)?.trim().parse().ok());
+        Ok(size.filter(|_| code == 213))
     }
 
     /// Asks for a passive connection for data and makes it.
@@ -705,29 +816,19 @@ fn ftp(args: &[&str]) -> c_int {
                 }
             }
             Some("get") => {
-                let mut name = [0; 257];
-                let name = c_path(local, &mut name).ok_or(errno::EINVAL)?;
+                let size = control.size(joined(&mut line, "SIZE", path))?;
                 control.command(joined(&mut line, "RETR", path), &[1])?;
-                // SAFETY: the path ends with zero.
-                let fd = unsafe { creat(name, 0o644) };
-                if fd < 0 {
-                    return Err(errno::EACCES);
-                }
-                let written = loop {
-                    let got = match data.recv_timeout(&mut buffer, FTP_WAIT_MS) {
-                        Ok(0) => break Ok(()),
-                        Ok(got) => got,
-                        Err(code) => break Err(code),
-                    };
-                    // SAFETY: the buffer holds `got` bytes.
-                    if unsafe { write(fd, buffer.as_ptr().cast(), got) } != got as isize {
-                        break Err(errno::EIO);
+                let mut sink = FileSink::new(local);
+                https::Sink::begin(&mut sink, size)?;
+                loop {
+                    let got = data.recv_timeout(&mut buffer, FTP_WAIT_MS)?;
+                    if got == 0 {
+                        break;
                     }
+                    https::Sink::save(&mut sink, &buffer[..got])?;
                     total += got;
-                };
-                // SAFETY: the file was opened above.
-                unsafe { close(fd) };
-                written?;
+                }
+                sink.finish()?;
             }
             _ => {
                 let mut name = [0; 257];

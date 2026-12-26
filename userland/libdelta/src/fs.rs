@@ -10,6 +10,7 @@ use delta_abi::{
     pack_msg, unpack_msg,
 };
 
+pub use crate::new_file::NewFile;
 use crate::{Result, Shm, port_call, service_lookup};
 
 /// Longest file that can be read or written at once.
@@ -190,6 +191,11 @@ pub fn write_part(path: &str, offset: u64, data: &[u8]) -> Result<()> {
     let mut copy = Shm::new(data.len())?;
     copy[..data.len()].copy_from_slice(data);
     request_at(MSG_VFS_WRITE_AT, path, offset, Some(&copy)).map(drop)
+}
+
+/// As [`write_part`], for data that is in shared memory already.
+pub fn write_shared(path: &str, offset: u64, data: &Shm) -> Result<()> {
+    request_at(MSG_VFS_WRITE_AT, path, offset, Some(data)).map(drop)
 }
 
 /// Size of the parts in which large files are copied.

@@ -10,6 +10,7 @@ pub mod guardian;
 pub mod host3d;
 pub mod io;
 pub mod net;
+mod new_file;
 mod shm;
 
 use core::arch::asm;

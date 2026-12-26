@@ -18,6 +18,7 @@ use delta_abi::{
     pack_msg, unpack_msg,
 };
 
+use crate::fs::NewFile;
 use crate::{Result, Shm, port_call, service_lookup, sleep, uptime_ms};
 
 pub type Ip = [u8; 4];
@@ -505,6 +506,13 @@ pub fn split_url(url: &str) -> Result<(&str, u16, &str)> {
     }
 }
 
+/// What `Content-Length` says. Fails with `EFBIG` for more than a 32-bit computer can count.
+pub fn body_length(value: &str) -> Result<usize> {
+    const TOO_LARGE: isize = -27;
+    let length: u64 = value.trim().parse().map_err(|_| errno::EIO)?;
+    length.try_into().map_err(|_| TOO_LARGE)
+}
+
 /// Downloads `url` over HTTP/1.0 and gives the body to `keep` in parts, with the length that the
 /// server announced, if any. Returns the length of the body. Only status 200 counts as success.
 pub fn http_get(
@@ -534,7 +542,7 @@ pub fn http_get(
     let body_start = loop {
         let count = socket.recv_timeout(&mut head[head_len..], 15_000)?;
         if count == 0 {
-            return Err(errno::EIO);
+            return Err(errno::ECONNRESET);
         }
         head_len += count;
         if let Some(end) = head[..head_len].windows(4).position(|w| w == b"\r\n\r\n") {
@@ -552,8 +560,9 @@ pub fn http_get(
     let length = text.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
         name.eq_ignore_ascii_case("content-length")
-            .then(|| value.trim().parse::<usize>().ok())?
+            .then(|| body_length(value))
     });
+    let length = length.transpose()?;
     let mut total = head_len - body_start;
     keep(length, &head[body_start..head_len])?;
     let mut part = [0u8; 8192];
@@ -566,32 +575,23 @@ pub fn http_get(
         total += count;
     }
     if length.is_some_and(|length| total < length) {
-        return Err(errno::EIO);
+        return Err(errno::ECONNRESET);
     }
     Ok(total)
 }
 
-/// Largest download whose length the server does not tell.
-const UNKNOWN_LENGTH: usize = 12 << 20;
-
-/// Downloads `url` into the file `path` and returns its size.
+/// Downloads `url` into the file `path` and returns its size. The file may be larger than the memory.
 pub fn download(url: &str, path: &str) -> Result<usize> {
-    let mut body: Option<Shm> = None;
-    let mut len = 0;
-    http_get(url, |length, part| {
-        let data = match &mut body {
-            Some(data) => data,
-            None => body.insert(Shm::new(length.unwrap_or(UNKNOWN_LENGTH).max(1))?),
+    let mut file = None;
+    let size = http_get(url, |length, part| {
+        let file = match &mut file {
+            Some(file) => file,
+            none => none.insert(NewFile::new(path, length.map(|length| length as u64))?),
         };
-        let room = data.len() - len;
-        if part.len() > room {
-            return Err(errno::ENOMEM);
-        }
-        data[len..len + part.len()].copy_from_slice(part);
-        len += part.len();
-        Ok(())
+        file.write(part)
     })?;
-    let data = body.as_ref().map_or(&[][..], |data| &data[..len]);
-    crate::fs::write(path, data)?;
-    Ok(len)
+    if let Some(file) = file {
+        file.finish()?;
+    }
+    Ok(size)
 }

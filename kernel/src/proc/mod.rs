@@ -8,8 +8,9 @@ use core::ops::Range;
 use delta_abi::elf_machine::EM_386;
 use delta_abi::elf_machine::EM_AARCH64;
 use delta_abi::{
-    ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, ProcessStatus, START_INFO,
-    START_INFO_MAX, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno, signal as sig, vm_prot,
+    APP_NAME, ARM64_PROGRAM, ARM64_PROGRAM_MAX, PROCESS_NAME, ProcessInfo, ProcessStatus,
+    START_INFO, START_INFO_MAX, SVC_GUARDIAN, SpawnRequest, WAIT_NO_HANG, WAIT_UNTRACED, errno,
+    signal as sig, vm_prot,
 };
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr, PortRange};
@@ -46,6 +47,9 @@ const MAX_VM_PAGES: usize = 65_536;
 /// Runs ARM64 programs of the Deck edition (M7).
 static ARM64_RUNNER: &[u8] = include_bytes!(env!("PROGRAM_ARM64_RUNNER"));
 
+/// Text with zero bytes after it.
+type App = [u8; APP_NAME];
+
 struct Process {
     /// `0` = unused.
     pid: u64,
@@ -69,6 +73,9 @@ struct Process {
     /// The account the process works for (`0` = the system), and the one its new programs get.
     user: u32,
     child_user: u32,
+    /// The application it belongs to, for the firewall, and the one that its new programs get.
+    app: App,
+    child_app: App,
     /// Pages of memory of its own.
     pages: usize,
     /// Its pages in the swap file.
@@ -96,12 +103,19 @@ impl Process {
         resume: None,
         user: 0,
         child_user: 0,
+        app: [0; APP_NAME],
+        child_app: [0; APP_NAME],
         pages: 0,
         swapped: 0,
         ending: false,
         console: false,
         exiting: false,
     };
+
+    /// Started by the kernel. Others whose parent has ended have a home.
+    fn kernel_started(&self) -> bool {
+        self.parent == 0 && self.home == 0
+    }
 
     /// Where the search for private services goes on.
     fn above(&self) -> u64 {
@@ -188,6 +202,17 @@ pub fn current() -> Current {
 /// The process id of `init`.
 pub const INIT_PID: u64 = 1;
 
+/// Whose child a new program is.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// `init`, which nobody started and which always has the same process id.
+    Init,
+    /// Works for the account that its parent chose for its children.
+    ChildOf(u64),
+    /// Works for the system, whatever its parent does ([`spawn_for`]).
+    SystemChildOf(u64),
+}
+
 /// Starts a program. Only drivers get `devices`.
 pub fn spawn(
     name: &[u8],
@@ -196,27 +221,19 @@ pub fn spawn(
     priority: Priority,
     devices: DeviceList,
 ) -> Result<u64, isize> {
-    spawn_as(None, name, elf, parent, priority, devices, &[])
+    let origin = Origin::ChildOf(parent);
+    spawn_as(origin, name, elf, priority, devices, &[])
 }
 
 /// Like [`spawn`], with a fixed process id for `init`.
 pub fn spawn_init(elf: &[u8], priority: Priority) -> Result<u64, isize> {
-    spawn_as(
-        Some(INIT_PID),
-        b"init",
-        elf,
-        0,
-        priority,
-        DeviceList::NONE,
-        &[],
-    )
+    spawn_as(Origin::Init, b"init", elf, priority, DeviceList::NONE, &[])
 }
 
 fn spawn_as(
-    fixed: Option<u64>,
+    origin: Origin,
     name: &[u8],
     elf: &[u8],
-    parent: u64,
     priority: Priority,
     devices: DeviceList,
     start: &[u8],
@@ -235,16 +252,28 @@ fn spawn_as(
     };
     let started = {
         let mut table = TABLE.lock();
-        let pid = match fixed {
-            Some(pid) => pid,
-            None => {
+        let (pid, parent) = match origin {
+            Origin::Init => (INIT_PID, 0),
+            Origin::ChildOf(parent) | Origin::SystemChildOf(parent) => {
                 table.last_pid += 1;
-                table.last_pid
+                (table.last_pid, parent)
             }
         };
-        start_process(
-            &mut table, pid, parent, false, space, priority, devices, name, enter, entry,
-        )
+        let system = matches!(origin, Origin::SystemChildOf(_));
+        // A program without a parent would look like a part of the system that nobody can end.
+        let waits = |p: &mut Process| parent != 0 && p.exit_code.is_none() && !p.exiting;
+        if system && !table.get(parent).is_some_and(waits) {
+            Err(errno::ESRCH)
+        } else {
+            let started = start_process(
+                &mut table, pid, parent, false, space, priority, devices, name, enter, entry,
+            );
+            // Its thread can ask for nothing before the table is free again.
+            if system && let Some(process) = table.get(pid) {
+                (process.user, process.child_user) = (0, 0);
+            }
+            started
+        }
     };
     if started.is_err() {
         // SAFETY: no thread ever ran in this space.
@@ -283,6 +312,11 @@ fn start_process(
         Some(p) => (p.child_user, p.child_user),
         None => (0, 0),
     };
+    let (app, child_app) = match table.get(parent) {
+        Some(p) if keep_handlers => (p.app, p.child_app),
+        Some(p) => (p.child_app, p.child_app),
+        None => ([0; APP_NAME], [0; APP_NAME]),
+    };
     let signals = match keep_handlers {
         true => signals,
         false => signals.without_handlers(),
@@ -314,6 +348,8 @@ fn start_process(
         resume: None,
         user: owner,
         child_user: child_owner,
+        app,
+        child_app,
         pages,
         swapped: 0,
         ending: false,
@@ -505,6 +541,28 @@ pub fn spawn_driver(me: Current, request: SpawnRequest, device: Device) -> Resul
     spawn_with_devices(me, name, elf, info, devices, Priority::URGENT)
 }
 
+/// Starts a program from the caller's memory as a child of process `parent`, but with the rights of
+/// the system. Only for Guardian, which has asked an administrator.
+pub fn spawn_for(me: Current, request: SpawnRequest, parent: u64) -> Result<u64, isize> {
+    if user(me, 0) != Ok(0) || !ipc::offers(me.pid, SVC_GUARDIAN.as_bytes()) {
+        return Err(errno::EPERM);
+    }
+    let SpawnRequest {
+        name,
+        name_len,
+        elf,
+        elf_len,
+        info,
+        info_len,
+    } = request;
+    with_copy(me, (elf, elf_len), (info, info_len), |elf, start| {
+        let mut short = [0; PROCESS_NAME];
+        let name = read_name(me, (name, name_len), &mut short);
+        let origin = Origin::SystemChildOf(parent);
+        spawn_as(origin, name, elf, Priority::NORMAL, DeviceList::NONE, start)
+    })
+}
+
 /// Whether process `pid` exists and has not ended.
 pub fn running(pid: u64) -> bool {
     let table = TABLE.lock();
@@ -534,7 +592,8 @@ fn spawn_with_devices(
     with_copy(me, elf, info, |buffer, start| {
         let mut short = [0; PROCESS_NAME];
         let named = read_name(me, name, &mut short);
-        spawn_as(None, named, buffer, me.pid, priority, devices, start)
+        let origin = Origin::ChildOf(me.pid);
+        spawn_as(origin, named, buffer, priority, devices, start)
     })
 }
 
@@ -822,9 +881,14 @@ pub fn exit(code: usize) -> ! {
             process.exit_code = Some(code);
             process.thread = None;
         }
-        (parent, table.get(parent).and_then(|p| p.thread))
+        let main = table.get(parent).and_then(|p| p.thread);
+        // While nobody can take the exit code: `SIGCHLD` never comes after `wait` has returned.
+        if let Some(main) = main {
+            sched::signal::raise(main, sig::CHLD);
+        }
+        (parent, main)
     };
-    child_changed(parent);
+    wake_parent(parent);
     sched::exit()
 }
 
@@ -1028,16 +1092,17 @@ pub fn tell_parent(me: Current) {
             .and_then(|p| p.thread);
         (parent, thread)
     };
-    child_changed(parent);
+    if let Some(main) = parent.1 {
+        sched::signal::raise(main, sig::CHLD);
+    }
+    wake_parent(parent);
 }
 
-/// `SIGCHLD` for the main thread of process `pid`, and every thread of it that waits for a child
-/// looks again.
-fn child_changed((pid, main): (u64, Option<ThreadId>)) {
+/// Every thread of process `pid`, whose main thread is `main`, that waits for a child looks again.
+fn wake_parent((pid, main): (u64, Option<ThreadId>)) {
     let Some(main) = main else {
         return;
     };
-    sched::signal::raise(main, sig::CHLD);
     sched::wake(main);
     let threads = THREADS.lock();
     for slot in threads
@@ -1062,7 +1127,7 @@ pub fn wait(me: Current, pid: u64, flags: usize) -> Result<(u64, usize), isize> 
     result
 }
 
-/// For threads after the main one, which [`child_changed`] wakes always.
+/// For threads after the main one, which [`wake_parent`] wakes always.
 fn set_waits_for_child(me: Current, waits: bool) {
     let mut threads = THREADS.lock();
     let mut slots = threads.slots.iter_mut();
@@ -1225,11 +1290,11 @@ fn system_pids(table: &mut Table) -> [u64; MAX_PROCESSES] {
     let mut found = [0; MAX_PROCESSES];
     let started_by_kernel: [u64; MAX_PROCESSES] = core::array::from_fn(|i| {
         Some(&table.processes[i])
-            .filter(|p| p.parent == 0)
+            .filter(|p| p.kernel_started())
             .map_or(0, |p| p.pid)
     });
     for (place, process) in found.iter_mut().zip(&table.processes) {
-        let parent_is_kernel = process.parent == 0;
+        let parent_is_kernel = process.kernel_started();
         let parent_is_init = started_by_kernel.contains(&process.parent)
             && table
                 .processes
@@ -1247,11 +1312,11 @@ fn system_pids(table: &mut Table) -> [u64; MAX_PROCESSES] {
 /// to the swap file and end when there is no memory.
 fn is_ordinary(table: &Table, index: usize) -> bool {
     let process = &table.processes[index];
-    let started_by_system = process.parent == 0
+    let started_by_system = process.kernel_started()
         || table
             .processes
             .iter()
-            .any(|p| p.pid == process.parent && p.parent == 0 && p.name.starts_with(b"init"));
+            .any(|p| p.pid == process.parent && p.kernel_started() && p.name.starts_with(b"init"));
     process.pid != 0
         && process.exit_code.is_none()
         && process.devices == DeviceList::NONE
@@ -1407,6 +1472,33 @@ pub fn set_child_user(me: Current, user: u32) -> Result<(), isize> {
     Ok(())
 }
 
+/// The application that process `pid` belongs to, and the length of its text.
+pub fn app(me: Current, pid: u64) -> Result<(App, usize), isize> {
+    let mut table = TABLE.lock();
+    let mine = table.get(me.pid).map_or(u32::MAX, |p| p.user);
+    let process = table.get(pid).filter(|p| pid != 0 && p.exit_code.is_none());
+    let process = process.ok_or(errno::ESRCH)?;
+    if mine != 0 && mine != process.user {
+        return Err(errno::EPERM);
+    }
+    let app = process.app;
+    let len = app.iter().position(|b| *b == 0).unwrap_or(APP_NAME);
+    Ok((app, len))
+}
+
+/// Sets the application of the programs that the caller starts. Only the system may.
+pub fn set_child_app(me: Current, at: usize, len: usize) -> Result<(), isize> {
+    let mut app = [0; APP_NAME];
+    user::read(me.space, at, app.get_mut(..len).ok_or(errno::EINVAL)?)?;
+    let mut table = TABLE.lock();
+    let process = table.get(me.pid).ok_or(errno::ESRCH)?;
+    if process.user != 0 {
+        return Err(errno::EPERM);
+    }
+    process.child_app = app;
+    Ok(())
+}
+
 /// Process group of `pid` (`0` = the caller).
 pub fn group(me: Current, pid: u64) -> Result<u64, isize> {
     let pid = if pid == 0 { me.pid } else { pid };
@@ -1415,15 +1507,27 @@ pub fn group(me: Current, pid: u64) -> Result<u64, isize> {
     process.map(|p| p.group).ok_or(errno::ESRCH)
 }
 
+/// Stands for an ancestor that does not count. No process has this number.
+const NOBODY: u64 = u64::MAX;
+
 /// Parent, grandparent and so on, as far as they still run. `0` marks the end.
-pub fn ancestors(pid: u64) -> [u64; 8] {
+///
+/// `trusted`: for a program of the system, only those that work for the system too. Guardian starts
+/// such a program below one of an account, which must not pass off its own services as those of the
+/// system.
+pub fn ancestors(pid: u64, trusted: bool) -> [u64; 8] {
     let mut table = TABLE.lock();
+    let system = table.get(pid).is_some_and(|process| process.user == 0);
     let mut current = pid;
     core::array::from_fn(|_| {
         if current != 0 {
             current = table.get(current).map_or(0, |process| process.above());
         }
-        current
+        let of_system = current == 0 || table.get(current).is_some_and(|p| p.user == 0);
+        match trusted && system && !of_system {
+            true => NOBODY,
+            false => current,
+        }
     })
 }
 

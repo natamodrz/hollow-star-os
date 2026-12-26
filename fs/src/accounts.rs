@@ -633,7 +633,7 @@ pub fn is_home(names: &Names, path: &str) -> bool {
 /// Whether `caller` may do `access` on `path`. `names` are the accounts. Plain accounts may not
 /// change `/system` and `/user/linux`, look into the folders of other accounts, change `/user/accounts` directly
 /// (only through `MSG_VFS_ACCOUNT`) or format and eject disks; administrators may all of it
-/// except changing `/user/accounts` directly.
+/// except changing `/user/accounts` directly and `/system/guardian`.
 pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bool {
     let session = match caller {
         Caller::System => return true,
@@ -650,6 +650,9 @@ pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bo
     let admin = session.admin;
     match (parts.next().unwrap_or(""), parts.next()) {
         _ if access == Access::Disk => admin,
+        // Whose signatures count and what the firewall lets through: only what Guardian started. Nor
+        // does anybody put another folder in the place of the one above.
+        ("system", None | Some("guardian")) => access == Access::Read,
         ("system", _) => admin || access == Access::Read,
         // Memory of all programs, also of other accounts.
         ("user", Some(".swap")) => false,

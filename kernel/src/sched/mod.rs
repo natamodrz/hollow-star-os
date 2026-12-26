@@ -585,11 +585,17 @@ fn prepare(id: ThreadId, stack: usize, user: Option<UserThread>, entry: fn(usize
     SAVED_SP[id.slot()].store(sp, Ordering::Relaxed);
 }
 
-/// Returns the lowest address of a new kernel stack.
+/// Returns the lowest address of a new kernel stack. It is empty: nothing of the program that had
+/// the memory before stays there. An emulator also learns that its code is gone. QEMU watches
+/// every write to a page with code it has translated, which made the whole system ten times slower
+/// when an old program's page became the stack of a busy thread.
 fn alloc_stack() -> Option<usize> {
     let stack = phys_to_virt(pmm::alloc_contiguous(STACK_PAGES)?.as_usize());
-    // SAFETY: the stack was just allocated and nothing else uses it.
-    unsafe { (stack as *mut usize).write(STACK_GUARD) };
+    // SAFETY: the stack was just allocated, is `STACK_PAGES` long, and nothing else uses it.
+    unsafe {
+        (stack as *mut u8).write_bytes(0, STACK_PAGES * PAGE_SIZE);
+        (stack as *mut usize).write(STACK_GUARD);
+    }
     Some(stack)
 }
 

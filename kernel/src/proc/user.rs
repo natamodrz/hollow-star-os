@@ -46,6 +46,8 @@ unsafe impl Plain for [u32; 2] {}
 // SAFETY: an array of integers has no padding, and every bit pattern is valid.
 unsafe impl Plain for [u8; 2] {}
 // SAFETY: an array of integers has no padding, and every bit pattern is valid.
+unsafe impl Plain for [u8; delta_abi::APP_NAME] {}
+// SAFETY: an array of integers has no padding, and every bit pattern is valid.
 unsafe impl Plain for [u32; 6] {}
 // SAFETY: plain integers and bytes, with explicit padding.
 unsafe impl Plain for delta_abi::ProcessInfo {}

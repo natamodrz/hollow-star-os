@@ -11,6 +11,9 @@ for each file. Paths must be below /user/apps/, /user/sounds/, /user/Fonts/,
 /system/Library/Extensions/ (drivers: <Name>.dkex/Info and <Name>.dkex/exec), /system/bin/
 (programs for the command line) or /system/etc/ (their settings). The format is
 described in fs/src/package.rs.
+
+If this computer has a private key (tools/sign.py), `pack` signs the package and the drivers in it.
+Without a signature the Packages program warns, and drivers do not start.
 """
 
 import hashlib
@@ -18,12 +21,15 @@ import re
 import struct
 import sys
 
+import sign
+
 MAGIC = b"HSPKG\0\x01\0"
 PLACES = ("/user/apps/", "/user/sounds/", "/user/Fonts/", "/user/tray/",
           "/system/Library/Extensions/", "/system/bin/", "/system/etc/", "/system/tray/")
 NAME = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,39}$")
 # VFS_MAX_PATH of delta-abi, enough for programs.
 LONGEST_PATH = 64
+EXTENSIONS = "/system/Library/Extensions/"
 
 
 def allowed(path):
@@ -38,19 +44,33 @@ def fail(message):
     sys.exit(f"hspkg: {message}")
 
 
+def driver_signatures(files, seed):
+    """Signatures of the drivers in `files` (path and contents), as more files of that kind."""
+    found = dict(files)
+    for path in found:
+        bundle, _, name = path.removeprefix(EXTENSIONS).partition("/")
+        folder = f"{EXTENSIONS}{bundle}/"
+        if not path.startswith(EXTENSIONS) or name != "exec" or f"{folder}Signature" in found:
+            continue
+        text = sign.driver_text(bundle, found.get(f"{folder}Info", b""), found[path])
+        yield f"{folder}Signature", sign.sign_text("driver", text, seed)
+
+
 def pack(out, manifest_file, pairs):
     with open(manifest_file, encoding="utf-8") as f:
         lines = [l.rstrip("\n") for l in f if l.strip() and not l.lstrip().startswith("#")]
     keys = dict(l.split("=", 1) for l in lines if "=" in l)
-    if "file" in keys:
-        fail("the manifest must not have file= lines; pack adds them")
+    if "file" in keys or "signature" in keys:
+        fail("the manifest must not have file= or signature= lines; pack adds them")
     if not NAME.match(keys.get("name", "")):
         fail("name= must be letters, digits, '-', '_' or '.', at most 40")
     if not keys.get("version"):
         fail("version= is missing")
     if keys.get("arch", "any") not in ("any", "x86", "x86_64"):
         fail("arch= must be any, x86 or x86_64")
-    contents = []
+    # The files of an update are signed together, with the list of their digests.
+    seed = None if PLACES == ("/system/",) else sign.read_key()
+    files = []
     for pair in pairs:
         source, _, path = pair.partition("=")
         if not allowed(path):
@@ -60,15 +80,21 @@ def pack(out, manifest_file, pairs):
         if path != path.strip():
             fail(f"{path}: no spaces at the ends")
         with open(source, "rb") as f:
-            data = f.read()
-        lines.append(f"file={len(data)} {hashlib.sha256(data).hexdigest()} {path}")
-        contents.append(data)
-    if not contents:
+            files.append((path, f.read()))
+    if not files:
         fail("a package needs at least one file")
+    if seed:
+        files += list(driver_signatures(files, seed))
+    for path, data in files:
+        lines.append(f"file={len(data)} {hashlib.sha256(data).hexdigest()} {path}")
     manifest = ("\n".join(lines) + "\n").encode()
+    if seed:
+        manifest = sign.sign_text("package", manifest, seed)
     with open(out, "wb") as f:
-        f.write(MAGIC + struct.pack("<I", len(manifest)) + manifest + b"".join(contents))
-    print(f"{out}: {len(contents)} files, {sum(map(len, contents))} bytes")
+        f.write(MAGIC + struct.pack("<I", len(manifest)) + manifest)
+        f.writelines(data for _, data in files)
+    signed = "signed" if seed else "not signed"
+    print(f"{out}: {len(files)} files, {sum(len(data) for _, data in files)} bytes, {signed}")
 
 
 def read(package):
@@ -115,6 +141,8 @@ def main():
         if offset != len(contents):
             fail("the package has the wrong length")
         print(f"{package}: OK")
+        if "signature" in dict(l.split("=", 1) for l in manifest.splitlines() if "=" in l):
+            sign.verify(package)
     else:
         sys.exit(__doc__)
 

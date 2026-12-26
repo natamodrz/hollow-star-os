@@ -17,7 +17,7 @@ SMOKE_CPUS="${SMOKE_CPUS:-4}"                # CPUs emulated by the smoke test
 SMOKE_CPU_MODEL="${SMOKE_CPU_MODEL:-}"      # QEMU -cpu value (e.g. n270), empty = default
 SMOKE_MEM="${SMOKE_MEM:-}"                  # RAM size, empty = per-arch default
 EXPECT_MARKER="${EXPECT_MARKER:-Milestone M5 OK ($SMOKE_CPUS CPUs)}"
-HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core swap-core elf-core delta-abi netstack libdelta-ui libneutron libaml libmedia libvector libgma libgl libvulkan libtouch libunpack vfs-core netdrive compat-arm64}"
+HOST_TEST_PKGS="${HOST_TEST_PKGS:-hal-core board-pc sched-core ipc-core swap-core elf-core delta-abi netstack libdelta-ui libneutron libaml libmedia libvector libgma libgl libvulkan libtouch libunpack vfs-core netdrive libcrypto guardian-core compat-arm64}"
 
 TARGET_X86="targets/i686-unknown-none.json"
 TARGET_X64="x86_64-unknown-none"
@@ -101,7 +101,7 @@ build_one() {
   PROGRAM_DIR="$(program_dir "$arch")"
 
   # Programs that contain other programs come after them.
-  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs swapd pipes linux lin-compat $(disk_apps | cut -d' ' -f1 | grep -vx shell | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages linux-tool sounds calculator player mines paint" \
+  for packages in "arm64-runner drv-serial drv-ata drv-fb drv-ps2 drv-rtc drv-power drv-audio drv-usb drv-net drv-sd vfsd netfs swapd pipes guardian linux lin-compat $(disk_apps | cut -d' ' -f1 | grep -vx shell | tr '\n' ' ')selftest system files help notes settings setup login install disks tasks network fonts update packages linux-tool sounds calculator player mines paint" \
     "shell" "terminal init" "desktop"; do
     info "Building Ring-3 programs for $arch: $packages"
     # shellcheck disable=SC2086
@@ -363,10 +363,17 @@ boot_files() {
   # For updates of installed systems: the version and SHA-256 digests of the files.
   (
     cd target/boot
-    local sum_files=(kernel-x86.elf kernel-x86_64.elf grub.cfg)
+    local sum_files=(version kernel-x86.elf kernel-x86_64.elf grub.cfg)
     sum_files+=(system-x86.hspkg system-x86_64.hspkg apps-x86.hspkg apps-x86_64.hspkg share-x86.hspkg share-x86_64.hspkg)
     shasum -a 256 "${sum_files[@]}" >sums
   )
+  # Update installs only what is signed. Without a private key (as on GitHub), tools/sign-release.sh
+  # signs the list later.
+  if python3 tools/sign.py find > /dev/null; then
+    python3 tools/sign.py sums target/boot/sums
+  else
+    info "No key to sign the update with (tools/sign.py)" >&2
+  fi
   echo "target/boot/version=$folder/version"
   echo "target/boot/sums=$folder/sums"
   # Shows the entry for the automatic tests in the boot menu.
@@ -390,7 +397,7 @@ cmd_update_folder() {
   cp target/boot/version target/boot/sums target/boot/grub.cfg target/boot/kernel-x86.elf \
     target/boot/kernel-x86_64.elf target/update/
   cp target/boot/{system,apps,share}-{x86,x86_64}.hspkg target/update/
-  (cd target/update && shasum -a 256 -c sums >/dev/null) || { err "The sums do not match"; exit 1; }
+  (cd target/update && grep -v '^signature=' sums | shasum -a 256 -c >/dev/null) || { err "The sums do not match"; exit 1; }
   ok "Update $(cat target/update/version) in target/update"
 }
 
@@ -487,7 +494,7 @@ smoke_one() {
     sound="HD Audio"
   else
     disk+=(-device ide-hd,drive=disk,bus=ide.0 -device ide-cd,drive=cd,bus=ide.1)
-    disk+=(-device AC97,audiodev=sound)
+    disk+=(-device AC97,audiodev=sound -device edu)
     disk+=(-device piix3-usb-uhci,id=usb -device usb-mouse,bus=usb.0)
     disk+=(-device usb-ehci,id=fast -device usb-kbd,bus=fast.0)
     disk+=(-device usb-storage,drive=stick,bus=fast.0)
@@ -648,6 +655,31 @@ linux_archive() {
   rm -rf "$folder"
 }
 
+# Guardian and signatures: a driver without one, a driver and a package signed with a key that is made
+# for this test only, and developer mode with that key.
+guardian_files() {
+  local folder="target/smoke-guardian" name
+  rm -rf "$folder"
+  mkdir -p "$folder"
+  local -x DELTA_SIGN_KEY="$PWD/$folder/test.key"
+  python3 tools/sign.py keygen "smoke test" > "$folder/public"
+  for name in Unsigned Signed; do
+    mkdir "$folder/$name.dkex"
+    printf 'name=%s\nmatch=1234:11e8\n' "$name" > "$folder/$name.dkex/Info"
+    cp "$(program_dir "$1")/cc-hello" "$folder/$name.dkex/exec"
+    echo "$folder/$name.dkex/Info=/system/Library/Extensions/$name.dkex/Info"
+    echo "$folder/$name.dkex/exec=/system/Library/Extensions/$name.dkex/exec"
+  done
+  python3 tools/sign.py driver "$folder/Signed.dkex"
+  echo "$folder/Signed.dkex/Signature=/system/Library/Extensions/Signed.dkex/Signature"
+  printf 'developer=on\nkey=%s Smoke\n' "$(cat "$folder/public")" > "$folder/keys"
+  echo "$folder/keys=/system/guardian/keys"
+  printf 'name=smoke\nversion=1\narch=any\n' > "$folder/manifest"
+  echo "From a signed package" > "$folder/note.txt"
+  python3 tools/hspkg.py pack "$folder/smoke.hspkg" "$folder/manifest" "$folder/note.txt=/system/etc/smoke.txt" >&2
+  echo "$folder/smoke.hspkg=/user/smoke.hspkg"
+}
+
 cmd_smoke() {
   cmd_build
   tools/arm64_test.py target/arm64-test.elf
@@ -679,18 +711,21 @@ cmd_smoke() {
         "run /system/bin/lin-compat install http://10.0.2.2:$WEB_PORT/system.tar.gz /user/linux-systems/smoke"
         "run /system/bin/linux /bin/hello x" "run /system/bin/linux /bin/graphics")
     fi
+    guardian_files "$a" > target/smoke-guardian.txt
+    extra="$extra $(tr '\n' ' ' < target/smoke-guardian.txt)"
     EXTRA_FILES="$extra" make_disk "$a" "target/smoke-$a.img"
     make_disk "$a" target/smoke-stick.img --live
     # An ARM64 program of the Deck edition runs in arm64-runner (M7).
     # On x86_64, a 32-bit x86 program (`Hello32.hsapp`) runs natively in IA-32 compatibility mode.
     # A program in C writes a file and reads it back (TBA-7).
     # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;OPENCL OK;C++ OK;\[star]   Process;cr0 0x;00:00.0  8086:1237;0x00000000fee00;There is nothing at this place$extra_expect" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;GUARDIAN OK;\[init]   Unsigned.dkex: refused, it has no signature;\[init]   Signed.dkex: signed by Smoke;\[init]   Driver Signed started;Developer mode: on;From a signed package;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;OPENCL OK;C++ OK;\[star]   Process;cr0 0x;00:00.0  8086:1237;0x00000000fee00;There is nothing at this place$extra_expect" \
       "regs" "pci" "mem 0xF0000 32" "msr 0x1b" "mem 0xFFFFFFFFFFF0" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "${extra_cmd[@]}" \
       "run /system/apps/HelloC.hsapp" "run /system/apps/PosixTest.hsapp one two" \
-      "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp" \
+      "sudo echo GUARDIAN OK" "run /system/bin/guard" "run /system/bin/hspkg install /user/smoke.hspkg" \
+      "cat /system/etc/smoke.txt" "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" "run /system/apps/NetTest.hsapp" \
       "cat /cd/Disc note.txt" "run /system/bin/bash --version" \
       "run /system/apps/SdlTest.hsapp --selftest" "run /system/apps/Shaders.hsapp --selftest" \
       "run /system/apps/Compute.hsapp --selftest" \
@@ -700,7 +735,7 @@ cmd_smoke() {
       "run /system/apps/CcHello.hsapp" "cat /cd/Disc note.txt"
     rm -f "target/smoke-$a.img" target/smoke-stick.img
   done
-  rm -f target/smoke.iso target/smoke-disc.txt
+  rm -rf target/smoke.iso target/smoke-disc.txt target/smoke-guardian target/smoke-guardian.txt
 }
 
 cmd_run() {

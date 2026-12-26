@@ -1,6 +1,6 @@
 //! Blocking IPC on top of `ipc-core`.
 
-use delta_abi::{IpcMessage, errno};
+use delta_abi::{IpcMessage, SVC_GUARDIAN, SVC_UART, errno};
 use ipc_core::Ipc;
 
 use crate::proc::Current;
@@ -19,6 +19,16 @@ pub fn port_owner(me: Current, port: usize) -> Result<u64, isize> {
 
 pub fn send(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
     blocking(|ipc| ipc.send(me.pid, me.thread, port, msg, &mut sched::wake))
+}
+
+/// Like [`send`], but `EAGAIN` if the port has no room now.
+pub fn try_send(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
+    let mut ipc = IPC.lock();
+    let sent = ipc.send(me.pid, me.thread, port, msg, &mut sched::wake)?;
+    sent.ok_or_else(|| {
+        ipc.abandon(me.thread);
+        errno::EAGAIN
+    })
 }
 
 /// Waits for a message, but at most `timeout_ms` unless that is `0`.
@@ -87,14 +97,23 @@ pub fn reply(me: Current, port: usize, msg: IpcMessage) -> Result<(), isize> {
     result
 }
 
-/// Publishes a port, either for everybody or only `for_children` of the caller.
+/// Publishes a port, either for everybody or only `for_children` of the caller. Only programs of the
+/// system offer everybody a service of the system (`svc.*`), and nobody has a Guardian of its own.
 pub fn register(me: Current, name: &[u8], port: usize, for_children: bool) -> Result<(), isize> {
+    let false_service = match for_children {
+        true => name == SVC_GUARDIAN.as_bytes(),
+        false => name.starts_with(b"svc.") && proc::user(me, 0) != Ok(0),
+    };
+    if false_service {
+        return Err(errno::EPERM);
+    }
     let scope = if for_children { me.pid } else { 0 };
     IPC.lock().register(me.pid, name, port, scope)
 }
 
 pub fn lookup(me: Current, name: &[u8]) -> Result<usize, isize> {
-    let ancestors = proc::ancestors(me.pid);
+    // What a program writes and reads belongs to the terminal in which it was started.
+    let ancestors = proc::ancestors(me.pid, name != SVC_UART.as_bytes());
     IPC.lock().lookup(me.pid, &ancestors, name)
 }
 

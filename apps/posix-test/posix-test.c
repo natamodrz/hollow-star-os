@@ -800,8 +800,11 @@ static int hears(int master, const char *end, char *all, size_t room) {
     all[0] = 0;
     while (len + 1 < room && !strstr(all, end)) {
         struct pollfd wait = {master, POLLIN, 0};
-        if (poll(&wait, 1, 5000) <= 0) break;
+        int ready = poll(&wait, 1, 5000);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) break;
         ssize_t got = read(master, all + len, room - 1 - len);
+        if (got < 0 && errno == EINTR) continue;
         if (got <= 0) break;
         len += (size_t)got;
         all[len] = 0;
@@ -847,6 +850,30 @@ static void pseudoterminals(void) {
     hears(master, "\n", all, sizeof all);
     close(master);
     check(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGHUP, "SIGHUP when it is closed");
+    /* Also before the program is ready. */
+    int hung_up = 0;
+    for (int i = 0; i < 8; i++) {
+        pid = forkpty(&master, NULL, NULL, NULL);
+        if (pid == 0) {
+            for (;;) pause();
+        }
+        usleep(i * 2000);
+        close(master);
+        for (int wait = 0; wait < 400; wait++) {
+            pid_t ended = waitpid(pid, &status, WNOHANG);
+            if (ended == pid) {
+                hung_up += WIFSIGNALED(status) && WTERMSIG(status) == SIGHUP;
+                pid = 0;
+                break;
+            }
+            usleep(10000);
+        }
+        if (pid > 0) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+        }
+    }
+    check(hung_up == 8, "SIGHUP when it is closed at once");
     pid = forkpty(&master, NULL, NULL, NULL);
     if (pid == 0) _exit(5);
     check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 5, "exit code through it");
@@ -1228,6 +1255,14 @@ int main(int argc, char **argv) {
               WTERMSIG(status) == SIGTERM,
           "SIGTERM to a group ends the child");
     check(caught == SIGCHLD, "SIGCHLD");
+    int in_time = 0;
+    for (int i = 0; i < 50; i++) {
+        caught = 0;
+        pid_t child = fork();
+        if (child == 0) _exit(0);
+        in_time += waitpid(child, &status, 0) == child && caught == SIGCHLD;
+    }
+    check(in_time == 50, "SIGCHLD before waitpid returns");
 
     pid_t catcher = fork();
     if (catcher == 0) {

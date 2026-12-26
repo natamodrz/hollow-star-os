@@ -108,6 +108,19 @@ removes installed packages (Start > Utilities > Packages, or Settings > General 
 `arch=any` only when the package has no programs; programs are built for one architecture, so make
 one package per architecture.
 
+**Signed packages.** If your computer has a private key (`python3 tools/sign.py keygen "Ann"`, see
+[drivers.md](drivers.md), 3b), `pack` signs the package. Packages shows who signed it. Without a known
+signature a program for `/user/apps` still installs, after a second click; a package that changes
+`/system` needs the password of an administrator, and a driver does not install at all. In the terminal:
+
+```bash
+hspkg check NoteBox.hspkg
+```
+
+```bash
+hspkg install NoteBox.hspkg --unsigned
+```
+
 Systems for programs made for Linux are no packages: `lin-compat install` takes an archive of their
 files.
 
@@ -145,6 +158,16 @@ and receive `TrayEvent::SessionEnd` on logout. Use `order >= 100` for third-part
 **Notifications:** `client::notify(title, body)` shows a card, which also stays in the panel under the
 bell. `client::notify_ask` adds up to two buttons; keep a `TrayIcon` (it need not be visible) and wait
 for `TrayEvent::Notice(<button>)`. The question vanishes when the program ends.
+
+**Rights of an administrator:** a program cannot take them for itself. It starts
+`/system/bin/sudo <command> [arguments]`; Guardian then shows the whole command in its own window,
+asks for the password and starts exactly this command. Never ask for a password in a window of your
+own. Exit code `1` means that it was not allowed. Programs of accounts cannot offer services whose
+name starts with `svc.`: use another prefix, or a private service.
+
+**The network** can be blocked for each program (Settings → Guardian). Then making a socket fails with
+`EACCES`, and it takes as long as the person needs if they are asked first. Say so in your window
+("The firewall blocks this program") and go on without the network; do not try again and again.
 
 **Done when:** `./delta.sh ci` passes and the image built by `./delta.sh build` contains
 `/system/apps/<Name>.hsapp/exec` (`apps/disk-apps.txt` has the line that puts it there).

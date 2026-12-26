@@ -5,34 +5,36 @@
 //! RTL8139 and RTL8101E/8168, Atheros AR8131 and AR8132.
 //! Gets an address by DHCP (or uses the one in `NET_CONFIG`) and offers TCP, UDP and ping sockets to programs (`MSG_NET_*`) with the
 //! stack of `userland/netstack`. Requests that cannot be answered yet wait here, so one waiting
-//! program does not stop the others.
+//! program does not stop the others. `firewall` decides who gets sockets.
 
 mod atheros;
 mod card;
 mod e100;
 mod e1000;
+mod firewall;
 mod rtl8139;
 mod rtl8169;
 
 use core::cell::UnsafeCell;
 
 use libdelta::delta_abi::{
-    IpcMessage, MSG_NET_ACCEPT, MSG_NET_BIND, MSG_NET_CLOSE, MSG_NET_CONNECT, MSG_NET_FETCH,
-    MSG_NET_LISTEN, MSG_NET_NAME, MSG_NET_POLL, MSG_NET_RECV, MSG_NET_RELOAD, MSG_NET_SEND,
-    MSG_NET_SHARE, MSG_NET_SHUTDOWN, MSG_NET_SOCKET, MSG_NET_STATUS, NET_ATHEROS, NET_ATHEROS_FAST,
-    NET_AUTO, NET_CONFIG, NET_E100, NET_E1000, NET_ICMP, NET_IGB, NET_INLINE, NET_MANUAL,
-    NET_NONBLOCK, NET_OFF, NET_PEEK, NET_POLL_MOST, NET_REPLY_INLINE, NET_RTL8139, NET_RTL8169,
-    NET_TCP, NET_UDP, NetReply, NetRequest, NetStatus, ProcessInfo, SVC_NET, errno, pack_msg,
-    unpack_msg,
+    IpcMessage, MSG_NET_ACCEPT, MSG_NET_APPS, MSG_NET_BIND, MSG_NET_CLOSE, MSG_NET_CONNECT,
+    MSG_NET_FETCH, MSG_NET_LISTEN, MSG_NET_NAME, MSG_NET_POLL, MSG_NET_RECV, MSG_NET_RELOAD,
+    MSG_NET_RULE, MSG_NET_SEND, MSG_NET_SHARE, MSG_NET_SHUTDOWN, MSG_NET_SOCKET, MSG_NET_STATUS,
+    NET_ATHEROS, NET_ATHEROS_FAST, NET_AUTO, NET_CONFIG, NET_E100, NET_E1000, NET_ICMP, NET_IGB,
+    NET_INLINE, NET_MANUAL, NET_NONBLOCK, NET_OFF, NET_PEEK, NET_POLL_MOST, NET_REPLY_INLINE,
+    NET_RTL8139, NET_RTL8169, NET_TCP, NET_UDP, NetReply, NetRequest, NetStatus, ProcessInfo,
+    SVC_NET, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, net_controller, port_create, port_recv_timeout, port_reply, println,
-    processes, service_register, uptime_ms,
+    process_user, processes, service_register, uptime_ms,
 };
 use netstack::config::Config;
 use netstack::{FAILED, HANGUP, Kind, NO_ADDRESS, SOCKETS, Stack};
 
 use crate::card::{Card, FRAME};
+use crate::firewall::Firewall;
 
 /// Requests that wait for data, room or a connection.
 const WAITING: usize = 32;
@@ -96,8 +98,9 @@ struct Waiting {
     deadline: u64,
 }
 
-/// Who uses each socket.
+/// Who uses each socket, and who may.
 struct Users {
+    firewall: Firewall,
     refs: [u32; SOCKETS],
     owners: [[u64; OWNERS]; SOCKETS],
 }
@@ -139,6 +142,7 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
     let port = port_create(16)?;
     service_register(SVC_NET, port)?;
     let mut users = Users {
+        firewall: Firewall::new(),
         refs: [0; SOCKETS],
         owners: [[0; OWNERS]; SOCKETS],
     };
@@ -244,6 +248,20 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
                 }
                 reply
             }
+            MSG_NET_RULE => {
+                let mut reply = IpcMessage::new(MSG_NET_RULE);
+                if process_user(msg.sender_pid as usize) != Ok(0) {
+                    reply.flags = errno::EPERM.unsigned_abs() as u32;
+                } else {
+                    match msg.payload() {
+                        [] => users.firewall.load(),
+                        app => users.firewall.answer(app, msg.flags != 0),
+                    }
+                    users.close_forbidden(stack, now);
+                }
+                reply
+            }
+            MSG_NET_APPS => users.firewall.list(msg.flags),
             MSG_NET_FETCH => {
                 let mut reply = IpcMessage::new(MSG_NET_FETCH);
                 reply.flags = errno::ENOSYS.unsigned_abs() as u32;
@@ -308,6 +326,14 @@ fn handle(
     let Some(request) = unpack_msg::<NetRequest>(msg) else {
         return Some(answer(msg.tag, Err(errno::EINVAL)));
     };
+    if msg.tag == MSG_NET_SOCKET {
+        // Also a program that does not want to wait does it here: it asked for a socket, not whether
+        // there is one.
+        match users.firewall.allows(msg.sender_pid, uptime_ms())? {
+            true => {}
+            false => return Some(answer(msg.tag, Err(errno::EACCES))),
+        }
+    }
     let result = act(stack, users, msg, &request, again);
     match result {
         Err(errno::EAGAIN) if request.flags & NET_NONBLOCK == 0 => None,
@@ -496,6 +522,22 @@ impl Users {
             .unwrap_or(OWNERS - 1);
         self.owners[s][slot] = pid;
         true
+    }
+}
+
+impl Users {
+    /// Closes the sockets of programs that may no longer use the network, after a change of the rules.
+    fn close_forbidden(&mut self, stack: &mut Stack, now: u64) {
+        for s in 0..SOCKETS {
+            let running = |pid: &u64| *pid != 0 && process_user(*pid as usize).is_ok();
+            let mut owners = self.owners[s].into_iter().filter(running);
+            let firewall = &mut self.firewall;
+            if self.refs[s] != 0 && owners.any(|pid| firewall.allows(pid, now) == Some(false)) {
+                self.refs[s] = 0;
+                self.owners[s] = [0; OWNERS];
+                let _ = stack.close(s);
+            }
+        }
     }
 }
 

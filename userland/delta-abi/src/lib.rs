@@ -302,6 +302,86 @@ pub const NETFS_FTP: u64 = 0;
 pub const NETFS_SMB: u64 = 1;
 /// Longest name of a network drive in bytes.
 pub const NETFS_NAME: usize = 16;
+/// Guardian (`userland/guardian`): asks the person at the computer before a program gets the rights
+/// of the system. Only a process of the system can offer it, and always for everybody. Standard
+/// edition.
+pub const SVC_GUARDIAN: &str = "svc.guardian";
+/// Runs one command with the rights of the system, after an administrator agreed (request:
+/// [`GuardianRequest`], reply: `GUARDIAN_*` in `flags`). The `Shm` has the arguments and variables of
+/// the command as at [`START_INFO`]; `PWD` is its folder. Guardian reads all of it, and the program,
+/// before it asks, and starts exactly that. The program becomes a child of the caller. Reply:
+/// `data` = its process number (`u32`).
+pub const MSG_GUARDIAN_RUN: u64 = 0x7E0;
+/// Checks a password as Guardian does, for the login screen and the screen lock: only for programs of
+/// the system. Reply as for [`MSG_GUARDIAN_RUN`], without `data`.
+pub const MSG_GUARDIAN_CONFIRM: u64 = 0x7E1;
+/// The network server asks whether the application of process `flags` may use the network. There is
+/// no reply: Guardian asks the person at the computer and sends [`MSG_NET_RULE`].
+pub const MSG_GUARDIAN_NETWORK: u64 = 0x7E2;
+pub const GUARDIAN_OK: u32 = 0;
+/// The window was closed.
+pub const GUARDIAN_CANCELLED: u32 = 1;
+pub const GUARDIAN_WRONG: u32 = 2;
+/// Only administrators may ask.
+pub const GUARDIAN_NOT_ADMIN: u32 = 3;
+/// There is no desktop that could ask: send the request again with the password of the account in
+/// `data`, and its name.
+pub const GUARDIAN_ASK: u32 = 4;
+/// Too many wrong passwords or closed windows. `data` = milliseconds to wait (`u32`).
+pub const GUARDIAN_WAIT: u32 = 5;
+/// Guardian asks something else now.
+pub const GUARDIAN_BUSY: u32 = 6;
+/// The screen is locked, or somebody else uses the computer now.
+pub const GUARDIAN_AWAY: u32 = 7;
+pub const GUARDIAN_NOT_FOUND: u32 = 8;
+/// One of the first three descriptors is a file that the account may not open, or something else
+/// that is not passed on.
+pub const GUARDIAN_FILES: u32 = 9;
+/// Another error. `data` = its number (`i32`).
+pub const GUARDIAN_FAILED: u32 = 10;
+
+/// Request of [`MSG_GUARDIAN_RUN`] and [`MSG_GUARDIAN_CONFIRM`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GuardianRequest<'a> {
+    pub shm: u32,
+    /// Bytes in the `Shm`.
+    pub len: u32,
+    /// The account to which the password belongs.
+    pub name: &'a str,
+    pub password: &'a str,
+}
+
+impl<'a> GuardianRequest<'a> {
+    const HEAD: usize = 10;
+
+    /// `None` if the name and the password are too long.
+    pub fn write(&self) -> Option<[u8; IPC_MAX_DATA]> {
+        let mut data = [0; IPC_MAX_DATA];
+        let (name, password) = (self.name.as_bytes(), self.password.as_bytes());
+        let middle = Self::HEAD + name.len();
+        data[..4].copy_from_slice(&self.shm.to_le_bytes());
+        data[4..8].copy_from_slice(&self.len.to_le_bytes());
+        data.get_mut(Self::HEAD..middle)?.copy_from_slice(name);
+        data.get_mut(middle..middle + password.len())?
+            .copy_from_slice(password);
+        (data[8], data[9]) = (name.len() as u8, password.len() as u8);
+        Some(data)
+    }
+
+    pub fn read(data: &'a [u8; IPC_MAX_DATA]) -> Option<Self> {
+        let word =
+            |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+        let middle = Self::HEAD + usize::from(data[8]);
+        let text = |range| core::str::from_utf8(data.get(range)?).ok();
+        Some(Self {
+            shm: word(0),
+            len: word(4),
+            name: text(Self::HEAD..middle)?,
+            password: text(middle..middle + usize::from(data[9]))?,
+        })
+    }
+}
+
 /// Pipes between programs in C (`userland/pipes`). Standard edition.
 pub const SVC_PIPE: &str = "svc.pipe";
 /// New pipe with one reader and one writer. Reply: `flags` = its number, or a negative error.
@@ -499,6 +579,14 @@ pub const MSG_NET_SHARE: u64 = 0x5AD;
 /// Reads [`NET_CONFIG`] again and uses it. Anyone may ask: only administrators may write the
 /// file (Standard edition).
 pub const MSG_NET_RELOAD: u64 = 0x5AE;
+/// What the firewall does with an application (Standard edition). To the network server, only from the
+/// system: `flags` = `1` to let the one in `data` use the network, `0` to stop it, until the rules are
+/// read again. An empty one: the file with the rules has changed.
+pub const MSG_NET_RULE: u64 = 0x5AF;
+/// Application number `flags` that has used the network since the start (Standard edition). Reply:
+/// its text, and `1` in `flags` if it may, `0` if not, [`NET_NO_APP`] if there is none.
+pub const MSG_NET_APPS: u64 = 0x5B0;
+pub const NET_NO_APP: u32 = u32::MAX;
 /// Settings of the network for the whole computer: lines `mode=auto|manual|off`, and for
 /// `manual` also `address=`, `mask=`, `gateway=` and `dns=` (`a.b.c.d`).
 pub const NET_CONFIG: &str = "/system/config/network.cfg";
@@ -782,6 +870,11 @@ pub const DESKTOP_POPUP: u32 = 64;
 /// [`MSG_DESKTOP_CONNECT`] flag (Standard edition): a window of a program made for Linux. Its icon
 /// gets a small penguin.
 pub const DESKTOP_LINUX: u32 = 128;
+/// [`MSG_DESKTOP_CONNECT`] flag (Standard edition): the question of Guardian ([`SVC_GUARDIAN`]), which
+/// no other program may open. Everything else gets dark, and only this window gets keys and clicks
+/// until it closes. `arg` = user number of the account that shall answer; `EACCES` if it does not use
+/// the computer now or has locked it.
+pub const DESKTOP_GUARDIAN: u32 = 256;
 /// Bits of `flags` for [`MSG_DESKTOP_CONNECT`] from here on: the width in pixels of a panel at the
 /// left edge of the window that the desktop may show as glass in a theme of glass, where its
 /// pixels have the color of panels (Standard edition).
@@ -908,6 +1001,7 @@ pub enum SyscallId {
     /// [`SpawnRequest`]. Returns only on errors. Standard edition.
     Exec = 9,
     PortCreate = 10,
+    /// Waits for room at the port, unless the third argument is [`PORT_NO_WAIT`] (Standard edition).
     PortSend = 11,
     PortRecv = 12,
     PortCall = 13,
@@ -1060,6 +1154,18 @@ pub enum SyscallId {
     /// starts, `0` forbids it (`EBUSY` while a program uses it). Only the system may do that, but any
     /// program may ask with another number. Returns `1` if it is allowed.
     Foreign = 127,
+    /// Starts a program with the rights of the system as a child of another process (Standard
+    /// edition): `arg0` points to a [`SpawnRequest`], `arg1` = the parent. Only for the process that
+    /// offers [`SVC_GUARDIAN`], else `EPERM`.
+    SpawnFor = 128,
+    /// Which application process `arg0` belongs to (Standard edition): writes the text of
+    /// [`Self::SetChildApp`] to `arg1` (at most [`APP_NAME`] bytes) and returns its length, `0` if the
+    /// system started it without one. `EPERM` for processes of other users, unless the system asks.
+    ProcessApp = 129,
+    /// Text at `arg0` with `arg1` bytes (at most [`APP_NAME`]) that programs started by the caller get
+    /// from now on (Standard edition). They pass it on to all of theirs. Only processes of the
+    /// system (user `0`) may call it; others get `EPERM`.
+    SetChildApp = 130,
 }
 
 impl SyscallId {
@@ -1134,6 +1240,9 @@ impl SyscallId {
             125 => Some(Self::ProcessStatus),
             126 => Some(Self::Swap),
             127 => Some(Self::Foreign),
+            128 => Some(Self::SpawnFor),
+            129 => Some(Self::ProcessApp),
+            130 => Some(Self::SetChildApp),
             _ => None,
         }
     }
@@ -1231,6 +1340,10 @@ pub struct ProcessInfo {
 }
 
 pub const PROCESS_NAME: usize = 24;
+/// [`SyscallId::PortSend`] returns `EAGAIN` instead of waiting.
+pub const PORT_NO_WAIT: usize = 1;
+/// Longest text of [`SyscallId::SetChildApp`].
+pub const APP_NAME: usize = 96;
 
 /// More about one running program (Standard edition), see [`SyscallId::ProcessStatus`].
 #[repr(C)]
@@ -2750,12 +2863,37 @@ mod tests {
     fn syscall_ids_round_trip() {
         for raw in [
             0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 20, 21, 30, 31, 32, 33, 34, 35, 36, 37, 38,
-            39, 40, 41, 42, 43, 44, 45, 46, 50, 51,
+            39, 40, 41, 42, 43, 44, 45, 46, 50, 51, 127, 128,
         ] {
             let id = SyscallId::from_raw(raw).expect("valid syscall id");
             assert_eq!(id as usize, raw);
         }
         assert!(SyscallId::from_raw(999).is_none());
+    }
+
+    #[test]
+    fn guardian_requests_round_trip() {
+        let longest = GuardianRequest {
+            shm: 7,
+            len: 4088,
+            name: "sixteen-letters-",
+            password: &"hasło".repeat(10),
+        };
+        for request in [longest, GuardianRequest::default()] {
+            let data = request.write().expect("fits");
+            assert_eq!(GuardianRequest::read(&data), Some(request));
+        }
+        let password = &"x".repeat(100);
+        let too_long = GuardianRequest {
+            password,
+            ..longest
+        };
+        assert_eq!(too_long.write(), None);
+        // Lengths that point outside, and text that is none.
+        let mut data = [0xFF; IPC_MAX_DATA];
+        assert_eq!(GuardianRequest::read(&data), None);
+        (data[8], data[9]) = (4, 4);
+        assert_eq!(GuardianRequest::read(&data), None);
     }
 
     #[test]

@@ -1,0 +1,17 @@
+[package]
+name = "guardian"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Asks an administrator before a program runs with the rights of the system (svc.guardian)"
+
+[[bin]]
+name = "guardian"
+test = false
+bench = false
+
+[dependencies]
+guardian-core = { path = ".." }
+libdelta = { path = "../../libdelta" }
+libdelta-ui = { path = "../../libdelta-ui" }
+vfs-core = { path = "../../../fs" }

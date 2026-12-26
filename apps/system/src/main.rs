@@ -8,6 +8,7 @@ mod diagnostics;
 use core::fmt::{self, Write};
 
 use diagnostics::Report;
+use guardian_core::signed::{OWN_KEYS, Own};
 use libdelta::delta_abi::KeyCode;
 use libdelta::{Result, fs, println, sys_caps};
 use libdelta_ui::client::{self, Event, Pointer, Window};
@@ -219,6 +220,13 @@ fn draw(canvas: &mut Canvas, scroll_y: i32) -> Result<i32> {
         format_args!("{version} ({bits}-bit)"),
         None,
     );
+    let keys = fs::read(OWN_KEYS);
+    let keys = keys.as_deref().unwrap_or(&[]);
+    if Own(core::str::from_utf8(keys).unwrap_or("")).developer() {
+        let text = tr("on: own keys count", "włączony: działają własne klucze");
+        let title = tr("Developer mode", "Tryb deweloperski");
+        line(canvas, title, format_args!("{text}"), None);
+    }
     line(
         canvas,
         tr("Computer", "Komputer"),

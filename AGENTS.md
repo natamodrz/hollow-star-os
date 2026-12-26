@@ -28,7 +28,7 @@
 - **Never run `./delta.sh run` interactively** from an automated agent turn — always use `./delta.sh smoke` or `./delta.sh ci`.
 - **Version:** `MAJOR.MILESTONE.PATCH`. The second number is the last completed milestone (M6 → `0.6.0`), and a new one sets `PATCH` to 0. Whenever a bug is fixed or a feature is added, increase `PATCH` by 1 (`0.6.1` → `0.6.2`) in `Cargo.toml` and `tools/deltafs/Cargo.toml`, in the same commit.
 - **Licenses:** the system is GPL-3.0-or-later, except the C library linked into programs (`userland/delta-abi`, `userland/libdelta`, `userland/libdelta-posix`, `userland/libc-delta`), which is LGPL-2.1-or-later (`LICENSES/`). Code added to those four crates must be your own or LGPL-2.1-compatible (MIT, BSD, Apache-2.0 notices kept); never GPL-only code there.
-- **Packaging & Releases:** Never create a `releases/` directory in Git. Keep test images under `target/` only. Publish official releases only via GitHub Releases (`gh release create`) when explicitly requested by the user. Keep `first-prompt.txt` ignored in `.gitignore`.
+- **Packaging & Releases:** Never create a `releases/` directory in Git. Keep test images under `target/` only. Publish official releases only via GitHub Releases (`gh release create`) when explicitly requested by the user. GitHub has no private key, so a release must then be signed with `tools/sign-release.sh <version> --publish`, also only on the user's word; until then Update refuses it. Never print, copy or commit `~/.hollow-star/signing.key`. Keep `first-prompt.txt` ignored in `.gitignore`.
 
 ## Guides & Helper Scripts for Agents
 Read the matching guide in `docs/guides/` before the task (each has a short "For AI agents" checklist):

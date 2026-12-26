@@ -14,7 +14,11 @@
 //! permissions=network     any number of these lines; shown before installing
 //! folder=<path>           any number of these lines, for folders that would be empty
 //! file=<size> <sha256> <path>   one line per file, in the order of the contents
+//! signature=<public key> <signature>   optional, always the last line
 //! ```
+//!
+//! The signature covers all lines above it, and through their digests the files. What it is worth is
+//! up to Guardian (`guardian_core::signed`).
 //!
 //! Files may only go below [`PLACES`], so a package changes the system only by adding drivers and
 //! programs for the command line (`/system/bin`, with their settings in `/system/etc`). `tools/hspkg.py`

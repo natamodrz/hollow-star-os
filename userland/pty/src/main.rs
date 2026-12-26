@@ -125,10 +125,17 @@ extern "C" fn wait(_: *mut c_void) -> *mut c_void {
     null_mut()
 }
 
+/// Sends a signal to the program and its group. In its first moments it has none yet (`login_tty`).
+fn signal_program(number: u32) {
+    let program = PROGRAM.load(Ordering::Relaxed) as isize;
+    if send_signal(-program, number) == Err(errno::ESRCH) {
+        let _ = send_signal(program, number);
+    }
+}
+
 /// Somebody ends this program instead of the one below it.
 extern "C" fn pass_on(number: c_int) {
-    let program = PROGRAM.load(Ordering::Relaxed) as isize;
-    let _ = send_signal(-program, number as u32);
+    signal_program(number as u32);
 }
 
 struct Terminal {
@@ -168,10 +175,9 @@ impl Terminal {
     /// The other side is closed: the programs hear of it, also if they are stopped.
     fn hang_up(&mut self) {
         self.closed = true;
-        let program = i64::from(PROGRAM.load(Ordering::Relaxed));
-        for group in [self.foreground, program] {
-            let _ = send_signal(-(group as isize), signal::HUP);
-            let _ = send_signal(-(group as isize), signal::CONT);
+        for number in [signal::HUP, signal::CONT] {
+            let _ = send_signal(-(self.foreground as isize), number);
+            signal_program(number);
         }
         let mut output = self.output();
         self.input.interrupt(&[], &mut output);

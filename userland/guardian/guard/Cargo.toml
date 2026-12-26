@@ -1,0 +1,16 @@
+[package]
+name = "guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command that shows and changes what Guardian trusts and what the firewall lets through"
+
+[[bin]]
+name = "guard"
+test = false
+bench = false
+
+[dependencies]
+guardian-core = { path = ".." }
+libdelta = { path = "../../libdelta" }
+libdelta-ui = { path = "../../libdelta-ui" }

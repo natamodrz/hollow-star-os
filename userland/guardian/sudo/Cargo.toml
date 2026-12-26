@@ -1,0 +1,17 @@
+[package]
+name = "sudo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs one command with the rights of the system, after Guardian has asked"
+
+[[bin]]
+name = "sudo"
+test = false
+bench = false
+
+[dependencies]
+guardian-core = { path = ".." }
+libdelta = { path = "../../libdelta" }
+libdelta-ui = { path = "../../libdelta-ui" }
+vfs-core = { path = "../../../fs" }

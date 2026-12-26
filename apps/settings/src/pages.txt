@@ -10,6 +10,9 @@ icon = account
 [Network|Sieć]
 icon = network
 needs = svc.net
+[Guardian|Guardian]
+icon = guardian
+needs = svc.guardian
 [Language|Język]
 icon = language
 lang = Language|Język; en English|English; pl Polski|Polski

@@ -67,6 +67,10 @@ members = [
     "userland/libdelta-posix",
     "userland/libc-delta",
     "userland/pipes",
+    "userland/guardian",
+    "userland/guardian/guard",
+    "userland/guardian/server",
+    "userland/guardian/sudo",
     "userland/wayland",
     "userland/line-input",
     "userland/pty",
@@ -80,6 +84,7 @@ members = [
     "apps/utilities/tasks",
     "apps/utilities/network",
     "apps/utilities/fonts",
+    "apps/utilities/hspkg",
     "apps/utilities/packages",
     "apps/utilities/linux",
     "apps/utilities/update",
@@ -97,7 +102,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.168"
+version = "0.7.169"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

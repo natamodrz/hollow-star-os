@@ -17,7 +17,7 @@ use libdelta::delta_abi::{
 };
 use libdelta::{
     Result, irq_ack, irq_bind, port_create, port_recv, port_recv_timeout, port_reply, println,
-    service_register, uptime_ms,
+    process_user, service_register, uptime_ms,
 };
 use pointer::Pointer;
 
@@ -94,6 +94,9 @@ fn serve() -> Result<()> {
         } else {
             port_recv(port)?
         };
+        // Only the desktop reads keys and the pointer, and only the USB driver adds some. Other
+        // programs could hear passwords, or answer Guardian in the place of the user.
+        let system = |msg: &IpcMessage| process_user(msg.sender_pid as usize) == Ok(0);
         let reply = match msg.tag {
             MSG_IRQ_NOTIFY => {
                 // Cap bytes drained per IRQ so a floating or wedged i8042 controller cannot
@@ -115,6 +118,7 @@ fn serve() -> Result<()> {
                 irq_ack(msg.flags)?;
                 continue;
             }
+            _ if !system(&msg) => IpcMessage::new(MSG_KBD_ACK),
             MSG_KBD_READ => {
                 let none = KbdPacket {
                     kind: 0,

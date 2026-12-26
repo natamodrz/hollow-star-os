@@ -6,6 +6,7 @@
 //! A program defines `#[unsafe(no_mangle)] fn delta_main() -> usize` and returns its exit code.
 
 pub mod fs;
+pub mod guardian;
 pub mod host3d;
 pub mod io;
 pub mod net;
@@ -310,6 +311,36 @@ pub fn process_status(pid: usize, start: &mut [u8]) -> Result<(delta_abi::Proces
     Ok((status, len.min(start.len())))
 }
 
+/// Arguments and variables of this program, as at [`delta_abi::START_INFO`]. Empty without any.
+pub fn start_info() -> &'static [u8] {
+    // SAFETY: the kernel maps this page in every program, and nothing ever writes to it.
+    let page = unsafe { core::slice::from_raw_parts(delta_abi::START_INFO as *const u8, 4096) };
+    let len = u32::from_le_bytes([page[4], page[5], page[6], page[7]]) as usize;
+    match &page[..4] {
+        b"ARGS" => page[8..].get(..len).unwrap_or(&[]),
+        _ => &[],
+    }
+}
+
+/// Text that the system gives to programs started from now on, and that they pass on to all of
+/// theirs: which application they belong to, for the firewall. Only for programs of the system.
+pub fn set_child_app(app: &str) -> Result<()> {
+    let args = [app.as_ptr() as usize, app.len(), 0, 0];
+    // SAFETY: the kernel only reads the text.
+    unsafe { syscall(SyscallId::SetChildApp, args) }.map(drop)
+}
+
+/// Writes what [`set_child_app`] was for process `pid` to `out`, and returns the length.
+pub fn process_app(pid: usize, out: &mut [u8; delta_abi::APP_NAME]) -> Result<usize> {
+    // SAFETY: the kernel writes at most `APP_NAME` bytes.
+    unsafe {
+        syscall(
+            SyscallId::ProcessApp,
+            [pid, out.as_mut_ptr() as usize, 0, 0],
+        )
+    }
+}
+
 /// Waits for a child process and returns its exit code.
 pub fn wait_pid(pid: usize) -> Result<usize> {
     call(SyscallId::WaitPid, [pid, 0, 0, 0])
@@ -417,6 +448,14 @@ pub fn port_create(capacity: usize) -> Result<usize> {
 pub fn port_send(port: usize, msg: &IpcMessage) -> Result<()> {
     // SAFETY: the kernel only reads the message.
     unsafe { syscall(SyscallId::PortSend, [port, &raw const *msg as usize, 0, 0]) }.map(drop)
+}
+
+/// Like [`port_send`], but returns `EAGAIN` if the port has no room now. For servers that must not
+/// wait for each other.
+pub fn port_try_send(port: usize, msg: &IpcMessage) -> Result<()> {
+    let args = [port, &raw const *msg as usize, delta_abi::PORT_NO_WAIT, 0];
+    // SAFETY: the kernel only reads the message.
+    unsafe { syscall(SyscallId::PortSend, args) }.map(drop)
 }
 
 /// Waits for the next message.

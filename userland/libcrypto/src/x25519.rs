@@ -1,7 +1,7 @@
 //! X25519 key agreement (RFC 7748). Numbers modulo 2^255 - 19 are 16 parts of 16 bits, as in
 //! the small public-domain TweetNaCl, written anew here.
 
-type Field = [i64; 16];
+pub(crate) type Field = [i64; 16];
 
 const BASE: [u8; 32] = {
     let mut base = [0; 32];
@@ -32,7 +32,7 @@ fn swap(p: &mut Field, q: &mut Field, bit: i64) {
     }
 }
 
-fn pack(n: &Field) -> [u8; 32] {
+pub(crate) fn pack(n: &Field) -> [u8; 32] {
     let mut t = *n;
     carry(&mut t);
     carry(&mut t);
@@ -57,7 +57,7 @@ fn pack(n: &Field) -> [u8; 32] {
     out
 }
 
-fn unpack(n: &[u8; 32]) -> Field {
+pub(crate) fn unpack(n: &[u8; 32]) -> Field {
     let mut o = [0; 16];
     for i in 0..16 {
         o[i] = i64::from(n[2 * i]) + (i64::from(n[2 * i + 1]) << 8);
@@ -66,15 +66,15 @@ fn unpack(n: &[u8; 32]) -> Field {
     o
 }
 
-fn add(a: &Field, b: &Field) -> Field {
+pub(crate) fn add(a: &Field, b: &Field) -> Field {
     core::array::from_fn(|i| a[i] + b[i])
 }
 
-fn sub(a: &Field, b: &Field) -> Field {
+pub(crate) fn sub(a: &Field, b: &Field) -> Field {
     core::array::from_fn(|i| a[i] - b[i])
 }
 
-fn mul(a: &Field, b: &Field) -> Field {
+pub(crate) fn mul(a: &Field, b: &Field) -> Field {
     let mut t = [0i64; 31];
     for i in 0..16 {
         for j in 0..16 {
@@ -91,11 +91,11 @@ fn mul(a: &Field, b: &Field) -> Field {
     o
 }
 
-fn square(a: &Field) -> Field {
+pub(crate) fn square(a: &Field) -> Field {
     mul(a, a)
 }
 
-fn invert(i: &Field) -> Field {
+pub(crate) fn invert(i: &Field) -> Field {
     let mut c = *i;
     for a in (0..=253).rev() {
         c = square(&c);

@@ -31,7 +31,7 @@ hollow-star-os/
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb), Intel HD VSync, HW cursor, BCS blitter, and Haswell 3D RCS0 (render.rs)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
-│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net
+│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net with the firewall (firewall.rs)
 │   ├── drv-sd/               # Ring-3 driver for memory card readers (SD standard, Realtek RTS5227)
 │   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice, disks and hubs
 │   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files, memory for its graphics processor (desktop and 3D)
@@ -56,6 +56,10 @@ hollow-star-os/
 │   ├── netstack/             # TCP/IP stack of svc.net: ARP, IPv4, ICMP, UDP, TCP, DHCP, SNTP (ntp.rs) (no heap, host tests)
 │   ├── libdelta-posix/       # C/C++ library (stdio, stdlib, math.h/libm, cxxabi, GLES/gl.h + libGLESv1_CM.a, GLES2/gl2.h + libGLESv2.a in src/gles2, CL/cl.h + libOpenCL.a in src/cl, files, pipes, fork/exec, posix_spawn, folders, time, pthread 1:1 SMP, signal.rs, terminal.rs, socket.rs, local.rs (AF_UNIX), events.rs (epoll, eventfd, timerfd), audio.rs, window.rs with raw keys, random.rs) and C headers (delta/window.h, delta/audio.h, delta/program.h)
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc
+│   ├── guardian/             # Guardian: guardian-core (who may ask, what is shown and passed on, signatures (signed.rs), rules of the firewall (firewall.rs); no system, host tests)
+│   │   ├── guard/            # The command guard: firewall, developer mode, trusted keys
+│   │   ├── server/           # Ring-3 server svc.guardian: the question in its window, starts the program after the answer; network.rs: the question of the firewall
+│   │   └── sudo/             # The command sudo
 │   ├── pipes/                # Pipes, AF_UNIX sockets, shared memory and timers (svc.pipe) for programs in C
 │   ├── wayland/              # Wayland server: windows of programs from Linux on the desktop (client.rs, requests.rs, surface.rs, screen.rs, input.rs, popup.rs, cursor.rs, clipboard.rs, keymap.xkb), and the window manager of X11 programs (x11.rs)
 │   ├── pty/                  # Terminal of programs in a pseudoterminal (forkpty): their svc.uart
@@ -63,7 +67,7 @@ hollow-star-os/
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Kernel console star> (serial port, and /system/bin/star in the Terminal; login.rs, hardware.rs)
-│   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), notifications with their panel (notify.rs) and help (svc.desktop)
+│   ├── desktop/              # Windows, top bar, dock, Start (enlarge + reorder), notifications with their panel (notify.rs), the window of Guardian (guard.rs) and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── user-eh.ld            # The same for C++ programs of tools/delta-cxx: keeps .eh_frame for exceptions
@@ -71,7 +75,7 @@ hollow-star-os/
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Intel GMA/HD blitter, VSync flip, 64×64 HW cursor, and Gen7.5 Haswell 3D RCS0/pipeline (rcs.rs, gen75.rs)
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor, or by the Mac of a virtual machine (remote.rs)
-│   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
+│   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, Ed25519 (only checking), RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libunpack/            # Unpacks tar, gzip and xz (tests/make.py makes its samples)
@@ -121,7 +125,7 @@ hollow-star-os/
 │   ├── paint/                # Draws pictures, and opens and saves PNG files
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays MP3, AAC and WAV, with covers, playlists, Audio CD rip and a mini player
-│   ├── settings/             # Pages with the settings of the system and its programs (accounts.rs: the Accounts page)
+│   ├── settings/             # Pages with the settings of the system and its programs (accounts.rs, network.rs, guardian.rs: pages with their own code)
 │   ├── setup/                # First start: language, the first account and first steps
 │   ├── login/                # Login screen: accounts, password, Restart and Switch off (glass.rs: frame and star, look.rs: accounts, both themes)
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds); freedesktop/: the standard ones
@@ -144,6 +148,7 @@ hollow-star-os/
 │       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs, also used by update), ftp, ntp (ntp.rs, also used by settings/shell), netcfg
 │       ├── systools/         # Commands ps, top, free, df, uptime, pidof and killall
 │       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
+│       ├── hspkg/            # The command hspkg: lists, checks and installs packages (with packages/src/install.rs)
 │       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
 │       └── linux/            # Program "Linux" (package linux-tool): turns on lin-compat, installs and chooses systems, options (draw.rs: what it shows)
 └── tools/
@@ -155,6 +160,8 @@ hollow-star-os/
     ├── linux-libs.sh        # Builds the graphics libraries of lin-compat/libs for programs made for Linux
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c
     ├── remote.sh             # Builds and tests on another computer (git config delta.remote)
+    ├── sign.py               # Makes keys, signs and checks drivers, packages and updates (Ed25519)
+    ├── sign-release.sh       # Signs the update in a release that GitHub has built
     ├── agent-check.sh        # Checks before a commit: fmt, SAFETY comments, version, forbidden files, tests
     ├── delta-cc              # cc for Makefiles: compiles and links C programs statically with libc.a
     ├── delta-cxx             # c++ for Makefiles: C++17/20 with libc++ (-fexceptions -frtti when wanted)

@@ -4,6 +4,7 @@
 //! Desktop server (`svc.desktop`): shows the windows of all programs, and passes keyboard and
 //! pointer events on to them.
 
+mod guard;
 mod notify;
 mod queue;
 mod screen;
@@ -13,10 +14,11 @@ mod window;
 
 use core::fmt::Write as _;
 
+use guard::Guard;
 use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
-    AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
-    DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_HIDDEN,
+    APP_NAME, AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
+    DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_GUARDIAN, DESKTOP_HIDDEN,
     DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, DESKTOP_LINUX, DESKTOP_ON_TOP,
     DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW,
     DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE,
@@ -39,8 +41,8 @@ use libdelta::delta_abi::{
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
-    power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf,
-    spawn_elf_with, try_wait_pid, uptime_ms,
+    power_button, power_off, println, reboot, service_lookup, service_register, spawn_elf_with,
+    try_wait_pid, uptime_ms,
 };
 use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::host::{self, Host};
@@ -275,6 +277,8 @@ struct Desktop {
     last_used: u32,
     /// Picture behind all windows, with the icons.
     home: Option<Window>,
+    /// The question of Guardian, above everything.
+    guard: Option<Guard>,
     /// The wallpaper, until the program that shows it is ready.
     painted: wallpaper::Painted,
     /// The icons get the keys, not the top window.
@@ -418,6 +422,13 @@ fn delta_main() -> usize {
     serve().map_or(1, |()| 0)
 }
 
+/// Starts a program for the application `app`, by which the firewall knows it and everything that it
+/// starts. A name that may have been cut off is none.
+fn spawn(app: &str, name: &str, elf: &[u8], info: &[u8]) -> Result<usize> {
+    libdelta::set_child_app(if app.len() < APP_NAME { app } else { "" })?;
+    spawn_elf_with(name, elf, info)
+}
+
 /// Memory for windows or notifications, which is never freed. The stack has no room for them.
 fn empty_places<T, const N: usize>() -> Result<&'static mut [Option<T>; N]> {
     const { assert!(align_of::<T>() <= 4096) };
@@ -441,6 +452,7 @@ fn serve() -> Result<()> {
         last_number: 0,
         last_used: 0,
         home: None,
+        guard: None,
         painted: wallpaper::Painted::default(),
         home_active: false,
         children: [None; MAX_CHILDREN],
@@ -581,7 +593,8 @@ fn serve() -> Result<()> {
         }
         desktop.draw();
         let windows = desktop.windows.iter_mut().chain([&mut desktop.home]);
-        for window in windows.flatten() {
+        let guard = desktop.guard.iter_mut().map(|guard| &mut guard.window);
+        for window in windows.flatten().chain(guard) {
             window.answer_reader(now);
             if let Some(request) = window.presenter.take() {
                 answer(&request, Ok(DesktopPacket::empty()));
@@ -632,6 +645,14 @@ impl Desktop {
         }
         let result = match msg.tag {
             MSG_POWER_STATUS => Ok(DesktopPacket::empty()),
+            MSG_DESKTOP_CONNECT if msg.flags & DESKTOP_GUARDIAN != 0 => {
+                self.connect_guard(sender, &packet)
+            }
+            MSG_DESKTOP_PRESENT | MSG_DESKTOP_POLL_KEY | MSG_DESKTOP_EXIT_TO_SHELL
+                if self.is_guard(sender) =>
+            {
+                return self.guard_request(msg, &packet);
+            }
             MSG_DESKTOP_TRAY_SET => {
                 let user = libdelta::process_user(sender as usize).unwrap_or(0);
                 self.tray.set(sender, user, msg.flags, &packet).map(|()| {
@@ -1139,6 +1160,7 @@ impl Desktop {
                 window.fit(room[kind], self.setup);
             }
         }
+        self.center_guard();
         println!("[screen] Desktop with {width}x{height} pixels");
         Ok(())
     }
@@ -1448,7 +1470,7 @@ impl Desktop {
         let user = self.user();
         let free = self.children.iter_mut().find(|c| c.is_none());
         let slot = free.ok_or(errno::ENOMEM)?;
-        let pid = spawn_elf(name, program)?;
+        let pid = spawn(name, name, program, &[])?;
         *slot = Some(Child {
             pid,
             app: APPS.iter().position(|app| app.name == name),
@@ -1482,7 +1504,7 @@ impl Desktop {
         })?;
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
-            pid: spawn_elf("Tests", &program)?,
+            pid: spawn("Tests", "Tests", &program, &[])?,
             app: None,
             argument: Text::from("auto"),
             kind: 0,
@@ -1536,8 +1558,12 @@ impl Desktop {
         let free = self.children.iter_mut().find(|c| c.is_none());
         if let Some(free) = free.filter(|_| fs::stat(OLD).is_ok())
             && let Ok(elf) = fs::read(BUSYBOX)
-            && let Ok(pid) =
-                spawn_elf_with("busybox", &elf, b"busybox\0rm\0-rf\0/user/.tmp-old\0\0\0")
+            && let Ok(pid) = spawn(
+                "clean",
+                "busybox",
+                &elf,
+                b"busybox\0rm\0-rf\0/user/.tmp-old\0\0\0",
+            )
         {
             *free = Some(Child {
                 pid,
@@ -1588,10 +1614,11 @@ impl Desktop {
                 if !elf.starts_with(b"\x7fELF") {
                     continue;
                 }
+                let app = self.app_name(&path);
                 let Some(free) = self.children.iter_mut().find(|c| c.is_none()) else {
                     break;
                 };
-                match spawn_elf(name, &elf) {
+                match spawn(&app, name, &elf, &[]) {
                     Ok(pid) => {
                         *free = Some(Child {
                             pid,
@@ -1617,7 +1644,7 @@ impl Desktop {
         let elf = fs::read("/system/bin/wayland")?;
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
-            pid: spawn_elf("wayland", &elf)?,
+            pid: spawn("Wayland", "wayland", &elf, &[])?,
             app: None,
             argument: Text::from(WAYLAND),
             kind: 0,
@@ -1776,6 +1803,9 @@ impl Desktop {
     }
 
     fn remove(&mut self, pid: u64) {
+        if self.is_guard(pid) {
+            self.close_guard();
+        }
         if self.home.as_ref().is_some_and(|home| home.pid == pid) {
             self.home = None;
             self.screen.change(self.screen.area);
@@ -1836,6 +1866,7 @@ impl Desktop {
     /// Whether the focused window currently holds pointer lock (cursor hidden & centered).
     fn pointer_locked(&self) -> bool {
         !self.locked()
+            && !self.is_guarded()
             && self.menu == Menu::None
             && self
                 .focus()
@@ -1866,6 +1897,7 @@ impl Desktop {
             self.screen.change_top(self.menu_area(Menu::Notices));
         }
         self.now = now;
+        self.animate_guard(now);
         for window in self.windows.iter_mut().flatten() {
             if let Some(motion) = window.motion {
                 self.screen.change(window.motion_area());
@@ -1978,6 +2010,10 @@ impl Desktop {
             {
                 self.remove(pid);
             }
+        }
+        let guard = self.guard.as_ref().map(|guard| guard.window.pid);
+        if let Some(pid) = guard.filter(|pid| ended(*pid as usize)) {
+            self.remove(pid);
         }
         let (tray_pids, tray_count) = self.tray.pids();
         for &pid in &tray_pids[..tray_count] {
@@ -2623,7 +2659,9 @@ impl Desktop {
             &*home,
             &*home
         );
-        let pid = spawn_elf_with("linux", &elf, info.as_bytes())?;
+        let mut name = Text::<APP_NAME>::from("linux:");
+        name.push_str(&app.name);
+        let pid = spawn(&name, "linux", &elf, info.as_bytes())?;
         *slot = Some(Child {
             pid,
             app: None,
@@ -2635,12 +2673,29 @@ impl Desktop {
         Ok(())
     }
 
+    /// What the firewall calls the program at `path`. Paths such as `/user/desktop/...` are different
+    /// files for each account.
+    fn app_name(&self, path: &str) -> Text<APP_NAME> {
+        let mut name = Text::default();
+        let session = self.session.as_ref().map_or("", |session| session.name());
+        let own = path.strip_prefix("/user/").filter(|rest| {
+            let first = rest.split('/').next().unwrap_or("");
+            first != session && !vfs_core::accounts::SHARED.contains(&first)
+        });
+        let _ = match own {
+            Some(rest) => write!(name, "/user/{session}/{rest}"),
+            None => write!(name, "{path}"),
+        };
+        name
+    }
+
     fn launch_program(&mut self, app: &shell::UserApp) -> Result<()> {
         fs::read(&app.path).and_then(|elf| {
             if !elf.starts_with(b"\x7fELF") {
                 return Err(errno::EINVAL);
             }
             let user = self.user();
+            let name = self.app_name(&app.path);
             let free = self.children.iter_mut().find(|c| c.is_none());
             let slot = free.ok_or(errno::ENOMEM)?;
             // Its path as the first argument, so that a C program knows where its files are
@@ -2649,7 +2704,7 @@ impl Desktop {
             let path = (*app.path).as_bytes();
             let len = path.len().min(info.len() - 3);
             info[..len].copy_from_slice(&path[..len]);
-            let pid = spawn_elf_with(&app.name, &elf, &info[..len + 3])?;
+            let pid = spawn(&name, &app.name, &elf, &info[..len + 3])?;
             *slot = Some(Child {
                 pid,
                 app: None,
@@ -2857,6 +2912,7 @@ impl Desktop {
         if self.leaving.is_some() {
             return;
         }
+        self.close_guard();
         self.set_menu(Menu::None);
         self.grab = Grab::None;
         self.leaving = Some((how, uptime_ms()));
@@ -3031,21 +3087,27 @@ impl Desktop {
     /// a menu is open. A window that loses them hears that every key is up.
     fn raw_key(&mut self, key: KeyCode, ch: u8) {
         let target = match self.menu {
-            Menu::None if !self.locked() => self.focused().filter(|w| w.raw_keys).map(|w| w.number),
+            Menu::None if !self.locked() && !self.is_guarded() => {
+                self.focused().filter(|w| w.raw_keys).map(|w| w.number)
+            }
             _ => None,
         };
-        if let Some(owner) = self.raw_keys_owner
-            && Some(owner) != target
-        {
-            let mut windows = self.windows.iter_mut().flatten();
-            if let Some(window) = windows.find(|w| w.number == owner) {
-                window.send(Event::key(KeyCode::KeyUp, 0));
-            }
-            self.raw_keys_owner = None;
+        if self.raw_keys_owner != target {
+            self.release_raw_keys();
         }
         if let Some(window) = target.and_then(|_| self.focused()) {
             window.send(Event::key(key, ch));
             self.raw_keys_owner = target;
+        }
+    }
+
+    /// The window that got the last key going down or up hears that all are up.
+    fn release_raw_keys(&mut self) {
+        if let Some(owner) = self.raw_keys_owner.take() {
+            let mut windows = self.windows.iter_mut().flatten();
+            if let Some(window) = windows.find(|w| w.number == owner) {
+                window.send(Event::key(KeyCode::KeyUp, 0));
+            }
         }
     }
 
@@ -3057,6 +3119,9 @@ impl Desktop {
             return self
                 .tray
                 .broadcast(Some(self.user()), KeyCode::Volume, u32::from(ch), 0);
+        }
+        if self.is_guarded() {
+            return self.guard_key(key, ch);
         }
         if key == KeyCode::CtrlAltDel {
             // Behind the lock screen there is nothing to choose.
@@ -3303,6 +3368,10 @@ impl Desktop {
         let (x, y) = (x.clamp(0, screen.w - 1), y.clamp(0, screen.h - 1));
         if self.pointer != Some((x, y)) {
             self.pointer = Some((x, y));
+        }
+        if self.is_guarded() {
+            let moved = (x, y) != (old_x, old_y);
+            return self.guard_pointer((x, y), (pressed, released), report.wheel, moved);
         }
 
         match self.grab {
@@ -3859,6 +3928,9 @@ impl Desktop {
         let Some((x, y)) = self.pointer else {
             return arrow;
         };
+        if let Some(shape) = self.guard_shape() {
+            return shape;
+        }
         let program = |window: Option<&Window>| match window.map_or(arrow, |w| w.pointer) {
             // Another program has drawn its pointer since.
             Shape::Image(number) if number != self.picture.number => arrow,
@@ -4045,6 +4117,7 @@ impl Desktop {
             || self.end.is_some()
             || !self.running
             || self.menu != Menu::None
+            || self.guard.is_some()
             || self.snap.is_some()
             || self.notifs.any(self.user())
             || !matches!(self.grab, Grab::None | Grab::Content(_))
@@ -4396,6 +4469,9 @@ impl Desktop {
                 let pill = Rect::new(pill.x + 30, pill.y, pill.w - 38, pill.h);
                 canvas.text_centered(&libdelta_ui::font::BOLD, pill, &text, libdelta_ui::TEXT);
             }
+        }
+        if let Some(guard) = &mut self.guard {
+            guard.draw(&mut canvas, area.intersect(screen), self.now, flight);
         }
     }
 }

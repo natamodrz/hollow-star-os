@@ -7,7 +7,7 @@
 
 The manifest has `key=value` lines: name, version, author, arch (any, x86, x86_64), description,
 and any number of `needs=` and `permissions=`. `pack` adds a `file=<size> <sha256> <path>` line
-for each file. Paths must be below /user/apps/, /user/sounds/, /user/Fonts/,
+for each file. `state=` and `kept=` lines are described in fs/src/package.rs. Paths must be below /user/apps/, /user/sounds/, /user/Fonts/,
 /user/linux/ (files for programs made for Linux),
 /system/Library/Extensions/ (drivers: <Name>.dkex/Info and <Name>.dkex/exec), /system/bin/
 (programs for the command line) or /system/etc/ (their settings). The format is

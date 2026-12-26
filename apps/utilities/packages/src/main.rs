@@ -21,8 +21,8 @@ use libdelta_ui::theme::{OK_GREEN, WARN_RED};
 use libdelta_ui::{
     ACCENT, ACCENT_AMBER, BG, BORDER, MUTED, PANEL, PANEL_ALT, Rect, TEXT, Text, font,
 };
-use vfs_core::package::{self, Entry, Error, Package, RECORDS};
-use vfs_core::sha256::Sha256;
+use vfs_core::package::{self, Entry, Error, Kept, Package, RECORDS};
+use vfs_core::sha256::{self, Sha256};
 
 const WIDTH: i32 = 540;
 const HEIGHT: i32 = 400;
@@ -326,13 +326,16 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
     let old_manifest = old.as_deref().and_then(|o| core::str::from_utf8(o).ok());
     let mut old_files = Paths::new(old_manifest.unwrap_or(""));
     let mut owned = |path: &str| old_files.contains(path);
+    let state = package.get("state").and_then(|path| fs::read(path).ok());
+    let state = state.map(|data| sha256::digest(&data));
+    let kept = Kept::new(package, old_manifest.unwrap_or(""), state);
     // Nothing of another package or of the user is replaced.
     for entry in package.files().flatten() {
-        if fs::stat(entry.path).is_ok() && !owned(entry.path) {
+        if !kept.contains(entry.path) && fs::stat(entry.path).is_ok() && !owned(entry.path) {
             return Err(EXISTS);
         }
     }
-    if !has_space(package) {
+    if !has_space(package, &kept) {
         return Err(NO_SPACE);
     }
     let _ = fs::make_dir(RECORDS);
@@ -347,6 +350,11 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
     let mut batch = Batch::new()?;
     let mut folder = "";
     for file in package.placed() {
+        if kept.contains(file.1.path) {
+            progress.add(FILE_COST + file.1.size);
+            written += 1;
+            continue;
+        }
         let parent = file.1.path.rsplit_once('/').map_or("", |p| p.0);
         if parent != folder {
             result = make_parents(&mut batch, file.1.path);
@@ -362,7 +370,7 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
     }
     if let Err(code) = result.and_then(|()| batch.finish()) {
         for entry in package.files().flatten().take(written) {
-            if !owned(entry.path) {
+            if !kept.contains(entry.path) && !owned(entry.path) {
                 batch.remove(entry.path)?;
             }
         }
@@ -372,7 +380,7 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
         }
         return Err(code);
     }
-    for folder in package.values("folder") {
+    for folder in package.values("folder").filter(|f| !kept.contains(f)) {
         make_parents(&mut batch, folder)?;
         batch.make_dir(folder)?;
     }
@@ -380,7 +388,7 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
     if let Some(old) = old_manifest {
         let mut new_files = Paths::new(package.manifest);
         for entry in package::files(old).flatten() {
-            if !new_files.contains(entry.path) {
+            if !new_files.contains(entry.path) && !kept.contains(entry.path) {
                 remove_file(&mut batch, entry.path)?;
             }
         }
@@ -390,13 +398,13 @@ fn install(source: &str, package: &Package, progress: &mut Progress) -> Result<(
 }
 
 /// Whether the files of `package` fit into the free space of `/user` and `/system`.
-fn has_space(package: &Package) -> bool {
+fn has_space(package: &Package, kept: &Kept) -> bool {
     const BLOCK: usize = 4096;
     let mut enough = true;
     let _ = fs::partitions(|part| {
         let files = package.files().flatten().filter(|entry| {
             let rest = entry.path.strip_prefix(part.path);
-            rest.is_some_and(|rest| rest.starts_with('/'))
+            rest.is_some_and(|rest| rest.starts_with('/')) && !kept.contains(entry.path)
         });
         // Every file and its name also need a little.
         let needed = files.map(|entry| (entry.size.div_ceil(BLOCK).max(1) * BLOCK + 256) as u64);

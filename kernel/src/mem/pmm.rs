@@ -38,6 +38,8 @@ pub enum PmmError {
 struct BitmapAllocator {
     /// Bit `1` = frame allocated/reserved, bit `0` = frame free.
     used_bits: [u64; BITMAP_WORDS],
+    /// All words before this one are full. The search for a free frame begins here.
+    first_word: usize,
     total_ram_frames: usize,
     free_frames: usize,
     initialized: bool,
@@ -47,6 +49,7 @@ impl BitmapAllocator {
     const fn new() -> Self {
         Self {
             used_bits: [u64::MAX; BITMAP_WORDS],
+            first_word: 0,
             total_ram_frames: 0,
             free_frames: 0,
             initialized: false,
@@ -121,8 +124,10 @@ impl BitmapAllocator {
         }
         let max_frames = ((max_phys_exclusive.min(MAX_PHYS_BYTES)) / PAGE_SIZE as u64) as usize;
         let max_words = max_frames.div_ceil(64).min(BITMAP_WORDS);
-        for (word_idx, word) in self.used_bits[..max_words].iter_mut().enumerate() {
+        for word_idx in self.first_word..max_words {
+            let word = &mut self.used_bits[word_idx];
             if *word != u64::MAX {
+                self.first_word = word_idx;
                 let bit = (!*word).trailing_zeros() as usize;
                 let frame_idx = word_idx * 64 + bit;
                 if frame_idx >= max_frames {
@@ -144,7 +149,7 @@ impl BitmapAllocator {
     ) -> Option<PhysAddr> {
         let max_frames = (max_phys_exclusive.min(MAX_PHYS_BYTES) / PAGE_SIZE as u64) as usize;
         let mut run = 0;
-        for frame in 0..max_frames {
+        for frame in self.first_word * 64..max_frames {
             run = if self.is_used(frame) { 0 } else { run + 1 };
             if run == count {
                 let first = frame + 1 - count;
@@ -203,6 +208,7 @@ impl BitmapAllocator {
     #[inline]
     fn clear_used(&mut self, frame: usize) {
         self.used_bits[frame / 64] &= !(1u64 << (frame % 64));
+        self.first_word = self.first_word.min(frame / 64);
     }
 }
 
@@ -225,6 +231,12 @@ pub fn alloc_dma_frame() -> Option<PhysAddr> {
 
 fn alloc_frame_below(max_phys_exclusive: u64) -> Option<PhysAddr> {
     PMM.lock().alloc_frame_below(max_phys_exclusive)
+}
+
+/// As [`alloc_zeroed_frame`], but with whatever was there before. The caller writes all of it before
+/// a program can see it.
+pub fn alloc_frame() -> Option<PhysAddr> {
+    alloc_frame_below(direct_map_bytes())
 }
 
 /// Allocates `count` physically adjacent frames that the kernel can reach with `phys_to_virt`.

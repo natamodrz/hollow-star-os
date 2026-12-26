@@ -178,6 +178,9 @@ pub const MSG_VFS_CONSOLE: u64 = 0x389;
 /// step its kind (`BATCH_*`), the length of its path and that of its data, as `u32`, then the path
 /// from `/` on and the data. After an error, some of them may be done. Standard edition.
 pub const MSG_VFS_BATCH: u64 = 0x38A;
+/// Returns when all changes made so far survive a power failure (Standard edition). Without it that
+/// takes about a second. The path is empty.
+pub const MSG_VFS_SYNC: u64 = 0x38B;
 /// Creates or replaces a file with the data.
 pub const BATCH_WRITE: u32 = 1;
 /// Creates a folder unless it exists.

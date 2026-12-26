@@ -53,6 +53,8 @@ impl Place {
 enum Action {
     Terminal,
     Update,
+    /// Adds what the small Debian of the package leaves out.
+    Full,
     /// Uses the chosen folder, or copies the system there first.
     Use,
     Select(usize),
@@ -61,6 +63,8 @@ enum Action {
 
 struct Tool {
     layer: bool,
+    /// Whether the system has the script of `linux -f`.
+    can_grow: bool,
     admin: bool,
     /// The folder that is used now.
     root: Root,
@@ -91,6 +95,7 @@ fn run() -> Result<()> {
     let mut window = Window::open("Linux", WIDTH as usize, HEIGHT as usize)?;
     let mut tool = Tool {
         layer: false,
+        can_grow: false,
         admin: fs::session().is_none_or(|session| session.admin),
         root: Root::default(),
         name: Text::default(),
@@ -142,6 +147,9 @@ impl Tool {
         self.layer = fs::stat(linux::PROGRAM).is_ok();
         self.root = linux::root();
         self.name = system_name(&self.root);
+        let mut script = self.root;
+        script.push_str(linux::FULL);
+        self.can_grow = fs::stat(&script).is_ok();
         let chosen = self.places[self.selected].root;
         let mut places = [Place::default(); MOST];
         let mut count = 0;
@@ -232,6 +240,8 @@ impl Tool {
             Action::Terminal => self.open_terminal(""),
             Action::Update if !self.admin => self.refuse(),
             Action::Update => self.open_terminal("-u"),
+            Action::Full if !self.admin => self.refuse(),
+            Action::Full => self.open_terminal("-f"),
             Action::Use if !self.admin => self.refuse(),
             Action::Use => self.use_selected(window),
         }
@@ -365,6 +375,10 @@ fn update_button() -> Rect {
     Rect::new(WIDTH - MARGIN - 140, 104, 140, 36)
 }
 
+fn full_button() -> Rect {
+    Rect::new(WIDTH - MARGIN - 436, 104, 138, 36)
+}
+
 fn row(index: usize) -> Rect {
     let y = LIST + index as i32 * ROW;
     Rect::new(MARGIN, y, WIDTH - 2 * MARGIN, ROW - 6)
@@ -384,6 +398,7 @@ fn action_at(tool: &Tool, x: i32, y: i32) -> Option<Action> {
     let buttons = [
         (terminal_button(), Action::Terminal, ready),
         (update_button(), Action::Update, ready),
+        (full_button(), Action::Full, ready && tool.can_grow),
         (use_button(), Action::Use, can_use(tool)),
         (field_area(), Action::Type, true),
     ];
@@ -440,8 +455,13 @@ fn draw(canvas: &mut Canvas, tool: &Tool) {
     draw_button(canvas, terminal_button(), terminal, ready, false);
     let update = tr("Update", "Aktualizuj");
     draw_button(canvas, update_button(), update, ready && tool.admin, false);
-    let hint = tr("Its shell and its packages:", "Jego powłoka i paczki:");
-    canvas.text(&font::TEXT, MARGIN, 114, hint, TEXT);
+    if tool.can_grow {
+        let full = tr("Full Debian", "Pełny Debian");
+        draw_button(canvas, full_button(), full, ready && tool.admin, false);
+    } else {
+        let hint = tr("Its shell and its packages:", "Jego powłoka i paczki:");
+        canvas.text(&font::TEXT, MARGIN, 114, hint, TEXT);
+    }
     canvas.fill(Rect::new(MARGIN, 156, WIDTH - 2 * MARGIN, 1), BORDER);
     let title = tr("Where the system is", "Gdzie jest system");
     canvas.text(&font::BOLD, MARGIN, 170, title, ACCENT_AMBER);

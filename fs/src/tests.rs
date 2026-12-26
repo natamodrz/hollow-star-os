@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use crate::batch::Batch;
-use crate::deltafs::{self, DeltaFs, ROLE_SYSTEM, ROLE_USER, crc32};
+use crate::deltafs::{self, DeltaFs, Grouped, ROLE_SYSTEM, ROLE_USER, Waiting, crc32};
 use crate::disk::{CACHE_BYTES, Cached, Disk, Error, LARGE_BYTES, Partition, Result, SECTOR, put};
 use crate::ext2::Ext2;
 use crate::fat32::Fat32;
@@ -387,6 +388,8 @@ fn fat32_does_many_steps() {
 /// written only some of it, in any order.
 struct Forgetful {
     disk: Ram,
+    /// With everything that was written.
+    now: Ram,
     pending: Vec<(u64, [u8; SECTOR])>,
     /// Number of requests until the power fails.
     left: usize,
@@ -416,18 +419,12 @@ impl Disk for Forgetful {
     }
 
     fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
-        self.disk.read(lba, data)?;
-        let count = (data.len() / SECTOR) as u64;
-        for (at, sector) in &self.pending {
-            if (lba..lba + count).contains(at) {
-                data[(at - lba) as usize * SECTOR..][..SECTOR].copy_from_slice(sector);
-            }
-        }
-        Ok(())
+        self.now.read(lba, data)
     }
 
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
         self.step()?;
+        self.now.write(lba, data)?;
         for (i, sector) in data.as_chunks::<SECTOR>().0.iter().enumerate() {
             self.pending.push((lba + i as u64, *sector));
         }
@@ -469,6 +466,7 @@ fn deltafs_batch_survives_power_failure() {
             let mut fs = fs;
             let mut broken = Forgetful {
                 disk: disk.clone(),
+                now: disk.clone(),
                 pending: Vec::new(),
                 left,
             };
@@ -508,6 +506,283 @@ fn deltafs_batch_survives_power_failure() {
             break;
         }
     }
+}
+
+/// All files with their contents and all folders below `path`.
+type Tree = BTreeMap<String, Option<Rc<Vec<u8>>>>;
+
+fn tree(fs: &mut dyn FileSystem, disk: &mut dyn Disk, path: &str, tree: &mut Tree) {
+    let mut entries = Vec::new();
+    fs.list(disk, path, &mut |name, entry| {
+        entries.push((format!("{path}/{name}"), entry.is_dir));
+    })
+    .unwrap();
+    for (path, is_dir) in entries {
+        if is_dir {
+            self::tree(fs, disk, &path, tree);
+            tree.insert(path, None);
+        } else {
+            let data = content(fs, disk, &path).unwrap();
+            tree.insert(path, Some(Rc::new(data)));
+        }
+    }
+}
+
+struct Random(usize);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12345) % (1 << 31);
+        (self.0 >> 8) % limit
+    }
+}
+
+/// Does something to `fs` and the same to `model`. Whether it works must be the same too, but the
+/// disk may be full.
+fn random_step(
+    fs: &mut dyn FileSystem,
+    disk: &mut dyn Disk,
+    model: &mut Tree,
+    random: &mut Random,
+) -> Result<()> {
+    let mut path = || match random.below(12) {
+        0 => format!("/d{}", random.below(3)),
+        1 => format!("/d{}/sub", random.below(3)),
+        n => format!(
+            "/d{}/{}{}",
+            n % 3,
+            "long name ".repeat(n / 3),
+            random.below(70)
+        ),
+    };
+    let (path, other) = (path(), path());
+    let parent = path.rsplit_once('/').unwrap().0;
+    let is_dir = |model: &Tree, path: &str| path.is_empty() || model.get(path) == Some(&None);
+    let (result, expected) = match random.below(10) {
+        0..5 => {
+            let large = if random.below(40) == 0 { 600_000 } else { 9000 };
+            let data = pattern(random.below(large), random.below(256));
+            let result = fs.write(disk, &path, &data);
+            let expected = is_dir(model, parent) && !is_dir(model, &path);
+            if expected && result.is_ok() {
+                model.insert(path, Some(Rc::new(data)));
+            }
+            (result, expected)
+        }
+        5 => {
+            let result = fs.make_dir(disk, &path);
+            let expected = is_dir(model, parent) && !matches!(model.get(&path), Some(Some(_)));
+            if expected && result.is_ok() {
+                model.insert(path, None);
+            }
+            (result, expected)
+        }
+        6..8 => {
+            let result = fs.remove(disk, &path);
+            let inside = format!("{path}/");
+            let empty = !model.keys().any(|name| name.starts_with(&inside));
+            let expected = empty && model.contains_key(&path);
+            if expected && result.is_ok() {
+                model.remove(&path);
+            }
+            (result, expected)
+        }
+        _ => {
+            let result = fs.rename(disk, &path, &other);
+            let into = is_dir(model, other.rsplit_once('/').unwrap().0);
+            let inside = other == path || other.starts_with(&format!("{path}/"));
+            let expected =
+                model.contains_key(&path) && into && !model.contains_key(&other) && !inside;
+            if expected && result.is_ok() {
+                let moved: Vec<_> = (model.keys())
+                    .filter(|name| **name == path || name.starts_with(&format!("{path}/")))
+                    .cloned()
+                    .collect();
+                for name in moved {
+                    let content = model.remove(&name).unwrap();
+                    model.insert(format!("{other}{}", &name[path.len()..]), content);
+                }
+            }
+            (result, expected)
+        }
+    };
+    match result {
+        Err(error @ (Error::Io | Error::NoSpace)) => Err(error),
+        result => {
+            assert_eq!(result.is_ok(), expected, "{result:?}");
+            Ok(())
+        }
+    }
+}
+
+fn grouped(disk: &mut dyn Disk) -> Grouped {
+    let memory = Box::leak(Box::new(Waiting::EMPTY));
+    Grouped::new(DeltaFs::mount(disk).unwrap(), memory)
+}
+
+/// Whether the file system is as one of `states`, with as much free space as it should have: `free`
+/// when it is empty.
+fn is_one_of(disk: &mut Ram, states: &[Tree], free: u64) -> bool {
+    let (mut fs, mut now) = (grouped(disk), Tree::new());
+    tree(&mut fs, disk, "", &mut now);
+    // The names have no other order than that a folder comes before what is in it.
+    for (name, _) in now.iter().rev() {
+        fs.remove(disk, name).unwrap();
+    }
+    assert_eq!(fs.free_bytes(disk).unwrap(), free);
+    states.contains(&now)
+}
+
+#[test]
+fn deltafs_does_what_it_should() {
+    for (seed, mib) in [(1, 64), (2, 2), (3, 1)] {
+        let mut disk = Ram::new(mib);
+        DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+        let (mut fs, mut model) = (DeltaFs::mount(&mut disk).unwrap(), Tree::new());
+        let free = fs.free_bytes(&mut disk).unwrap();
+        let mut random = Random(seed);
+        for _ in 0..1500 {
+            let _ = random_step(&mut fs, &mut disk, &mut model, &mut random);
+        }
+        assert!(is_one_of(&mut disk, &[model], free));
+    }
+}
+
+#[test]
+fn deltafs_in_groups_does_what_it_should() {
+    for (seed, mib) in [(1, 64), (2, 2), (3, 1)] {
+        let mut disk = Ram::new(mib);
+        DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+        let (mut fs, mut model) = (grouped(&mut disk), Tree::new());
+        let empty = fs.free_bytes(&mut disk).unwrap();
+        let (mut random, mut full) = (Random(seed), 0);
+        for round in 0..4000 {
+            let result = random_step(&mut fs, &mut disk, &mut model, &mut random);
+            full += usize::from(result.is_err());
+            if round % 500 == 499 {
+                let mut now = Tree::new();
+                tree(&mut fs, &mut disk, "", &mut now);
+                assert!(now == model, "{seed}: {round}");
+                let free = fs.free_bytes(&mut disk).unwrap();
+                fs.sync(&mut disk).unwrap();
+                assert!(!fs.is_waiting());
+                assert_eq!(fs.free_bytes(&mut disk).unwrap(), free);
+                assert!(is_one_of(
+                    &mut disk.clone(),
+                    std::slice::from_ref(&model),
+                    empty
+                ));
+            }
+        }
+        // The small disks must have been full.
+        assert_eq!(full > 0, mib < 64, "{seed}: {full}");
+    }
+}
+
+#[test]
+fn deltafs_in_groups_writes_in_parts() {
+    let mut disk = Ram::new(16);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = grouped(&mut disk);
+    written_in_parts(&mut fs, &mut disk);
+    fs.sync(&mut disk).unwrap();
+}
+
+#[test]
+fn deltafs_in_groups_survives_power_failure() {
+    survives_power_failure(5);
+}
+
+#[test]
+fn deltafs_in_groups_survives_other_power_failures() {
+    survives_power_failure(6);
+}
+
+#[test]
+fn deltafs_in_groups_survives_more_power_failures() {
+    survives_power_failure(7);
+}
+
+/// After a power failure the disk is as after one of the steps since the last `sync`.
+fn survives_power_failure(seed: usize) {
+    let mut disk = Ram::new(16);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    let free = fs.free_bytes(&mut disk).unwrap();
+    let (mut random, mut model) = (Random(seed), Tree::new());
+    let mut lost = 0;
+    for round in 0..40 {
+        let mut broken = Forgetful {
+            now: disk.clone(),
+            disk,
+            pending: Vec::new(),
+            left: random.below(300),
+        };
+        let mut fs = grouped(&mut broken);
+        let mut states = vec![model.clone()];
+        loop {
+            if random.below(60) == 0 && fs.sync(&mut broken).is_ok() {
+                states.drain(..states.len() - 1);
+            }
+            let mut next = states.last().unwrap().clone();
+            match random_step(&mut fs, &mut broken, &mut next, &mut random) {
+                Ok(()) => states.push(next),
+                Err(Error::NoSpace) => {}
+                Err(_) => {
+                    // The step may have been the last of a group that was written.
+                    states.push(next);
+                    break;
+                }
+            }
+            if broken.left == 0 {
+                break;
+            }
+        }
+        disk = broken.fail(round * 7919);
+        assert!(is_one_of(&mut disk.clone(), &states, free), "{round}");
+        // Goes on with what is there.
+        model.clear();
+        let mut fs = DeltaFs::mount(&mut disk).unwrap();
+        tree(&mut fs, &mut disk, "", &mut model);
+        lost += usize::from(states.last() != Some(&model));
+    }
+    // Otherwise this test has shown nothing.
+    assert!(lost > 20, "{lost}");
+}
+
+/// Many small files need few entries of the journal.
+#[test]
+fn deltafs_in_groups_rarely_waits_for_the_disk() {
+    struct Counted(Ram, usize);
+    impl Disk for Counted {
+        fn sectors(&self) -> u64 {
+            self.0.sectors
+        }
+        fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+            self.0.read(lba, data)
+        }
+        fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+            self.0.write(lba, data)
+        }
+        fn flush(&mut self) -> Result<()> {
+            self.1 += 1;
+            Ok(())
+        }
+    }
+    let mut disk = Counted(Ram::new(64), 0);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = grouped(&mut disk);
+    disk.1 = 0;
+    for i in 0..1000 {
+        // As dpkg does it.
+        fs.write(&mut disk, &format!("{i}.new"), b"").unwrap();
+        fs.write(&mut disk, &format!("{i}.new"), b"text").unwrap();
+        fs.rename(&mut disk, &format!("{i}.new"), &format!("{i}"))
+            .unwrap();
+    }
+    fs.sync(&mut disk).unwrap();
+    assert!(disk.1 < 60, "{}", disk.1);
+    assert_eq!(names(&mut fs, &mut disk, "").len(), 1000);
 }
 
 #[test]

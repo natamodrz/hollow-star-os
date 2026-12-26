@@ -28,7 +28,7 @@ use audio::AudioCd;
 use accounts::{Caller, Change, Names, Refusal, Session};
 
 use batch::{Batch, Step};
-use deltafs::{DeltaFs, ROLE_DATA, ROLE_SYSTEM, ROLE_USER};
+use deltafs::{DeltaFs, Grouped, ROLE_DATA, ROLE_SYSTEM, ROLE_USER, Waiting};
 use disk::{Disk, Error, Partition, Result, SECTOR, Unflushed, u16_at, u32_at};
 use ext2::Ext2;
 use fat32::Fat32;
@@ -136,6 +136,16 @@ pub trait FileSystem {
     fn set_label(&mut self, _: &mut dyn Disk, _label: &str) -> Result<()> {
         Err(Error::ReadOnly)
     }
+
+    /// Whether a power failure would take away changes that were made already.
+    fn is_waiting(&self) -> bool {
+        false
+    }
+
+    /// Writes changes that wait in memory, and returns when the disk really has them.
+    fn sync(&mut self, _: &mut dyn Disk) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Splits a path into the parent directory and the last name.
@@ -151,6 +161,7 @@ fn split_path(path: &str) -> Result<(&str, &str)> {
 
 enum AnyFs {
     Delta(DeltaFs),
+    Grouped(Grouped),
     Fat(Fat32),
     Ext(Ext2),
     Iso(Iso9660),
@@ -175,6 +186,7 @@ impl AnyFs {
     /// `/system` first and `/user` second. Data partitions have no usual name.
     fn usual_name(&self, has_system: bool) -> &'static str {
         match self {
+            Self::Grouped(_) => "user",
             Self::Delta(fs) => match fs.role() {
                 ROLE_DATA => "",
                 ROLE_USER => "user",
@@ -191,6 +203,7 @@ impl AnyFs {
     fn get(&mut self) -> &mut dyn FileSystem {
         match self {
             Self::Delta(fs) => fs,
+            Self::Grouped(fs) => fs,
             Self::Fat(fs) => fs,
             Self::Ext(fs) => fs,
             Self::Iso(fs) => fs,
@@ -374,6 +387,36 @@ impl<D: Disk> Vfs<D> {
     pub fn disk_of(&mut self, name: &str) -> Option<&mut D> {
         let mount = self.mounts.iter().flatten().find(|m| m.name == name)?;
         self.disks[mount.disk].as_mut()
+    }
+
+    /// Lets changes of the partition `name` wait in `memory`, if it has DeltaFS, until [`sync`]
+    /// writes them together.
+    ///
+    /// [`sync`]: Self::sync
+    pub fn group_changes(&mut self, name: &str, memory: &'static mut Waiting) {
+        let mount = self.mounts.iter_mut().flatten().find(|m| m.name == name);
+        if let Some(mount) = mount
+            && let AnyFs::Delta(fs) = mount.fs
+        {
+            mount.fs = AnyFs::Grouped(Grouped::new(fs, memory));
+        }
+    }
+
+    /// Whether changes wait for [`Self::sync`].
+    pub fn is_waiting(&mut self) -> bool {
+        let mut mounts = self.mounts.iter_mut().flatten();
+        mounts.any(|mount| mount.fs.get().is_waiting())
+    }
+
+    /// Writes the changes that wait. Afterwards they survive a power failure.
+    pub fn sync(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        self.each_mount(|_, _, fs, partition| {
+            if fs.is_waiting() {
+                result = result.and(fs.sync(partition));
+            }
+        });
+        result
     }
 
     /// Mounts the disc of CD drive `index` again after it changed, as `/cd` if that is free.

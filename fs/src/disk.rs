@@ -166,6 +166,48 @@ struct Large<'a> {
     slots: [(u64, u64); LARGE_SLOTS],
 }
 
+impl Large<'_> {
+    /// Reads from the part `part` of [`LARGE_BYTES`], beginning `offset` bytes inside it.
+    fn read(
+        &mut self,
+        disk: &mut dyn Disk,
+        clock: u64,
+        (part, offset): (u64, usize),
+        data: &mut [u8],
+    ) -> Result<()> {
+        let lba = part * LARGE_SECTORS;
+        if (part + 1) * LARGE_SECTORS > disk.sectors() {
+            return disk.read(lba + (offset / SECTOR) as u64, data);
+        }
+        let used = (self.memory.len() / LARGE_BYTES).min(LARGE_SLOTS);
+        let slots = &mut self.slots[..used];
+        let known = slots.iter().position(|s| s.0 == part && s.1 != 0);
+        let oldest = || (0..used).min_by_key(|slot| slots[*slot].1);
+        let slot = known.or_else(oldest).ok_or(Error::Io)?;
+        let kept = &mut self.memory[slot * LARGE_BYTES..][..LARGE_BYTES];
+        if known.is_none() {
+            slots[slot].1 = 0;
+            disk.read(lba, kept)?;
+        }
+        slots[slot] = (part, clock);
+        data.copy_from_slice(&kept[offset..offset + data.len()]);
+        Ok(())
+    }
+}
+
+/// Brings `data`, written to the disk at `lba`, to the parts of `size` bytes that are kept.
+fn update(slots: &[(u64, u64)], memory: &mut [u8], size: usize, lba: u64, data: &[u8]) {
+    let (start, end) = (lba as usize * SECTOR, lba as usize * SECTOR + data.len());
+    for (slot, (part, used)) in slots.iter().enumerate() {
+        let place = *part as usize * size;
+        if *used != 0 && place < end && start < place + size {
+            let (from, to) = (start.max(place), end.min(place + size));
+            memory[slot * size..][from - place..to - place]
+                .copy_from_slice(&data[from - start..to - start]);
+        }
+    }
+}
+
 /// Keeps recently read parts of a disk in memory. Writes go to the disk at once.
 pub struct Cached<'a, D> {
     disk: D,
@@ -195,29 +237,6 @@ impl<'a, D: Disk> Cached<'a, D> {
             memory,
             slots: [(0, 0); LARGE_SLOTS],
         });
-    }
-
-    /// Reads from the part `part` of [`LARGE_BYTES`], beginning `offset` bytes inside it.
-    fn read_large(&mut self, part: u64, offset: usize, data: &mut [u8]) -> Result<()> {
-        let complete = (part + 1) * LARGE_SECTORS <= self.disk.sectors();
-        let lba = part * LARGE_SECTORS;
-        let Some(large) = self.large.as_mut().filter(|_| complete) else {
-            return self.disk.read(lba + (offset / SECTOR) as u64, data);
-        };
-        self.clock += 1;
-        let used = (large.memory.len() / LARGE_BYTES).min(LARGE_SLOTS);
-        let slots = &mut large.slots[..used];
-        let known = slots.iter().position(|s| s.0 == part && s.1 != 0);
-        let oldest = || (0..used).min_by_key(|slot| slots[*slot].1);
-        let slot = known.or_else(oldest).ok_or(Error::Io)?;
-        let kept = &mut large.memory[slot * LARGE_BYTES..][..LARGE_BYTES];
-        if known.is_none() {
-            slots[slot].1 = 0;
-            self.disk.read(lba, kept)?;
-        }
-        slots[slot] = (part, self.clock);
-        data.copy_from_slice(&kept[offset..offset + data.len()]);
-        Ok(())
     }
 
     /// Memory for another disk.
@@ -250,7 +269,15 @@ impl<'a, D: Disk> Cached<'a, D> {
                     .expect("there are slots");
                 self.slots[slot].1 = 0;
                 let data = &mut self.memory[slot * SLOT_BYTES..][..SLOT_BYTES];
-                self.disk.read(part * SLOT_SECTORS, data)?;
+                let lba = part * SLOT_SECTORS;
+                match &mut self.large {
+                    Some(large) => {
+                        let offset = (lba % LARGE_SECTORS) as usize * SECTOR;
+                        let place = (lba / LARGE_SECTORS, offset);
+                        large.read(&mut self.disk, self.clock, place, data)?;
+                    }
+                    None => self.disk.read(lba, data)?,
+                }
                 slot
             }
         };
@@ -281,12 +308,17 @@ impl<D: Disk> Disk for Cached<'_, D> {
         let offset = offset as usize * SECTOR;
         let complete = (part + 1) * SLOT_SECTORS <= self.sectors();
         if offset + data.len() > SLOT_BYTES || !complete {
+            let Some(large) = &mut self.large else {
+                return self.disk.read(lba, data);
+            };
             let (mut lba, mut rest) = (lba, data);
             while !rest.is_empty() {
                 let offset = (lba % LARGE_SECTORS) as usize * SECTOR;
                 let count = rest.len().min(LARGE_BYTES - offset);
                 let (now, later) = rest.split_at_mut(count);
-                self.read_large(lba / LARGE_SECTORS, offset, now)?;
+                self.clock += 1;
+                let place = (lba / LARGE_SECTORS, offset);
+                large.read(&mut self.disk, self.clock, place, now)?;
                 lba += (count / SECTOR) as u64;
                 rest = later;
             }
@@ -298,20 +330,16 @@ impl<D: Disk> Disk for Cached<'_, D> {
     }
 
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
-        let end = lba + (data.len() / SECTOR) as u64;
-        for slot in &mut self.slots {
-            let start = slot.0 * SLOT_SECTORS;
-            if start < end && lba < start + SLOT_SECTORS {
-                slot.1 = 0;
-            }
+        if let Err(error) = self.disk.write(lba, data) {
+            // Nobody knows what is there now.
+            self.disk_mut();
+            return Err(error);
         }
-        for slot in self.large.iter_mut().flat_map(|large| &mut large.slots) {
-            let start = slot.0 * LARGE_SECTORS;
-            if start < end && lba < start + LARGE_SECTORS {
-                slot.1 = 0;
-            }
+        update(&self.slots, self.memory, SLOT_BYTES, lba, data);
+        if let Some(large) = &mut self.large {
+            update(&large.slots, large.memory, LARGE_BYTES, lba, data);
         }
-        self.disk.write(lba, data)
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<()> {

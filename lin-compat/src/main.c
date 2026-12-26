@@ -343,16 +343,22 @@ int main(int count, char **arguments) {
     }
     static char *shell[] = {"linux", "/bin/bash", 0};
     static char *update[] = {"linux", "/bin/sh", "-c", "apt-get update && apt-get dist-upgrade", 0};
+    static char *full[] = {"linux", "/bin/sh", "/usr/local/sbin/debian-full", 0};
     if (count < 2) arguments = shell, count = 2;
+    if (!strcmp(arguments[1], "-f")) {
+        setenv("LINUX_USER_0", "1", 1);
+        arguments = full, count = 3;
+    }
     if (!strcmp(arguments[1], "-u")) {
         setenv("LINUX_USER_0", "1", 1);
         arguments = update, count = 4;
     }
     if (arguments[1][0] == '-') {
         fprintf(stderr, "Usage: linux [-r] [program] [arguments]\n"
-                        "       linux -u\n"
+                        "       linux -u | -f\n"
                         "Runs a program made for Linux, or its shell. -r: as user 0.\n"
-                        "-u: updates the Linux system with apt.\n");
+                        "-u: updates the Linux system with apt.\n"
+                        "-f: adds manuals, languages and the usual programs of Debian.\n");
         return 2;
     }
     arguments++, count--;

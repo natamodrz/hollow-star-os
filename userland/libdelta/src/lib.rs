@@ -381,11 +381,13 @@ pub fn sys_caps() -> Result<SysCaps> {
 }
 
 pub fn reboot() -> Result<usize> {
+    let _ = fs::sync();
     call(SyscallId::PowerControl, [POWER_CMD_REBOOT, 0, 0, 0])
 }
 
 /// Switches the computer off. Returns only if that is not possible.
 pub fn power_off() -> Result<usize> {
+    let _ = fs::sync();
     call(SyscallId::PowerControl, [POWER_CMD_SHUTDOWN, 0, 0, 0])
 }
 

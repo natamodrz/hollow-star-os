@@ -280,7 +280,10 @@ static long call(struct frame *f) {
     case 74:
     case 75: {
         char real[PATH_LENGTH];
-        return folder_path(a, real) ? result(fsync(a)) : 0;
+        if (folder_path(a, real)) return result(fsync(a));
+        /* New names in a folder are changes like others. */
+        sync();
+        return 0;
     }
     case 77: return result(ftruncate(a, b));
     case 79: return linux_getcwd(P(a), b);
@@ -372,6 +375,7 @@ static long call(struct frame *f) {
         enum { SET_FS = 0x1002 };
         return a == SET_FS ? delta_call(FOREIGN, FOREIGN_THREAD_POINTER, b, 0, 0) : -EINVAL;
     }
+    case 162: sync(); return 0;
     case 186: return delta_call(GET_TID, 0, 0, 0, 0);
     case 200: return result(kill(getpid(), b)); /* tkill: any thread may take the signal */
     case 201: { /* time */
@@ -427,7 +431,8 @@ static long call(struct frame *f) {
         return result(select(a, P(b), P(c), P(d), limit ? &time : 0));
     }
     case 271: return wait_until(P(a), b, P(c));
-    case 277: return result(fsync(a)); /* sync_file_range */
+    case 277: return 0; /* sync_file_range: only advice to begin with writing */
+    case 306: sync(); return 0; /* syncfs */
     case 285: return -EOPNOTSUPP;      /* fallocate */
     case 288: return result(accept4(a, P(b), P(c), d));
     case 299: return messages(a, P(b), c, d, 0);

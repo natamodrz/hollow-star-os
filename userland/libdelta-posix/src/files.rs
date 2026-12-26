@@ -331,11 +331,11 @@ pub extern "C" fn __delta_resize_file(fd: c_int, length: i64) -> c_int {
     }
 }
 
-/// Brings what was written to the disk. `vfsd` has no writes that wait.
+/// Brings what was written to the disk.
 #[unsafe(no_mangle)]
 pub extern "C" fn fsync(fd: c_int) -> c_int {
     match (file(fd), get(fd)) {
-        (Some(file), _) => match file.settle() {
+        (Some(file), _) => match file.settle().and_then(|()| fs::sync()) {
             Ok(()) => 0,
             Err(error) => fail(error),
         },
@@ -353,6 +353,7 @@ pub extern "C" fn fdatasync(fd: c_int) -> c_int {
 #[unsafe(no_mangle)]
 pub extern "C" fn sync() {
     settle_all();
+    let _ = fs::sync();
 }
 
 /// The same for files that other programs have too, before waiting for them.

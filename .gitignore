@@ -10,6 +10,7 @@ debug/
 *.efi
 *.hex
 *.map
+!lin-compat/libs/opencl.map
 *.dis
 
 # Rust / Cargo / IDE noise

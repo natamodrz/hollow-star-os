@@ -18,17 +18,18 @@ use libdelta::delta_abi::{
     FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
     MSG_VFS_BATCH, MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
     MSG_VFS_LABEL, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
-    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT,
+    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WRITE_AT,
     MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY,
     VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno, kernel_console as ask, pack_msg,
     unpack_msg,
 };
 use libdelta::{
-    Result, Shm, port_create, port_recv, port_reply, service_lookup, service_register, uptime_ms,
-    vm_allocate, wait_for_service,
+    Result, Shm, port_create, port_recv, port_recv_timeout, port_reply, service_lookup,
+    service_register, uptime_ms, vm_allocate, wait_for_service,
 };
 use usb::Usb;
 use vfs_core::accounts::{self, Access, Caller, Change, Guard};
+use vfs_core::deltafs::Waiting;
 use vfs_core::disk::{CACHE_BYTES, Cached, Error, LARGE_BYTES, MOST_LARGE};
 use vfs_core::proc::Reader;
 use vfs_core::table::Table;
@@ -37,6 +38,10 @@ use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs};
 const PAGE: usize = 4096;
 /// How often the drives are asked for their disc.
 const DISC_CHECK_MS: u64 = 2000;
+/// Changes in `/user` are written after so long without another request...
+const IDLE_MS: usize = 200;
+/// ...and at the latest after this time.
+const LONGEST_WAIT_MS: u64 = 1000;
 
 type Files<'a> = Vfs<Cached<'static, RemoteDisk<'a>>>;
 
@@ -70,6 +75,9 @@ fn serve() -> Result<()> {
     if let (Some(disk), Some(memory)) = (main, large_memory()) {
         disk.keep_large(memory);
     }
+    if let Ok(memory) = waiting_memory() {
+        files.group_changes("user", memory);
+    }
     files.read_accounts();
     files.set_kernel(&programs::System);
     let mut usb = Usb::new(&buffer)?;
@@ -77,13 +85,29 @@ fn serve() -> Result<()> {
     let mut guard = Guard::default();
     let mut next_disc_check = uptime_ms() + DISC_CHECK_MS;
 
+    // When the first of the changes that wait was made.
+    let mut waits_since = None;
+    // The first error of the disk that nobody was told. `MSG_VFS_SYNC` returns it.
+    let mut lost = Ok(());
+
     loop {
-        let msg = port_recv(port)?;
+        let msg = match waits_since {
+            None => port_recv(port)?,
+            Some(_) => match port_recv_timeout(port, IDLE_MS) {
+                Err(errno::EAGAIN) => {
+                    lost = lost.and(files.sync());
+                    waits_since = None;
+                    continue;
+                }
+                msg => msg?,
+            },
+        };
+        let now = uptime_ms();
         let reply = match unpack_msg::<VfsPacket>(&msg) {
             // Programs must not make us unmap our own memory.
             Some(mut packet) if packet.shm_id != buffer_id => {
                 usb.check(&mut files);
-                if uptime_ms() >= next_disc_check {
+                if now >= next_disc_check {
                     check_discs(&mut files);
                     next_disc_check = uptime_ms() + DISC_CHECK_MS;
                 }
@@ -107,6 +131,9 @@ fn serve() -> Result<()> {
                             None => usb.eject(&mut files, path),
                         })
                     }
+                    Ok(()) if msg.tag == MSG_VFS_SYNC => core::mem::replace(&mut lost, Ok(()))
+                        .and(files.sync())
+                        .map_err(Error::errno),
                     Ok(()) if msg.tag == MSG_VFS_CHANGES => {
                         changes.answer(&mut packet, msg.sender_pid);
                         Ok(())
@@ -146,6 +173,12 @@ fn serve() -> Result<()> {
             _ => IpcMessage::new(MSG_VFS_ACK),
         };
         let _ = port_reply(&msg, &reply);
+        if !files.is_waiting() {
+            waits_since = None;
+        } else if now >= *waits_since.get_or_insert(now) + LONGEST_WAIT_MS {
+            lost = lost.and(files.sync());
+            waits_since = None;
+        }
     }
 }
 
@@ -263,6 +296,15 @@ fn large_memory() -> Option<&'static mut [u8]> {
     Some(unsafe { core::slice::from_raw_parts_mut(start, bytes) })
 }
 
+/// Memory for changes that are not on the disk yet.
+fn waiting_memory() -> Result<&'static mut Waiting> {
+    let start = vm_allocate(size_of::<Waiting>().div_ceil(PAGE))?.cast::<Waiting>();
+    const { assert!(align_of::<Waiting>() <= PAGE) };
+    // SAFETY: fresh memory of at least this size at the start of a page, used nowhere else and never
+    // freed. All of it is zero, which is `Waiting::EMPTY`: it has only numbers and one `false`.
+    Ok(unsafe { &mut *start })
+}
+
 fn cache_memory() -> Result<&'static mut [u8]> {
     let start = vm_allocate(CACHE_BYTES.div_ceil(PAGE))?;
     // SAFETY: fresh zeroed memory of at least this size, used nowhere else and never freed.
@@ -297,6 +339,7 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, path: Result<&str>) -> Re
         // Anyone can also pull it out.
         MSG_VFS_EJECT => Access::Read,
         MSG_VFS_FORMAT | MSG_VFS_LABEL => Access::Disk,
+        MSG_VFS_SYNC => return Ok(()),
         MSG_VFS_LOGIN | MSG_VFS_CHANGES if *caller == Caller::System => return Ok(()),
         MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE if *caller != Caller::Nobody => return Ok(()),
         MSG_VFS_LOGIN | MSG_VFS_CHANGES | MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE => {

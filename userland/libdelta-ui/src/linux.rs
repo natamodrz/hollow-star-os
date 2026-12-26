@@ -11,6 +11,8 @@ pub const PROGRAM: &str = "/system/bin/linux";
 /// Has the folder in its first line if it is not [`USUAL`]. Only administrators change `/system`.
 pub const SETTING: &str = "/system/etc/linux-root";
 pub const USUAL: &str = "/user/linux";
+/// Inside the system: what `linux -f` runs.
+pub const FULL: &str = "/usr/local/sbin/debian-full";
 /// [`crate::client::Window::argument`] of the Terminal: the rest is what [`PROGRAM`] gets.
 pub const TERMINAL: &str = "linux:";
 

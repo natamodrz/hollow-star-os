@@ -425,9 +425,13 @@ fn copy_pages(
     access: Access,
 ) -> Result<(), isize> {
     for page in (start & !(PAGE_SIZE - 1)..start + size).step_by(PAGE_SIZE) {
-        let frame = map_zeroed(space, page, access)?;
         let from = page.max(start);
         let to = (page + PAGE_SIZE).min(start + data.len());
+        let is_whole = to.checked_sub(from) == Some(PAGE_SIZE);
+        let frame = match is_whole {
+            true => map_page(space, page, access, pmm::alloc_frame())?,
+            false => map_zeroed(space, page, access)?,
+        };
         if from < to {
             let data = &data[from - start..to - start];
             // SAFETY: the target lies inside the frame just allocated for this page.
@@ -442,7 +446,17 @@ fn copy_pages(
 
 /// Maps a new zeroed page and returns its kernel address.
 fn map_zeroed(space: Space, va: usize, access: Access) -> Result<usize, isize> {
-    let frame = pmm::alloc_zeroed_frame().ok_or(errno::ENOMEM)?;
+    map_page(space, va, access, pmm::alloc_zeroed_frame())
+}
+
+/// Maps a frame that was just allocated and returns its kernel address.
+fn map_page(
+    space: Space,
+    va: usize,
+    access: Access,
+    frame: Option<PhysAddr>,
+) -> Result<usize, isize> {
+    let frame = frame.ok_or(errno::ENOMEM)?;
     if space.map(va, frame, access, false).is_none() {
         pmm::free_frame(frame).expect("frame was just allocated");
         return Err(errno::ENOMEM);
@@ -1602,12 +1616,10 @@ pub fn vm_unmap(me: Current, start: usize, pages: usize) -> Result<(), isize> {
         return Err(errno::EBUSY);
     }
     let mut freed = 0;
-    for page in 0..pages {
-        if let Some(frame) = me.space.unmap(start + page * PAGE_SIZE) {
-            pmm::free_frame(frame).expect("only frames of the program are in these areas");
-            freed += 1;
-        }
-    }
+    me.space.unmap_all(start, pages, |frame| {
+        pmm::free_frame(frame).expect("only frames of the program are in these areas");
+        freed += 1;
+    });
     if let Some(process) = TABLE.lock().get(me.pid) {
         process.pages = process.pages.saturating_sub(freed);
     }
@@ -1632,10 +1644,6 @@ pub fn vm_protect(me: Current, start: usize, pages: usize, prot: usize) -> Resul
     if !is_changeable(start, pages) {
         return Err(errno::EPERM);
     }
-    for page in 0..pages {
-        me.space
-            .protect(start + page * PAGE_SIZE, access)
-            .ok_or(errno::EFAULT)?;
-    }
-    Ok(())
+    let changed = me.space.protect(start, pages, access);
+    changed.ok_or(errno::EFAULT)
 }

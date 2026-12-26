@@ -216,6 +216,18 @@ impl Space {
 
     /// Writes an unused entry, with new tables above it if needed. The caller holds [`TABLES`].
     fn put(self, va: usize, new: Entry) -> Option<()> {
+        // SAFETY: `make_table` returns the last-level table covering `va`.
+        let entry = unsafe { &mut *self.make_table(va)?.add(index(va, 0)) };
+        if *entry != 0 {
+            return None;
+        }
+        *entry = new;
+        Some(())
+    }
+
+    /// The last-level table covering `va`, which is made if it is missing. The caller holds
+    /// [`TABLES`].
+    fn make_table(self, va: usize) -> Option<*mut Entry> {
         let mut current = self.0;
         for level in (1..LEVELS).rev() {
             // SAFETY: `current` is a page table of this space.
@@ -229,13 +241,25 @@ impl Space {
                 current = (*entry & ADDR_MASK) as usize;
             }
         }
-        // SAFETY: `current` is the last-level table covering `va`.
-        let entry = unsafe { &mut *table(current).add(index(va, 0)) };
-        if *entry != 0 {
-            return None;
+        Some(table(current))
+    }
+
+    /// The entries of the pages from `va` on that are in one last-level table, at most `pages`. If
+    /// there is no table, how many of the pages have none.
+    ///
+    /// # Safety
+    ///
+    /// The caller holds [`TABLES`] while it uses the entries, and gets no others meanwhile.
+    unsafe fn entries<'a>(self, va: usize, pages: usize) -> Result<&'a mut [Entry], usize> {
+        let up_to_end = |span: usize| pages.min((span - va % span) / PAGE_SIZE);
+        match self.entry(va) {
+            Ok(first) => {
+                let len = up_to_end(PAGE_SIZE * ENTRIES);
+                // SAFETY: that many entries follow in the same table; the caller has the lock.
+                Ok(unsafe { core::slice::from_raw_parts_mut(first, len) })
+            }
+            Err(span) => Err(up_to_end(span)),
         }
-        *entry = new;
-        Some(())
     }
 
     /// Promises `pages` pages of zeroed memory in a free part of `area` and returns its start. The
@@ -254,18 +278,33 @@ impl Space {
 
     /// The caller holds [`TABLES`].
     fn promise(self, start: usize, pages: usize, access: Access) -> Option<()> {
-        let empty = Missing::empty(access).0;
-        let address = |page: usize| start + page * PAGE_SIZE;
-        let done = (0..pages).take_while(|page| self.put(address(*page), empty).is_some());
-        let done = done.count();
+        let row = |done: usize| {
+            // SAFETY: the lock is held, and one row is used after the other.
+            unsafe { self.entries(start + done * PAGE_SIZE, pages - done) }
+        };
+        let mut done = 0;
+        while done < pages {
+            let made = self.make_table(start + done * PAGE_SIZE);
+            let free = made.and_then(|_| row(done).ok());
+            let Some(free) = free.filter(|row| row.iter().all(|entry| *entry == 0)) else {
+                break;
+            };
+            free.fill(Missing::empty(access).0);
+            done += free.len();
+        }
         if done == pages {
             return Some(());
         }
-        for page in 0..done {
-            if let Ok(entry) = self.entry(address(page)) {
-                // SAFETY: `entry` points into the last-level table, and the lock is held.
-                unsafe { *entry = 0 };
-            }
+        let mut taken_back = 0;
+        while taken_back < done {
+            // Rows end where they ended before, so the last one is not longer than `done` says.
+            taken_back += row(taken_back).map_or_else(
+                |hole| hole,
+                |row| {
+                    row.fill(0);
+                    row.len()
+                },
+            );
         }
         None
     }
@@ -372,20 +411,54 @@ impl Space {
         (old & PRESENT != 0).then_some(frame_of(old))
     }
 
-    /// Changes the access rights of a mapped page.
-    pub fn protect(self, va: usize, access: Access) -> Option<()> {
-        let _guard = TABLES.lock();
-        // SAFETY: as in `unmap`.
-        let entry = unsafe { &mut *self.entry(va).ok()? };
-        if let Some(Missing(old)) = Missing::of(*entry) {
-            *entry = old & !ALLOWS | Missing::allows(access);
-            return Some(());
+    /// Removes `pages` mappings from `start` on and hands their frames to `free`. Holes are fine.
+    pub fn unmap_all(self, start: usize, pages: usize, mut free: impl FnMut(PhysAddr)) {
+        let mut done = 0;
+        while done < pages {
+            let start = start + done * PAGE_SIZE;
+            // For each table anew, so that interrupts do not wait long.
+            let _guard = TABLES.lock();
+            // SAFETY: the lock is held.
+            let row = match unsafe { self.entries(start, pages - done) } {
+                Ok(row) => row,
+                Err(hole) => {
+                    done += hole;
+                    continue;
+                }
+            };
+            done += row.len();
+            for (page, entry) in row.iter_mut().enumerate() {
+                let old = core::mem::replace(entry, 0);
+                if old & PRESENT != 0 {
+                    flush_page(start + page * PAGE_SIZE);
+                    free(frame_of(old));
+                } else if let Some(place) = Missing::of(old).and_then(Missing::place) {
+                    swap::release(place);
+                }
+            }
         }
-        if *entry & PRESENT == 0 {
-            return None;
+    }
+
+    /// Changes the access rights of `pages` mapped pages from `start` on.
+    pub fn protect(self, start: usize, pages: usize, access: Access) -> Option<()> {
+        let mut done = 0;
+        while done < pages {
+            let start = start + done * PAGE_SIZE;
+            let _guard = TABLES.lock();
+            // SAFETY: the lock is held.
+            let row = unsafe { self.entries(start, pages - done) }.ok()?;
+            done += row.len();
+            for (page, entry) in row.iter_mut().enumerate() {
+                if let Some(Missing(old)) = Missing::of(*entry) {
+                    *entry = old & !ALLOWS | Missing::allows(access);
+                } else if *entry & PRESENT != 0 {
+                    *entry = *entry & (ADDR_MASK | SHARED) | PRESENT | USER | access.bits();
+                    flush_page(start + page * PAGE_SIZE);
+                } else {
+                    return None;
+                }
+            }
         }
-        *entry = *entry & (ADDR_MASK | SHARED) | PRESENT | USER | access.bits();
-        flush_page(va);
         Some(())
     }
 
@@ -401,22 +474,26 @@ impl Space {
             .then(|| PhysAddr(frame_of(entry).as_u64() + (va % PAGE_SIZE) as u64))
     }
 
-    /// First run of `pages` unmapped pages in `start..end`, plus one guard page after it.
+    /// First run of `pages` unmapped pages in `start..end` (whole pages), plus one guard page after it.
     pub fn find_free(self, start: usize, end: usize, pages: usize) -> Option<usize> {
         let wanted = (pages + 1) * PAGE_SIZE;
         let (mut candidate, mut va) = (start, start);
         while va < end {
-            match self.entry(va) {
-                // SAFETY: as in `unmap`.
-                Ok(entry) if unsafe { *entry } != 0 => {
-                    va += PAGE_SIZE;
-                    candidate = va;
+            // SAFETY: they are only read, one after the other.
+            match unsafe { self.entries(va, (end - va) / PAGE_SIZE) } {
+                Ok(row) => {
+                    for entry in row {
+                        va += PAGE_SIZE;
+                        if *entry != 0 {
+                            candidate = va;
+                        } else if va - candidate >= wanted {
+                            return Some(candidate);
+                        }
+                    }
                 }
-                Ok(_) => va += PAGE_SIZE,
-                // Skip to the end of the missing table.
-                Err(span) => va = (va | (span - 1)) + 1,
+                Err(hole) => va += hole * PAGE_SIZE,
             }
-            if va.min(end) - candidate >= wanted {
+            if va - candidate >= wanted {
                 return Some(candidate);
             }
         }
@@ -485,61 +562,64 @@ unsafe fn copy_table(
     va: usize,
     count: usize,
 ) -> Option<()> {
+    if level == 0 {
+        // Nobody else knows the copy, so its tables need no lock.
+        let copy = into.make_table(va)?;
+        // SAFETY: the caller makes sure of the first table; the other one is new.
+        return (0..count).try_for_each(|i| unsafe { copy_page(table(phys).add(i), copy.add(i)) });
+    }
     for i in 0..count {
         // SAFETY: `i` is below `ENTRIES`.
         let entry = unsafe { *table(phys).add(i) };
-        if entry == 0 {
-            continue;
-        }
-        let va = va + (i << (12 + level * INDEX_BITS));
-        if level > 0 {
+        if entry != 0 {
+            let va = va + (i << (12 + level * INDEX_BITS));
             // SAFETY: a lower table of the same space, which does not change either.
             unsafe { copy_table(frame_of(entry).as_usize(), into, level - 1, va, ENTRIES)? };
-            continue;
         }
-        if entry & SHARED != 0 {
-            continue;
-        }
-        let frame = pmm::alloc_zeroed_frame()?;
-        // The page may go to the swap file whenever this thread is not running, so nothing
-        // interrupts it from the look at the entry until the page is copied.
-        let flags = crate::arch::save_flags_disable_irqs();
-        // SAFETY: as above.
-        let entry = unsafe { *table(phys).add(i) };
-        let copied = match Missing::of(entry) {
-            Some(missing) => {
-                pmm::free_frame(frame).expect("frame was just allocated");
-                match missing.place() {
-                    Some(place) if !swap::share(place) => None,
-                    place => {
-                        let _guard = TABLES.lock();
-                        let put = into.put(va, entry);
-                        if let (None, Some(place)) = (put, place) {
-                            swap::release(place);
-                        }
-                        put
-                    }
-                }
-            }
-            None => {
-                // SAFETY: both are whole frames; the new one belongs to nobody else yet.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        phys_to_virt(frame_of(entry).as_usize()) as *const u8,
-                        phys_to_virt(frame.as_usize()) as *mut u8,
-                        PAGE_SIZE,
-                    );
-                }
-                let put = into.map_bits(va, frame, entry & !ADDR_MASK & !PRESENT);
-                if put.is_none() {
-                    pmm::free_frame(frame).expect("frame was just allocated");
-                }
-                put
-            }
-        };
-        crate::arch::restore_flags(flags);
-        copied?;
     }
+    Some(())
+}
+
+/// Copies one private page, or what stands in for it.
+///
+/// # Safety
+///
+/// `from` must be an entry of a last-level table that only the swap file changes meanwhile, and
+/// `to` an entry of a space that nobody uses yet.
+unsafe fn copy_page(from: *const Entry, to: *mut Entry) -> Option<()> {
+    // SAFETY: the caller makes sure of both.
+    let entry = unsafe { from.read_volatile() };
+    if entry == 0 || entry & SHARED != 0 {
+        return Some(());
+    }
+    if entry & PRESENT == 0 && entry & EMPTY != 0 {
+        // Programs reserve much more than they use, and only this one could fill the page.
+        // SAFETY: as above.
+        unsafe { *to = entry };
+        return Some(());
+    }
+    // The page may go to the swap file whenever this thread is not running, so nothing interrupts
+    // it from the look at the entry until the page is copied.
+    let flags = crate::arch::save_flags_disable_irqs();
+    // SAFETY: as above.
+    let entry = unsafe { from.read_volatile() };
+    let copied = match Missing::of(entry) {
+        Some(missing) => missing.place().is_none_or(swap::share).then_some(entry),
+        None => pmm::alloc_frame().map(|frame| {
+            // SAFETY: both are whole frames; the new one belongs to nobody else yet.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    phys_to_virt(frame_of(entry).as_usize()) as *const u8,
+                    phys_to_virt(frame.as_usize()) as *mut u8,
+                    PAGE_SIZE,
+                );
+            }
+            frame.as_u64() as Entry | entry & !ADDR_MASK
+        }),
+    };
+    crate::arch::restore_flags(flags);
+    // SAFETY: as above.
+    unsafe { *to = copied? };
     Some(())
 }
 

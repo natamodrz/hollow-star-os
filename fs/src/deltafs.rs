@@ -69,6 +69,46 @@ fn write_block(disk: &mut dyn Disk, block: u64, data: &Block) -> Result<()> {
     disk.write(block.saturating_mul(SECTORS_PER_BLOCK), data)
 }
 
+/// Where metadata comes from: the disk, or changes that are not on it yet.
+trait Source {
+    fn load(&mut self, block: u64, data: &mut Block) -> Result<()>;
+    /// Contents of files, which are always on the disk.
+    fn contents(&mut self, lba: u64, data: &mut [u8]) -> Result<()>;
+    /// The marks of the names in a block of a directory, if they are kept.
+    fn marks(&mut self, _block: u64) -> Result<Option<Marks>> {
+        Ok(None)
+    }
+}
+
+impl Source for dyn Disk + '_ {
+    fn load(&mut self, block: u64, data: &mut Block) -> Result<()> {
+        read_block(self, block, data)
+    }
+
+    fn contents(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        self.read(lba, data)
+    }
+}
+
+/// A number for each name in a block of a directory ([`mark_of`]), or 0 for an unused entry. Most
+/// blocks do not have the name that is looked for, and with the marks they need not be read.
+type Marks = [u32; BLOCK / NAME_BYTES];
+
+fn mark_of(name: &[u8]) -> u32 {
+    let mix = |mark: u32, byte: &u8| (mark ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+    name.iter().fold(0x811C_9DC5, mix).max(1)
+}
+
+fn marks_in(block: &Block) -> Marks {
+    let mut marks = [0; _];
+    for (mark, entry) in marks.iter_mut().zip(names(block)) {
+        if entry.inode != 0 {
+            *mark = mark_of(entry.name);
+        }
+    }
+    marks
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Inode {
     id: u64,
@@ -331,10 +371,10 @@ impl DeltaFs {
         Ok((self.get(INODES) + index / INODES_PER_BLOCK, offset))
     }
 
-    fn inode(&self, disk: &mut dyn Disk, id: u64) -> Result<Inode> {
+    fn inode<S: Source + ?Sized>(&self, disk: &mut S, id: u64) -> Result<Inode> {
         let (block, offset) = self.inode_position(id)?;
         let mut data = [0; BLOCK];
-        read_block(disk, block, &mut data)?;
+        disk.load(block, &mut data)?;
         let inode = Inode::decode(&data[offset..offset + INODE_BYTES]);
         if inode.kind == UNUSED {
             return Err(Error::Damaged);
@@ -342,7 +382,7 @@ impl DeltaFs {
         Ok(inode)
     }
 
-    fn resolve(&self, disk: &mut dyn Disk, path: &str) -> Result<Inode> {
+    fn resolve<S: Source + ?Sized>(&self, disk: &mut S, path: &str) -> Result<Inode> {
         let mut inode = self.inode(disk, ROOT)?;
         for name in path.split('/').filter(|n| !n.is_empty()) {
             let (id, _) = self.find(disk, &inode, name)?.ok_or(Error::NotFound)?;
@@ -352,9 +392,9 @@ impl DeltaFs {
     }
 
     /// Finds `name` in a directory. Returns its inode, and the block and offset of the entry.
-    fn find(
+    fn find<S: Source + ?Sized>(
         &self,
-        disk: &mut dyn Disk,
+        disk: &mut S,
         dir: &Inode,
         name: &str,
     ) -> Result<Option<(u64, (u64, usize))>> {
@@ -362,8 +402,15 @@ impl DeltaFs {
             return Err(Error::NotDir);
         }
         let mut data = [0; BLOCK];
+        let mark = mark_of(name.as_bytes());
         for block in dir.blocks() {
-            read_block(disk, block, &mut data)?;
+            if disk
+                .marks(block)?
+                .is_some_and(|marks| !marks.contains(&mark))
+            {
+                continue;
+            }
+            disk.load(block, &mut data)?;
             for (i, entry) in names(&data).enumerate() {
                 if entry.name == name.as_bytes() {
                     return Ok(Some((entry.inode, (block, i * NAME_BYTES))));
@@ -374,7 +421,11 @@ impl DeltaFs {
     }
 
     /// The parent directory and the last name of a path that will be created.
-    fn parent<'p>(&self, disk: &mut dyn Disk, path: &'p str) -> Result<(Inode, &'p str)> {
+    fn parent<'p, S: Source + ?Sized>(
+        &self,
+        disk: &mut S,
+        path: &'p str,
+    ) -> Result<(Inode, &'p str)> {
         let (parent, name) = split_path(path)?;
         if name.len() > MAX_NAME {
             return Err(Error::BadName);
@@ -393,40 +444,33 @@ impl DeltaFs {
         disk: &mut dyn Disk,
         what: impl FnOnce(&mut Change) -> Result<()>,
     ) -> Result<()> {
-        let mut change = Change::new(*self, disk);
+        let mut blocks = Blocks::EMPTY;
+        let mut change = Change::new(*self, disk, &mut blocks);
         what(&mut change)?;
         *self = change.commit()?;
         Ok(())
     }
-}
 
-impl FileSystem for DeltaFs {
-    fn name(&self) -> &'static str {
-        "DeltaFS"
-    }
-
-    fn writable(&self) -> bool {
-        true
-    }
-
-    fn free_bytes(&mut self, _: &mut dyn Disk) -> Result<u64> {
-        Ok(self.get(FREE) * BLOCK as u64)
-    }
-
-    fn stat(&mut self, disk: &mut dyn Disk, path: &str) -> Result<Entry> {
-        Ok(self.resolve(disk, path)?.entry())
-    }
-
-    fn list(&mut self, disk: &mut dyn Disk, path: &str, visit: Visit) -> Result<()> {
+    fn list_from<S: Source + ?Sized>(&self, disk: &mut S, path: &str, visit: Visit) -> Result<()> {
         let dir = self.resolve(disk, path)?;
         if !dir.is_dir() {
             return Err(Error::NotDir);
         }
         let mut data = [0; BLOCK];
+        // Neighbours in a directory are often neighbours in the table of inodes too.
+        let (mut table, mut loaded) = ([0; BLOCK], 0);
         for block in dir.blocks() {
-            read_block(disk, block, &mut data)?;
+            disk.load(block, &mut data)?;
             for entry in names(&data).filter(|e| !e.name.is_empty()) {
-                let inode = self.inode(disk, entry.inode)?;
+                let (block, offset) = self.inode_position(entry.inode)?;
+                if block != loaded {
+                    disk.load(block, &mut table)?;
+                    loaded = block;
+                }
+                let inode = Inode::decode(&table[offset..offset + INODE_BYTES]);
+                if inode.kind == UNUSED {
+                    return Err(Error::Damaged);
+                }
                 visit(
                     core::str::from_utf8(entry.name).unwrap_or("?"),
                     inode.entry(),
@@ -436,9 +480,9 @@ impl FileSystem for DeltaFs {
         Ok(())
     }
 
-    fn read(
-        &mut self,
-        disk: &mut dyn Disk,
+    fn read_from<S: Source + ?Sized>(
+        &self,
+        disk: &mut S,
         path: &str,
         offset: u64,
         out: &mut [u8],
@@ -460,11 +504,11 @@ impl FileSystem for DeltaFs {
                 if skip == 0 && rest >= BLOCK {
                     // Whole blocks go directly to the caller.
                     let whole = rest - rest % BLOCK;
-                    disk.read(block * SECTORS_PER_BLOCK, &mut part[..whole])?;
+                    disk.contents(block * SECTORS_PER_BLOCK, &mut part[..whole])?;
                     done += whole;
                 } else {
                     let mut data = [0; BLOCK];
-                    read_block(disk, block, &mut data)?;
+                    disk.contents(block * SECTORS_PER_BLOCK, &mut data)?;
                     let count = rest.min(BLOCK - skip);
                     part[..count].copy_from_slice(&data[skip..skip + count]);
                     done += count;
@@ -473,6 +517,72 @@ impl FileSystem for DeltaFs {
             extent_start += bytes;
         }
         Ok(done)
+    }
+}
+
+/// Writes inside a file. Does not wait for the disk.
+fn write_inside(disk: &mut dyn Disk, inode: &Inode, offset: u64, data: &[u8]) -> Result<()> {
+    if inode.is_dir() {
+        return Err(Error::IsDir);
+    }
+    let end = offset + data.len() as u64;
+    if !offset.is_multiple_of(BLOCK as u64) || end > inode.size {
+        return Err(Error::BadName);
+    }
+    let (mut done, mut extent_start) = (0, 0);
+    for &(start, blocks) in inode.extents() {
+        let bytes = u64::from(blocks) * BLOCK as u64;
+        let at = offset + done as u64;
+        if done < data.len() && at < extent_start + bytes {
+            let block = start + (at - extent_start) / BLOCK as u64;
+            let count = ((extent_start + bytes - at) as usize).min(data.len() - done);
+            let part = &data[done..done + count];
+            let whole = count - count % BLOCK;
+            if whole > 0 {
+                disk.write(block * SECTORS_PER_BLOCK, &part[..whole])?;
+            }
+            if whole < count {
+                // The end of the file: the rest of its last block is not part of it.
+                let mut last = [0; BLOCK];
+                last[..count - whole].copy_from_slice(&part[whole..]);
+                write_block(disk, block + (whole / BLOCK) as u64, &last)?;
+            }
+            done += count;
+        }
+        extent_start += bytes;
+    }
+    Ok(())
+}
+
+impl FileSystem for DeltaFs {
+    fn name(&self) -> &'static str {
+        "DeltaFS"
+    }
+
+    fn writable(&self) -> bool {
+        true
+    }
+
+    fn free_bytes(&mut self, _: &mut dyn Disk) -> Result<u64> {
+        Ok(self.get(FREE) * BLOCK as u64)
+    }
+
+    fn stat(&mut self, disk: &mut dyn Disk, path: &str) -> Result<Entry> {
+        Ok(self.resolve(disk, path)?.entry())
+    }
+
+    fn list(&mut self, disk: &mut dyn Disk, path: &str, visit: Visit) -> Result<()> {
+        self.list_from(disk, path, visit)
+    }
+
+    fn read(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize> {
+        self.read_from(disk, path, offset, out)
     }
 
     fn write(&mut self, disk: &mut dyn Disk, path: &str, data: &[u8]) -> Result<()> {
@@ -493,35 +603,7 @@ impl FileSystem for DeltaFs {
         data: &[u8],
     ) -> Result<()> {
         let inode = self.resolve(disk, path)?;
-        if inode.is_dir() {
-            return Err(Error::IsDir);
-        }
-        let end = offset + data.len() as u64;
-        if !offset.is_multiple_of(BLOCK as u64) || end > inode.size {
-            return Err(Error::BadName);
-        }
-        let (mut done, mut extent_start) = (0, 0);
-        for &(start, blocks) in inode.extents() {
-            let bytes = u64::from(blocks) * BLOCK as u64;
-            let at = offset + done as u64;
-            if done < data.len() && at < extent_start + bytes {
-                let block = start + (at - extent_start) / BLOCK as u64;
-                let count = ((extent_start + bytes - at) as usize).min(data.len() - done);
-                let part = &data[done..done + count];
-                let whole = count - count % BLOCK;
-                if whole > 0 {
-                    disk.write(block * SECTORS_PER_BLOCK, &part[..whole])?;
-                }
-                if whole < count {
-                    // The end of the file: the rest of its last block is not part of it.
-                    let mut last = [0; BLOCK];
-                    last[..count - whole].copy_from_slice(&part[whole..]);
-                    write_block(disk, block + (whole / BLOCK) as u64, &last)?;
-                }
-                done += count;
-            }
-            extent_start += bytes;
-        }
+        write_inside(disk, &inode, offset, data)?;
         disk.flush()
     }
 
@@ -537,16 +619,10 @@ impl FileSystem for DeltaFs {
     }
 
     fn set_label(&mut self, disk: &mut dyn Disk, label: &str) -> Result<()> {
-        let mut end = label.len().min(CHECKSUM - LABEL - 1);
-        while !label.is_char_boundary(end) {
-            end -= 1;
-        }
-        let mut change = Change::new(*self, disk);
-        let field = &mut change.fs.superblock[LABEL..CHECKSUM];
-        field.fill(0);
-        field[..end].copy_from_slice(&label.as_bytes()[..end]);
-        *self = change.commit()?;
-        Ok(())
+        self.change(disk, |change| {
+            change.set_label(label);
+            Ok(())
+        })
     }
 
     fn make_dir(&mut self, disk: &mut dyn Disk, path: &str) -> Result<()> {
@@ -564,19 +640,13 @@ impl FileSystem for DeltaFs {
     }
 
     fn batch(&mut self, disk: &mut dyn Disk, batch: &Batch) -> Result<()> {
-        let mut change = Change::new(*self, disk);
+        let mut blocks = Blocks::EMPTY;
+        let mut change = Change::new(*self, disk, &mut blocks);
         let result = batch.each(|step| {
             if change.is_full() {
                 change.commit()?;
             }
-            match step {
-                Step::Write(path, data) => change.store(path, data.len() as u64, Some(data)),
-                Step::MakeDir(path) => change.make_dir(path),
-                Step::Remove(path) => match change.remove(path) {
-                    Err(Error::NotFound | Error::NotEmpty) => Ok(()),
-                    other => other,
-                },
-            }
+            change.step(&step)
         });
         // After an error, what was not committed is forgotten.
         *self = match result {
@@ -587,32 +657,12 @@ impl FileSystem for DeltaFs {
     }
 
     fn rename(&mut self, disk: &mut dyn Disk, from: &str, to: &str) -> Result<()> {
-        let (parent, name) = self.parent(disk, from)?;
-        let (id, (block, offset)) = self.find(disk, &parent, name)?.ok_or(Error::NotFound)?;
-        let (target, new_name) = self.parent(disk, to)?;
-        if self.find(disk, &target, new_name)?.is_some() {
-            return Err(Error::Exists);
-        }
-        // A directory cannot be moved into itself.
-        let parts = |path| str::split(path, '/').filter(|n| !n.is_empty());
-        if parts(from).eq(parts(to).take(parts(from).count())) {
-            return Err(Error::BadName);
-        }
-        let inode = self.inode(disk, id)?;
-        let mut change = Change::new(*self, disk);
-        change.block(block)?[offset..offset + NAME_BYTES].fill(0);
-        change.add_name(target, &inode, new_name)?;
-        *self = change.commit()?;
-        Ok(())
+        self.change(disk, |change| change.rename(from, to))
     }
 }
 
-/// Metadata blocks of one change, written together.
-struct Change<'a> {
-    fs: DeltaFs,
-    /// As it is on the disk.
-    saved: DeltaFs,
-    disk: &'a mut dyn Disk,
+/// Changed metadata that is not on the disk yet.
+struct Blocks {
     targets: [u64; CHANGE_BLOCKS],
     data: [Block; CHANGE_BLOCKS],
     len: usize,
@@ -623,14 +673,69 @@ struct Change<'a> {
     fresh: Ranges,
 }
 
-/// First block and number of blocks of a few parts of the disk.
-#[derive(Default)]
+impl Blocks {
+    const EMPTY: Self = Self {
+        targets: [0; _],
+        data: [[0; _]; _],
+        len: 0,
+        freed: Ranges::EMPTY,
+        fresh: Ranges::EMPTY,
+    };
+
+    fn position(&self, block: u64) -> Option<usize> {
+        self.targets[..self.len].iter().position(|t| *t == block)
+    }
+
+    /// Reads a block with the changes made so far.
+    fn load(&self, disk: &mut dyn Disk, block: u64, data: &mut Block) -> Result<()> {
+        match self.position(block) {
+            Some(index) => {
+                *data = self.data[index];
+                Ok(())
+            }
+            None => read_block(disk, block, data),
+        }
+    }
+
+    fn copy_from(&mut self, other: &Self) {
+        self.len = other.len;
+        self.targets = other.targets;
+        self.data[..other.len].copy_from_slice(&other.data[..other.len]);
+        self.freed = other.freed;
+        self.fresh = other.fresh;
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.freed = Ranges::EMPTY;
+        self.fresh = Ranges::EMPTY;
+    }
+}
+
+/// Metadata blocks of one change, written together.
+struct Change<'a> {
+    fs: DeltaFs,
+    /// As it is on the disk.
+    saved: DeltaFs,
+    disk: &'a mut dyn Disk,
+    blocks: &'a mut Blocks,
+    /// Of [`Grouped`].
+    group: Option<&'a mut Group>,
+}
+
+/// First block and number of blocks of some parts of the disk.
+#[derive(Clone, Copy)]
 struct Ranges {
-    list: [(u64, u32); 32],
+    list: [(u64, u32); 128],
     len: usize,
 }
 
 impl Ranges {
+    const EMPTY: Self = Self {
+        list: [(0, 0); _],
+        len: 0,
+    };
+
     /// Returns whether there was room.
     fn add(&mut self, start: u64, blocks: u32) -> bool {
         let place = self.list.get_mut(self.len);
@@ -652,50 +757,53 @@ impl Ranges {
 }
 
 /// The disk as it will be after the change, to look for files in it.
-impl Disk for Change<'_> {
-    fn sectors(&self) -> u64 {
-        self.disk.sectors()
+impl Source for Change<'_> {
+    fn load(&mut self, block: u64, data: &mut Block) -> Result<()> {
+        self.blocks.load(self.disk, block, data)
     }
 
-    /// `data` is one block.
-    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
-        let block = lba / SECTORS_PER_BLOCK;
-        match self.targets[..self.len].iter().position(|t| *t == block) {
-            Some(index) => {
-                data.copy_from_slice(&self.data[index]);
-                Ok(())
-            }
-            None => self.disk.read(lba, data),
+    fn contents(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        self.disk.read(lba, data)
+    }
+
+    fn marks(&mut self, block: u64) -> Result<Option<Marks>> {
+        match &mut self.group {
+            Some(group) => group.names.of(self.blocks, self.disk, block).map(Some),
+            None => Ok(None),
         }
-    }
-
-    fn write(&mut self, _: u64, _: &[u8]) -> Result<()> {
-        Err(Error::ReadOnly)
-    }
-
-    fn flush(&mut self) -> Result<()> {
-        Ok(())
     }
 }
 
 impl<'a> Change<'a> {
-    fn new(fs: DeltaFs, disk: &'a mut dyn Disk) -> Self {
+    fn new(fs: DeltaFs, disk: &'a mut dyn Disk, blocks: &'a mut Blocks) -> Self {
         Self {
             fs,
             saved: fs,
             disk,
-            targets: [0; CHANGE_BLOCKS],
-            data: [[0; BLOCK]; CHANGE_BLOCKS],
-            len: 0,
-            freed: Ranges::default(),
-            fresh: Ranges::default(),
+            blocks,
+            group: None,
         }
     }
 
     /// Whether another file may not fit into this change.
     fn is_full(&self) -> bool {
-        self.len + STEP_BLOCKS > CHANGE_BLOCKS || self.freed.len + EXTENTS > self.freed.list.len()
+        let freed = &self.blocks.freed;
+        self.blocks.len + STEP_BLOCKS > CHANGE_BLOCKS || freed.len + EXTENTS > freed.list.len()
     }
+
+    fn step(&mut self, step: &Step) -> Result<()> {
+        match *step {
+            Step::Write(path, data) => self.store(path, data.len() as u64, Some(data)),
+            Step::MakeDir(path) => self.make_dir(path),
+            Step::Remove(path) => match self.remove(path) {
+                Err(Error::NotFound | Error::NotEmpty) => Ok(()),
+                other => other,
+            },
+        }
+    }
+
+    // In the following, everything that may run out of room comes before the first change of a
+    // `fresh` block: that one cannot be taken back (see `Grouped::step`).
 
     /// Creates or replaces a file of `size` bytes, with `data` or with contents written later.
     fn store(&mut self, path: &str, size: u64, data: Option<&[u8]>) -> Result<()> {
@@ -757,7 +865,8 @@ impl<'a> Change<'a> {
         }
         let start = self.allocate(1)?;
         write_block(self.disk, start, &[0; BLOCK])?;
-        self.fresh.add(start, 1);
+        self.forget_names(start);
+        self.blocks.fresh.add(start, 1);
         let kind = if name.ends_with(".hsapp") { APP } else { DIR };
         let mut inode = Inode::new(self.free_inode()?, kind, start, 1);
         if kind == APP {
@@ -776,25 +885,77 @@ impl<'a> Change<'a> {
         if inode.is_dir() {
             let mut data = [0; BLOCK];
             for block in inode.blocks() {
-                self.view(block, &mut data)?;
+                self.load(block, &mut data)?;
                 if names(&data).any(|entry| entry.inode != 0) {
                     return Err(Error::NotEmpty);
                 }
             }
         }
         self.release(&inode)?;
-        self.edit(block, offset, &[0; NAME_BYTES])?;
-        let (block, offset) = fs.inode_position(id)?;
-        self.edit(block, offset, &[0; INODE_BYTES])?;
+        let (table, place) = fs.inode_position(id)?;
+        self.edit(table, place, &[0; INODE_BYTES])?;
+        self.edit_name(block, offset, &[0; NAME_BYTES])?;
         let table = (id - 1) / INODES_PER_BLOCK;
         self.fs.used_inodes = self.fs.used_inodes.min(table);
         Ok(())
     }
 
+    /// Moves a file or directory to a path that is free.
+    fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        let fs = self.fs;
+        let (parent, name) = fs.parent(self, from)?;
+        let (id, (block, offset)) = fs.find(self, &parent, name)?.ok_or(Error::NotFound)?;
+        let (target, new_name) = fs.parent(self, to)?;
+        if fs.find(self, &target, new_name)?.is_some() {
+            return Err(Error::Exists);
+        }
+        // A directory cannot be moved into itself.
+        let parts = |path| str::split(path, '/').filter(|n| !n.is_empty());
+        if parts(from).eq(parts(to).take(parts(from).count())) {
+            return Err(Error::BadName);
+        }
+        let inode = fs.inode(self, id)?;
+        if !self.blocks.fresh.contain(block) {
+            self.block(block)?;
+        }
+        self.add_name(target, &inode, new_name)?;
+        self.edit_name(block, offset, &[0; NAME_BYTES])
+    }
+
+    fn set_label(&mut self, label: &str) {
+        let mut end = label.len().min(CHECKSUM - LABEL - 1);
+        while !label.is_char_boundary(end) {
+            end -= 1;
+        }
+        let field = &mut self.fs.superblock[LABEL..CHECKSUM];
+        field.fill(0);
+        field[..end].copy_from_slice(&label.as_bytes()[..end]);
+    }
+
+    /// Writes an entry of a directory.
+    fn edit_name(&mut self, block: u64, offset: usize, entry: &[u8; NAME_BYTES]) -> Result<()> {
+        self.edit(block, offset, entry)?;
+        if let Some(group) = &mut self.group {
+            let len = usize::from(entry[9]).min(MAX_NAME);
+            let mark = match u64_at(entry, 0) {
+                0 => 0,
+                _ => mark_of(&entry[10..10 + len]),
+            };
+            group.names.set(block, offset / NAME_BYTES, mark);
+        }
+        Ok(())
+    }
+
+    fn forget_names(&mut self, block: u64) {
+        if let Some(group) = &mut self.group {
+            group.names.forget(block);
+        }
+    }
+
     /// Writes `bytes` into a metadata block.
     fn edit(&mut self, block: u64, offset: usize, bytes: &[u8]) -> Result<()> {
         let place = offset..offset + bytes.len();
-        if self.fresh.contain(block) {
+        if self.blocks.fresh.contain(block) {
             let mut data = [0; BLOCK];
             read_block(self.disk, block, &mut data)?;
             data[place].copy_from_slice(bytes);
@@ -806,31 +967,25 @@ impl<'a> Change<'a> {
 
     /// Metadata block to be changed.
     fn block(&mut self, block: u64) -> Result<&mut Block> {
-        let known = self.targets[..self.len].iter().position(|t| *t == block);
-        let index = match known {
+        if let Some(group) = &mut self.group {
+            group.remember(self.blocks);
+        }
+        let blocks = &mut *self.blocks;
+        let index = match blocks.position(block) {
             Some(index) => index,
             None => {
-                if self.len == CHANGE_BLOCKS {
+                // `commit` needs the superblock.
+                let last = usize::from(block != 0 && blocks.position(0).is_none());
+                if blocks.len + last >= CHANGE_BLOCKS {
                     return Err(Error::NoSpace);
                 }
-                read_block(self.disk, block, &mut self.data[self.len])?;
-                self.targets[self.len] = block;
-                self.len += 1;
-                self.len - 1
+                read_block(self.disk, block, &mut blocks.data[blocks.len])?;
+                blocks.targets[blocks.len] = block;
+                blocks.len += 1;
+                blocks.len - 1
             }
         };
-        Ok(&mut self.data[index])
-    }
-
-    /// Reads a metadata block including the changes made so far.
-    fn view(&mut self, block: u64, out: &mut Block) -> Result<()> {
-        match self.targets[..self.len].iter().position(|t| *t == block) {
-            Some(index) => {
-                *out = self.data[index];
-                Ok(())
-            }
-            None => read_block(self.disk, block, out),
-        }
+        Ok(&mut blocks.data[index])
     }
 
     /// Finds and marks consecutive free blocks.
@@ -842,7 +997,7 @@ impl<'a> Change<'a> {
         while block < self.fs.get(TOTAL) {
             let (position, bit) = self.fs.bitmap_position(block);
             if position != loaded {
-                self.view(position, &mut bitmap)?;
+                self.load(position, &mut bitmap)?;
                 loaded = position;
             }
             if bit % 8 == 0 && bitmap[bit / 8] == 0xFF {
@@ -890,14 +1045,15 @@ impl<'a> Change<'a> {
 
     fn release(&mut self, inode: &Inode) -> Result<()> {
         for &(start, blocks) in inode.extents().iter().filter(|part| part.1 > 0) {
-            if !self.freed.add(start, blocks) {
-                return Err(Error::NoSpace);
-            }
             // The change needs room for the bitmap at its end.
-            for block in [start, start.saturating_add(u64::from(blocks) - 1)] {
-                if block < self.fs.get(TOTAL) {
-                    self.block(self.fs.bitmap_position(block).0)?;
-                }
+            let end = start.saturating_add(blocks.into()).min(self.fs.get(TOTAL));
+            let mut block = start;
+            while block < end {
+                self.block(self.fs.bitmap_position(block).0)?;
+                block = (block / BITS_PER_BLOCK + 1) * BITS_PER_BLOCK;
+            }
+            if !self.blocks.freed.add(start, blocks) {
+                return Err(Error::NoSpace);
             }
         }
         Ok(())
@@ -905,7 +1061,7 @@ impl<'a> Change<'a> {
 
     /// Marks what was released as free.
     fn free(&mut self) -> Result<()> {
-        for (start, blocks) in core::mem::take(&mut self.freed).ranges() {
+        for (start, blocks) in core::mem::replace(&mut self.blocks.freed, Ranges::EMPTY).ranges() {
             self.mark(start, blocks, false)?;
             self.fs.used_blocks = self.fs.used_blocks.min(start);
         }
@@ -915,7 +1071,7 @@ impl<'a> Change<'a> {
     fn free_inode(&mut self) -> Result<u64> {
         let mut data = [0; BLOCK];
         for i in self.fs.used_inodes..self.fs.get(INODE_COUNT).div_ceil(INODES_PER_BLOCK) {
-            self.view(self.fs.get(INODES) + i, &mut data)?;
+            self.load(self.fs.get(INODES) + i, &mut data)?;
             let mut inodes = data.as_chunks::<INODE_BYTES>().0.iter();
             if let Some(index) = inodes.position(|inode| inode[8] == UNUSED) {
                 self.fs.used_inodes = i;
@@ -942,8 +1098,14 @@ impl<'a> Change<'a> {
         let mut data = [0; BLOCK];
         let mut place = None;
         for block in dir.blocks() {
-            self.view(block, &mut data)?;
-            if let Some(index) = names(&data).position(|entry| entry.inode == 0) {
+            let free = match self.marks(block)? {
+                Some(marks) => marks.iter().position(|mark| *mark == 0),
+                None => {
+                    self.load(block, &mut data)?;
+                    names(&data).position(|entry| entry.inode == 0)
+                }
+            };
+            if let Some(index) = free {
                 place = Some((block, index * NAME_BYTES));
                 break;
             }
@@ -956,8 +1118,9 @@ impl<'a> Change<'a> {
                 let start = self.allocate(blocks)?;
                 for i in 0..u64::from(blocks) {
                     write_block(self.disk, start + i, &[0; BLOCK])?;
+                    self.forget_names(start + i);
                 }
-                self.fresh.add(start, blocks);
+                self.blocks.fresh.add(start, blocks);
                 dir.extents[dir.extent_count] = (start, blocks);
                 dir.extent_count += 1;
                 self.put_inode(&dir)?;
@@ -970,7 +1133,7 @@ impl<'a> Change<'a> {
         entry[8] = inode.kind;
         entry[9] = name.len() as u8;
         entry[10..10 + name.len()].copy_from_slice(name.as_bytes());
-        self.edit(block, offset, &entry)
+        self.edit_name(block, offset, &entry)
     }
 
     /// Makes the change permanent and returns the new state of the file system. Another change can
@@ -986,17 +1149,19 @@ impl<'a> Change<'a> {
         put(&mut header, 0, *TRANSACTION);
         put(&mut header, 4, COMMITTED.to_le_bytes());
         put(&mut header, 8, self.fs.get(SEQUENCE).to_le_bytes());
-        put(&mut header, 16, (self.len as u32).to_le_bytes());
-        for (i, target) in self.targets[..self.len].iter().enumerate() {
+        let blocks = &mut *self.blocks;
+        let len = blocks.len;
+        put(&mut header, 16, (len as u32).to_le_bytes());
+        for (i, target) in blocks.targets[..len].iter().enumerate() {
             put(&mut header, 24 + i * 8, target.to_le_bytes());
         }
         let journal = self.fs.get(JOURNAL);
-        if self.fs.get(JOURNAL_LEN) <= self.len as u64 {
+        if self.fs.get(JOURNAL_LEN) <= len as u64 {
             return Err(Error::NoSpace);
         }
         let mut checksum = crc32(!0, &header[16..20]);
-        checksum = crc32(checksum, &header[24..24 + self.len * 8]);
-        for (i, data) in self.data[..self.len].iter().enumerate() {
+        checksum = crc32(checksum, &header[24..24 + len * 8]);
+        for (i, data) in blocks.data[..len].iter().enumerate() {
             checksum = crc32(checksum, data);
             write_block(self.disk, journal + 1 + i as u64, data)?;
         }
@@ -1006,14 +1171,297 @@ impl<'a> Change<'a> {
         write_block(self.disk, journal, &header)?;
         self.disk.flush()?;
 
-        for (target, data) in self.targets.iter().zip(&self.data).take(self.len) {
+        for (target, data) in blocks.targets.iter().zip(&blocks.data).take(len) {
             write_block(self.disk, *target, data)?;
         }
         finish_journal(self.disk, journal, &mut header)?;
         self.saved = self.fs;
-        self.fresh = Ranges::default();
-        self.len = 0;
+        blocks.clear();
         Ok(self.fs)
+    }
+}
+
+/// Memory of [`Grouped`].
+pub struct Waiting {
+    blocks: Blocks,
+    group: Group,
+}
+
+impl Waiting {
+    pub const EMPTY: Self = Self {
+        blocks: Blocks::EMPTY,
+        group: Group {
+            before: Blocks::EMPTY,
+            remembered: false,
+            names: KnownNames {
+                blocks: [0; _],
+                marks: [[0; _]; _],
+            },
+        },
+    };
+}
+
+struct Group {
+    /// As it was before the present step, which may fail.
+    before: Blocks,
+    remembered: bool,
+    names: KnownNames,
+}
+
+impl Group {
+    fn remember(&mut self, blocks: &Blocks) {
+        if !self.remembered {
+            self.before.copy_from(blocks);
+            self.remembered = true;
+        }
+    }
+}
+
+const KNOWN_BLOCKS: usize = 2048;
+
+/// [`Marks`] of blocks of directories. Each block has one place here.
+struct KnownNames {
+    blocks: [u64; KNOWN_BLOCKS],
+    marks: [Marks; KNOWN_BLOCKS],
+}
+
+impl KnownNames {
+    fn of(&mut self, blocks: &Blocks, disk: &mut dyn Disk, block: u64) -> Result<Marks> {
+        let place = block as usize % KNOWN_BLOCKS;
+        if self.blocks[place] != block {
+            let mut data = [0; BLOCK];
+            blocks.load(disk, block, &mut data)?;
+            self.marks[place] = marks_in(&data);
+            self.blocks[place] = block;
+        }
+        Ok(self.marks[place])
+    }
+
+    fn set(&mut self, block: u64, index: usize, mark: u32) {
+        let place = block as usize % KNOWN_BLOCKS;
+        if self.blocks[place] == block {
+            self.marks[place][index] = mark;
+        }
+    }
+
+    fn forget(&mut self, block: u64) {
+        let place = block as usize % KNOWN_BLOCKS;
+        if self.blocks[place] == block {
+            self.blocks[place] = 0;
+        }
+    }
+}
+
+/// DeltaFS that collects changes in memory and writes many of them with one entry of the journal:
+/// each entry waits three times until the disk has really written everything, which takes longer
+/// than all the rest. [`FileSystem::sync`] writes what waits; a power failure before that loses
+/// it, but the disk is always as after one of the changes.
+pub struct Grouped {
+    fs: DeltaFs,
+    memory: &'static mut Waiting,
+    /// Contents of files were written that a power failure may still take away.
+    unflushed: bool,
+    /// The disk failed, so nothing more is written.
+    broken: bool,
+}
+
+/// The disk with the changes that wait.
+struct View<'a> {
+    disk: &'a mut dyn Disk,
+    memory: &'a mut Waiting,
+}
+
+impl Source for View<'_> {
+    fn load(&mut self, block: u64, data: &mut Block) -> Result<()> {
+        self.memory.blocks.load(self.disk, block, data)
+    }
+
+    fn contents(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        self.disk.read(lba, data)
+    }
+
+    fn marks(&mut self, block: u64) -> Result<Option<Marks>> {
+        let Waiting { blocks, group } = &mut *self.memory;
+        group.names.of(blocks, self.disk, block).map(Some)
+    }
+}
+
+impl Grouped {
+    pub fn new(fs: DeltaFs, memory: &'static mut Waiting) -> Self {
+        Self {
+            fs,
+            memory,
+            unflushed: false,
+            broken: false,
+        }
+    }
+
+    pub fn role(&self) -> u32 {
+        self.fs.role()
+    }
+
+    fn view<'a>(&'a mut self, disk: &'a mut dyn Disk) -> (DeltaFs, View<'a>) {
+        let memory = &mut *self.memory;
+        (self.fs, View { disk, memory })
+    }
+
+    /// Does one change completely or not at all. If there is no room for it, the others are
+    /// written first.
+    fn step(
+        &mut self,
+        disk: &mut dyn Disk,
+        what: impl Fn(&mut Change) -> Result<()>,
+    ) -> Result<()> {
+        if self.broken {
+            return Err(Error::Io);
+        }
+        loop {
+            let Waiting { blocks, group } = &mut *self.memory;
+            group.remembered = false;
+            let mut change = Change::new(self.fs, disk, blocks);
+            change.group = Some(group);
+            let result = what(&mut change);
+            let fs = change.fs;
+            let Err(error) = result else {
+                self.fs = fs;
+                self.unflushed |= group.remembered;
+                return Ok(());
+            };
+            if group.remembered {
+                for block in &blocks.targets[..blocks.len] {
+                    group.names.forget(*block);
+                }
+                blocks.copy_from(&group.before);
+            }
+            if error != Error::NoSpace || blocks.len == 0 {
+                return Err(error);
+            }
+            self.commit(disk)?;
+        }
+    }
+
+    fn commit(&mut self, disk: &mut dyn Disk) -> Result<()> {
+        if self.memory.blocks.len == 0 {
+            return Ok(());
+        }
+        let mut change = Change::new(self.fs, disk, &mut self.memory.blocks);
+        match change.commit() {
+            Ok(fs) => {
+                self.fs = fs;
+                self.unflushed = false;
+                Ok(())
+            }
+            Err(error) => {
+                // What the disk has now is not known, only that it can be mounted.
+                self.memory.blocks.clear();
+                self.memory.group.names.blocks = [0; _];
+                match DeltaFs::mount(disk) {
+                    Ok(fs) => self.fs = fs,
+                    Err(_) => self.broken = true,
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+impl FileSystem for Grouped {
+    fn name(&self) -> &'static str {
+        self.fs.name()
+    }
+
+    fn label(&self) -> &str {
+        self.fs.label()
+    }
+
+    fn writable(&self) -> bool {
+        !self.broken
+    }
+
+    fn free_bytes(&mut self, _: &mut dyn Disk) -> Result<u64> {
+        let freed = self.memory.blocks.freed.ranges();
+        let freed: u64 = freed.map(|(_, blocks)| u64::from(blocks)).sum();
+        Ok((self.fs.get(FREE) + freed) * BLOCK as u64)
+    }
+
+    fn stat(&mut self, disk: &mut dyn Disk, path: &str) -> Result<Entry> {
+        let (fs, mut view) = self.view(disk);
+        Ok(fs.resolve(&mut view, path)?.entry())
+    }
+
+    fn list(&mut self, disk: &mut dyn Disk, path: &str, visit: Visit) -> Result<()> {
+        let (fs, mut view) = self.view(disk);
+        fs.list_from(&mut view, path, visit)
+    }
+
+    fn read(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize> {
+        let (fs, mut view) = self.view(disk);
+        fs.read_from(&mut view, path, offset, out)
+    }
+
+    fn write(&mut self, disk: &mut dyn Disk, path: &str, data: &[u8]) -> Result<()> {
+        self.step(disk, |change| {
+            change.store(path, data.len() as u64, Some(data))
+        })
+    }
+
+    fn create(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        self.step(disk, |change| change.store(path, size, None))
+    }
+
+    fn write_at(
+        &mut self,
+        disk: &mut dyn Disk,
+        path: &str,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        let (fs, mut view) = self.view(disk);
+        let inode = fs.resolve(&mut view, path)?;
+        self.unflushed = true;
+        write_inside(disk, &inode, offset, data)
+    }
+
+    fn make_dir(&mut self, disk: &mut dyn Disk, path: &str) -> Result<()> {
+        self.step(disk, |change| change.make_dir(path))
+    }
+
+    fn remove(&mut self, disk: &mut dyn Disk, path: &str) -> Result<()> {
+        self.step(disk, |change| change.remove(path))
+    }
+
+    fn batch(&mut self, disk: &mut dyn Disk, batch: &Batch) -> Result<()> {
+        batch.each(|step| self.step(disk, |change| change.step(&step)))
+    }
+
+    fn rename(&mut self, disk: &mut dyn Disk, from: &str, to: &str) -> Result<()> {
+        self.step(disk, |change| change.rename(from, to))
+    }
+
+    fn set_label(&mut self, disk: &mut dyn Disk, label: &str) -> Result<()> {
+        self.step(disk, |change| {
+            change.set_label(label);
+            change.block(0).map(drop)
+        })
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.unflushed || self.memory.blocks.len > 0
+    }
+
+    fn sync(&mut self, disk: &mut dyn Disk) -> Result<()> {
+        let result = self.commit(disk);
+        // Trying again would not bring back what a broken disk has lost.
+        if core::mem::take(&mut self.unflushed) {
+            return result.and(disk.flush());
+        }
+        result
     }
 }
 
@@ -1026,13 +1474,25 @@ fn finish_journal(disk: &mut dyn Disk, journal: u64, header: &mut Block) -> Resu
     write_block(disk, journal, header)
 }
 
-/// Continues a checksum. Start with `!0` and invert the result.
-pub fn crc32(mut crc: u32, data: &[u8]) -> u32 {
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
+/// What each value of a byte does to a checksum.
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let (mut crc, mut bit) = (byte as u32, 0);
+        while bit < 8 {
             crc = crc >> 1 ^ (crc & 1).wrapping_neg() & 0xEDB8_8320;
+            bit += 1;
         }
+        table[byte] = crc;
+        byte += 1;
     }
-    crc
+    table
+};
+
+/// Continues a checksum. Start with `!0` and invert the result.
+pub fn crc32(crc: u32, data: &[u8]) -> u32 {
+    data.iter().fold(crc, |crc, byte| {
+        crc >> 8 ^ CRC_TABLE[usize::from(crc as u8 ^ *byte)]
+    })
 }

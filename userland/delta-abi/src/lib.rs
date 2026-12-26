@@ -732,6 +732,9 @@ pub const HOST_KERNEL_TAKE: u32 = 2;
 /// The next start is with the new kernel.
 pub const HOST_KERNEL_TAKEN: u32 = 3;
 pub const HOST_KERNEL_FAILED: u32 = 4;
+/// Standard edition: 1st Setup asks `svc.host` what the app that runs this virtual machine has told
+/// about its computer. The reply is [`HostAbout`] with the same tag.
+pub const MSG_HOST_ABOUT: u64 = 0x7C3;
 pub const MSG_DESKTOP_POWER: u64 = 0x708;
 pub const MSG_DESKTOP_SET_MENU: u64 = 0x709;
 pub const MSG_DESKTOP_OPEN_MENU: u64 = 0x70A;
@@ -2497,6 +2500,38 @@ pub struct HostKernel {
     pub state: u32,
     /// SHA-256 of the file.
     pub sum: [u8; 32],
+}
+
+/// Reply of [`MSG_HOST_ABOUT`]: the computer that runs this virtual machine.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostAbout {
+    /// 0 as long as the app has told nothing.
+    pub known: u32,
+    /// Minutes that its clock is ahead of UTC now.
+    pub utc_offset: i32,
+    /// Its language, such as `pl`.
+    pub language: [u8; 2],
+    pub zone_len: u16,
+    /// The name of its time zone, such as `Europe/Warsaw`.
+    pub zone: [u8; 40],
+}
+
+impl HostAbout {
+    pub const fn empty() -> Self {
+        Self {
+            known: 0,
+            utc_offset: 0,
+            language: [0; 2],
+            zone_len: 0,
+            zone: [0; 40],
+        }
+    }
+
+    pub fn zone(&self) -> &str {
+        let zone = &self.zone[..usize::from(self.zone_len).min(self.zone.len())];
+        core::str::from_utf8(zone).unwrap_or("")
+    }
 }
 
 /// Memory for [`MSG_HOST_MEMORY`]. The first one has at least [`host_gpu::WORDS`] 32-bit words for

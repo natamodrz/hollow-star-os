@@ -20,10 +20,10 @@ use libdelta::delta_abi::power::{
 };
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, DesktopPacket, HOST_KERNEL_FILE, HOST_KERNEL_NONE, HOST_KERNEL_TAKE,
-    HOST_POINTER_IMAGE, HOST_POINTER_WORDS, HostKernel, HostMemory, IpcMessage, KbdDiagPacket,
-    MSG_DESKTOP_SET_MODE, MSG_HOST_3D, MSG_HOST_KERNEL, MSG_HOST_MEMORY, MSG_KBD_DIAG,
-    MSG_VFS_CHANGES, PciDeviceInfo, SVC_DESKTOP, SVC_HOST, SVC_POWER, SVC_VFS, VfsPacket, errno,
-    host_gpu, pack_msg, unpack_msg,
+    HOST_POINTER_IMAGE, HOST_POINTER_WORDS, HostAbout, HostKernel, HostMemory, IpcMessage,
+    KbdDiagPacket, MSG_DESKTOP_SET_MODE, MSG_HOST_3D, MSG_HOST_ABOUT, MSG_HOST_KERNEL,
+    MSG_HOST_MEMORY, MSG_KBD_DIAG, MSG_VFS_CHANGES, PciDeviceInfo, SVC_DESKTOP, SVC_HOST,
+    SVC_POWER, SVC_VFS, VfsPacket, errno, host_gpu, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, getpid, pci_devices, port_call, port_create, port_recv_timeout, port_reply,
@@ -52,6 +52,7 @@ const POINTER: u8 = 15;
 const MEMORY: u8 = 16;
 const DRAWING: u8 = 17;
 const KERNEL: u8 = 18;
+const ABOUT: u8 = 19;
 
 const HEAD: usize = 8;
 /// Bytes of a file in one message. Files are written in multiples of this.
@@ -114,6 +115,8 @@ struct Link {
     kernel: u32,
     /// Digest of a kernel that the app does not know yet.
     offered: Option<[u8; 32]>,
+    /// Language and time zone of the computer of the app.
+    about: HostAbout,
 }
 
 struct Program {
@@ -192,6 +195,7 @@ fn run() -> Result<()> {
         last: 0,
         kernel: HOST_KERNEL_NONE,
         offered: None,
+        about: HostAbout::empty(),
     };
     service_register(SVC_HOST, link.port)?;
     let input = memory(INPUT)?;
@@ -325,6 +329,20 @@ impl Link {
             KERNEL => {
                 if let Some((state, _)) = number(body) {
                     self.kernel = state;
+                }
+            }
+            ABOUT => {
+                if let Some((offset, rest)) = number(body)
+                    && let Some((language, zone)) = rest.split_first_chunk()
+                {
+                    self.about = HostAbout::empty();
+                    (self.about.known, self.about.language) = (1, *language);
+                    self.about.utc_offset = offset as i32;
+                    // A name that does not fit is none that the system knows.
+                    if let Some(place) = self.about.zone.get_mut(..zone.len()) {
+                        place.copy_from_slice(zone);
+                        self.about.zone_len = zone.len() as u16;
+                    }
                 }
             }
             PUT => {
@@ -728,6 +746,7 @@ impl Link {
                     }
                     pack_msg(MSG_HOST_KERNEL, &kernel)
                 }
+                MSG_HOST_ABOUT => pack_msg(MSG_HOST_ABOUT, &self.about),
                 MSG_POWER_STATUS => pack_msg(MSG_POWER_ACK, &self.battery),
                 MSG_KBD_DIAG => pack_msg(MSG_POWER_ACK, &KbdDiagPacket::empty()),
                 _ => IpcMessage::new(MSG_POWER_ACK),

@@ -4,10 +4,13 @@
 //! First start: the user chooses a language, makes the first account, may add more accounts and
 //! learns the first steps. Systems from before the accounts only make the account. On a system
 //! started from a USB stick, disc or the network, which forgets everything, the user tries the
-//! system with a ready account or installs it instead.
+//! system with a ready account or installs it instead. In a window of Hollow Star VM it takes the
+//! language and the time zone of the Mac and explains how both work together.
 
 mod account;
+mod host;
 
+use host::Host;
 use libdelta::delta_abi::{KeyCode, errno};
 use libdelta::{fs, println, spawn_elf, try_wait_pid};
 use libdelta_ui::accounts::{self as people, Form};
@@ -25,6 +28,7 @@ const MARGIN: i32 = 28;
 /// Only systems that can be installed have these files, and the program that installs them.
 const PAYLOAD: &str = "/system/install";
 const INSTALLER: &str = "/user/desktop/Install.hsapp/exec";
+const INSTALLER_FOLDER: &str = "/user/desktop/Install.hsapp";
 /// The account for trying the system.
 const DEMO: &str = "demo";
 
@@ -68,6 +72,47 @@ const HINTS: [[&str; 4]; 6] = [
     ],
 ];
 
+/// These have other names on the keyboard of a Mac: the row, and the key in both languages.
+const MAC_KEYS: [(usize, [&str; 2]); 3] = [
+    (2, ["Left Command", "Lewy Command"]),
+    (3, ["Option + Tab", "Option + Tab"]),
+    (4, ["Right Option + letter", "Prawy Option + litera"]),
+];
+
+/// How the system and the Mac work together, in both languages.
+const TOGETHER: [[&str; 4]; 5] = [
+    [
+        "Files",
+        "Pliki",
+        "drop them on the window, or open",
+        "upuść je na okno albo otwórz",
+    ],
+    [
+        "",
+        "",
+        "Files, Network, Mac folder",
+        "Pliki, Sieć, Folder Maca",
+    ],
+    [
+        "Clipboard",
+        "Schowek",
+        "copy here and paste on the Mac, or back",
+        "skopiuj tu i wklej na Macu albo odwrotnie",
+    ],
+    [
+        "Command + key",
+        "Command + klawisz",
+        "is Ctrl + key here",
+        "działa tu jak Ctrl + klawisz",
+    ],
+    [
+        "Start again",
+        "Od nowa",
+        "menu Machine of the app erases and reinstalls",
+        "menu Maszyna formatuje i instaluje system",
+    ],
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Language,
@@ -76,6 +121,8 @@ enum Page {
     Account,
     /// More accounts, after the first one was made.
     Others,
+    /// Only in Hollow Star VM: how it works together with the Mac.
+    Mac,
     Hints,
 }
 
@@ -106,34 +153,38 @@ fn delta_main() -> usize {
     } else {
         Page::Language
     };
-    let live = fs::stat(PAYLOAD).is_ok() && fs::stat(INSTALLER).is_ok();
+    let live = host::is_live() && fs::stat(PAYLOAD).is_ok() && fs::stat(INSTALLER).is_ok();
+    let mut host = Host::default();
+    // The user has chosen the language.
+    let mut chosen = false;
     let mut purpose = Purpose::default();
     let mut form = FirstForm::default();
     // The form for more accounts, and their names.
     let mut other = Form::account(true);
     let mut added = people::People::read("");
     loop {
+        if page == Page::Language && host.look() && !chosen {
+            host.use_language();
+        }
         draw(
             &mut window.canvas(),
             page,
             &form,
             (&other, &added),
             &purpose,
+            &host,
             only_account,
         );
         window.present();
-        let event = window.event(if purpose.installer.is_some() {
-            200
-        } else {
-            1000
-        });
+        let waits = purpose.installer.is_some() || (page == Page::Language && !host.is_known());
+        let event = window.event(if waits { 200 } else { 1000 });
         if page == Page::Purpose {
-            page = purpose.react(event);
+            page = purpose.react(event, &host);
             continue;
         }
         if page == Page::Others {
             if others(event, &mut other, &mut added) {
-                page = Page::Hints;
+                page = if host.is_here { Page::Mac } else { Page::Hints };
             }
             continue;
         }
@@ -142,7 +193,8 @@ fn delta_main() -> usize {
             Some(Event::Key(KeyCode::Esc, _)) if !only_account => {
                 page = match page {
                     Page::Hints if purpose.demo => Page::Hints,
-                    Page::Hints => Page::Others,
+                    Page::Hints if host.is_here => Page::Mac,
+                    Page::Hints | Page::Mac => Page::Others,
                     _ => Page::Language,
                 };
                 false
@@ -152,6 +204,7 @@ fn delta_main() -> usize {
                 _,
             )) if page == Page::Language => {
                 i18n::set_polish(!i18n::polish());
+                chosen = true;
                 false
             }
             Some(Event::Key(key, character)) if page == Page::Account => {
@@ -162,6 +215,7 @@ fn delta_main() -> usize {
                 for polish in [false, true] {
                     if page == Page::Language && language_button(polish).contains(x, y) {
                         i18n::set_polish(polish);
+                        chosen = true;
                     }
                 }
                 if page == Page::Account
@@ -179,8 +233,11 @@ fn delta_main() -> usize {
             Page::Account if next => {
                 form.problem = form.check();
                 if form.problem.is_none() {
+                    if host.is_here && !live {
+                        host::remove_installer([INSTALLER_FOLDER, PAYLOAD]);
+                    }
                     // The account is made now, so that its administrator can add more.
-                    if let Err(problem) = make_first(&form.name, &form.password) {
+                    if let Err(problem) = make_first(&form.name, &form.password, &host) {
                         form.problem = Some(problem);
                     } else if only_account {
                         let _ = client::settings_changed();
@@ -190,6 +247,7 @@ fn delta_main() -> usize {
                     }
                 }
             }
+            Page::Mac if next => page = Page::Hints,
             Page::Hints if next => {
                 let _ = client::settings_changed();
                 return 0;
@@ -212,7 +270,7 @@ struct Purpose {
 
 impl Purpose {
     /// Takes an event. Returns the page that is shown next.
-    fn react(&mut self, event: Option<Event>) -> Page {
+    fn react(&mut self, event: Option<Event>, host: &Host) -> Page {
         if let Some(pid) = self.installer {
             if try_wait_pid(pid) != Err(errno::EAGAIN) {
                 self.installer = None;
@@ -225,9 +283,9 @@ impl Purpose {
                 KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Tab,
                 _,
             )) => self.install = !self.install,
-            Some(Event::Key(KeyCode::Enter, _)) => return self.start(),
+            Some(Event::Key(KeyCode::Enter, _)) => return self.start(host),
             Some(Event::Click { x, y, .. }) if next_button().contains(x, y) => {
-                return self.start();
+                return self.start(host);
             }
             Some(Event::Click { x, y, .. }) => {
                 let hit = [false, true].into_iter();
@@ -240,16 +298,16 @@ impl Purpose {
         Page::Purpose
     }
 
-    fn start(&mut self) -> Page {
+    fn start(&mut self, host: &Host) -> Page {
         if !self.install {
-            self.problem = make_first(DEMO, "").err();
+            self.problem = make_first(DEMO, "", host).err();
             self.demo = self.problem.is_none();
             return match self.problem {
                 None => Page::Hints,
                 Some(_) => Page::Purpose,
             };
         }
-        save_settings(false);
+        save_settings(false, host);
         match open_installer() {
             Ok(pid) => self.installer = Some(pid),
             Err(code) => {
@@ -350,14 +408,20 @@ impl FirstForm {
     }
 }
 
-/// Saves the language, and whether the first start is done. They stay outside the accounts too,
-/// for the login screen.
-fn save_settings(done: bool) {
+/// Saves the language, the time zone of the Mac, and whether the first start is done. They stay
+/// outside the accounts too, for the login screen.
+fn save_settings(done: bool, host: &Host) {
     // Reading the settings changes the language to the one in them.
     let polish = i18n::polish();
     let old = settings::load();
     i18n::set_polish(polish);
     let mut new = settings::set(&old, "lang", tr("en", "pl"));
+    if let Some(zone) = host
+        .timezone()
+        .filter(|_| settings::get(&new, "tz").is_none())
+    {
+        new = settings::set(&new, "tz", &zone);
+    }
     if done {
         new = settings::set(&new, "setup_done", "1");
     }
@@ -367,8 +431,8 @@ fn save_settings(done: bool) {
 }
 
 /// Makes the first account and logs in.
-fn make_first(name: &str, password: &str) -> Result<(), &'static str> {
-    save_settings(true);
+fn make_first(name: &str, password: &str, host: &Host) -> Result<(), &'static str> {
+    save_settings(true, host);
     account::create(name, password).map_err(|code| {
         println!("The account was not made: error {code}");
         people::problem(code)
@@ -418,6 +482,7 @@ fn draw(
     form: &FirstForm,
     (other, added): (&Form, &people::People),
     purpose: &Purpose,
+    host: &Host,
     only_account: bool,
 ) {
     canvas.fill(canvas.clip(), BG);
@@ -427,6 +492,7 @@ fn draw(
         Page::Purpose => tr("What do you want to do?", "Co chcesz zrobić?"),
         Page::Account => tr("Your account", "Twoje konto"),
         Page::Others => tr("Other accounts", "Inne konta"),
+        Page::Mac => tr("Together with your Mac", "Razem z Makiem"),
         Page::Hints => tr("Good to know", "Warto wiedzieć"),
     };
     canvas.text(&font::TITLE, MARGIN + 32, 30, title, TEXT);
@@ -448,12 +514,25 @@ fn draw(
         Page::Purpose => draw_purpose(canvas, purpose),
         Page::Account => draw_form(canvas, form),
         Page::Others => draw_others(canvas, other, added),
+        Page::Mac => {
+            for (i, row) in TOGETHER.iter().enumerate() {
+                let (key, action) = tr((row[0], row[2]), (row[1], row[3]));
+                draw_hint(canvas, i, key, action);
+            }
+            let zone = host.timezone();
+            let zone = zone.as_deref();
+            let zone = zone.unwrap_or(tr("choose it in Settings", "wybierz ją w Ustawieniach"));
+            let key = tr("Time zone", "Strefa czasowa");
+            draw_hint(canvas, TOGETHER.len(), key, zone);
+        }
         Page::Hints => {
             for (i, hint) in HINTS.iter().enumerate() {
-                let y = 90 + i as i32 * 30;
-                let (key, action) = tr((hint[0], hint[2]), (hint[1], hint[3]));
-                canvas.text(&font::BOLD, MARGIN, y, key, ACCENT_AMBER);
-                canvas.text(&font::TEXT, MARGIN + 170, y, action, TEXT);
+                let (mut key, action) = tr((hint[0], hint[2]), (hint[1], hint[3]));
+                let on_mac = MAC_KEYS.iter().find(|(row, _)| *row == i && host.is_here);
+                if let Some((_, [english, polish])) = on_mac {
+                    key = tr(english, polish);
+                }
+                draw_hint(canvas, i, key, action);
             }
         }
     }
@@ -465,7 +544,7 @@ fn draw(
         Page::Purpose if purpose.install => tr("Install", "Zainstaluj"),
         Page::Purpose => tr("Try", "Wypróbuj"),
         Page::Others if added.count == 0 => tr("Skip", "Pomiń"),
-        Page::Language | Page::Account | Page::Others => tr("Next", "Dalej"),
+        Page::Language | Page::Account | Page::Others | Page::Mac => tr("Next", "Dalej"),
         Page::Hints => tr("Start", "Zaczynamy"),
     };
     canvas.text_centered(&font::BOLD, button, label, BG);
@@ -483,10 +562,18 @@ fn draw(
             "[Tab] Następne pole   [Enter] Dalej",
         ),
         Page::Others => tr("[Tab] Field   [Enter] Add", "[Tab] Pole   [Enter] Dodaj"),
+        Page::Mac => tr("[Esc] Back   [Enter] Next", "[Esc] Wstecz   [Enter] Dalej"),
         Page::Hints if purpose.demo => "[Enter] Start",
         Page::Hints => tr("[Esc] Back   [Enter] Start", "[Esc] Wstecz   [Enter] Start"),
     };
     canvas.text(&font::TEXT, MARGIN, button.y + 13, keys, MUTED);
+}
+
+/// A row of a list of hints.
+fn draw_hint(canvas: &mut Canvas, row: usize, key: &str, action: &str) {
+    let y = 90 + row as i32 * 30;
+    canvas.text(&font::BOLD, MARGIN, y, key, ACCENT_AMBER);
+    canvas.text(&font::TEXT, MARGIN + 170, y, action, TEXT);
 }
 
 /// The two choices on a system that can be installed.

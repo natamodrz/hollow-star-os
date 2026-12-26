@@ -27,7 +27,38 @@ pub fn timezone(settings: &str) -> &str {
 
 /// Signed offset from UTC in minutes for `utc` in time zone `tz`.
 pub fn tz_offset_minutes(utc: ClockPacket, tz: &str) -> i32 {
-    match tz {
+    named_offset(utc, tz)
+        .or_else(|| parse_offset_minutes(tz))
+        .unwrap_or(0)
+}
+
+/// The setting for a computer in the time zone `name` that is `offset` minutes ahead of UTC now:
+/// the name, or only the offset if the system does not know the rules of that zone.
+pub fn timezone_like(name: &str, offset: i32) -> Text<40> {
+    let any_time = ClockPacket {
+        year: 2026,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        _pad: 0,
+    };
+    if !name.is_empty() && named_offset(any_time, name).is_some() {
+        return Text::from(name);
+    }
+    let mut zone = Text::from("UTC");
+    let (hours, minutes) = (offset.abs() / 60, offset.abs() % 60);
+    if offset != 0 {
+        let sign = if offset > 0 { '+' } else { '-' };
+        let _ = write!(zone, "{sign}{hours}:{minutes:02}");
+    }
+    zone
+}
+
+/// As [`tz_offset_minutes`], for the time zones whose rules the system knows.
+fn named_offset(utc: ClockPacket, tz: &str) -> Option<i32> {
+    Some(match tz {
         "UTC" | "GMT" | "" => 0,
         "Europe/Warsaw" | "Europe/Berlin" | "Europe/Paris" => {
             if eu_dst(utc) {
@@ -82,8 +113,8 @@ pub fn tz_offset_minutes(utc: ClockPacket, tz: &str) -> i32 {
                 -480
             }
         }
-        other => parse_offset_minutes(other).unwrap_or(0),
-    }
+        _ => return None,
+    })
 }
 
 /// Converts a UTC [`ClockPacket`] into local time according to `tz` (e.g. `"Europe/Warsaw"`).
@@ -401,6 +432,19 @@ mod tests {
         // New York negative offset crossing year boundary.
         let ny = local_time(mk(2026, 1, 1, 2, 0), "America/New_York");
         assert_eq!((ny.year, ny.month, ny.day, ny.hour), (2025, 12, 31, 21));
+
+        // The time zone of the computer that runs a virtual machine.
+        for (name, offset, setting) in [
+            ("Europe/Warsaw", 60, "Europe/Warsaw"),
+            ("Europe/Lisbon", 0, "UTC"),
+            ("Asia/Kathmandu", 345, "UTC+5:45"),
+            ("", -210, "UTC-3:30"),
+        ] {
+            let zone = timezone_like(name, offset);
+            assert_eq!(&*zone, setting);
+            let winter = mk(2026, 1, 10, 12, 0);
+            assert_eq!(tz_offset_minutes(winter, &zone), offset);
+        }
 
         // Half-hour and custom offsets.
         let india = local_time(mk(2026, 6, 1, 10, 0), "Asia/Kolkata");

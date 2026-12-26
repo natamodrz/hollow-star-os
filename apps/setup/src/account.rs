@@ -74,7 +74,7 @@ fn move_entry(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Name in a line of a folder list: `[DIR]  name/` or `[FILE] name (12 B)`.
-fn entry_name(line: &str) -> Option<&str> {
+pub fn entry_name(line: &str) -> Option<&str> {
     if let Some(name) = line.strip_prefix("[DIR]  ") {
         return Some(name.trim_end_matches('/'));
     }

@@ -126,7 +126,7 @@ hollow-star-os/
 │   ├── notes/                # Text editor
 │   ├── player/               # Plays MP3, AAC and WAV, with covers, playlists, Audio CD rip and a mini player
 │   ├── settings/             # Pages with the settings of the system and its programs (accounts.rs, network.rs, guardian.rs: pages with their own code)
-│   ├── setup/                # First start: language, the first account and first steps
+│   ├── setup/                # First start: language, the first account, Hollow Star VM (`host.rs`) and first steps
 │   ├── login/                # Login screen: accounts, password, Restart and Switch off (glass.rs: frame and star, look.rs: accounts, both themes)
 │   ├── sounds/               # Plays the sounds of the desktop (svc.sounds); freedesktop/: the standard ones
 │   ├── system/               # Window with facts about the computer

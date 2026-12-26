@@ -170,6 +170,8 @@ Type `star` in the Terminal, or use the serial port (115200 baud). It asks for t
 
 The app runs the x86_64 system in a window on a Mac, with QEMU for the emulation. It shares the clipboard, files and the battery, and draws with the graphics processor of the Mac: the desktop, OpenGL ES 1.1 and 2.0, and OpenCL. Update works in it as on an installed system. After the update choose *Restart*, and the app starts the new version; *Machine → Start Version Before the Update* goes back.
 
+*Machine → Erase and Reinstall System…* gives the machine a new system, from GitHub or without the network. 1st Setup then takes the language and the time zone of the Mac and explains how both work together.
+
 ---
 
 ## Graphics and computing for programs

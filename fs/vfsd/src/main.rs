@@ -7,6 +7,7 @@
 mod changes;
 mod counters;
 mod disk;
+mod growing;
 mod programs;
 mod usb;
 
@@ -14,14 +15,15 @@ use core::cell::RefCell;
 
 use changes::Changes;
 use disk::{BUFFER, RemoteDisk};
+use growing::Growing;
 use libdelta::delta_abi::{
     FORMAT_GPT, FORMAT_MBR, IpcMessage, LOGIN_ALL_OUT, LOGIN_LOCK, MSG_VFS_ACCOUNT, MSG_VFS_ACK,
     MSG_VFS_BATCH, MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
-    MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_READ_FILE, MSG_VFS_READDIR,
-    MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WRITE_AT,
-    MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY,
-    VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno, kernel_console as ask, pack_msg,
-    unpack_msg,
+    MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_MODIFY, MSG_VFS_READ_FILE,
+    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_SHORTEN, MSG_VFS_STAT, MSG_VFS_STATFS,
+    MSG_VFS_SYNC, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS,
+    VFS_LONG_PATH, VFS_PATH_IN_MEMORY, VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno,
+    kernel_console as ask, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_recv_timeout, port_reply, service_lookup,
@@ -83,6 +85,7 @@ fn serve() -> Result<()> {
     start_linux(&mut files);
     let mut usb = Usb::new(&buffer)?;
     let mut changes = Changes::new();
+    let mut growing = Growing::new();
     let mut guard = Guard::default();
     let mut next_disc_check = uptime_ms() + DISC_CHECK_MS;
 
@@ -92,12 +95,25 @@ fn serve() -> Result<()> {
     let mut lost = Ok(());
 
     loop {
-        let msg = match waits_since {
+        if let Some((user, path)) = growing.take_old(uptime_ms()) {
+            // Its program has ended without a word, or will just get new room.
+            files.select(user);
+            let _ = files.shorten(&path, u64::MAX);
+            if files.is_waiting() {
+                waits_since.get_or_insert(uptime_ms());
+            }
+        }
+        let limit = match waits_since {
+            Some(_) => Some(IDLE_MS),
+            None => growing.wait_ms(uptime_ms()),
+        };
+        let msg = match limit {
             None => port_recv(port)?,
-            Some(_) => match port_recv_timeout(port, IDLE_MS) {
+            Some(limit) => match port_recv_timeout(port, limit) {
                 Err(errno::EAGAIN) => {
-                    lost = lost.and(files.sync());
-                    waits_since = None;
+                    if waits_since.take().is_some() {
+                        lost = lost.and(files.sync());
+                    }
                     continue;
                 }
                 msg => msg?,
@@ -154,6 +170,10 @@ fn serve() -> Result<()> {
                     && result.is_ok()
                     && is_change(msg.tag)
                 {
+                    match msg.tag {
+                        MSG_VFS_MODIFY => growing.add(user, path, now),
+                        _ => growing.forget(user, path),
+                    }
                     changes.add(path.as_bytes(), msg.sender_pid);
                     if msg.tag == MSG_VFS_RENAME
                         && let Ok(target) = Shm::open(packet.shm_id as usize)
@@ -190,6 +210,8 @@ fn is_change(tag: u64) -> bool {
         MSG_VFS_WRITE_FILE
             | MSG_VFS_CREATE
             | MSG_VFS_WRITE_AT
+            | MSG_VFS_MODIFY
+            | MSG_VFS_SHORTEN
             | MSG_VFS_MKDIR
             | MSG_VFS_BATCH
             | MSG_VFS_REMOVE
@@ -397,6 +419,7 @@ fn handle(
         MSG_VFS_STAT => {
             let entry = files.stat(path).map_err(Error::errno)?;
             packet.size = u32::try_from(entry.size).unwrap_or(u32::MAX);
+            packet.shm_id = entry.size;
             packet.is_dir = entry.is_dir.into();
             packet.offset = files.owner(path).into();
         }
@@ -426,6 +449,14 @@ fn handle(
             }
             .map_err(Error::errno)?;
         }
+        MSG_VFS_MODIFY => {
+            let memory = memory()?;
+            let data = memory.get(..size).ok_or(errno::EINVAL)?;
+            files
+                .modify(path, packet.offset, data)
+                .map_err(Error::errno)?;
+        }
+        MSG_VFS_SHORTEN => files.shorten(path, packet.offset).map_err(Error::errno)?,
         MSG_VFS_LABEL => {
             let memory = if size > 0 { Some(memory()?) } else { None };
             let label = text(memory.as_deref().unwrap_or(&[]), size)?;

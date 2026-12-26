@@ -96,11 +96,20 @@ pub fn parse_reply(packet: &[u8], expected_origin: Option<(u32, u32)>) -> Result
     let rx_frac = be32(packet, 36);
     let tx_secs = be32(packet, 40);
     let tx_frac = be32(packet, 44);
-    if u64::from(tx_secs) < NTP_UNIX_OFFSET {
+    if (tx_secs, tx_frac) == (0, 0) {
         return Err(Error::BadTimestamp);
     }
+    // The seconds start again at 0 on 7 February 2036. As RFC 4330 says, those without the highest
+    // bit belong to the time after it. This is right from 1968 to 2104.
+    let since_1900 = match tx_secs >> 31 {
+        0 => u64::from(tx_secs) + (1 << 32),
+        _ => u64::from(tx_secs),
+    };
     let round = u64::from(tx_frac >= 0x8000_0000);
-    let unix_seconds = u64::from(tx_secs) - NTP_UNIX_OFFSET + round;
+    let unix_seconds = since_1900
+        .checked_sub(NTP_UNIX_OFFSET)
+        .ok_or(Error::BadTimestamp)?
+        + round;
 
     Ok(NtpReply {
         leap,
@@ -258,6 +267,32 @@ mod tests {
         let parsed = parse_reply(&pkt, None).unwrap();
         assert_eq!(parsed.version, 3);
         assert_eq!(parsed.unix_seconds, unix);
+    }
+
+    #[test]
+    fn knows_the_time_after_2036_and_2038() {
+        for unix in [
+            0u64,
+            // The seconds of NTP start again here.
+            2_085_978_495,
+            2_085_978_496,
+            2_085_978_497,
+            // A signed 32-bit number of seconds since 1970 ends here.
+            2_147_483_647,
+            2_147_483_648,
+            4_102_444_800,
+            4_233_462_143,
+        ] {
+            let ntp = (unix + NTP_UNIX_OFFSET) as u32;
+            let reply = sample_reply(0x24, 2, (1, 2), (ntp, 1));
+            assert_eq!(parse_reply(&reply, None).unwrap().unix_seconds, unix);
+        }
+        let clock = unix_to_clock(2_147_483_648);
+        assert_eq!((clock.year, clock.month, clock.day), (2038, 1, 19));
+        assert_eq!((clock.hour, clock.minute, clock.second), (3, 14, 8));
+        // Before 1970, which no server means.
+        let reply = sample_reply(0x24, 2, (1, 2), (0x8000_0000, 0));
+        assert_eq!(parse_reply(&reply, None), Err(Error::BadTimestamp));
     }
 
     #[test]

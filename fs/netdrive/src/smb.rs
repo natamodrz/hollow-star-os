@@ -508,6 +508,25 @@ impl<'a, N: Network> Smb<'a, N> {
         session.close(self.buffer, &open.handle)
     }
 
+    /// The file that is being written, or another one instead.
+    fn open_to_write(&mut self, path: &str) -> Result<Open> {
+        match self.writing.take() {
+            Some(open) if *open.path == *path => return Ok(open),
+            other => {
+                let _ = self.end(other);
+            }
+        }
+        let place = self.place(path)?;
+        let (handle, entry) = self.again(|session, buffer| {
+            session.create(buffer, &place, ACCESS_WRITE, OPEN, ONLY_FILE)
+        })?;
+        Ok(Open {
+            path: Path::new(path)?,
+            handle,
+            size: entry.size,
+        })
+    }
+
     fn end_all(&mut self) {
         let (reading, writing) = (self.reading.take(), self.writing.take());
         let _ = self.end(reading);
@@ -701,21 +720,7 @@ impl<N: Network> Drive for Smb<'_, N> {
     }
 
     fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
-        let open = self.writing.take().filter(|open| *open.path == *path);
-        let open = match open {
-            Some(open) => open,
-            None => {
-                let place = self.place(path)?;
-                let (handle, entry) = self.again(|session, buffer| {
-                    session.create(buffer, &place, ACCESS_WRITE, OPEN, ONLY_FILE)
-                })?;
-                Open {
-                    path: Path::new(path)?,
-                    handle,
-                    size: entry.size,
-                }
-            }
-        };
+        let open = self.open_to_write(path)?;
         let end = offset + data.len() as u64;
         let result = match end > open.size {
             true => Err(errno::EINVAL),
@@ -734,6 +739,40 @@ impl<N: Network> Drive for Smb<'_, N> {
             }
         }
         result
+    }
+
+    fn modify(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        let mut open = self.open_to_write(path)?;
+        let end = offset + data.len() as u64;
+        let result = match offset > open.size {
+            true => Err(errno::EINVAL),
+            false => self.send(&open.handle, offset, data),
+        };
+        match result {
+            Ok(()) => {
+                open.size = open.size.max(end);
+                self.writing = Some(open);
+            }
+            Err(code) if is_lost(code) || code == errno::EAGAIN => {
+                self.forget();
+                return Err(late(code));
+            }
+            Err(_) => {
+                let _ = self.end(Some(open));
+            }
+        }
+        result
+    }
+
+    fn shorten(&mut self, path: &str, size: u64) -> Result<()> {
+        let open = self.open_to_write(path)?;
+        let mut result = Ok(());
+        if size < open.size {
+            let session = self.session.as_mut().ok_or(errno::ENOTCONN)?;
+            result = session.set(self.buffer, &open.handle, 20, |out| out.put64(size));
+        }
+        // Some servers say only now that the disk is full.
+        result.and(self.end(Some(open)))
     }
 
     fn make_dir(&mut self, path: &str) -> Result<()> {

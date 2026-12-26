@@ -1,6 +1,6 @@
 //! What `/proc` shows about programs and the computer, from the kernel.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI64, Ordering};
 
 use libdelta::delta_abi::{ClockPacket, ProcessInfo, ProcessStatus, SysCaps};
 use vfs_core::proc::{DiskUse, FileUse, Kernel, Machine, Processor};
@@ -13,7 +13,7 @@ pub struct System;
 pub const PROGRAMS: usize = 64;
 
 /// When the system started, in seconds since 1970. Kept, because the clock only counts seconds.
-static STARTED: AtomicU32 = AtomicU32::new(0);
+static STARTED: AtomicI64 = AtomicI64::new(0);
 
 /// Seconds since 1970.
 fn seconds(clock: &ClockPacket) -> i64 {
@@ -33,13 +33,13 @@ fn seconds(clock: &ClockPacket) -> i64 {
 
 fn started(uptime_ms: u64) -> i64 {
     let now = libdelta::clock().map_or(0, |clock| seconds(&clock));
-    let found = u32::try_from(now - (uptime_ms / 1000) as i64).unwrap_or(0);
+    let found = (now - (uptime_ms / 1000) as i64).max(0);
     let old = STARTED.load(Ordering::Relaxed);
     if found.abs_diff(old) <= 2 {
-        return old.into();
+        return old;
     }
     STARTED.store(found, Ordering::Relaxed);
-    found.into()
+    found
 }
 
 impl Kernel for System {

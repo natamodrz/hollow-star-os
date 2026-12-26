@@ -108,7 +108,8 @@ pub const MSG_VFS_READ_FILE: u64 = 0x301;
 pub const MSG_VFS_WRITE_FILE: u64 = 0x302;
 pub const MSG_VFS_READDIR: u64 = 0x303;
 /// The reply has `size` and `is_dir`, and for `/proc/<pid>` the user number of the program in
-/// `offset`.
+/// `offset`. Of a file of 4 GiB or more `size` is `u32::MAX`; the Standard edition has the size of
+/// all files in `shm_id` too.
 pub const MSG_VFS_STAT: u64 = 0x304;
 pub const MSG_VFS_MKDIR: u64 = 0x305;
 pub const MSG_VFS_REMOVE: u64 = 0x306;
@@ -132,6 +133,13 @@ pub const MSG_VFS_CREATE: u64 = 0x382;
 /// Writes the `Shm` (`size` bytes) inside the file `path` from byte `offset` on, a multiple of
 /// 64 KiB. The file keeps its size. Standard edition.
 pub const MSG_VFS_WRITE_AT: u64 = 0x383;
+/// Writes the `Shm` (`size` bytes) into the file `path` from any byte `offset` on, which is at most
+/// the size of the file. The file grows if the data ends behind it, and may take more room than it
+/// needs until [`MSG_VFS_SHORTEN`], which also makes sure that a removable disk has everything.
+/// `EOPNOTSUPP` from servers of network drives that cannot do it. Standard edition.
+pub const MSG_VFS_MODIFY: u64 = 0x38D;
+/// Cuts the file `path` off behind `offset` bytes. A shorter one keeps its size. Standard edition.
+pub const MSG_VFS_SHORTEN: u64 = 0x38E;
 /// Makes an empty file system on the partition `path` (not `/system`, `/user` or `/boot`):
 /// `offset` is `PARTITION_FAT32` (`0x0C`) or `PARTITION_DELTAFS` (`0xDF`). With
 /// [`FORMAT_MBR`] or [`FORMAT_GPT`] added, the whole removable disk of the partition gets a new

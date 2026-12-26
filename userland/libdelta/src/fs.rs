@@ -4,10 +4,10 @@ use delta_abi::{
     BATCH_HEAD, BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE, LOGIN_ALL_OUT, LOGIN_LOCK,
     MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_BATCH, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
     MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
-    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT,
-    MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS,
-    SVC_VFS, VFS_LONG_PATH, VFS_MAX_PATH, VFS_PATH_IN_MEMORY, VfsPacket, VfsPartitionStat, errno,
-    pack_msg, unpack_msg,
+    MSG_VFS_MODIFY, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
+    MSG_VFS_SHORTEN, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WRITE_AT,
+    MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_LONG_PATH, VFS_MAX_PATH,
+    VFS_PATH_IN_MEMORY, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
 
 pub use crate::new_file::NewFile;
@@ -19,6 +19,7 @@ const MAX_LIST: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Stat {
+    /// `usize::MAX` if it is larger.
     pub size: usize,
     pub is_dir: bool,
     /// User number of the program that a path in `/proc` is about.
@@ -109,7 +110,8 @@ pub fn connect(kind: u64, name: &str, address: &str, user: &str, password: &str)
         memory[len..len + part.len()].copy_from_slice(part.as_bytes());
         len += part.len();
     }
-    let reply = request_to(SVC_NETFS, MSG_NETFS_CONNECT, name, kind, Some(&memory));
+    let data = Some((&memory, len));
+    let reply = request_to(SVC_NETFS, MSG_NETFS_CONNECT, name, kind, data);
     memory.fill(0);
     reply.map(Place)
 }
@@ -126,7 +128,7 @@ pub fn network_space(path: &str) -> Result<(u64, u64)> {
 pub fn stat(path: &str) -> Result<Stat> {
     let reply = request(MSG_VFS_STAT, path, None)?;
     Ok(Stat {
-        size: reply.size as usize,
+        size: usize::try_from(reply.shm_id).unwrap_or(usize::MAX),
         is_dir: reply.is_dir != 0,
         owner: reply.offset as u32,
     })
@@ -196,6 +198,20 @@ pub fn write_part(path: &str, offset: u64, data: &[u8]) -> Result<()> {
 /// As [`write_part`], for data that is in shared memory already.
 pub fn write_shared(path: &str, offset: u64, data: &Shm) -> Result<()> {
     request_at(MSG_VFS_WRITE_AT, path, offset, Some(data)).map(drop)
+}
+
+/// Writes the first `len` bytes of `data` into a file from any byte `offset` on, which is at most its
+/// size. The file grows if they end behind it. [`shorten`] must come after the last one.
+/// `EOPNOTSUPP` on network drives that cannot do it.
+pub fn modify(path: &str, offset: u64, data: &Shm, len: usize) -> Result<()> {
+    let data = Some((data, len.min(data.len())));
+    request_to(server_of(path), MSG_VFS_MODIFY, path, offset, data).map(drop)
+}
+
+/// Cuts a file off behind `size` bytes. If it is not longer (`u64::MAX`), it only gives back the
+/// room that it does not need after [`modify`].
+pub fn shorten(path: &str, size: u64) -> Result<()> {
+    request_at(MSG_VFS_SHORTEN, path, size, None).map(drop)
 }
 
 /// Size of the parts in which large files are copied.
@@ -514,9 +530,13 @@ fn request(tag: u64, path: &str, memory: Option<&Shm>) -> Result<VfsPacket> {
 }
 
 fn request_at(tag: u64, path: &str, offset: u64, memory: Option<&Shm>) -> Result<VfsPacket> {
-    // Network drives have a server of their own, so that a slow network stops no other files.
-    let server = if is_network(path) { SVC_NETFS } else { SVC_VFS };
-    request_to(server, tag, path, offset, memory)
+    let memory = memory.map(|memory| (memory, memory.len()));
+    request_to(server_of(path), tag, path, offset, memory)
+}
+
+/// Network drives have a server of their own, so that a slow network stops no other files.
+fn server_of(path: &str) -> &'static str {
+    if is_network(path) { SVC_NETFS } else { SVC_VFS }
 }
 
 fn request_to(
@@ -524,7 +544,7 @@ fn request_to(
     tag: u64,
     path: &str,
     offset: u64,
-    memory: Option<&Shm>,
+    memory: Option<(&Shm, usize)>,
 ) -> Result<VfsPacket> {
     let long = path.len() > VFS_MAX_PATH;
     if long && (server != SVC_VFS || path.len() > VFS_LONG_PATH) {
@@ -540,11 +560,11 @@ fn request_to(
         packet.path[..8].copy_from_slice(&(memory.id() as u64).to_le_bytes());
     }
     packet.offset = offset;
-    if let Some(memory) = memory {
+    if let Some((memory, len)) = memory {
         memory.allow(vfs)?;
         packet.shm_id = memory.id() as u64;
         // The number of entries for `MSG_VFS_STATFS`, otherwise bytes.
-        packet.size = memory.len() as u32;
+        packet.size = len as u32;
         if tag == MSG_VFS_STATFS {
             packet.size /= size_of::<VfsPartitionStat>() as u32;
         }

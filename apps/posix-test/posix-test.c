@@ -1081,12 +1081,73 @@ static void for_x11(void) {
     check(!strcmp(strerror(EMSGSIZE), "Message too long"), "text of a socket error");
 }
 
+/* Whether `count` bytes from `place` on are what large_files wrote there. */
+static int is_pattern(int fd, off_t place, size_t count) {
+    static unsigned char data[70000];
+    if (pread(fd, data, count, place) != (ssize_t)count) return 0;
+    for (size_t i = 0; i < count; i++) {
+        if (data[i] != (unsigned char)((place + i) * 7 + (place + i) / 1000)) return 0;
+    }
+    return 1;
+}
+
+static int write_pattern(int fd, off_t place, size_t count) {
+    static unsigned char data[70000];
+    for (size_t i = 0; i < count; i++) data[i] = (place + i) * 7 + (place + i) / 1000;
+    return write(fd, data, count) == (ssize_t)count;
+}
+
+/* Files of more than 1 MiB stay on the disk while they are written. */
+static void large_files(void) {
+    static const char name[] = "/user/large.tmp", other[] = "/user/large2.tmp";
+    const off_t size = 50 * 70000;
+    struct stat info;
+    char data[1000];
+    int fd = open(name, O_RDWR | O_CREAT | O_TRUNC, 0644), good = fd >= 0;
+    for (off_t at = 0; at < size; at += 70000) good &= write_pattern(fd, at, 70000);
+    check(good && !fstat(fd, &info) && info.st_size == size, "a large file is written");
+    good = 1;
+    for (off_t at = 0; at < size; at += 65000) good &= is_pattern(fd, at, at + 65000 > size ? size - at : 65000);
+    check(good && is_pattern(fd, size - 10, 10) && pread(fd, data, 10, size) == 0, "a large file is read while open");
+    good = lseek(fd, 0, SEEK_SET) == 0;
+    for (int i = 0; i < 3500; i++) good &= read(fd, data, sizeof data) == sizeof data;
+    check(good && read(fd, data, sizeof data) == 0, "reads end only at the end");
+    check(pwrite(fd, "changed", 7, 1048573) == 7 && pread(fd, data, 9, 1048572) == 9 && !memcmp(data + 1, "changed", 7) &&
+              is_pattern(fd, 1000000, 48573) && is_pattern(fd, 1048580, 60000) && lseek(fd, 0, SEEK_CUR) == size,
+          "pwrite inside a large file");
+    check(!rename(name, other) && write_pattern(fd, size, 70000) && access(name, 0) && !fsync(fd) &&
+              !stat(other, &info) && info.st_size == size + 70000, "a large file is renamed while open");
+    check(!unlink(other) && access(other, 0) && write_pattern(fd, size + 70000, 70000) &&
+              is_pattern(fd, size + 60000, 70000) && !ftruncate(fd, 2000001) && !fstat(fd, &info) &&
+              info.st_size == 2000001 && is_pattern(fd, 1990001, 10000), "a large file is used after unlink");
+    check(lseek(fd, 3000000, SEEK_SET) == 3000000 && write(fd, "end", 3) == 3 && pread(fd, data, 1000, 2000001) == 1000 &&
+              !data[0] && !data[999] && pread(fd, data, 9, 2999999) == 4 && !data[0] && !memcmp(data + 1, "end", 3),
+          "a hole in a large file");
+    check(!close(fd) && access(other, 0) && access(name, 0), "nothing is left of it");
+
+    fd = open(name, O_WRONLY | O_CREAT | O_APPEND, 0644), good = 1;
+    for (off_t at = 0; at < 1400000; at += 70000) good &= write_pattern(fd, at, 70000);
+    pid_t child = fork();
+    if (child == 0) _exit(!write_pattern(fd, 1400000, 30000));
+    int status = 1;
+    good &= waitpid(child, &status, 0) == child && status == 0 && write_pattern(fd, 1430000, 500) && !close(fd);
+    fd = open(name, O_RDWR | O_APPEND);
+    good &= write_pattern(fd, 1430500, 500) && !fstat(fd, &info) && info.st_size == 1431000;
+    for (off_t at = 0; at < 1431000; at += 53000) good &= is_pattern(fd, at, 53000);
+    check(good && !close(fd), "two programs append to a large file");
+    unlink(name);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
     if (argc > 2 && !strcmp(argv[1], "say")) return say(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "copy")) return copy();
+    if (argc > 1 && !strcmp(argv[1], "files")) {
+        large_files();
+        return failures != 0;
+    }
     /* Only the parts for programs with a display server, for work on them. */
     if (argc > 1 && !strcmp(argv[1], "server")) {
         memory_files();
@@ -1380,6 +1441,7 @@ int main(int argc, char **argv) {
     check(sp_ok, "socketpair(AF_UNIX, SOCK_STREAM) bidirectional");
 
     memory_files();
+    large_files();
     local_sockets();
     shared_memory();
     events();

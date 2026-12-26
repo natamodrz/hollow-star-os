@@ -452,7 +452,10 @@ fn sync_map(map: &Map) -> c_int {
     }
     let written = files::write(map.fd, map.ptr.cast(), map.len);
     let _ = files::lseek(map.fd, saved, 0);
-    if written < 0 { -1 } else { 0 }
+    if written < 0 {
+        return -1;
+    }
+    files::settle(map.fd).map_or_else(fail, |()| 0)
 }
 
 /// # Safety

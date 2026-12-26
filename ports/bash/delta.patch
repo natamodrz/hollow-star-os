@@ -118,3 +118,14 @@
  	  shell_input_line_property[shell_input_line_index - 1] = 1;
  #endif
  	}
+--- a/lib/readline/history.c
++++ b/lib/readline/history.c
+@@ -249,7 +249,7 @@
+   if (ts[0] != history_comment_char)
+     return 0;
+   errno = 0;
+-  t = (time_t) strtol (ts + 1, (char **)NULL, 10);		/* XXX - should use strtol() here */
++  t = (time_t) strtoll (ts + 1, (char **)NULL, 10);	/* Hollow Star OS: also after 2038 */
+   if (errno == ERANGE)
+     return (time_t)0;
+   return t;

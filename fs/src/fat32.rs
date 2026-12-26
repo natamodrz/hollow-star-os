@@ -606,6 +606,29 @@ impl Fat32 {
         Ok(())
     }
 
+    /// The cluster `count` places behind `cluster` in its chain.
+    fn skip(&self, disk: &mut dyn Disk, mut cluster: u32, count: u64) -> Result<u32> {
+        for _ in 0..count {
+            cluster = self.next(disk, cluster)?.ok_or(Error::Damaged)?;
+        }
+        Ok(cluster)
+    }
+
+    /// Writes the first cluster and the size into the entry of a file.
+    fn set_contents(
+        &self,
+        disk: &mut dyn Disk,
+        found: Found,
+        cluster: u32,
+        size: u32,
+    ) -> Result<()> {
+        self.change_slot(disk, found.dir, found.last_slot, |slot| {
+            put(slot, 20, ((cluster >> 16) as u16).to_le_bytes());
+            put(slot, 26, (cluster as u16).to_le_bytes());
+            put(slot, 28, size.to_le_bytes());
+        })
+    }
+
     /// Creates or replaces a file of `size` bytes, with `data` or with contents written later.
     fn store(
         &mut self,
@@ -633,11 +656,7 @@ impl Fat32 {
         disk.flush()?;
         match old {
             Some(old) => {
-                self.change_slot(disk, dir, old.last_slot, |slot| {
-                    put(slot, 20, ((start >> 16) as u16).to_le_bytes());
-                    put(slot, 26, (start as u16).to_le_bytes());
-                    put(slot, 28, size.to_le_bytes());
-                })?;
+                self.set_contents(disk, old, start, size)?;
                 disk.flush()?;
                 self.release(disk, old.cluster)?;
             }
@@ -791,11 +810,111 @@ impl FileSystem for Fat32 {
         if !offset.is_multiple_of(size) || offset + data.len() as u64 > u64::from(found.size) {
             return Err(Error::BadName);
         }
-        let mut next = (found.cluster != 0).then_some(found.cluster);
-        for _ in 0..offset / size {
-            next = self.next(disk, next.ok_or(Error::Damaged)?)?;
-        }
+        let next = match found.cluster {
+            0 => None,
+            first if data.is_empty() => Some(first),
+            first => Some(self.skip(disk, first, offset / size)?),
+        };
         self.fill(disk, next, data)?;
+        disk.flush()
+    }
+
+    fn modify(&mut self, disk: &mut dyn Disk, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        let mut found = self.resolve(disk, path)?.ok_or(Error::IsDir)?;
+        if found.is_dir {
+            return Err(Error::IsDir);
+        }
+        let old_size = u64::from(found.size);
+        let end = offset.checked_add(data.len() as u64);
+        let end = end.filter(|_| offset <= old_size).ok_or(Error::BadName)?;
+        // FAT32 files end before 4 GiB.
+        let new_size = u32::try_from(end.max(old_size)).map_err(|_| Error::NoSpace)?;
+        if data.is_empty() {
+            return Ok(());
+        }
+        let bytes = self.cluster_bytes() as u64;
+        let (have, needed) = (old_size.div_ceil(bytes), end.div_ceil(bytes));
+        // The cluster where `data` begins. New ones follow the last one that has contents.
+        let (mut next, mut skip) = (None, offset % bytes);
+        if offset / bytes < have {
+            next = Some(self.skip(disk, found.cluster, offset / bytes)?);
+        }
+        if needed > have {
+            let new = self.allocate(disk, (needed - have) as u32)?;
+            if have == 0 {
+                found.cluster = new;
+            } else {
+                let (from, behind) = match next {
+                    Some(cluster) => (cluster, have - 1 - offset / bytes),
+                    None => (found.cluster, have - 1),
+                };
+                let last = self.skip(disk, from, behind)?;
+                self.update(disk, last, last, |_, _| Some(new))?;
+            }
+            next = next.or(Some(new));
+        }
+        // The first and the last sector may keep some of what they have.
+        let mut rest = data;
+        while !rest.is_empty() {
+            let cluster = next.ok_or(Error::Damaged)?;
+            let inside = (skip % SECTOR as u64) as usize;
+            if skip == 0 && rest.len() as u64 >= bytes {
+                let whole = rest.len() - rest.len() % bytes as usize;
+                self.fill(disk, Some(cluster), &rest[..whole])?;
+                rest = &rest[whole..];
+                if !rest.is_empty() {
+                    next = Some(self.skip(disk, cluster, whole as u64 / bytes)?);
+                }
+                continue;
+            }
+            let count = rest.len().min(SECTOR - inside);
+            let lba = self.lba(cluster)? + skip / SECTOR as u64;
+            let mut sector = [0; SECTOR];
+            if count < SECTOR {
+                disk.read(lba, &mut sector)?;
+                let place = end - rest.len() as u64 - inside as u64;
+                let kept = old_size.saturating_sub(place).min(SECTOR as u64) as usize;
+                sector[kept..].fill(0);
+            }
+            sector[inside..inside + count].copy_from_slice(&rest[..count]);
+            disk.write(lba, &sector)?;
+            rest = &rest[count..];
+            skip += count as u64;
+            if skip == bytes {
+                skip = 0;
+                next = self.next(disk, cluster)?;
+            }
+        }
+        if new_size != found.size {
+            self.set_contents(disk, found, found.cluster, new_size)?;
+        }
+        Ok(())
+    }
+
+    fn shorten(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        let found = self.resolve(disk, path)?.ok_or(Error::IsDir)?;
+        if found.is_dir {
+            return Err(Error::IsDir);
+        }
+        if size < found.size.into() {
+            let clusters = size.div_ceil(self.cluster_bytes() as u64);
+            let rest = match clusters {
+                0 => {
+                    self.set_contents(disk, found, 0, 0)?;
+                    disk.flush()?;
+                    Some(found.cluster)
+                }
+                _ => {
+                    self.set_contents(disk, found, found.cluster, size as u32)?;
+                    disk.flush()?;
+                    let last = self.skip(disk, found.cluster, clusters - 1)?;
+                    let rest = self.next(disk, last)?;
+                    self.update(disk, last, last, |_, _| Some(END))?;
+                    rest
+                }
+            };
+            self.release(disk, rest.unwrap_or(0))?;
+        }
         disk.flush()
     }
 

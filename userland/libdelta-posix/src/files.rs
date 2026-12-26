@@ -1,7 +1,7 @@
 //! File descriptors. Each is the terminal (keyboard and screen), an open file, one end of a
-//! pipe or a network socket (`socket.rs`). Files are read whole when they are opened and written when the last descriptor closes;
-//! large files opened only for reading are read in windows when they are read, so a game's data
-//! pack of many megabytes does not have to fit in memory.
+//! pipe or a network socket (`socket.rs`). Small files are read whole when they are opened and
+//! written when the last descriptor closes. Those of more than 1 MiB stay on the disk (`large.rs`):
+//! they are read in windows and written in parts, so they do not have to fit in memory.
 //! Programs that are started get their descriptors in `DELTA_FDS`.
 //!
 //! An open file that two programs have (after `fork`, or passed on by `posix_spawn`) is on the disk
@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use libdelta::delta_abi::errno as code;
 use libdelta::{Shm, fs};
 
+use crate::large::{FROM as LARGE, Large, Windows};
 use crate::memory::{free, realloc};
 use crate::path::{self, Path};
 use crate::socket::{POLLIN, POLLOUT};
@@ -52,9 +53,10 @@ pub const EBADF: isize = -9;
 
 enum Content {
     Read(Shm),
-    /// A large file opened for reading: its size, and the windows of it read last (start, bytes),
-    /// the newest first.
-    Lazy(usize, [Option<(usize, Shm)>; WINDOWS]),
+    /// A large file opened for reading: its size, and what was read last.
+    Lazy(usize, Windows),
+    /// A large file opened for writing.
+    Large(Large),
     /// Bytes from `malloc`, and how many are used.
     Write(*mut u8, usize),
     /// Not read yet, or changed by another program since.
@@ -68,12 +70,13 @@ impl Content {
         match self {
             Self::Read(data) => data.len(),
             Self::Lazy(size, _) => *size,
+            Self::Large(file) => file.size(),
             Self::Write(_, len) => *len,
             Self::Unread => 0,
         }
     }
 
-    /// The bytes in memory; none of a large file that is read in windows.
+    /// The bytes in memory; none of a large file.
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Read(data) => data,
@@ -113,6 +116,10 @@ struct File {
     waiting: Content,
     /// When it was written to the disk last (`uptime_ms`).
     saved: u64,
+    /// It is on a network drive that can only replace files, so all of it must stay in memory.
+    whole: bool,
+    /// It has no name any more, only a place in `/tmp` until the last descriptor closes.
+    removed: bool,
 }
 
 /// Version (4 bytes) and place (8 bytes) of a shared file.
@@ -135,12 +142,17 @@ impl File {
             version: 0,
             waiting: Content::EMPTY,
             saved: 0,
+            whole: false,
+            removed: false,
         }
     }
 
     fn load(&mut self) -> Result<(), isize> {
         if matches!(self.content, Content::Unread) {
-            self.content = read_content(self.path.as_str(), self.flags & O_ACCMODE != O_RDONLY)?;
+            self.content = match self.whole {
+                true => self.read_whole()?,
+                false => read_content(self.path.as_str(), self.flags & O_ACCMODE != O_RDONLY)?,
+            };
         }
         Ok(())
     }
@@ -152,10 +164,82 @@ impl File {
             0 => self.place,
             _ => self.content.len(),
         };
-        put(&mut self.content, place, data).ok_or(code::ENOMEM)?;
-        self.place = place + data.len();
+        self.change(place, data)?;
         self.dirty = true;
+        self.place = place + data.len();
         Ok(())
+    }
+
+    /// Puts `data` at `place`, without the disk as long as the file is small.
+    fn change(&mut self, place: usize, data: &[u8]) -> Result<(), isize> {
+        let end = place.checked_add(data.len()).ok_or(-27isize)?;
+        if end > LARGE && !self.whole && matches!(self.content, Content::Write(..)) {
+            self.leave_memory()?;
+        }
+        if let Content::Large(file) = &mut self.content {
+            match file.write(self.path.as_str(), place, data) {
+                Err(code::EOPNOTSUPP) => self.back_to_memory()?,
+                result => return result,
+            }
+        }
+        put(&mut self.content, place, data).ok_or(code::ENOMEM)
+    }
+
+    /// The file is getting large, so from now on only its end is in memory.
+    fn leave_memory(&mut self) -> Result<(), isize> {
+        let (path, bytes) = (self.path.as_str(), self.content.bytes());
+        let file = if !self.dirty && fs::stat(path).is_ok_and(|stat| stat.size == bytes.len()) {
+            Large::new(bytes.len())
+        } else if fs::is_network(path) {
+            // One transfer from the start to the end, as FTP needs it.
+            fs::create(path, 0)?;
+            let mut file = Large::new(0);
+            if file.write(path, 0, bytes).is_err() {
+                self.whole = true;
+                return Ok(());
+            }
+            file
+        } else {
+            fs::write(path, bytes)?;
+            Large::new(bytes.len())
+        };
+        self.content.release();
+        self.content = Content::Large(file);
+        Ok(())
+    }
+
+    /// The server cannot change the file: reads all of it, and writes it again at the end.
+    fn back_to_memory(&mut self) -> Result<(), isize> {
+        // Lets the server finish what it has.
+        fs::shorten(self.path.as_str(), u64::MAX)?;
+        let mut content = self.read_whole()?;
+        if let Content::Large(file) = &self.content {
+            let (place, bytes) = file.waiting();
+            put(&mut content, place, bytes).ok_or(code::ENOMEM)?;
+        }
+        self.content.release();
+        self.content = content;
+        (self.whole, self.dirty) = (true, true);
+        Ok(())
+    }
+
+    fn read_whole(&self) -> Result<Content, isize> {
+        let path = self.path.as_str();
+        let size = fs::stat(path)?.size;
+        let mut content = Content::EMPTY;
+        while content.len() < size {
+            let place = content.len();
+            let part = fs::read_part(path, place as u64, fs::PART.min(size - place));
+            let added = part.and_then(|part| match part.len() {
+                0 => Err(code::EIO),
+                _ => put(&mut content, place, &part).ok_or(code::ENOMEM),
+            });
+            if let Err(error) = added {
+                content.release();
+                return Err(error);
+            }
+        }
+        Ok(content)
     }
 
     /// Makes the file shorter, or longer with zeros.
@@ -163,17 +247,39 @@ impl File {
         self.load()?;
         let old = self.content.len();
         if length > old {
-            put(&mut self.content, length - 1, &[0]).ok_or(code::ENOMEM)?;
-        } else if let Content::Write(_, len) = &mut self.content {
-            *len = length;
+            self.change(length - 1, &[0])?;
         }
         self.dirty |= length != old;
+        if length >= old {
+            return Ok(());
+        }
+        if let Content::Large(file) = &mut self.content {
+            match file.resize(self.path.as_str(), length) {
+                Err(code::EOPNOTSUPP) => self.back_to_memory()?,
+                result => return result,
+            }
+        }
+        if let Content::Write(_, len) = &mut self.content {
+            *len = length;
+        }
         Ok(())
     }
 
     fn save(&mut self) -> Result<(), isize> {
         if self.dirty {
-            fs::write(self.path.as_str(), self.content.bytes())?;
+            if let Content::Large(file) = &mut self.content {
+                match file.flush(self.path.as_str()) {
+                    Err(code::EOPNOTSUPP) => self.back_to_memory()?,
+                    result => {
+                        // What did not fit on the disk is lost, so there is no second try.
+                        self.dirty = false;
+                        result?;
+                    }
+                }
+            }
+            if !matches!(self.content, Content::Large(_)) {
+                fs::write(self.path.as_str(), self.content.bytes())?;
+            }
             self.dirty = false;
             self.version = self.version.wrapping_add(1);
         }
@@ -253,15 +359,41 @@ impl File {
         }
     }
 
+    /// Before a question that does not read: other programs have to know everything, and small
+    /// files go to the disk.
+    fn catch_up(&mut self) -> Result<(), isize> {
+        match self.content {
+            Content::Large(_) if self.note.is_none() => Ok(()),
+            _ => self.settle(),
+        }
+    }
+
     /// Size, with what other programs wrote.
     fn size(&mut self) -> Result<usize, isize> {
-        self.settle()?;
+        self.catch_up()?;
         self.alone(|file| file.load().map(|()| file.content.len()))
     }
 
     /// The last descriptor is gone.
     fn finish(mut self) -> Result<(), isize> {
-        let result = self.settle();
+        let path = self.path;
+        let result = if self.removed && self.note.is_none() {
+            Ok(())
+        } else {
+            self.settle().and_then(|()| match &self.content {
+                // The disk gave it room for more.
+                Content::Large(file) if file.is_changed() => {
+                    self.alone(|_| match fs::shorten(path.as_str(), u64::MAX) {
+                        Err(code::ENOENT) => Ok(()),
+                        result => result,
+                    })
+                }
+                _ => Ok(()),
+            })
+        };
+        if self.removed && !open_files().any(|other| other.path.as_str() == path.as_str()) {
+            let _ = fs::remove(path.as_str());
+        }
         self.content.release();
         self.waiting.release();
         if let Some(id) = self.note {
@@ -275,13 +407,15 @@ impl File {
 /// The content of a file on the disk. One opened for writing may be gone meanwhile.
 fn read_content(name: &str, writable: bool) -> Result<Content, isize> {
     let stat = fs::stat(name);
-    if !writable {
-        return Ok(match stat {
-            Ok(stat) if stat.size > LAZY_FROM => {
-                Content::Lazy(stat.size, [const { None }; WINDOWS])
-            }
-            _ => Content::Read(fs::read(name)?),
-        });
+    match stat {
+        // Only a computer with 32 bits cannot count so far.
+        Ok(stat) if stat.size == usize::MAX => return Err(-75),
+        Ok(stat) if stat.size > LARGE && writable => {
+            return Ok(Content::Large(Large::new(stat.size)));
+        }
+        Ok(stat) if stat.size > LARGE => return Ok(Content::Lazy(stat.size, Windows::EMPTY)),
+        _ if !writable => return Ok(Content::Read(fs::read(name)?)),
+        _ => {}
     }
     let mut content = Content::EMPTY;
     match stat {
@@ -376,11 +510,14 @@ pub fn forked() {
     SHOWING.store(0, Ordering::Relaxed);
     OUT_BUSY.store(false, Ordering::Relaxed);
     for file in open_files() {
-        if matches!(file.content, Content::Read(_) | Content::Lazy(..)) {
+        if matches!(
+            file.content,
+            Content::Read(_) | Content::Lazy(..) | Content::Large(_)
+        ) {
             core::mem::forget(core::mem::replace(&mut file.content, Content::Unread));
         }
-        // What the original could not write is its own business.
-        file.dirty = false;
+        // What the original could not write is its own business, and so is what it removes.
+        (file.dirty, file.removed) = (false, false);
     }
 }
 
@@ -614,51 +751,6 @@ pub fn set_private(fd: usize, private: bool) {
     table().private[fd] = private;
 }
 
-/// Files larger than this are read in windows of [`WINDOW`] bytes when they are read.
-const LAZY_FROM: usize = 1 << 20;
-const WINDOW: usize = 64 * 1024;
-/// So many windows are kept, for programs that read several parts of one file in turn.
-const WINDOWS: usize = 4;
-
-/// Reads from a large file at `place` into `out`; returns how many bytes.
-fn read_lazy(file: &mut File, out: &mut [u8]) -> Result<usize, isize> {
-    let Content::Lazy(size, windows) = &mut file.content else {
-        return Ok(0);
-    };
-    let place = file.place;
-    if place >= *size || out.is_empty() {
-        return Ok(0);
-    }
-    let wanted = out.len().min(*size - place);
-    // Large reads go straight to the caller.
-    if wanted >= WINDOW {
-        let data = fs::read_part(file.path.as_str(), place as u64, wanted)?;
-        let len = data.len().min(wanted);
-        out[..len].copy_from_slice(&data[..len]);
-        return Ok(len);
-    }
-    let inside = |w: &Option<(usize, Shm)>| {
-        w.as_ref()
-            .is_some_and(|(start, data)| place >= *start && place < start + data.len())
-    };
-    match windows.iter().position(inside) {
-        Some(found) => windows[..=found].rotate_right(1),
-        None => {
-            let start = place - place % WINDOW;
-            let data = fs::read_part(file.path.as_str(), start as u64, WINDOW.min(*size - start))?;
-            windows.rotate_right(1);
-            windows[0] = Some((start, data));
-        }
-    }
-    let Some((start, data)) = windows[0].as_ref() else {
-        return Ok(0);
-    };
-    let rest = data.get(place - start..).unwrap_or(&[]);
-    let len = rest.len().min(wanted);
-    out[..len].copy_from_slice(&rest[..len]);
-    Ok(len)
-}
-
 /// Opens a file for a descriptor. Errors as negative numbers.
 fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
     let name = path.as_str();
@@ -830,7 +922,7 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
                 file.write(data)
             } else {
                 let len = file.waiting.len();
-                let much = WAITING.max(file.content.len() / 4);
+                let much = WAITING.max(file.content.len() / 4).min(LARGE);
                 match put(&mut file.waiting, len, data) {
                     None => Err(code::ENOMEM),
                     Some(())
@@ -912,16 +1004,26 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
             let Some(file) = file(fd) else {
                 return fail(EBADF) as isize;
             };
-            let result = file.settle().and_then(|()| {
+            let (start, end) = (file.place, file.place.saturating_add(count));
+            let ready = match &file.content {
+                Content::Large(large) if file.note.is_none() && !large.is_waiting(start, end) => {
+                    Ok(())
+                }
+                _ => file.settle(),
+            };
+            let result = ready.and_then(|()| {
                 file.alone(|file| {
                     file.load()?;
-                    let len = if matches!(file.content, Content::Lazy(..)) {
-                        read_lazy(file, out)?
-                    } else {
-                        let rest = file.content.bytes().get(file.place..).unwrap_or(&[]);
-                        let len = rest.len().min(count);
-                        out[..len].copy_from_slice(&rest[..len]);
-                        len
+                    let (path, place) = (file.path.as_str(), file.place);
+                    let len = match &mut file.content {
+                        Content::Lazy(size, windows) => windows.read(path, *size, place, out)?,
+                        Content::Large(file) => file.read(path, place, out)?,
+                        content => {
+                            let rest = content.bytes().get(place..).unwrap_or(&[]);
+                            let len = rest.len().min(count);
+                            out[..len].copy_from_slice(&rest[..len]);
+                            len
+                        }
                     };
                     file.place += len;
                     Ok(len)
@@ -950,7 +1052,7 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
     let Some(file) = file(fd) else {
         return fail(if get(fd).is_some() { -29 } else { EBADF }).into();
     };
-    let result = file.settle().and_then(|()| {
+    let result = file.catch_up().and_then(|()| {
         file.alone(|file| {
             let base = match whence {
                 SEEK_SET => 0,
@@ -975,6 +1077,11 @@ pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
 /// Path of an open file.
 pub fn path_of(fd: c_int) -> Option<Path> {
     file(fd).map(|file| file.path)
+}
+
+/// Brings what was written to the disk, where other programs see it.
+pub fn settle(fd: c_int) -> Result<(), isize> {
+    file(fd).map_or(Ok(()), File::settle)
 }
 
 /// Size, for `fstat`.
@@ -1589,9 +1696,27 @@ pub fn take_inherited(text: &str) {
     }
 }
 
+/// Removes a file. One that is still open here gets a place in `/tmp`, where it can be read and
+/// written until the last descriptor closes.
+fn remove(path: Path) -> Result<(), isize> {
+    let same = |file: &&mut File| file.path.as_str() == path.as_str();
+    let in_memory = |file: &File| matches!(file.content, Content::Read(_));
+    if path.as_str().starts_with("/user/")
+        && open_files().filter(same).any(|file| !in_memory(file))
+        && let Some(place) = path::hidden()
+        && fs::rename(path.as_str(), place.as_str()).is_ok()
+    {
+        for file in open_files().filter(same) {
+            (file.path, file.removed) = (place, true);
+        }
+        return Ok(());
+    }
+    fs::remove(path.as_str())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn unlink(name: *const c_char) -> c_int {
-    match path::from_c(name).map(|p| fs::remove(p.as_str())) {
+    match path::from_c(name).map(remove) {
         Some(Ok(())) => 0,
         Some(Err(error)) => fail(error),
         None => fail(code::ENOENT),
@@ -1617,6 +1742,7 @@ pub extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int {
     let (Some(from), Some(to)) = (path::from_c(from), path::from_c(to)) else {
         return fail(code::ENOENT);
     };
+    let new = to;
     let (from, to) = (from.as_str(), to.as_str());
     // What was written under the old name belongs to the file.
     for file in open_files().filter(|file| file.path.as_str() == from) {
@@ -1630,7 +1756,13 @@ pub extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int {
         Err(_) => fs::rename(from, to),
     };
     match result {
-        Ok(()) => 0,
+        Ok(()) => {
+            // The descriptors go with the file.
+            for file in open_files().filter(|file| file.path.as_str() == from) {
+                file.path = new;
+            }
+            0
+        }
         Err(error) => fail(error),
     }
 }

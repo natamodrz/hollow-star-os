@@ -4,10 +4,10 @@ use core::fmt::{self, Write};
 use core::sync::atomic::Ordering;
 
 use libdelta::delta_abi::{
-    IpcMessage, MSG_NETFS_CONNECT, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_READ_FILE,
-    MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_STAT, MSG_VFS_STATFS,
-    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, NETFS_FTP, NETFS_SMB, VfsPacket,
-    VfsPartitionStat, errno, unpack_msg, vm_prot,
+    IpcMessage, MSG_NETFS_CONNECT, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_MKDIR, MSG_VFS_MODIFY,
+    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_SHORTEN,
+    MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, NET_FOLDER, NETFS_FTP,
+    NETFS_SMB, VfsPacket, VfsPartitionStat, errno, unpack_msg, vm_prot,
 };
 use libdelta::{Result, Shm, thread_create, thread_exit, vm_allocate, vm_protect};
 use netdrive::ftp::{self, Ftp};
@@ -156,7 +156,12 @@ fn serve(mailbox: &Mailbox, first: &IpcMessage, drive: &mut dyn Drive) -> Result
 fn is_change(tag: u64) -> bool {
     matches!(
         tag,
-        MSG_VFS_WRITE_FILE | MSG_VFS_CREATE | MSG_VFS_MKDIR | MSG_VFS_REMOVE | MSG_VFS_RENAME
+        MSG_VFS_WRITE_FILE
+            | MSG_VFS_CREATE
+            | MSG_VFS_SHORTEN
+            | MSG_VFS_MKDIR
+            | MSG_VFS_REMOVE
+            | MSG_VFS_RENAME
     )
 }
 
@@ -178,7 +183,7 @@ fn handle(drive: &mut dyn Drive, root: usize, tag: u64, packet: &mut VfsPacket) 
     let memory = || Shm::open(copy.shm_id as usize);
     let size = copy.size as usize;
     // The drive itself stays as it is.
-    let changes = is_change(tag) || tag == MSG_VFS_WRITE_AT;
+    let changes = is_change(tag) || matches!(tag, MSG_VFS_WRITE_AT | MSG_VFS_MODIFY);
     if path.is_empty() && changes && tag != MSG_VFS_MKDIR {
         return Err(errno::EACCES);
     }
@@ -186,6 +191,7 @@ fn handle(drive: &mut dyn Drive, root: usize, tag: u64, packet: &mut VfsPacket) 
         MSG_VFS_STAT => {
             let entry = drive.stat(path)?;
             packet.size = u32::try_from(entry.size).unwrap_or(u32::MAX);
+            packet.shm_id = entry.size;
             packet.is_dir = entry.is_dir.into();
         }
         MSG_VFS_READ_FILE => {
@@ -225,6 +231,12 @@ fn handle(drive: &mut dyn Drive, root: usize, tag: u64, packet: &mut VfsPacket) 
             let data = memory.get(..size).ok_or(errno::EINVAL)?;
             drive.write_at(path, packet.offset, data)?;
         }
+        MSG_VFS_MODIFY => {
+            let memory = memory()?;
+            let data = memory.get(..size).ok_or(errno::EINVAL)?;
+            drive.modify(path, packet.offset, data)?;
+        }
+        MSG_VFS_SHORTEN => drive.shorten(path, packet.offset)?,
         MSG_VFS_MKDIR => drive.make_dir(path)?,
         MSG_VFS_REMOVE => drive.remove(path)?,
         MSG_VFS_RENAME => {

@@ -2452,3 +2452,256 @@ fn proc_looks_as_on_linux() {
     assert_eq!(vfs.list("/proc/41/task", &mut out), Err(Error::NotFound));
     assert_eq!(vfs.list("/proc/uptime", &mut out), Err(Error::NotDir));
 }
+
+/// Compares a file that changes bit by bit with the same changes in memory.
+fn changes_bit_by_bit(fs: &mut dyn FileSystem, disk: &mut dyn Disk) {
+    let free = fs.free_bytes(disk).unwrap();
+    fs.write(disk, "old", &[9; 70_000]).unwrap();
+    fs.remove(disk, "old").unwrap();
+    fs.write(disk, "file", b"").unwrap();
+    let mut wanted = Vec::new();
+    let mut random = 1u32;
+    let mut next = |most: usize| {
+        random = random.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (random >> 8) as usize % most
+    };
+    for step in 0..400 {
+        // The end most of the time, and sizes around those of blocks.
+        let offset = match step % 3 {
+            0 => next(wanted.len() + 1),
+            _ => wanted.len(),
+        };
+        let len = match step % 4 {
+            0 => next(5),
+            1 => 4096 - offset % 4096 + next(3) * 4096,
+            2 => next(40_000),
+            _ => next(4096),
+        };
+        let data = pattern(len, step);
+        fs.modify(disk, "file", offset as u64, &data).unwrap();
+        let end = wanted.len().max(offset + len);
+        wanted.resize(end, 0);
+        wanted[offset..offset + len].copy_from_slice(&data);
+        if step % 50 == 49 {
+            let len = next(wanted.len());
+            wanted.truncate(len);
+            fs.shorten(disk, "file", len as u64).unwrap();
+        }
+        if step % 7 == 0 {
+            // In the way, so that the file cannot just grow where it is.
+            fs.write(disk, &format!("other {step}"), &pattern(5000, step))
+                .unwrap();
+        }
+        assert_eq!(fs.stat(disk, "file").unwrap().size, wanted.len() as u64);
+        if step % 10 == 0 {
+            assert!(
+                content(fs, disk, "file").unwrap() == wanted,
+                "after {step} steps"
+            );
+        }
+    }
+    let size = wanted.len() as u64;
+    assert_eq!(fs.modify(disk, "file", size + 1, b"x"), Err(Error::BadName));
+    assert_eq!(fs.modify(disk, "file", u64::MAX, b"x"), Err(Error::BadName));
+    // Longer than it is: only what it does not need goes.
+    fs.shorten(disk, "file", u64::MAX).unwrap();
+    assert!(content(fs, disk, "file").unwrap() == wanted);
+    let before = fs.free_bytes(disk).unwrap();
+    fs.write(disk, "copy", &wanted).unwrap();
+    assert_eq!(before - fs.free_bytes(disk).unwrap(), {
+        let after = fs.free_bytes(disk).unwrap();
+        fs.remove(disk, "file").unwrap();
+        fs.free_bytes(disk).unwrap() - after
+    });
+    fs.remove(disk, "copy").unwrap();
+    for step in (0..400).step_by(7) {
+        assert!(content(fs, disk, &format!("other {step}")).unwrap() == pattern(5000, step));
+        fs.remove(disk, &format!("other {step}")).unwrap();
+    }
+    assert!(free - fs.free_bytes(disk).unwrap() <= 8192);
+    assert_eq!(
+        fs.modify(disk, "file", 0, b"x"),
+        Err(Error::NotFound),
+        "a file that is not there"
+    );
+}
+
+#[test]
+fn deltafs_changes_files_bit_by_bit() {
+    let mut disk = Ram::new(64);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    changes_bit_by_bit(&mut fs, &mut disk);
+    let memory = Box::leak(Box::new(Waiting::EMPTY));
+    let mut fs = Grouped::new(DeltaFs::mount(&mut disk).unwrap(), memory);
+    changes_bit_by_bit(&mut fs, &mut disk);
+    fs.sync(&mut disk).unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    changes_bit_by_bit(&mut fs, &mut disk);
+}
+
+#[test]
+fn fat32_changes_files_bit_by_bit() {
+    let mut disk = Ram::new(64);
+    Fat32::format(&mut disk, "boot").unwrap();
+    let mut fs = Fat32::mount(&mut disk).unwrap();
+    changes_bit_by_bit(&mut fs, &mut disk);
+    let mut fs = Fat32::mount(&mut disk).unwrap();
+    changes_bit_by_bit(&mut fs, &mut disk);
+}
+
+/// Growing until the disk is full leaves what was written before, and no free space gets lost.
+#[test]
+fn growing_files_can_fill_the_disk() {
+    fn fill(fs: &mut dyn FileSystem, disk: &mut dyn Disk) {
+        let free = fs.free_bytes(disk).unwrap();
+        fs.write(disk, "a", b"").unwrap();
+        let part = pattern(1 << 20, 3);
+        let mut size = 0;
+        loop {
+            match fs.modify(disk, "a", size, &part) {
+                Ok(()) => size += part.len() as u64,
+                Err(error) => break assert_eq!(error, Error::NoSpace),
+            }
+        }
+        assert!(size + 3 * part.len() as u64 > free, "{size} of {free}");
+        assert_eq!(fs.stat(disk, "a").unwrap().size, size);
+        fs.shorten(disk, "a", u64::MAX).unwrap();
+        let mut last = vec![0; part.len()];
+        fs.read(disk, "a", size - part.len() as u64, &mut last)
+            .unwrap();
+        assert!(last == part);
+        fs.remove(disk, "a").unwrap();
+        assert!(free - fs.free_bytes(disk).unwrap() <= 4096);
+    }
+    let mut disk = Ram::new(40);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    fill(&mut DeltaFs::mount(&mut disk).unwrap(), &mut disk);
+    let mut disk = Ram::new(40);
+    Fat32::format(&mut disk, "boot").unwrap();
+    fill(&mut Fat32::mount(&mut disk).unwrap(), &mut disk);
+}
+
+/// A disk that forgets the contents of files, so that it can be large. Only its beginning counts.
+struct Large {
+    ram: Ram,
+    kept: u64,
+}
+
+impl Disk for Large {
+    fn sectors(&self) -> u64 {
+        self.ram.sectors
+    }
+
+    fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+        match lba < self.kept {
+            true => self.ram.read(lba, data),
+            false => {
+                data.fill(0);
+                Ok(())
+            }
+        }
+    }
+
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+        match lba < self.kept {
+            true => self.ram.write(lba, data),
+            false => Ok(()),
+        }
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The bitmaps of files of more than about a gibibyte do not fit into one change.
+#[test]
+fn deltafs_has_files_of_gigabytes() {
+    let mut disk = Large {
+        ram: Ram::new(8 * 1024),
+        kept: 0,
+    };
+    disk.kept = disk.sectors();
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    fs.write(&mut disk, "a", b"text").unwrap();
+    // The journal, the bitmaps, the inodes and the root directory.
+    disk.kept = (1 + 16 + 64 + 8192 + 16) * 8;
+    let memory = Box::leak(Box::new(Waiting::EMPTY));
+    let mut fs = Grouped::new(fs, memory);
+    let free = fs.free_bytes(&mut disk).unwrap();
+    let part = vec![1; 4 << 20];
+    let grow = |fs: &mut Grouped, disk: &mut Large| {
+        fs.write(disk, "big", b"").unwrap();
+        for i in 0..700 {
+            fs.modify(disk, "big", i * part.len() as u64, &part)
+                .unwrap();
+        }
+        assert_eq!(fs.stat(disk, "big").unwrap().size, 2800 << 20);
+        fs.sync(disk).unwrap();
+    };
+    grow(&mut fs, &mut disk);
+    // Only the spare room goes.
+    fs.shorten(&mut disk, "big", u64::MAX).unwrap();
+    assert_eq!(fs.stat(&mut disk, "big").unwrap().size, 2800 << 20);
+    fs.shorten(&mut disk, "big", (2800 << 20) - 1).unwrap();
+    assert_eq!(fs.stat(&mut disk, "big").unwrap().size, (2800 << 20) - 1);
+    fs.sync(&mut disk).unwrap();
+    assert_eq!(free - fs.free_bytes(&mut disk).unwrap(), 2800 << 20);
+    fs.shorten(&mut disk, "big", 5).unwrap();
+    assert_eq!(fs.stat(&mut disk, "big").unwrap().size, 5);
+    fs.sync(&mut disk).unwrap();
+    assert_eq!(free - fs.free_bytes(&mut disk).unwrap(), 4096);
+    grow(&mut fs, &mut disk);
+    fs.write(&mut disk, "big", b"small").unwrap();
+    fs.sync(&mut disk).unwrap();
+    assert_eq!(free - fs.free_bytes(&mut disk).unwrap(), 4096);
+    grow(&mut fs, &mut disk);
+    fs.remove(&mut disk, "big").unwrap();
+    fs.sync(&mut disk).unwrap();
+    assert_eq!(fs.free_bytes(&mut disk).unwrap(), free);
+}
+
+/// Whatever is written when the power fails: a growing file has only what was written into it, and
+/// no part of the disk belongs to two files.
+#[test]
+fn growing_files_survive_power_failures() {
+    let mut disk = Ram::new(4);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    let (old, new) = (pattern(9000, 1), pattern(60_000, 2));
+    fs.write(&mut disk, "other", &old).unwrap();
+    fs.write(&mut disk, "file", &new[..10_000]).unwrap();
+    for power in 0.. {
+        let mut disk = disk.clone();
+        disk.power = Some(power);
+        let mut broken = fs;
+        let mut run = || -> Result<()> {
+            for (i, part) in new.chunks(10_000).enumerate().skip(1) {
+                broken.modify(&mut disk, "file", i as u64 * 10_000, part)?;
+                broken.write(&mut disk, &format!("between {i}"), &old)?;
+            }
+            broken.shorten(&mut disk, "file", 30_000)
+        };
+        let done = run().is_ok();
+        disk.power = None;
+        let mut fs = DeltaFs::mount(&mut disk).unwrap();
+        let file = content(&mut fs, &mut disk, "file").unwrap();
+        assert!(file.len() >= 10_000 && file == new[..file.len()], "{power}");
+        // A new file does not change the others.
+        let free = fs.free_bytes(&mut disk).unwrap();
+        fs.write(&mut disk, "c", &vec![5; free as usize / 3])
+            .unwrap();
+        assert!(content(&mut fs, &mut disk, "file").unwrap() == file);
+        for name in names(&mut fs, &mut disk, "") {
+            if name.starts_with("between") || name == "other" {
+                assert!(content(&mut fs, &mut disk, &name).unwrap() == old);
+            }
+        }
+        if done {
+            assert_eq!(file.len(), 30_000);
+            break;
+        }
+    }
+}

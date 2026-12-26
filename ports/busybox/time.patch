@@ -1,0 +1,12 @@
+`mktime` of awk also works after 2038-01-19 03:14:07.
+--- a/editors/awk.c
++++ b/editors/awk.c
+@@ -2669,7 +2669,7 @@
+ 	return match_no;
+ }
+ 
+-static NOINLINE int do_mktime(const char *ds)
++static NOINLINE time_t do_mktime(const char *ds)
+ {
+ 	struct tm then;
+ 	int count;

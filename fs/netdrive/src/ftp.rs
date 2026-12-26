@@ -450,7 +450,8 @@ impl<'a, N: Network> Ftp<'a, N> {
         }
     }
 
-    fn start_writing(&mut self, path: &str, size: u64) -> Result<()> {
+    /// Begins to send a file with `STOR`, or the rest of one with `APPE`.
+    fn start_writing(&mut self, path: &str, command: &str, offset: u64, size: u64) -> Result<()> {
         // Finds the folder of the drive.
         self.again(|ftp| ftp.main().map(drop))?;
         // Another file that was not finished.
@@ -463,12 +464,12 @@ impl<'a, N: Network> Ftp<'a, N> {
                 self.second = Some(Session::open(&mut self.net, &self.address)?);
             }
             let second = self.second.as_mut().ok_or(errno::ENOTCONN)?;
-            match second.transfer(&mut self.net, &self.address.host, "STOR", &place, 0) {
+            match second.transfer(&mut self.net, &self.address.host, command, &place, 0) {
                 Ok(data) => {
                     self.writing = Some(Stream {
                         data,
                         path: Path::new(path)?,
-                        offset: 0,
+                        offset,
                         size,
                     });
                     return Ok(());
@@ -608,7 +609,7 @@ impl<N: Network> Drive for Ftp<'_, N> {
     }
 
     fn create(&mut self, path: &str, size: u64) -> Result<()> {
-        self.start_writing(path, size)?;
+        self.start_writing(path, "STOR", 0, size)?;
         if size == 0 {
             return self.end_writing();
         }
@@ -629,6 +630,30 @@ impl<N: Network> Drive for Ftp<'_, N> {
             return self.end_writing();
         }
         Ok(())
+    }
+
+    fn modify(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        let going = |s: &Stream<_>| *s.path == *path && s.offset == offset;
+        if !self.writing.as_ref().is_some_and(going) {
+            // FTP can only add to the end of a file.
+            self.end_writing()?;
+            if self.stat(path)?.size != offset {
+                return Err(errno::EOPNOTSUPP);
+            }
+            match self.start_writing(path, "APPE", offset, u64::MAX) {
+                Err(code) if !is_lost(code) => return Err(errno::EOPNOTSUPP),
+                result => result?,
+            }
+        }
+        self.write_at(path, offset, data)
+    }
+
+    fn shorten(&mut self, path: &str, size: u64) -> Result<()> {
+        self.end_writing()?;
+        match self.stat(path)?.size > size {
+            true => Err(errno::EOPNOTSUPP),
+            false => Ok(()),
+        }
     }
 
     fn make_dir(&mut self, path: &str) -> Result<()> {

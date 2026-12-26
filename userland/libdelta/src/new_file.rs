@@ -25,8 +25,8 @@ pub struct NewFile {
     part: Path,
     /// Length of the file, if it is known before.
     size: Option<u64>,
-    /// Length of `part` on the disk, or 0 as long as everything is in memory.
-    room: u64,
+    /// Whether `part` is on the disk. Before that, everything is in memory.
+    made: bool,
     written: u64,
     /// What comes after `written`.
     memory: Shm,
@@ -44,20 +44,20 @@ impl NewFile {
             path: Path::of(&[path])?,
             part: part_of(path, size.is_some())?,
             size,
-            room: 0,
+            made: false,
             written: 0,
             memory: Shm::new(PART)?,
             filled: 0,
         };
         if size.is_some_and(|size| size > PART as u64) {
-            file.make_room()?;
+            file.make()?;
         }
         Ok(file)
     }
 
     /// The file that is on the disk for now, if there is one.
     pub fn unfinished(&self) -> Option<&str> {
-        (self.room > 0).then_some(&*self.part)
+        self.made.then_some(&*self.part)
     }
 
     pub fn write(&mut self, mut data: &[u8]) -> Result<()> {
@@ -83,17 +83,18 @@ impl NewFile {
         if self.size.is_some_and(|size| size != len) {
             return Err(errno::EIO);
         }
-        if self.room == 0 {
+        if !self.made {
             fs::write(&self.path, &self.memory[..self.filled])?;
             return Ok(len);
         }
-        if self.filled > 0 {
-            self.memory.truncate(self.filled);
-            self.flush()?;
+        self.flush()?;
+        if !fs::is_network(&self.part) {
+            // The disk gave it room for more.
+            fs::shorten(&self.part, len)?;
         }
-        match self.size {
-            Some(_) => self.rename()?,
-            None => self.copy(len)?,
+        match fs::is_network(&self.path) && *self.part != *self.path {
+            true => self.copy(len)?,
+            false => self.rename()?,
         }
         Ok(len)
     }
@@ -103,39 +104,36 @@ impl NewFile {
     }
 
     /// Makes `part` on the disk.
-    fn make_room(&mut self) -> Result<()> {
-        if let Some(size) = self.size {
-            fs::create(&self.part, size)?;
-            self.room = size;
-            return Ok(());
-        }
-        // The other half is for `copy`. Longer files do not fit on every file system.
-        let mut room = (free_space(&self.part)? / 2).min(u32::MAX.into());
-        loop {
-            room -= room % PART as u64;
-            if room == 0 {
+    fn make(&mut self) -> Result<()> {
+        if fs::is_network(&self.part) {
+            fs::create(&self.part, self.size.unwrap_or(0))?;
+        } else {
+            if self
+                .size
+                .is_some_and(|size| size > free_space(&self.part).unwrap_or(size))
+            {
                 return Err(NO_SPACE);
             }
-            match fs::create(&self.part, room) {
-                Ok(()) => {
-                    self.room = room;
-                    return Ok(());
-                }
-                // There is no free place of this length in one piece.
-                Err(NO_SPACE) => room /= 2,
-                Err(error) => return Err(error),
-            }
+            fs::write(&self.part, &[])?;
         }
+        self.made = true;
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<()> {
-        if self.room == 0 {
-            self.make_room()?;
+        if self.filled == 0 {
+            return Ok(());
         }
-        if self.len() > self.room {
-            return Err(NO_SPACE);
+        if !self.made {
+            self.make()?;
         }
-        fs::write_shared(&self.part, self.written, &self.memory)?;
+        if fs::is_network(&self.part) {
+            // Its length is known, and some servers only take it from the start to the end.
+            self.memory.truncate(self.filled);
+            fs::write_shared(&self.part, self.written, &self.memory)?;
+        } else {
+            fs::modify(&self.part, self.written, &self.memory, self.filled)?;
+        }
         self.written += self.filled as u64;
         self.filled = 0;
         Ok(())
@@ -149,14 +147,14 @@ impl NewFile {
             }
         }
         // From here on it is the only one, so it stays even after an error.
-        self.room = 0;
+        self.made = false;
         match *self.part == *self.path {
             true => Ok(()),
             false => fs::rename(&self.part, &self.path),
         }
     }
 
-    /// Files cannot become shorter, so one whose length was not known is copied.
+    /// Some servers have to know the length before, so the file waited on the disk of this computer.
     fn copy(&self, len: u64) -> Result<()> {
         fs::create(&self.path, len)?;
         let mut done = 0;
@@ -226,13 +224,17 @@ fn part_of(path: &str, knows_size: bool) -> Result<Path> {
     Path::of(&[folder, "/", &name[..end], ENDING])
 }
 
-/// Free bytes on the partition of `path`.
+/// Free bytes on the partition of `path` that one file can have.
 fn free_space(path: &str) -> Result<u64> {
     let mut free = None;
     fs::partitions(|partition| {
         let rest = path.strip_prefix(partition.path);
         if rest.is_some_and(|rest| rest.starts_with('/')) {
-            free = Some(partition.free_bytes);
+            free = Some(match partition.kind {
+                // Its files end before 4 GiB.
+                "FAT32" => partition.free_bytes.min(u32::MAX.into()),
+                _ => partition.free_bytes,
+            });
         }
     })?;
     free.ok_or(errno::ENOENT)

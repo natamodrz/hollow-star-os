@@ -1,7 +1,7 @@
 //! The current folder, and paths relative to it.
 
 use core::ffi::{CStr, c_char};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::Global;
 
@@ -102,6 +102,27 @@ pub fn from_c(name: *const c_char) -> Option<Path> {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => temporary(rest),
         _ => Some(path),
     }
+}
+
+/// A new place for a file that was removed while it is open.
+pub fn hidden() -> Option<Path> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let mut name = [b'0'; 24];
+    name[..9].copy_from_slice(b"/.removed");
+    name[9] = b'-';
+    name[17] = b'-';
+    let numbers = [
+        (10, libdelta::getpid()),
+        (18, COUNT.fetch_add(1, Ordering::Relaxed) as usize),
+    ];
+    for (start, mut number) in numbers {
+        let end = if start == 10 { 17 } else { 24 };
+        for digit in name[start..end].iter_mut().rev() {
+            *digit = b'0' + (number % 10) as u8;
+            number /= 10;
+        }
+    }
+    temporary(core::str::from_utf8(&name).ok()?)
 }
 
 /// A place below `/tmp`, which every account has for itself in its own folder.

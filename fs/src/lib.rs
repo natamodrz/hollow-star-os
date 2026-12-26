@@ -106,6 +106,20 @@ pub trait FileSystem {
         Err(Error::ReadOnly)
     }
 
+    /// Writes `data` into a file from any byte `offset` on, which is at most its size. The file
+    /// grows if `data` ends behind it, and may then have more room than it needs until
+    /// [`shorten`]. Does not wait until the data survives a power failure.
+    ///
+    /// [`shorten`]: FileSystem::shorten
+    fn modify(&mut self, _: &mut dyn Disk, _path: &str, _offset: u64, _data: &[u8]) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+
+    /// Cuts a file off behind `size` bytes. A shorter one stays as it is.
+    fn shorten(&mut self, _: &mut dyn Disk, _path: &str, _size: u64) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+
     /// Creates a directory unless it exists.
     fn make_dir(&mut self, _: &mut dyn Disk, _path: &str) -> Result<()> {
         Err(Error::ReadOnly)
@@ -859,6 +873,14 @@ impl<D: Disk> Vfs<D> {
         self.on(path, |fs, disk, path| {
             fs.write_at(&mut Unflushed(disk), path, offset, data)
         })
+    }
+
+    pub fn modify(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.modify(disk, path, offset, data))
+    }
+
+    pub fn shorten(&mut self, path: &str, size: u64) -> Result<()> {
+        self.on(path, |fs, disk, path| fs.shorten(disk, path, size))
     }
 
     pub fn make_dir(&mut self, path: &str) -> Result<()> {

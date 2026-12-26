@@ -4,7 +4,8 @@
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use libdelta::delta_abi::{
-    MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, ProcessInfo,
+    MSG_VFS_MODIFY, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE,
+    ProcessInfo,
 };
 use vfs_core::disk::SECTOR;
 use vfs_core::proc::{DiskUse, FileUse};
@@ -60,7 +61,7 @@ pub fn request(pid: u64, tag: u64, bytes: u64, before: [u64; 2]) {
     let [read, written] = [0, 1].map(|i| after[i] - before[i]);
     let more = match tag {
         MSG_VFS_READ_FILE | MSG_VFS_READDIR => [bytes, 0, 1, 0, read, written],
-        MSG_VFS_WRITE_FILE | MSG_VFS_WRITE_AT => [0, bytes, 0, 1, read, written],
+        MSG_VFS_WRITE_FILE | MSG_VFS_WRITE_AT | MSG_VFS_MODIFY => [0, bytes, 0, 1, read, written],
         _ => [0, 0, 0, 0, read, written],
     };
     if more == [0; NUMBERS] {

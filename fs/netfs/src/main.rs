@@ -110,6 +110,7 @@ fn handle(
         return Some(match msg.tag {
             MSG_VFS_STAT => {
                 packet.size = CHANGES.load(Ordering::Relaxed);
+                packet.shm_id = packet.size.into();
                 packet.is_dir = 1;
                 Ok(())
             }

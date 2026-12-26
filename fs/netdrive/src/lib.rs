@@ -121,6 +121,10 @@ pub trait Drive {
     /// A file of `size` bytes, which come later from [`Drive::write_at`] in their order.
     fn create(&mut self, path: &str, size: u64) -> Result<()>;
     fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()>;
+    /// As `MSG_VFS_MODIFY`. `EOPNOTSUPP` if the server cannot do it.
+    fn modify(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()>;
+    /// As `MSG_VFS_SHORTEN`.
+    fn shorten(&mut self, path: &str, size: u64) -> Result<()>;
     fn make_dir(&mut self, path: &str) -> Result<()>;
     fn remove(&mut self, path: &str) -> Result<()>;
     fn rename(&mut self, from: &str, to: &str) -> Result<()>;

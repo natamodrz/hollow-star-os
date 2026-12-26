@@ -536,7 +536,10 @@ pub unsafe extern "C" fn nanosleep(wanted: *const Timespec, left: *mut Timespec)
         return fail(code::EINVAL);
     }
     files::flush_out();
-    let ms = wanted.tv_sec as usize * 1000 + (wanted.tv_nsec as usize).div_ceil(1_000_000);
+    let ms = (wanted.tv_sec as u64)
+        .saturating_mul(1000)
+        .saturating_add((wanted.tv_nsec as u64).div_ceil(1_000_000));
+    let ms = usize::try_from(ms).unwrap_or(usize::MAX);
     match libdelta::sleep_or_signal(ms) {
         0 => 0,
         rest => {

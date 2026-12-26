@@ -184,6 +184,32 @@ fn use_drive(drive: &mut dyn Drive) {
     assert_eq!(few, data[1_000_003..][..10]);
     assert!(drive.read("nothing", 0, &mut few).is_err());
 
+    // A file that becomes longer, as programs write it.
+    drive.write("grows.bin", &data[..100_000]).unwrap();
+    for start in (100_000..data.len()).step_by(part) {
+        let end = data.len().min(start + part);
+        let result = drive.modify("grows.bin", start as u64, &data[start..end]);
+        result.unwrap();
+        names(drive, "");
+    }
+    drive.shorten("grows.bin", u64::MAX).unwrap();
+    assert_eq!(drive.stat("grows.bin").unwrap().size, data.len() as u64);
+    let mut whole = vec![0; data.len()];
+    assert_eq!(drive.read("grows.bin", 0, &mut whole), Ok(data.len()));
+    assert!(whole == data);
+    // Only some servers can also change the middle of it.
+    match drive.modify("grows.bin", 1000, b"new") {
+        Ok(()) => {
+            drive.shorten("grows.bin", 1005).unwrap();
+            assert_eq!(drive.read("grows.bin", 995, &mut few), Ok(10));
+            assert_eq!((&few[..5], &few[5..8]), (&data[995..1000], &b"new"[..]));
+            assert_eq!(drive.stat("grows.bin").unwrap().size, 1005);
+        }
+        result => assert_eq!(result, Err(errno::EOPNOTSUPP)),
+    }
+    assert!(drive.modify("grows.bin", 1 << 40, b"x").is_err());
+    drive.remove("grows.bin").unwrap();
+
     assert!(drive.rename("large.bin", "Zażółć gęślą").is_err());
     drive.rename("large.bin", "Zażółć gęślą/moved.bin").unwrap();
     assert_eq!(drive.stat("large.bin"), Err(errno::ENOENT));

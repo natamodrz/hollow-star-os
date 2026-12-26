@@ -44,6 +44,11 @@ const MAX_JOURNAL_BLOCKS: usize = 12;
 const STEP_BLOCKS: usize = 8;
 /// Metadata blocks of a change, which may have many files.
 const CHANGE_BLOCKS: usize = MAX_JOURNAL_BLOCKS;
+/// A change frees at most so many blocks of one file (512 MiB): each bitmap that it needs takes a
+/// block of the journal. Larger files are cut first.
+const MOST_FREED: u64 = 4 * BITS_PER_BLOCK;
+/// Most blocks that a growing file gets for later (128 MiB).
+const MOST_SPARE: u64 = BITS_PER_BLOCK;
 
 const UNUSED: u8 = 0;
 const FILE: u8 = 1;
@@ -170,6 +175,14 @@ impl Inode {
 
     fn extents(&self) -> &[(u64, u32)] {
         &self.extents[..self.extent_count]
+    }
+
+    /// Number of blocks. A file that grows has more than its size needs.
+    fn block_count(&self) -> u64 {
+        self.extents()
+            .iter()
+            .map(|(_, blocks)| u64::from(*blocks))
+            .sum()
     }
 
     fn blocks(&self) -> impl Iterator<Item = u64> {
@@ -451,6 +464,18 @@ impl DeltaFs {
         Ok(())
     }
 
+    /// Makes a file so short that one change can give it the length `size`. Only files of more than
+    /// 512 MiB become shorter here.
+    fn cut(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        // Without the file, what comes next knows better what to do.
+        while let Ok(inode) = self.resolve(disk, path)
+            && let Some(size) = cut_first(&inode, size)
+        {
+            self.change(disk, |change| change.shorten(path, size))?;
+        }
+        Ok(())
+    }
+
     fn list_from<S: Source + ?Sized>(&self, disk: &mut S, path: &str, visit: Visit) -> Result<()> {
         let dir = self.resolve(disk, path)?;
         if !dir.is_dir() {
@@ -525,33 +550,60 @@ fn write_inside(disk: &mut dyn Disk, inode: &Inode, offset: u64, data: &[u8]) ->
     if inode.is_dir() {
         return Err(Error::IsDir);
     }
-    let end = offset + data.len() as u64;
-    if !offset.is_multiple_of(BLOCK as u64) || end > inode.size {
+    let end = offset.checked_add(data.len() as u64);
+    if !offset.is_multiple_of(BLOCK as u64) || end.is_none_or(|end| end > inode.size) {
         return Err(Error::BadName);
     }
+    write_contents(disk, inode, offset, data)
+}
+
+/// Writes into the blocks of a file, from any byte on. What was in them and belongs to the file
+/// stays; what is behind the end of the file becomes zero.
+fn write_contents(disk: &mut dyn Disk, inode: &Inode, offset: u64, data: &[u8]) -> Result<()> {
     let (mut done, mut extent_start) = (0, 0);
     for &(start, blocks) in inode.extents() {
-        let bytes = u64::from(blocks) * BLOCK as u64;
-        let at = offset + done as u64;
-        if done < data.len() && at < extent_start + bytes {
+        let extent_end = extent_start + u64::from(blocks) * BLOCK as u64;
+        while done < data.len() && offset + (done as u64) < extent_end {
+            let at = offset + done as u64;
             let block = start + (at - extent_start) / BLOCK as u64;
-            let count = ((extent_start + bytes - at) as usize).min(data.len() - done);
-            let part = &data[done..done + count];
-            let whole = count - count % BLOCK;
-            if whole > 0 {
-                disk.write(block * SECTORS_PER_BLOCK, &part[..whole])?;
+            let skip = (at % BLOCK as u64) as usize;
+            let rest = (extent_end - at).min((data.len() - done) as u64) as usize;
+            if skip == 0 && rest >= BLOCK {
+                let whole = rest - rest % BLOCK;
+                disk.write(block * SECTORS_PER_BLOCK, &data[done..done + whole])?;
+                done += whole;
+                continue;
             }
-            if whole < count {
-                // The end of the file: the rest of its last block is not part of it.
-                let mut last = [0; BLOCK];
-                last[..count - whole].copy_from_slice(&part[whole..]);
-                write_block(disk, block + (whole / BLOCK) as u64, &last)?;
+            let count = rest.min(BLOCK - skip);
+            let kept = inode
+                .size
+                .saturating_sub(at - skip as u64)
+                .min(BLOCK as u64) as usize;
+            let mut content = [0; BLOCK];
+            if skip > 0 || skip + count < kept {
+                read_block(disk, block, &mut content)?;
+                content[kept..].fill(0);
             }
+            content[skip..skip + count].copy_from_slice(&data[done..done + count]);
+            write_block(disk, block, &content)?;
             done += count;
         }
-        extent_start += bytes;
+        extent_start = extent_end;
     }
-    Ok(())
+    match done == data.len() {
+        true => Ok(()),
+        false => Err(Error::Damaged),
+    }
+}
+
+/// Length that a file must be cut to before it can get the length `size` in one change, if it is
+/// so large.
+fn cut_first(inode: &Inode, size: u64) -> Option<u64> {
+    // `size` may be `u64::MAX`.
+    let size = size.min(inode.size);
+    let kept = inode.block_count().saturating_sub(MOST_FREED) * BLOCK as u64;
+    let far = !inode.is_dir() && kept > size.div_ceil(BLOCK as u64) * BLOCK as u64;
+    far.then(|| kept.min(inode.size))
 }
 
 impl FileSystem for DeltaFs {
@@ -586,13 +638,24 @@ impl FileSystem for DeltaFs {
     }
 
     fn write(&mut self, disk: &mut dyn Disk, path: &str, data: &[u8]) -> Result<()> {
+        self.cut(disk, path, 0)?;
         self.change(disk, |change| {
             change.store(path, data.len() as u64, Some(data))
         })
     }
 
     fn create(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        self.cut(disk, path, 0)?;
         self.change(disk, |change| change.store(path, size, None))
+    }
+
+    fn modify(&mut self, disk: &mut dyn Disk, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        self.change(disk, |change| change.modify(path, offset, data))
+    }
+
+    fn shorten(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        self.cut(disk, path, size)?;
+        self.change(disk, |change| change.shorten(path, size))
     }
 
     fn write_at(
@@ -636,6 +699,7 @@ impl FileSystem for DeltaFs {
     }
 
     fn remove(&mut self, disk: &mut dyn Disk, path: &str) -> Result<()> {
+        self.cut(disk, path, 0)?;
         self.change(disk, |change| change.remove(path))
     }
 
@@ -855,6 +919,142 @@ impl<'a> Change<'a> {
         Ok(())
     }
 
+    /// Writes `data` into a file from byte `offset` on, which is at most its size. The file grows
+    /// if `data` ends behind it.
+    fn modify(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        let fs = self.fs;
+        let mut inode = fs.resolve(self, path)?;
+        if inode.is_dir() {
+            return Err(Error::IsDir);
+        }
+        let end = offset.checked_add(data.len() as u64);
+        let end = end.filter(|_| offset <= inode.size);
+        let end = end.ok_or(Error::BadName)?;
+        let more = end
+            .div_ceil(BLOCK as u64)
+            .saturating_sub(inode.block_count());
+        if more > 0 {
+            self.extend(&mut inode, more)?;
+        }
+        write_contents(self.disk, &inode, offset, data)?;
+        if end > inode.size {
+            inode.size = end;
+            self.put_inode(&inode)?;
+        }
+        Ok(())
+    }
+
+    /// Gives a file at least `more` blocks. It gets some for later too, so that a large file that
+    /// is written bit by bit does not end up in many places.
+    fn extend(&mut self, inode: &mut Inode, more: u64) -> Result<()> {
+        let have = inode.block_count();
+        let spare = (2 * have).min(self.fs.get(FREE) / 4).min(MOST_SPARE);
+        let more = u32::try_from(more).map_err(|_| Error::NoSpace)?;
+        let wanted = more.saturating_add(spare as u32);
+        // Right behind it, if that is free.
+        let count = inode.extent_count;
+        if let Some(last) = inode.extents[..count].last_mut() {
+            let next = last.0 + u64::from(last.1);
+            let free = self.free_from(next, wanted)?;
+            if free >= more {
+                self.mark(next, free, true)?;
+                last.1 += free;
+                return Ok(());
+            }
+        }
+        if count < EXTENTS {
+            let (start, blocks) = self.allocate_some(more, wanted)?;
+            inode.extents[count] = (start, blocks);
+            inode.extent_count += 1;
+            return Ok(());
+        }
+        // It cannot have more parts, so all of it moves to one place.
+        let used = inode.size.div_ceil(BLOCK as u64) as u32;
+        let needed = used.checked_add(more).ok_or(Error::NoSpace)?;
+        let (start, blocks) = self.allocate_some(needed, needed.saturating_add(spare as u32))?;
+        let mut content = [0; 4 * BLOCK];
+        let mut done = 0;
+        for block in inode.extents().iter().flat_map(|&(start, blocks)| {
+            (0..blocks.div_ceil(4))
+                .map(move |i| (start + u64::from(i) * 4, (blocks - i * 4).min(4)))
+        }) {
+            let count = u64::from(block.1).min(u64::from(used) - done);
+            let content = &mut content[..count as usize * BLOCK];
+            if count == 0 {
+                break;
+            }
+            self.disk.read(block.0 * SECTORS_PER_BLOCK, content)?;
+            self.disk
+                .write((start + done) * SECTORS_PER_BLOCK, content)?;
+            done += count;
+        }
+        self.release(inode)?;
+        inode.extents = [(0, 0); EXTENTS];
+        inode.extents[0] = (start, blocks);
+        inode.extent_count = 1;
+        Ok(())
+    }
+
+    /// Number of free blocks from `start` on, at most `most`.
+    fn free_from(&mut self, start: u64, most: u32) -> Result<u32> {
+        let (mut bitmap, mut loaded) = ([0; BLOCK], 0);
+        for count in 0..most {
+            let block = start + u64::from(count);
+            if block >= self.fs.get(TOTAL) {
+                return Ok(count);
+            }
+            let (position, bit) = self.fs.bitmap_position(block);
+            if position != loaded {
+                self.load(position, &mut bitmap)?;
+                loaded = position;
+            }
+            if bitmap[bit / 8] >> (bit % 8) & 1 != 0 {
+                return Ok(count);
+            }
+        }
+        Ok(most)
+    }
+
+    /// `wanted` consecutive blocks, or `needed` if there are not so many. Returns the first one and
+    /// their number.
+    fn allocate_some(&mut self, needed: u32, wanted: u32) -> Result<(u64, u32)> {
+        match self.allocate(wanted) {
+            Ok(start) => Ok((start, wanted)),
+            Err(Error::NoSpace) => Ok((self.allocate(needed)?, needed)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Cuts a file off behind `size` bytes. If it is not longer than that, it only gives back the
+    /// blocks that it does not need.
+    fn shorten(&mut self, path: &str, size: u64) -> Result<()> {
+        let fs = self.fs;
+        let mut inode = fs.resolve(self, path)?;
+        if inode.is_dir() {
+            return Err(Error::IsDir);
+        }
+        let old = inode;
+        inode.size = inode.size.min(size);
+        let mut left = inode.size.div_ceil(BLOCK as u64).max(1);
+        inode.extent_count = 0;
+        for (place, &(start, blocks)) in inode.extents.iter_mut().zip(old.extents()) {
+            let kept = left.min(blocks.into()) as u32;
+            left -= u64::from(kept);
+            if kept < blocks {
+                self.release_blocks(start + u64::from(kept), blocks - kept)?;
+            }
+            *place = (0, 0);
+            if kept > 0 {
+                *place = (start, kept);
+                inode.extent_count += 1;
+            }
+        }
+        if (inode.size, inode.extents) == (old.size, old.extents) {
+            return Ok(());
+        }
+        self.put_inode(&inode)
+    }
+
     /// Creates a directory unless it exists.
     fn make_dir(&mut self, path: &str) -> Result<()> {
         let fs = self.fs;
@@ -1045,18 +1245,23 @@ impl<'a> Change<'a> {
 
     fn release(&mut self, inode: &Inode) -> Result<()> {
         for &(start, blocks) in inode.extents().iter().filter(|part| part.1 > 0) {
-            // The change needs room for the bitmap at its end.
-            let end = start.saturating_add(blocks.into()).min(self.fs.get(TOTAL));
-            let mut block = start;
-            while block < end {
-                self.block(self.fs.bitmap_position(block).0)?;
-                block = (block / BITS_PER_BLOCK + 1) * BITS_PER_BLOCK;
-            }
-            if !self.blocks.freed.add(start, blocks) {
-                return Err(Error::NoSpace);
-            }
+            self.release_blocks(start, blocks)?;
         }
         Ok(())
+    }
+
+    fn release_blocks(&mut self, start: u64, blocks: u32) -> Result<()> {
+        // The change needs room for the bitmap at its end.
+        let end = start.saturating_add(blocks.into()).min(self.fs.get(TOTAL));
+        let mut block = start;
+        while block < end {
+            self.block(self.fs.bitmap_position(block).0)?;
+            block = (block / BITS_PER_BLOCK + 1) * BITS_PER_BLOCK;
+        }
+        match self.blocks.freed.add(start, blocks) {
+            true => Ok(()),
+            false => Err(Error::NoSpace),
+        }
     }
 
     /// Marks what was released as free.
@@ -1340,6 +1545,20 @@ impl Grouped {
         }
     }
 
+    /// As [`DeltaFs::cut`].
+    fn cut(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        loop {
+            let (fs, mut view) = self.view(disk);
+            let Ok(inode) = fs.resolve(&mut view, path) else {
+                return Ok(());
+            };
+            let Some(size) = cut_first(&inode, size) else {
+                return Ok(());
+            };
+            self.step(disk, |change| change.shorten(path, size))?;
+        }
+    }
+
     fn commit(&mut self, disk: &mut dyn Disk) -> Result<()> {
         if self.memory.blocks.len == 0 {
             return Ok(());
@@ -1406,13 +1625,25 @@ impl FileSystem for Grouped {
     }
 
     fn write(&mut self, disk: &mut dyn Disk, path: &str, data: &[u8]) -> Result<()> {
+        self.cut(disk, path, 0)?;
         self.step(disk, |change| {
             change.store(path, data.len() as u64, Some(data))
         })
     }
 
     fn create(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        self.cut(disk, path, 0)?;
         self.step(disk, |change| change.store(path, size, None))
+    }
+
+    fn modify(&mut self, disk: &mut dyn Disk, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        self.unflushed = true;
+        self.step(disk, |change| change.modify(path, offset, data))
+    }
+
+    fn shorten(&mut self, disk: &mut dyn Disk, path: &str, size: u64) -> Result<()> {
+        self.cut(disk, path, size)?;
+        self.step(disk, |change| change.shorten(path, size))
     }
 
     fn write_at(
@@ -1433,6 +1664,7 @@ impl FileSystem for Grouped {
     }
 
     fn remove(&mut self, disk: &mut dyn Disk, path: &str) -> Result<()> {
+        self.cut(disk, path, 0)?;
         self.step(disk, |change| change.remove(path))
     }
 

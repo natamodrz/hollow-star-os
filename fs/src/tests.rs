@@ -224,6 +224,98 @@ fn deltafs_folder_holds_thousands_of_files() {
     assert_eq!(names(&mut fs, &mut disk, "music").len(), 3000);
 }
 
+/// More names than six parts can have when none is replaced: the pages of a manual in Linux systems.
+#[test]
+fn deltafs_folder_grows_without_a_limit() {
+    const NAMES: usize = 25_000;
+    // An inode for 16 KiB.
+    let mut disk = Ram::new(512);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = Grouped::new(
+        DeltaFs::mount(&mut disk).unwrap(),
+        Box::leak(Box::new(Waiting::EMPTY)),
+    );
+    let free = fs.free_bytes(&mut disk).unwrap();
+    let mut all: Vec<_> = (0..NAMES).map(|i| format!("page {i}")).collect();
+    for part in all.chunks(500) {
+        let mut steps = Steps::default();
+        steps.add(BATCH_MAKE_DIR, "man", &[]);
+        for name in part {
+            steps.add(BATCH_WRITE, &format!("man/{name}"), name.as_bytes());
+        }
+        steps.run(&mut fs, &mut disk).unwrap();
+    }
+    // Files that are renamed in a full folder, which grows with them.
+    for i in 0..3000 {
+        let new = format!("new {i}");
+        fs.rename(&mut disk, &format!("man/{}", all[i]), &format!("man/{new}"))
+            .unwrap();
+        all[i] = new;
+        fs.write(&mut disk, &format!("man/more {i}"), b"").unwrap();
+        all.push(format!("more {i}"));
+    }
+    fs.sync(&mut disk).unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    let mut found = names(&mut fs, &mut disk, "man");
+    found.sort();
+    let mut wanted = all.clone();
+    wanted.sort();
+    assert!(found == wanted, "{} of {}", found.len(), wanted.len());
+    for i in (3000..NAMES).step_by(97) {
+        let page = content(&mut fs, &mut disk, &format!("man/{}", all[i])).unwrap();
+        assert_eq!(page, all[i].as_bytes());
+    }
+    // Every block of an old part became free again.
+    let mut fs = Grouped::new(fs, Box::leak(Box::new(Waiting::EMPTY)));
+    for part in all.chunks(500) {
+        let mut steps = Steps::default();
+        for name in part {
+            steps.add(BATCH_REMOVE, &format!("man/{name}"), &[]);
+        }
+        steps.run(&mut fs, &mut disk).unwrap();
+    }
+    fs.remove(&mut disk, "man").unwrap();
+    fs.sync(&mut disk).unwrap();
+    assert_eq!(fs.free_bytes(&mut disk).unwrap(), free);
+}
+
+/// A power failure while the last part of a folder is replaced by a larger one loses no name.
+#[test]
+fn deltafs_folder_grows_safely() {
+    const FULL: usize = 7776;
+    let mut disk = Ram::new(160);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    for part in (0..FULL).collect::<Vec<_>>().chunks(500) {
+        let mut steps = Steps::default();
+        steps.add(BATCH_MAKE_DIR, "d", &[]);
+        for i in part {
+            steps.add(BATCH_WRITE, &format!("d/{i}"), &[]);
+        }
+        steps.run(&mut fs, &mut disk).unwrap();
+    }
+    // The 5184 sectors of the new part, and then each write of the change itself.
+    let powers = (0..5100).step_by(600).chain(5100..);
+    let mut grown = false;
+    for power in powers {
+        let mut disk = disk.clone();
+        disk.power = Some(power);
+        let mut broken = fs;
+        let done = broken.rename(&mut disk, "d/7775", "d/last").is_ok();
+        disk.power = None;
+        let mut fs = DeltaFs::mount(&mut disk).unwrap();
+        let all = names(&mut fs, &mut disk, "d");
+        assert_eq!(all.len(), FULL);
+        let has = |name: &str| all.iter().any(|n| n == name);
+        assert!(has("0") && has("7774") && has("7775") != has("last"));
+        grown |= has("last");
+        if done {
+            assert!(grown);
+            break;
+        }
+    }
+}
+
 #[test]
 fn fat32_ignores_case_and_gives_unique_short_names() {
     let mut disk = Ram::new(34);

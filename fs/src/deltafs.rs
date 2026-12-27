@@ -41,7 +41,7 @@ const TRANSACTION: &[u8; 4] = b"DLTX";
 const COMMITTED: u32 = 2;
 const MAX_JOURNAL_BLOCKS: usize = 12;
 /// Enough for the superblock, inodes, names and bitmaps of the largest single change.
-const STEP_BLOCKS: usize = 8;
+const STEP_BLOCKS: usize = 9;
 /// Metadata blocks of a change, which may have many files.
 const CHANGE_BLOCKS: usize = MAX_JOURNAL_BLOCKS;
 /// A change frees at most so many blocks of one file (512 MiB): each bitmap that it needs takes a
@@ -1104,7 +1104,7 @@ impl<'a> Change<'a> {
     fn rename(&mut self, from: &str, to: &str) -> Result<()> {
         let fs = self.fs;
         let (parent, name) = fs.parent(self, from)?;
-        let (id, (block, offset)) = fs.find(self, &parent, name)?.ok_or(Error::NotFound)?;
+        let (id, (block, _)) = fs.find(self, &parent, name)?.ok_or(Error::NotFound)?;
         let (target, new_name) = fs.parent(self, to)?;
         if fs.find(self, &target, new_name)?.is_some() {
             return Err(Error::Exists);
@@ -1119,6 +1119,9 @@ impl<'a> Change<'a> {
             self.block(block)?;
         }
         self.add_name(target, &inode, new_name)?;
+        // The names of a directory that has grown may be somewhere else.
+        let parent = fs.inode(self, parent.id)?;
+        let (_, (block, offset)) = fs.find(self, &parent, name)?.ok_or(Error::Damaged)?;
         self.edit_name(block, offset, &[0; NAME_BYTES])
     }
 
@@ -1298,7 +1301,42 @@ impl<'a> Change<'a> {
         self.edit(block, offset, &bytes)
     }
 
-    /// Adds a directory entry. Full directories double their size.
+    /// Makes a full directory three times as large and returns its first new block. Each new part
+    /// holds twice the parts before it, so six parts hold 7776 names. After that, a larger part takes
+    /// the place of the last one, with its names at the beginning.
+    fn grow_dir(&mut self, dir: &mut Inode) -> Result<u64> {
+        let more = (2 * dir.blocks().count()).max(1) as u32;
+        let old = match dir.extent_count {
+            EXTENTS => Some(dir.extents[EXTENTS - 1]),
+            _ => None,
+        };
+        let (old_start, kept) = old.unwrap_or((0, 0));
+        let blocks = kept.checked_add(more).ok_or(Error::NoSpace)?;
+        let start = self.allocate(blocks)?;
+        let mut data = [0; BLOCK];
+        for i in 0..u64::from(blocks) {
+            if i < u64::from(kept) {
+                self.load(old_start + i, &mut data)?;
+            } else {
+                data.fill(0);
+            }
+            write_block(self.disk, start + i, &data)?;
+            self.forget_names(start + i);
+        }
+        if old.is_some() {
+            self.release_blocks(old_start, kept)?;
+            dir.extent_count -= 1;
+        }
+        if !self.blocks.fresh.add(start, blocks) {
+            return Err(Error::NoSpace);
+        }
+        dir.extents[dir.extent_count] = (start, blocks);
+        dir.extent_count += 1;
+        self.put_inode(dir)?;
+        Ok(start + u64::from(kept))
+    }
+
+    /// Adds a directory entry.
     fn add_name(&mut self, mut dir: Inode, inode: &Inode, name: &str) -> Result<()> {
         let mut data = [0; BLOCK];
         let mut place = None;
@@ -1317,21 +1355,7 @@ impl<'a> Change<'a> {
         }
         let (block, offset) = match place {
             Some(place) => place,
-            None if dir.extent_count < EXTENTS => {
-                // Each new part holds twice the parts before it: six parts hold 7776 names.
-                let blocks = (2 * dir.blocks().count()).max(1) as u32;
-                let start = self.allocate(blocks)?;
-                for i in 0..u64::from(blocks) {
-                    write_block(self.disk, start + i, &[0; BLOCK])?;
-                    self.forget_names(start + i);
-                }
-                self.blocks.fresh.add(start, blocks);
-                dir.extents[dir.extent_count] = (start, blocks);
-                dir.extent_count += 1;
-                self.put_inode(&dir)?;
-                (start, 0)
-            }
-            None => return Err(Error::NoSpace),
+            None => (self.grow_dir(&mut dir)?, 0),
         };
         let mut entry = [0; NAME_BYTES];
         put(&mut entry, 0, inode.id.to_le_bytes());

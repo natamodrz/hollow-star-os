@@ -126,7 +126,7 @@ impl Server {
     }
 
     /// A window is gone, and with it the keyboard and the pointer. The program knows that.
-    fn forget(&mut self, place: Place) {
+    pub fn forget(&mut self, place: Place) {
         if let Some(x) = self.x11.as_mut().filter(|x| x.client == place.client) {
             x.unlink(place.surface);
         }

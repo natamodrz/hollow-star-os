@@ -94,6 +94,7 @@ const QUERY_CLIENTS: u8 = 4;
 // Events.
 const CREATED: u8 = 16;
 const DESTROYED: u8 = 17;
+const UNMAPPED: u8 = 18;
 const MAP_REQUEST: u8 = 20;
 const CONFIGURED: u8 = 22;
 const CONFIGURE_REQUEST: u8 = 23;
@@ -179,6 +180,8 @@ enum News {
     Linked(u32, u32),
     /// Its title or its limits are different.
     Changed(u32),
+    /// The window in this surface is closed or hidden.
+    Gone(u32),
 }
 
 pub struct X11 {
@@ -609,7 +612,13 @@ impl X11 {
                     ..Window::default()
                 });
             }
-            DESTROYED => self.windows.retain(|window| window.id != id),
+            UNMAPPED | DESTROYED if packet[0] == kind => {
+                let surface = self.find(id)?.surface.take();
+                if kind == DESTROYED {
+                    self.windows.retain(|window| window.id != id);
+                }
+                return surface.map(News::Gone);
+            }
             CONFIGURED => {
                 let window = self.find(id)?;
                 window.size = (half(packet, 20).into(), half(packet, 22).into());
@@ -839,9 +848,25 @@ impl Server {
             let (window, linked) = match news {
                 News::Linked(window, surface) => (window, Some(surface)),
                 News::Changed(window) => (window, None),
+                News::Gone(surface) => {
+                    self.vanish(Place { client, surface });
+                    continue;
+                }
             };
             self.update_window(client, window, linked);
         }
+    }
+
+    /// A window of X is closed or hidden. Xwayland keeps its surface for another second, for
+    /// desktops that show how it vanishes and still need the picture; this one has a copy.
+    fn vanish(&mut self, place: Place) {
+        let Some(surface) = self.surface(place) else {
+            return;
+        };
+        surface.close_window();
+        // Pictures on their way must not open it again. A window that comes back has a new surface.
+        (surface.role, surface.link, surface.shown) = (Role::None, None, true);
+        self.forget(place);
     }
 
     /// Gives a surface what is known about its window.

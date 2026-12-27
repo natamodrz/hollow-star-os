@@ -15,7 +15,7 @@ use delta_abi::{
 use elf_core::{ElfError, Program, Segment};
 use hal_core::{Device, DeviceKind, DeviceList, PAGE_SIZE, PhysAddr, PortRange};
 
-use crate::arch::paging::{Access, Space, USER_END};
+use crate::arch::paging::{Access, Missing, Space, USER_END};
 use crate::mem::{phys_to_virt, pmm};
 use crate::sched::{self, Priority, ThreadId};
 use crate::sync::IrqSpinLock;
@@ -1636,6 +1636,47 @@ pub fn with_unused_space(
     process.pages = process.pages.saturating_sub(taken);
     process.swapped += taken;
     Some(taken)
+}
+
+/// A page in the swap file, and the process that it belongs to.
+pub struct Swapped {
+    pid: u64,
+    space: Space,
+    va: usize,
+    pub missing: Missing,
+}
+
+/// The next page in the swap file of the process in place `index` of the table, from `*from` on.
+/// Looks at `most_looks` pages and moves `from`. `None` if there is no process that has pages.
+pub fn next_swapped(index: usize, from: &mut usize, most_looks: usize) -> Option<Option<Swapped>> {
+    let table = TABLE.lock();
+    let process = &table.processes[index];
+    let space = process
+        .space
+        .filter(|_| process.pid != 0 && !process.exiting)?;
+    // SAFETY: a space is only destroyed when its process has another one or is `exiting`, and that
+    // needs the lock.
+    let found = unsafe { space.next_swapped(from, most_looks) };
+    Some(found.map(|(va, missing)| Swapped {
+        pid: process.pid,
+        space,
+        va,
+        missing,
+    }))
+}
+
+/// Gives `page` its `frame`, with its contents. Fails if it is not in the swap file any more.
+pub fn bring_back(page: &Swapped, frame: PhysAddr) -> Option<()> {
+    let mut table = TABLE.lock();
+    let process = table.get(page.pid)?;
+    if process.exiting || process.space != Some(page.space) {
+        return None;
+    }
+    // The space stays while the lock is held, as above.
+    page.space.fill(page.va, page.missing, frame)?;
+    process.pages += 1;
+    process.swapped = process.swapped.saturating_sub(1);
+    Some(())
 }
 
 /// Ends the ordinary program that has the most memory, and returns its process id. `None`

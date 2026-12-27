@@ -5,8 +5,8 @@ use delta_abi::{
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
     NET_RTL8169, PCI_DEVICE, PORT_NO_WAIT, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
     PciDeviceInfo, ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX,
-    SWAP_INFO, SWAP_NEXT, SWAP_START, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI,
-    USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
+    SWAP_CHANGE, SWAP_INFO, SWAP_NEXT, SWAP_START, ScreenInfo, SdMmioInfo, SysCaps, SyscallId,
+    USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -221,6 +221,7 @@ fn run(
         SyscallId::Swap => match a {
             SWAP_INFO => user::write_value(me.space, b, &swap::info()).map(done),
             SWAP_START => swap::start(me, b).map(done),
+            SWAP_CHANGE => swap::change(me).map(done),
             SWAP_NEXT => {
                 let job = swap::next(me, b, c == 0)?;
                 user::write_value(me.space, d, &job).map(done)

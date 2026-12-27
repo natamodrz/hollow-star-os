@@ -53,20 +53,20 @@ it is looked for in this folder, /user/apps, the folder apps of the account and
 With & at the end the terminal does not wait for it.";
 
 /// A path that ends with zero.
-struct Path {
+pub struct Path {
     bytes: [u8; 256],
     len: usize,
 }
 
 impl Path {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             bytes: [0; 256],
             len: 0,
         }
     }
 
-    fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
     }
 }

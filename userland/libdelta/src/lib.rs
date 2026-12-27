@@ -678,14 +678,21 @@ pub fn swap_info() -> [u32; 4] {
     info
 }
 
-/// Becomes the program that keeps the swap file, of `pages` pages. Only for the system.
+/// Has the program that keeps the swap file look again at the size that is wanted. Returns when the
+/// new file is there. `ENOMEM` if the programs need the old one. Only for the system user.
+pub fn swap_change() -> Result<()> {
+    call(SyscallId::Swap, [delta_abi::SWAP_CHANGE, 0, 0, 0]).map(drop)
+}
+
+/// Becomes the program that keeps the swap file, of `pages` pages, or `0` for none so far. Only for
+/// the system.
 pub fn swap_start(pages: usize) -> Result<()> {
     call(SyscallId::Swap, [delta_abi::SWAP_START, pages, 0, 0]).map(drop)
 }
 
 /// Tells the kernel whether the last job went well and waits for the next one: kind
 /// ([`delta_abi::SWAP_READ`] or [`delta_abi::SWAP_WRITE`]), first page in the file and number of
-/// pages, which are at the beginning of `buffer`.
+/// pages, which are at the beginning of `buffer`. `EAGAIN` after [`swap_change`].
 pub fn swap_next(buffer: &mut [u8], good: bool) -> Result<(u32, u32, u32)> {
     assert!(buffer.len() >= delta_abi::SWAP_PAGES * 4096);
     let mut job = [0u32; 4];

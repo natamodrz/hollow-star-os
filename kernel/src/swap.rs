@@ -1,6 +1,6 @@
 //! Memory that is not in RAM: pages that come with the first access, and the swap file.
 //!
-//! The kernel does not know disks. One program of the system, the pager (`userland/swapd`), asks
+//! The kernel does not know disks. One program of the system, the pager (`fs/swapd`), asks
 //! with [`next`] what to do: write pages that the kernel gives it to the swap file, or read one
 //! back. Only ordinary programs lose pages, so whatever the pager needs (the file server,
 //! drivers) always stays in memory.
@@ -57,6 +57,19 @@ struct State {
     /// Pages read and written.
     read: u32,
     written: u32,
+    /// The frames with the list of places.
+    memory: Option<(PhysAddr, usize)>,
+    change: Change,
+}
+
+/// How far [`change`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    None,
+    /// All pages come back to memory. Whoever needs memory meanwhile puts an end to it.
+    Emptying,
+    /// The file is empty, and the pager shall start again.
+    Renewing,
 }
 
 static STATE: IrqSpinLock<State> = IrqSpinLock::new(State {
@@ -68,6 +81,8 @@ static STATE: IrqSpinLock<State> = IrqSpinLock::new(State {
     gave_up: 0,
     read: 0,
     written: 0,
+    memory: None,
+    change: Change::None,
 });
 
 /// Size and free places of the swap file, pages read and written.
@@ -98,11 +113,14 @@ pub fn available() -> usize {
 }
 
 /// Wakes the pager when there is little memory, and returns how often it has given up, or `None`
-/// without a pager.
+/// without a swap file.
 fn ask_for(frames: usize) -> Option<u32> {
     let (pager, gave_up) = {
         let mut state = STATE.lock();
-        let (_, pager) = state.pager?;
+        let (_, pager) = state.pager.filter(|_| state.places.is_some())?;
+        if state.change == Change::Emptying {
+            state.change = Change::None;
+        }
         state.wanted = state.wanted.max(frames);
         (pager, state.gave_up)
     };
@@ -111,9 +129,14 @@ fn ask_for(frames: usize) -> Option<u32> {
 }
 
 /// Waits until `frames` frames are free, if the swap file can help. For work that needs much
-/// memory at once and fails without it.
+/// memory at once and fails without it. Parts of the system may use the reserve: the pager needs the
+/// file server and the drivers, so they must not wait for it.
 pub fn make_room(frames: usize) {
-    let needed = frames + RESERVE;
+    let reserve = match proc::is_system(proc::current()) {
+        true => RESERVE / 8,
+        false => RESERVE,
+    };
+    let needed = frames + reserve;
     if pmm::stats().free_frames >= needed + LOW {
         return;
     }
@@ -210,7 +233,11 @@ pub fn bring(space: Space, va: usize, write: bool) -> Result<(), Failure> {
     }
     pmm::free_frame(frame).expect("frame was just allocated");
     // If the entry changed meanwhile, the program tries again and finds what is there now.
-    if ready { Ok(()) } else { Err(Failure::Lost) }
+    if ready || space.missing(va) != Some(missing) {
+        Ok(())
+    } else {
+        Err(Failure::Lost)
+    }
 }
 
 /// Has the pager read a page of the swap file into `frame`.
@@ -252,32 +279,45 @@ fn read(place: usize, frame: PhysAddr) -> bool {
 }
 
 /// `Swap` with [`delta_abi::SWAP_START`]: the caller becomes the pager, with a file of `places`
-/// pages.
+/// pages, or `0` for no file until [`change`].
 pub fn start(me: Current, places: usize) -> Result<(), isize> {
     const MOST: usize = 1 << 20;
     if proc::user(me, 0) != Ok(0) {
         return Err(errno::EPERM);
     }
-    if places == 0 || places > MOST {
+    if places > MOST {
         return Err(errno::EINVAL);
     }
-    // One pager for the whole time that the system runs: pages could still be in the old file.
-    if STATE.lock().places.is_some() {
-        return Err(errno::EBUSY);
+    let pager = Some((me.pid, me.thread));
+    // Pages could still be in the file of a pager that has ended.
+    let is_busy =
+        |state: &State| state.places.is_some() || state.pager.is_some() && state.pager != pager;
+    {
+        let mut state = STATE.lock();
+        if is_busy(&state) {
+            return Err(errno::EBUSY);
+        }
+        if places == 0 {
+            state.pager = pager;
+            state.change = Change::None;
+            return Ok(());
+        }
     }
     let frames = places.div_ceil(PAGE_SIZE);
     let memory = pmm::alloc_contiguous(frames).ok_or(errno::ENOMEM)?;
-    // SAFETY: the frames were just allocated, are never freed and nobody else uses them. Any
-    // content is valid, because `Places::new` fills all of it first.
+    // SAFETY: the frames were just allocated and nobody else uses them. `change` frees them only
+    // when it has dropped the list. Any content is valid, because `Places::new` fills all of it first.
     let users = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(memory.as_usize()) as *mut u8, places)
     };
     let busy = {
         let mut state = STATE.lock();
-        let busy = state.places.is_some();
+        let busy = is_busy(&state);
         if !busy {
             state.places = Some(Places::new(users));
-            state.pager = Some((me.pid, me.thread));
+            state.memory = Some((memory, frames));
+            state.pager = pager;
+            state.change = Change::None;
         }
         busy
     };
@@ -290,14 +330,121 @@ pub fn start(me: Current, places: usize) -> Result<(), isize> {
     Ok(())
 }
 
+/// `Swap` with [`delta_abi::SWAP_CHANGE`]: brings all pages back to memory, has the pager start again
+/// and waits until it has. Other programs go on meanwhile.
+pub fn change(me: Current) -> Result<(), isize> {
+    if proc::user(me, 0) != Ok(0) {
+        return Err(errno::EPERM);
+    }
+    let free = pmm::stats().free_frames;
+    let pager = {
+        let mut state = STATE.lock();
+        let (_, pager) = state.pager.ok_or(errno::ESRCH)?;
+        if state.change != Change::None {
+            return Err(errno::EBUSY);
+        }
+        // Pages that programs share after `fork` need even more; `empty` sees that later.
+        let used = state.places.as_ref().map_or(0, |p| p.len() - p.free());
+        if used > 0 && free < used + 2 * LOW {
+            return Err(errno::ENOMEM);
+        }
+        state.change = Change::Emptying;
+        pager
+    };
+    match empty() {
+        Ok(Some((memory, frames))) => pmm::free_contiguous(memory, frames),
+        Ok(None) => {}
+        Err(code) => {
+            let mut state = STATE.lock();
+            if state.change == Change::Emptying {
+                state.change = Change::None;
+            }
+            return Err(code);
+        }
+    }
+    sched::wake(pager);
+    while STATE.lock().change == Change::Renewing {
+        if sched::doomed() {
+            return Err(errno::EINTR);
+        }
+        sched::block_until(irq::timer_ticks() + 1);
+    }
+    Ok(())
+}
+
+/// Brings the pages of all programs back to memory. Then there is no list of places any more, and
+/// the pager shall start again. Returns the frames of the list.
+fn empty() -> Result<Option<(PhysAddr, usize)>, isize> {
+    /// Rounds without a page, each one timer tick long. A program that ends still has some.
+    const MOST_IDLE: usize = 500;
+    let mut idle = 0;
+    loop {
+        {
+            let mut state = STATE.lock();
+            if state.change != Change::Emptying {
+                return Err(errno::ENOMEM);
+            }
+            if state.places.as_ref().is_none_or(|p| p.free() == p.len()) {
+                state.places = None;
+                state.wanted = 0;
+                state.change = Change::Renewing;
+                return Ok(state.memory.take());
+            }
+        }
+        let mut moved = false;
+        for process in 0..proc::MAX_PROCESSES {
+            let mut va = 0;
+            while va < crate::arch::paging::USER_END {
+                if sched::doomed() {
+                    return Err(errno::EINTR);
+                }
+                match proc::next_swapped(process, &mut va, LOOKS) {
+                    Some(Some(page)) => moved |= bring_back(&page)?,
+                    Some(None) => {}
+                    None => break,
+                }
+            }
+        }
+        idle = if moved { 0 } else { idle + 1 };
+        if idle > MOST_IDLE {
+            // The disk cannot read what is left.
+            return Err(errno::EIO);
+        }
+        if !moved {
+            sched::block_until(irq::timer_ticks() + 1);
+        }
+    }
+}
+
+/// Reads one page of any program. `Ok(false)` if that did not work or the page is not in the file
+/// any more.
+fn bring_back(page: &proc::Swapped) -> Result<bool, isize> {
+    let Some(place) = page.missing.place() else {
+        return Ok(false);
+    };
+    if STATE.lock().change != Change::Emptying || pmm::stats().free_frames < 2 * LOW {
+        return Err(errno::ENOMEM);
+    }
+    let frame = pmm::alloc_frame().ok_or(errno::ENOMEM)?;
+    if read(place, frame) && proc::bring_back(page, frame).is_some() {
+        release(place);
+        return Ok(true);
+    }
+    pmm::free_frame(frame).expect("frame was just allocated");
+    Ok(false)
+}
+
 /// `Swap` with [`delta_abi::SWAP_NEXT`]: tells how the last job went and waits for the next one.
 /// `buffer` is memory of the pager for [`SWAP_PAGES`] pages: what it has read, or shall write.
-/// Returns kind, first place and number of pages.
+/// Returns kind, first place and number of pages, or `EAGAIN` when the pager shall start again.
 pub fn next(me: Current, buffer: usize, good: bool) -> Result<[u32; 4], isize> {
     finish(me, buffer, good)?;
     loop {
         if sched::doomed() {
             return Err(errno::EINTR);
+        }
+        if STATE.lock().change == Change::Renewing {
+            return Err(errno::EAGAIN);
         }
         if let Some(place) = wanted_page() {
             return Ok([SWAP_READ, place as u32, 1, 0]);
@@ -395,6 +542,9 @@ fn write_out(me: Current, buffer: usize) -> Result<Option<(usize, usize)>, isize
     let free = pmm::stats().free_frames;
     let (first, count) = {
         let mut state = STATE.lock();
+        if state.change != Change::None || state.places.is_none() {
+            return Ok(None);
+        }
         // Once it works, it goes on to the higher limit.
         if free >= (2 * LOW).max(state.wanted) {
             state.wanted = 0;
@@ -482,6 +632,7 @@ pub fn process_ended(pid: u64) {
             return;
         }
         state.pager = None;
+        state.change = Change::None;
     }
     answer(None, |_| false);
 }

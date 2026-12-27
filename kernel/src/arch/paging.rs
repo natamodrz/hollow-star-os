@@ -383,6 +383,40 @@ impl Space {
         taken
     }
 
+    /// The next page from `*from` on that is in the swap file, with its address. Looks at
+    /// `most_looks` pages and moves `from`.
+    ///
+    /// # Safety
+    ///
+    /// The space must not be destroyed meanwhile.
+    pub unsafe fn next_swapped(
+        self,
+        from: &mut usize,
+        most_looks: usize,
+    ) -> Option<(usize, Missing)> {
+        let _guard = TABLES.lock();
+        for _ in 0..most_looks {
+            let va = *from;
+            if va >= USER_END {
+                break;
+            }
+            let entry = match self.entry(va) {
+                Ok(entry) => entry,
+                Err(span) => {
+                    *from = (va | (span - 1)) + 1;
+                    continue;
+                }
+            };
+            *from = va + PAGE_SIZE;
+            // SAFETY: `entry` points into the last-level table covering `va`; the lock is held.
+            let missing = Missing::of(unsafe { *entry });
+            if let Some(missing) = missing.filter(|missing| missing.place().is_some()) {
+                return Some((va, missing));
+            }
+        }
+        None
+    }
+
     /// A new space with a copy of every private page of the user half, for `fork`. Shared pages
     /// (shared memory, registers of devices, the screen) are left out: they stay with this space.
     pub fn copy_private(self) -> Option<Self> {
@@ -604,7 +638,17 @@ unsafe fn copy_page(from: *const Entry, to: *mut Entry) -> Option<()> {
     // SAFETY: as above.
     let entry = unsafe { from.read_volatile() };
     let copied = match Missing::of(entry) {
-        Some(missing) => missing.place().is_none_or(swap::share).then_some(entry),
+        Some(missing) if missing.place().is_none_or(swap::share) => Some(entry),
+        Some(_) => {
+            crate::arch::restore_flags(flags);
+            // The page may just have come back to memory for good (`swap::change`).
+            // SAFETY: as above.
+            return match unsafe { from.read_volatile() } {
+                // SAFETY: the caller makes sure of both.
+                now if now != entry => unsafe { copy_page(from, to) },
+                _ => None,
+            };
+        }
         None => pmm::alloc_frame().map(|frame| {
             // SAFETY: both are whole frames; the new one belongs to nobody else yet.
             unsafe {

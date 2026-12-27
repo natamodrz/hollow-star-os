@@ -38,6 +38,7 @@ format <path> fat32|deltafs [mbr|gpt] [name]
                      erase a partition, or with a table the whole disk
                      (also /dev/usb/<n> and /dev/sd/<n>)
 run <path>           start a program (.hsapp or ELF file)
+swap [on|off|<MiB>]   memory on the disk: show it, switch it, change its size
 sudo <command>       run a command of /system/bin or a program as administrator
 hello                start the built-in program
 jobs                 programs running in the background
@@ -159,10 +160,12 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
             };
             fs::format_named(path, table | u64::from(kind), name)?;
         }
-        "run" | "sudo" => {
+        "run" | "sudo" | "swap" | "swapon" | "swapoff" => {
             // The words after the program are its arguments.
             let (file, arguments) = match command {
                 "sudo" => ("/system/bin/sudo", rest),
+                // The command is an argument too.
+                "swap" | "swapon" | "swapoff" => ("/system/bin/systools", line),
                 _ => rest.split_once(' ').unwrap_or((rest, "")),
             };
             let mut path = PathBuffer::new(file.trim_end_matches('/'))?;

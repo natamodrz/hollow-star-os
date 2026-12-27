@@ -11,7 +11,7 @@ use core::ffi::{CStr, c_char, c_int, c_void};
 use core::fmt::{self, Write};
 
 use libdelta::delta_abi::{ProcessInfo, errno, signal};
-use libdelta::{cpu_times, fs, processes, send_signal, sys_caps, uptime_ms};
+use libdelta::{cpu_times, fs, processes, send_signal, swap_info, sys_caps, uptime_ms};
 
 /// `struct pollfd`.
 #[repr(C)]
@@ -102,6 +102,7 @@ macro_rules! complain {
 }
 
 mod run;
+mod swap;
 
 const MAX_ARGS: usize = 32;
 /// Most programs that are listed.
@@ -146,8 +147,11 @@ pub unsafe extern "C" fn main(
         "uptime" => uptime(),
         "pidof" => return pidof(args),
         "killall" => return killall(args),
+        "swap" | "swapon" | "swapoff" => return swap::command(command, args),
         _ => {
-            complain!("System commands: ps, top, free, df, uptime, pidof, killall, run");
+            complain!(
+                "System commands: ps, top, free, df, uptime, pidof, killall, run, swap, swapon, swapoff"
+            );
             return 2;
         }
     };
@@ -234,17 +238,21 @@ fn free(args: &[&str]) -> Done {
     let used = caps.ram_total_bytes.saturating_sub(caps.ram_free_bytes);
     let mut out = Out::new(1);
     let _ = writeln!(out, "             total        used        free");
-    let all = [caps.ram_total_bytes, used, caps.ram_free_bytes];
-    let _ = write!(out, "Memory: ");
-    for bytes in all {
-        let _ = match args.first() {
-            Some(&"-b") => write!(out, "  {bytes:>10}"),
-            Some(&"-k") => write!(out, "  {:>10}", bytes / 1024),
-            Some(&"-m") => write!(out, "  {:>10}", bytes / (1024 * 1024)),
-            _ => write!(out, "   {}", Size(bytes)),
-        };
+    let [pages, free_pages, ..] = swap_info().map(|pages| u64::from(pages) * swap::PAGE);
+    let memory = [caps.ram_total_bytes, used, caps.ram_free_bytes];
+    let swap = [pages, pages - free_pages, free_pages];
+    for (name, all) in [("Memory: ", memory), ("Swap:   ", swap)] {
+        let _ = write!(out, "{name}");
+        for bytes in all {
+            let _ = match args.first() {
+                Some(&"-b") => write!(out, "  {bytes:>10}"),
+                Some(&"-k") => write!(out, "  {:>10}", bytes / 1024),
+                Some(&"-m") => write!(out, "  {:>10}", bytes / (1024 * 1024)),
+                _ => write!(out, "   {}", Size(bytes)),
+            };
+        }
+        let _ = writeln!(out);
     }
-    let _ = writeln!(out);
     Ok(())
 }
 

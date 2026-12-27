@@ -1258,6 +1258,11 @@ pub enum SyscallId {
     /// That one says in `arg2` how the last job went (`0` = good), waits, and writes the next job to
     /// `arg3` as `[u32; 4]`: [`SWAP_READ`] or [`SWAP_WRITE`], first page in the file, number of pages
     /// and `0`. The pages are at `arg1`, which has room for [`SWAP_PAGES`].
+    ///
+    /// With `0` pages in [`SWAP_START`] there is no file, and the program only waits. With
+    /// [`SWAP_CHANGE`] the system user has all pages brought back to memory. `SWAP_NEXT` then fails
+    /// with `EAGAIN`, and the program shall start again with the size that is wanted now; the caller
+    /// waits for that. `ENOMEM` and no change if there is not enough memory.
     Swap = 126,
     /// For a program that runs code made for another system, such as Linux (Standard edition).
     /// `arg0` = [`FOREIGN_HANDLER`]: system calls from outside the addresses `arg2..arg3` start the
@@ -1370,6 +1375,7 @@ impl SyscallId {
 pub const SWAP_INFO: usize = 0;
 pub const SWAP_START: usize = 1;
 pub const SWAP_NEXT: usize = 2;
+pub const SWAP_CHANGE: usize = 3;
 /// Jobs of [`SyscallId::Swap`]: read one page from the file, or write pages to it.
 pub const SWAP_READ: u32 = 1;
 pub const SWAP_WRITE: u32 = 2;

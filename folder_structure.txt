@@ -146,7 +146,7 @@ hollow-star-os/
 │       ├── tasks/            # Task manager: running programs, processor use, ending them
 │       ├── network/          # Network tools: card state, ping, DNS, ports, download speed
 │       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs, also used by update), ftp, ntp (ntp.rs, also used by settings/shell), netcfg
-│       ├── systools/         # Commands ps, top, free, df, uptime, pidof, killall and run
+│       ├── systools/         # Commands ps, top, free, df, uptime, pidof, killall, run and swap (swapon, swapoff)
 │       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
 │       ├── hspkg/            # The command hspkg: lists, checks and installs packages (with packages/src/install.rs)
 │       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts

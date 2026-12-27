@@ -81,6 +81,7 @@ sudo <command>|sudo <polecenie> = Run one command as administrator; Guardian ask
 guard|guard = Firewall rules, developer mode and trusted keys (guard -h)|Reguły firewalla, tryb deweloperski i zaufane klucze (guard -h)
 hspkg check <file>|hspkg check <plik> = Shows what is in a package and who signed it; hspkg install <file> installs it|Pokazuje, co jest w paczce i kto ją podpisał; hspkg install <plik> ją instaluje
 run <program>|run <program> = Starts a program by its name or path, such as run calculator or run /system/apps/Hello.hsapp; with & at the end the Terminal does not wait|Uruchamia program po nazwie lub ścieżce, np. run kalkulator lub run /system/apps/Hello.hsapp; z & na końcu Terminal nie czeka
+swap|swap = Memory on the disk: shows its size; sudo swap 1024 sets it in MiB, sudo swap off and sudo swap on switch it|Pamięć na dysku: pokazuje jej wielkość; sudo swap 1024 ustawia ją w MiB, sudo swap off i sudo swap on wyłączają ją i włączają
 ls, cat, grep, ... = Commands of BusyBox|Polecenia BusyBox
 /system/bin = Commands, also installed ones|Polecenia, także zainstalowane
 Ctrl + C, Ctrl + Z = Stop or pause a program|Przerwij lub wstrzymaj program

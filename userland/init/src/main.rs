@@ -39,7 +39,7 @@ fn delta_main() -> usize {
     let cpus = sys_caps().map_or(0, |caps| caps.cpu_count);
     println!("[status] Milestone M5 OK ({cpus} CPUs)");
     drivers::start();
-    // After the checks, which compare free memory. It ends by itself when there is no swap file.
+    // After the checks, which compare free memory. Without a swap file it waits until there is one.
     if let Err(code) = spawn_elf("swapd", SWAPD) {
         println!("[init]   Cannot start the pager: error {code}");
     }

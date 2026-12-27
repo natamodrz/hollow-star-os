@@ -60,8 +60,8 @@ Then put the sources of the program into `apps/word-count/` and list every `.c` 
 | Area | Functions |
 |------|-----------|
 | Memory | `malloc`, `calloc`, `realloc`, `free` |
-| Text | `string.h`, `ctype.h`, `strto*`, `qsort`, `rand`, `printf` family, `FILE` streams, `open_memstream` |
-| Files | `open`, `read`, `write`, `lseek`, `close`, `dup`, `dup2`, `fcntl`, `pipe`, `pipe2`, `unlink`, `mkdir`, `rmdir`, `rename`, `stat`, `fstat`, `access`, `opendir`/`readdir` |
+| Text | `string.h`, `ctype.h`, `strto*`, `qsort`, `rand`, `printf` family, `FILE` streams with buffers (`setvbuf`; since 0.7.173 text for files and pipes waits until `fflush`, `fclose` or `exit`, as on Linux), `open_memstream` |
+| Files | `open`, `read`, `write`, `lseek`, `close`, `dup`, `dup2`, `fcntl`, `pipe`, `pipe2` (64 KiB, up to 4096 bytes in one piece), `unlink`, `mkdir`, `rmdir`, `rename`, `stat`, `fstat`, `access`, `opendir`/`readdir` |
 | Folders | `chdir`, `getcwd`, relative paths |
 | Programs | `fork`, `vfork` (a full copy), `execve`, `execv`, `execvp`, `execl`, `execlp`, `execle`, `posix_spawn`, `posix_spawnp` (with file actions), `waitpid`, `wait`, `getpid`, `exit`, `_exit`, `abort` |
 | Files of other programs | Open files, pipes and sockets reach programs started with `fork`, `exec*` and `posix_spawn` (0.7.141), with a common place in the file, so `(echo a; cat b) > c` and `2>&1` work in a shell. |

@@ -1138,6 +1138,220 @@ static void large_files(void) {
     unlink(name);
 }
 
+/* How many bytes the pipe `fd` has now, without waiting for more. */
+static int waits_in(int fd) {
+    struct pollfd entry = {fd, POLLIN, 0};
+    return poll(&entry, 1, 0) == 1 && entry.revents & POLLIN;
+}
+
+/* Two programs write lines of `size` bytes to one pipe, and none may be torn. */
+static int whole_lines(size_t size) {
+    int ends[2], good = 1, count = 0;
+    if (pipe(ends)) return 0;
+    char line[4096];
+    for (int who = 0; who < 2; who++) {
+        if (fork()) continue;
+        memset(line, 'a' + who, size);
+        for (int i = 0; i < 60; i++) write(ends[1], line, size);
+        _exit(0);
+    }
+    close(ends[1]);
+    FILE *file = fdopen(ends[0], "r");
+    while (file && fread(line, 1, size, file) == size) {
+        for (size_t i = 1; i < size; i++) good &= line[i] == line[0];
+        count++;
+    }
+    if (file) fclose(file);
+    while (wait(NULL) > 0) {}
+    return good && count == 120;
+}
+
+static void *many_lines(void *arg) {
+    FILE *file = arg;
+    for (int i = 0; i < 400; i++) fprintf(file, "%s-%d-%s\n", "begin", i % 10, "end");
+    return NULL;
+}
+
+/* Pipes that move much at once, and the buffers of FILE. */
+static void streams(void) {
+    static unsigned char much[300000], back[4096];
+    int ends[2], status = 0;
+    for (size_t i = 0; i < sizeof much; i++) much[i] = (unsigned char)(i * 7 + (i >> 8) * 3);
+
+    check(!pipe2(ends, O_CLOEXEC), "a pipe");
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(ends[0]);
+        _exit(write(ends[1], much, sizeof much) == (ssize_t)sizeof much ? 0 : 1);
+    }
+    close(ends[1]);
+    size_t place = 0, most = 0;
+    int same = 1;
+    static unsigned char large[65536];
+    for (ssize_t got; (got = read(ends[0], large, sizeof large)) > 0; place += (size_t)got) {
+        if ((size_t)got > most) most = (size_t)got;
+        same &= place + (size_t)got <= sizeof much && !memcmp(large, much + place, (size_t)got);
+    }
+    waitpid(pid, &status, 0);
+    check(same && place == sizeof much && WEXITSTATUS(status) == 0, "much through a pipe");
+    check(most > 4096, "many bytes at once");
+    close(ends[0]);
+
+    pipe2(ends, O_CLOEXEC | O_NONBLOCK);
+    ssize_t first = write(ends[1], much, sizeof much), second = write(ends[1], much, 1);
+    check(first == 65536 && second == -1 && errno == EAGAIN, "a full pipe");
+    struct pollfd entry = {ends[1], POLLOUT, 0};
+    int before = poll(&entry, 1, 0);
+    read(ends[0], back, 4000);
+    int between = poll(&entry, 1, 0);
+    ssize_t part = write(ends[1], much, 4096);
+    int torn = part != -1 || errno != EAGAIN;
+    read(ends[0], back, 96);
+    int after = poll(&entry, 1, 0);
+    check(before == 0 && between == 0 && !torn && after == 1 && write(ends[1], much, 4096) == 4096,
+          "4096 bytes go in together");
+    close(ends[0]);
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) _exit(write(ends[1], much, 1) == 1);
+    waitpid(pid, &status, 0);
+    signal(SIGPIPE, SIG_IGN);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE && write(ends[1], much, 5000) == -1 && errno == EPIPE,
+          "a pipe that nobody reads");
+    signal(SIGPIPE, SIG_DFL);
+    close(ends[1]);
+    char name[32];
+    struct stat about;
+    pipe(ends);
+    snprintf(name, sizeof name, "/dev/fd/%d", ends[0]);
+    int again = open(name, O_RDONLY);
+    write(ends[1], "named", 5);
+    check(!stat(name, &about) && S_ISFIFO(about.st_mode) && !access(name, F_OK) && read(again, back, 10) == 5 &&
+              open("/dev/fd/99", O_RDONLY) == -1, "/dev/fd");
+    close(again), close(ends[0]), close(ends[1]);
+    check(whole_lines(100) && whole_lines(4096), "two writers do not mix");
+
+    /* A signal ends a write after a part, and the pipe goes on working. */
+    pipe2(ends, O_CLOEXEC);
+    struct sigaction action, old;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = on_signal;
+    sigaction(SIGALRM, &action, &old);
+    struct itimerval soon = {{0, 0}, {0, 100000}};
+    setitimer(ITIMER_REAL, &soon, NULL);
+    ssize_t some = write(ends[1], much, sizeof much);
+    same = 1, place = 0;
+    while (waits_in(ends[0])) {
+        ssize_t got = read(ends[0], large, 5000);
+        if (got <= 0) break;
+        same &= !memcmp(large, much + place, (size_t)got);
+        place += (size_t)got;
+    }
+    check(some == 65536 && place == 65536 && same, "a write that a signal ends");
+    setitimer(ITIMER_REAL, &soon, NULL);
+    ssize_t none = read(ends[0], large, 5000);
+    int error = errno;
+    write(ends[1], much, 5000);
+    check(none == -1 && error == EINTR && read(ends[0], large, 5000) == 5000 && !memcmp(large, much, 5000),
+          "a read that a signal ends");
+    sigaction(SIGALRM, &old, NULL);
+
+    /* Text waits in the buffer until it is needed. */
+    FILE *out = fdopen(ends[1], "w"), *in = fdopen(ends[0], "r");
+    fprintf(out, "%s %d\n", "line", 1);
+    int early = waits_in(ends[0]);
+    fflush(out);
+    int late = waits_in(ends[0]);
+    char text[64] = "";
+    check(!early && late && fgets(text, sizeof text, in) && !strcmp(text, "line 1\n"), "fflush of a pipe");
+    setvbuf(out, NULL, _IOLBF, 0);
+    fputs("a", out);
+    early = waits_in(ends[0]);
+    fputs("b\nc", out);
+    late = waits_in(ends[0]);
+    setvbuf(out, NULL, _IONBF, 0);
+    check(!early && late && fgetc(in) == 'a' && fgetc(in) == 'b' && fgetc(in) == '\n' && fgetc(in) == 'c',
+          "setvbuf");
+    fclose(out);
+    check(fgetc(in) == EOF && feof(in) && !ferror(in) && ungetc('x', in) == 'x' && !feof(in) && fgetc(in) == 'x' &&
+              fgetc(in) == EOF, "the end of a pipe");
+    fclose(in);
+
+    /* exit writes what waits, _exit does not. */
+    for (int how = 0; how < 2; how++) {
+        pipe2(ends, O_CLOEXEC);
+        fflush(stdout);
+        pid = fork();
+        if (pid == 0) {
+            FILE *file = fdopen(ends[1], "w");
+            fputs("last words", file);
+            if (how) _exit(0);
+            exit(0);
+        }
+        close(ends[1]);
+        waitpid(pid, &status, 0);
+        ssize_t got = read(ends[0], text, sizeof text);
+        check(how ? got == 0 : got == 10 && !memcmp(text, "last words", 10), how ? "_exit forgets" : "exit writes");
+        close(ends[0]);
+    }
+
+    /* Files: places, both directions, and what another program has read. */
+    FILE *file = fopen("/user/stream.tmp", "w+");
+    for (int i = 0; i < 2000; i++) fprintf(file, "line %d\n", i);
+    long end = ftell(file);
+    check(end == 18890 && !fseek(file, 0, SEEK_SET) && fgets(text, sizeof text, file) &&
+              !strcmp(text, "line 0\n") && ftell(file) == 7, "ftell");
+    fgetc(file);
+    ungetc('L', file);
+    check(ftell(file) == 7 && fgetc(file) == 'L' && !fseek(file, 5, SEEK_CUR) && ftell(file) == 13 &&
+              fgetc(file) == '\n' && fgetc(file) == 'l', "fseek from here");
+    fseek(file, 7, SEEK_SET);
+    fgetc(file);
+    fseek(file, 0, SEEK_CUR);
+    fputs("IN", file);
+    fseek(file, 0, SEEK_CUR);
+    check(fgetc(file) == 'e' && !fseek(file, 7, SEEK_SET) && fgets(text, sizeof text, file) &&
+              !strcmp(text, "lINe 1\n"), "reading and writing one file");
+    char *line = NULL;
+    size_t room = 0;
+    int lines = 2;
+    rewind(file);
+    fgets(text, sizeof text, file), fgets(text, sizeof text, file);
+    for (int wanted; getline(&line, &room, file) > 0; lines++) lines -= sscanf(line, "line %d", &wanted) != 1 || wanted != lines;
+    check(lines == 2000 && feof(file), "getline");
+    free(line);
+    fclose(file);
+    int shared = open("/user/stream.tmp", O_RDONLY);
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        file = fdopen(shared, "r");
+        fgets(text, sizeof text, file);
+        exit(0);
+    }
+    waitpid(pid, &status, 0);
+    check(read(shared, text, 6) == 6 && !memcmp(text, "lINe 1", 6), "the next program goes on after the line");
+    close(shared);
+
+    /* One FILE of several threads. */
+    pthread_t threads[3];
+    file = fopen("/user/stream.tmp", "w");
+    for (int i = 0; i < 3; i++) pthread_create(&threads[i], NULL, many_lines, file);
+    for (int i = 0; i < 3; i++) pthread_join(threads[i], NULL);
+    fclose(file);
+    file = fopen("/user/stream.tmp", "r");
+    int number;
+    for (lines = 0; fgets(text, sizeof text, file); lines++) {
+        char rest[8] = "";
+        if (strlen(text) != 12 || sscanf(text, "begin-%d-%3s", &number, rest) != 2 || strcmp(rest, "end")) lines = -10000;
+    }
+    fclose(file);
+    unlink("/user/stream.tmp");
+    check(lines == 1200, "threads write whole lines");
+    check(freopen("/dev/full.none", "r", stdin) == NULL && fopen("/user/none.tmp", "r") == NULL, "files that are not there");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
@@ -1146,6 +1360,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "copy")) return copy();
     if (argc > 1 && !strcmp(argv[1], "files")) {
         large_files();
+        return failures != 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "streams")) {
+        streams();
+        printf(failures ? "STREAMS FAILED (%d)\n" : "STREAMS OK\n", failures);
         return failures != 0;
     }
     /* Only the parts for programs with a display server, for work on them. */
@@ -1448,6 +1667,7 @@ int main(int argc, char **argv) {
     killed_programs();
     pseudoterminals();
     for_commands();
+    streams();
     processes();
     for_x11();
 

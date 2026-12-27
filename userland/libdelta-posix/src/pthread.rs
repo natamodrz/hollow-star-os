@@ -160,9 +160,14 @@ fn my_tid() -> usize {
 
 static PID: AtomicUsize = AtomicUsize::new(0);
 
+/// Not 0 once the program has made a thread. Before that `stdio.c` does without locks.
+#[unsafe(no_mangle)]
+pub static __delta_threads: AtomicI32 = AtomicI32::new(0);
+
 /// In the copy that `fork` makes: the thread there has another number than in the original.
 pub fn forked() {
     PID.store(0, Ordering::Relaxed);
+    __delta_threads.store(0, Ordering::Relaxed);
     MAIN_LOW.store(usize::MAX, Ordering::Relaxed);
     MAIN_HIGH.store(0, Ordering::Relaxed);
     for tid in &STACK_TIDS {
@@ -289,6 +294,7 @@ pub unsafe extern "C" fn pthread_create(
         lock_sched().threads[slot] = Thread::empty();
         return ENOMEM;
     };
+    __delta_threads.store(1, Ordering::Relaxed);
     let top = (base + STACK_BYTES) & !15usize;
     STACK_TIDS[slot].store(0, Ordering::Relaxed);
     STACKS[slot].store(base, Ordering::Relaxed);

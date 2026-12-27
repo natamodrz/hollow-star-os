@@ -1,23 +1,59 @@
 //! Client of the pipe server (`svc.pipe`).
+//!
+//! A few bytes go in the message. More go through shared memory, which the program makes once and
+//! then uses for every request (`with_memory`), because making and mapping it takes longer than
+//! copying what is in it.
+
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use libdelta::delta_abi::{
     IPC_MAX_DATA, IpcMessage, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
     MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
     MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_INLINE,
-    PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_REPLACE, PipeBlock, SVC_PIPE, errno,
+    PIPE_KEPT, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_REPLACE, PIPE_SIZE,
+    PIPE_WHOLE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
+
+use crate::Global;
+
+/// The port of `svc.pipe` plus one, or 0 before the first request.
+static PORT: AtomicUsize = AtomicUsize::new(0);
+
+fn server() -> Result<usize> {
+    match PORT.load(Ordering::Relaxed) {
+        0 => {
+            let port = service_lookup(SVC_PIPE)?;
+            PORT.store(port + 1, Ordering::Relaxed);
+            Ok(port)
+        }
+        port => Ok(port - 1),
+    }
+}
+
+/// Sends a request and waits for the answer, whatever that says.
+fn ask(request: &IpcMessage) -> Result<IpcMessage> {
+    let answer = port_call(server()?, request);
+    if answer.as_ref().is_err_and(|error| *error != errno::EINTR) {
+        PORT.store(0, Ordering::Relaxed);
+    }
+    answer
+}
+
+/// An answer that says that the request went well.
+fn good(reply: IpcMessage) -> Result<IpcMessage> {
+    match reply.flags as i32 as isize {
+        status if status < 0 => Err(status),
+        _ => Ok(reply),
+    }
+}
 
 pub fn call(tag: u64, id: u32, data: &[u8]) -> Result<IpcMessage> {
     let mut request = IpcMessage::new(tag);
     request.flags = id;
     request.data[..data.len()].copy_from_slice(data);
     request.len = data.len() as u32;
-    let reply = port_call(service_lookup(SVC_PIPE)?, &request)?;
-    match reply.flags as i32 as isize {
-        status if status < 0 => Err(status),
-        _ => Ok(reply),
-    }
+    good(ask(&request)?)
 }
 
 pub fn create() -> Result<u32> {
@@ -38,14 +74,16 @@ pub fn close(id: u32, write: bool) {
     let _ = call(MSG_PIPE_CLOSE, id, &[u8::from(write)]);
 }
 
+/// Writes all of `data`, or what went in before an error.
 pub fn write(id: u32, data: &[u8]) -> Result<usize> {
-    for part in data.chunks(IPC_MAX_DATA) {
-        call(MSG_PIPE_WRITE, id, part)?;
+    match data.len() {
+        0 => Ok(0),
+        1..=IPC_MAX_DATA => call(MSG_PIPE_WRITE, id, data).map(|_| data.len()),
+        _ => send_all(id, data, &[], false),
     }
-    Ok(data.len())
 }
 
-/// Some bytes, at most [`IPC_MAX_DATA`]. None at the end.
+/// Some bytes. None at the end.
 pub fn read(id: u32, out: &mut [u8]) -> Result<usize> {
     if out.is_empty() {
         return Err(errno::EINVAL);
@@ -57,10 +95,72 @@ pub fn read(id: u32, out: &mut [u8]) -> Result<usize> {
     Ok(len)
 }
 
-// Sockets of `AF_UNIX`.
+// Shared memory for more than a message holds.
 
-/// Sends a request about `shm`.
-fn call_with(
+/// Room for data in the memory of a program that never moves more than this at once, and of the
+/// others.
+const SIZES: [usize; 2] = [PIPE_WHOLE, PIPE_SIZE];
+/// What follows the data: descriptors, and the mark for `svc.pipe` ([`PIPE_KEPT`]).
+const AFTER: usize = PIPE_PASS_MAX + PIPE_KEPT.len() + size_of::<u32>();
+
+static KEPT: Global<Option<Shm>> = Global::new(None);
+/// Whether a request uses `KEPT`.
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// Whether this program has moved much already, so that `KEPT` is there.
+static MOVES_MUCH: AtomicBool = AtomicBool::new(false);
+
+/// In the copy after `fork`, which has neither the shared memory of the original nor its permission to
+/// use the port.
+pub fn forked() {
+    PORT.store(0, Ordering::Relaxed);
+    // SAFETY: the copy has one thread, and it is here.
+    core::mem::forget(unsafe { KEPT.get() }.take());
+    MOVES_MUCH.store(false, Ordering::Relaxed);
+    BUSY.store(false, Ordering::Release);
+}
+
+/// Memory with room for `len` bytes of data that the program will use for many requests.
+fn new_kept(len: usize) -> Result<Shm> {
+    let size = SIZES.into_iter().find(|size| *size >= len);
+    let mut shm = Shm::new(size.ok_or(errno::EINVAL)? + AFTER)?;
+    shm.allow(server()?)?;
+    let mark = shm.len() - PIPE_KEPT.len() - size_of::<u32>();
+    let (kept, pid) = shm[mark..].split_at_mut(PIPE_KEPT.len());
+    kept.copy_from_slice(&PIPE_KEPT);
+    pid.copy_from_slice(&(libdelta::getpid() as u32).to_le_bytes());
+    Ok(shm)
+}
+
+/// Runs `what` with shared memory for `len` bytes of data, and [`PIPE_PASS_MAX`] more. It fails only
+/// when its request got no answer.
+fn with_memory<T>(len: usize, what: impl FnOnce(&mut Shm) -> Result<T>) -> Result<T> {
+    if BUSY.swap(true, Ordering::Acquire) {
+        // Another thread waits for its answer, or a signal handler runs on top of a request.
+        let mut shm = Shm::new(len + PIPE_PASS_MAX)?;
+        shm.allow(server()?)?;
+        return what(&mut shm);
+    }
+    // SAFETY: only the one that has set `BUSY` uses it, and `what` does not come back here.
+    let kept = unsafe { KEPT.get() };
+    if kept.as_ref().is_none_or(|shm| shm.len() < len + AFTER) {
+        *kept = None;
+        *kept = new_kept(len).ok();
+    }
+    let result = match kept {
+        Some(shm) => what(shm),
+        None => Err(errno::ENOMEM),
+    };
+    if result.is_err() {
+        // A signal has ended the wait, and `svc.pipe` may still write to it.
+        *kept = None;
+    }
+    MOVES_MUCH.store(kept.is_some(), Ordering::Relaxed);
+    BUSY.store(false, Ordering::Release);
+    result
+}
+
+/// Sends a request about `shm`, which `svc.pipe` may use already.
+fn ask_with(
     tag: u64,
     id: u32,
     shm: &Shm,
@@ -68,8 +168,6 @@ fn call_with(
     extra: usize,
     mode: u32,
 ) -> Result<IpcMessage> {
-    let port = service_lookup(SVC_PIPE)?;
-    shm.allow(port)?;
     let mut request = IpcMessage::new(tag);
     request.flags = id;
     let block = PipeBlock {
@@ -80,14 +178,18 @@ fn call_with(
     };
     block.write(&mut request.data);
     request.len = PipeBlock::SIZE as u32;
-    let reply = port_call(port, &request)?;
-    match reply.flags as i32 as isize {
-        status if status < 0 => Err(status),
-        _ => Ok(reply),
-    }
+    ask(&request)
 }
 
-/// As [`call_with`] without shared memory: `data` goes in the message.
+/// As [`ask_with`], for memory that is used once.
+fn call_with(tag: u64, id: u32, shm: &Shm, len: usize, mode: u32) -> Result<IpcMessage> {
+    shm.allow(server()?)?;
+    good(ask_with(tag, id, shm, len, 0, mode)?)
+}
+
+// Sockets of `AF_UNIX`.
+
+/// A request like that of [`ask_with`] without shared memory: `data` goes in the message.
 fn call_inline(tag: u64, id: u32, data: &[u8], len: usize, mode: u32) -> Result<IpcMessage> {
     let mut request = [0; IPC_MAX_DATA];
     let block = PipeBlock {
@@ -119,7 +221,7 @@ pub fn write_memory(id: u32, data: &[u8]) -> Result<usize> {
     for part in data.chunks(PART) {
         let mut shm = Shm::new(part.len())?;
         shm[..part.len()].copy_from_slice(part);
-        call_with(MSG_PIPE_SEND, id, &shm, part.len(), 0, 0)?;
+        call_with(MSG_PIPE_SEND, id, &shm, part.len(), 0)?;
     }
     Ok(data.len())
 }
@@ -129,7 +231,7 @@ pub fn read_memory(id: u32, out: &mut [u8]) -> Result<usize> {
     let mut done = 0;
     for part in out.chunks_mut(PART) {
         let shm = Shm::new(part.len())?;
-        let reply = call_with(MSG_PIPE_RECEIVE, id, &shm, part.len(), 0, 0)?;
+        let reply = call_with(MSG_PIPE_RECEIVE, id, &shm, part.len(), 0)?;
         let count = (reply.flags as usize).min(part.len());
         part[..count].copy_from_slice(&shm[..count]);
         done += count;
@@ -143,7 +245,7 @@ pub fn read_memory(id: u32, out: &mut [u8]) -> Result<usize> {
 fn with_name(tag: u64, name: &[u8], mode: u32) -> Result<IpcMessage> {
     let mut shm = Shm::new(name.len())?;
     shm[..name.len()].copy_from_slice(name);
-    call_with(tag, 0, &shm, name.len(), 0, mode)
+    call_with(tag, 0, &shm, name.len(), mode)
 }
 
 /// A socket with a name that can listen.
@@ -179,23 +281,28 @@ pub fn peer(id: u32) -> Result<(u32, u32)> {
     Ok((word(&reply, 0), word(&reply, 4)))
 }
 
-/// Most bytes of one request with shared memory.
-const BLOCK: usize = 4096;
-
 /// Writes some of `data`, with the descriptors in `about`. With `now` it does not wait.
 pub fn send(id: u32, data: &[u8], about: &[u8], now: bool) -> Result<usize> {
-    let data = &data[..data.len().min(BLOCK)];
-    if data.len() <= PIPE_INLINE && about.is_empty() {
-        let mode = u32::from(now) * PIPE_NOW;
-        let reply = call_inline(MSG_PIPE_SEND, id, data, data.len(), mode)?;
-        return Ok(reply.flags as usize);
-    }
-    let mut shm = Shm::new(data.len() + about.len())?;
-    shm[..data.len()].copy_from_slice(data);
-    shm[data.len()..data.len() + about.len()].copy_from_slice(about);
     let mode = u32::from(now) * PIPE_NOW;
-    let reply = call_with(MSG_PIPE_SEND, id, &shm, data.len(), about.len(), mode)?;
-    Ok(reply.flags as usize)
+    let few = |data: &[u8]| {
+        let few = &data[..data.len().min(PIPE_INLINE)];
+        let reply = call_inline(MSG_PIPE_SEND, id, few, few.len(), mode)?;
+        Ok(reply.flags as usize)
+    };
+    if data.len() <= PIPE_INLINE && about.is_empty() {
+        return few(data);
+    }
+    let data = &data[..data.len().min(PIPE_SIZE)];
+    let sent = with_memory(data.len(), |shm| {
+        shm[..data.len()].copy_from_slice(data);
+        shm[data.len()..data.len() + about.len()].copy_from_slice(about);
+        ask_with(MSG_PIPE_SEND, id, shm, data.len(), about.len(), mode)
+    });
+    match sent {
+        // There is no shared memory left.
+        Err(errno::ENOMEM) if about.is_empty() => few(data),
+        sent => Ok(good(sent?)?.flags as usize),
+    }
 }
 
 /// Writes all of `data`, or with `now` what fits.
@@ -228,33 +335,45 @@ impl Received {
 
 /// Reads some bytes. With `now` it does not wait, and with `peek` they stay in the pipe.
 pub fn receive(id: u32, out: &mut [u8], now: bool, peek: bool) -> Result<Received> {
-    let most = out.len().min(BLOCK);
+    let most = out.len().min(PIPE_SIZE);
     let mode = (u32::from(now) * PIPE_NOW) | (u32::from(peek) * PIPE_PEEK);
-    // Most messages are short, and memory that comes and goes takes longer than all the rest.
-    match call_inline(MSG_PIPE_RECEIVE, id, &[], most, mode) {
-        Ok(reply) => {
-            let len = (reply.flags as usize).min(most).min(PIPE_INLINE);
-            out[..len].copy_from_slice(&reply.data[4..4 + len]);
-            return Ok(Received {
-                len,
-                about: [0; PIPE_PASS_MAX],
-                about_len: 0,
-            });
-        }
-        Err(errno::EMSGSIZE) => {}
-        Err(error) => return Err(error),
-    }
-    let shm = Shm::new(most + PIPE_PASS_MAX)?;
-    let reply = call_with(MSG_PIPE_RECEIVE, id, &shm, most, PIPE_PASS_MAX, mode)?;
     let mut received = Received {
-        len: (reply.flags as usize).min(most),
+        len: 0,
         about: [0; PIPE_PASS_MAX],
-        about_len: (word(&reply, 0) as usize).min(PIPE_PASS_MAX),
+        about_len: 0,
     };
-    out[..received.len].copy_from_slice(&shm[..received.len]);
-    received
-        .about
-        .copy_from_slice(&shm[most..most + PIPE_PASS_MAX]);
+    // Most messages are short, and most programs never need the memory.
+    if most <= PIPE_INLINE || !MOVES_MUCH.load(Ordering::Relaxed) {
+        match call_inline(MSG_PIPE_RECEIVE, id, &[], most, mode) {
+            Ok(reply) => {
+                received.len = (reply.flags as usize).min(most).min(PIPE_INLINE);
+                out[..received.len].copy_from_slice(&reply.data[4..4 + received.len]);
+                return Ok(received);
+            }
+            Err(errno::EMSGSIZE) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let status = with_memory(most, |shm| {
+        let reply = ask_with(MSG_PIPE_RECEIVE, id, shm, most, PIPE_PASS_MAX, mode)?;
+        Ok(good(reply).map(|reply| {
+            received.len = (reply.flags as usize).min(most);
+            received.about_len = (word(&reply, 0) as usize).min(PIPE_PASS_MAX);
+            out[..received.len].copy_from_slice(&shm[..received.len]);
+            let about = &shm[most..most + received.about_len];
+            received.about[..received.about_len].copy_from_slice(about);
+        }))
+    });
+    match status {
+        // There is no shared memory left.
+        Err(errno::ENOMEM) if !peek => {
+            let few = most.min(PIPE_INLINE);
+            let reply = call_inline(MSG_PIPE_RECEIVE, id, &[], few, mode)?;
+            received.len = (reply.flags as usize).min(few);
+            out[..received.len].copy_from_slice(&reply.data[4..4 + received.len]);
+        }
+        status => status??,
+    }
     Ok(received)
 }
 
@@ -280,7 +399,7 @@ pub fn poll(wanted: &[Wanted], ready: &mut [(u8, u32)], ms: u32) -> Result<usize
         place[4] = wanted.events;
     }
     request.len = (4 + wanted.len() * PIPE_POLL_ENTRY) as u32;
-    let reply = port_call(service_lookup(SVC_PIPE)?, &request)?;
+    let reply = ask(&request)?;
     match reply.flags as i32 as isize {
         status if status < 0 => Err(status),
         count => {

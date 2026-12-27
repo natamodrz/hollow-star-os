@@ -22,7 +22,7 @@ struct source {
 static int fetch(struct source *in)
 {
     if (in->file) {
-        return in->file == stdin ? getchar() : fgetc(in->file);
+        return fgetc(in->file);
     }
     return *in->text ? (unsigned char)*in->text++ : EOF;
 }

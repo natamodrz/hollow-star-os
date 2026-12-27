@@ -423,6 +423,7 @@ pub const MSG_PIPE_ACCEPT: u64 = 0x7A8;
 /// Writes what fits of the `len` bytes in shared memory ([`PipeBlock`]), at least one, and passes
 /// on the descriptors that the `extra` bytes after them describe. The pipe then has their uses.
 /// With `shm` = 0 the bytes follow the block in `data`, at most [`PIPE_INLINE`], without descriptors.
+/// Up to [`PIPE_WHOLE`] bytes are written in one piece: they wait until there is room for all.
 pub const MSG_PIPE_SEND: u64 = 0x7A9;
 /// Reads at most `len` bytes into shared memory ([`PipeBlock`]), and after them (at `len`) at most
 /// `extra` bytes about descriptors. Reply: `data` = length of that text (`u32`). With `shm` = 0 the
@@ -442,6 +443,14 @@ pub const MSG_PIPE_END: u64 = 0x7AC;
 pub const MSG_PIPE_PEER: u64 = 0x7AD;
 /// Most bytes in [`MSG_PIPE_SEND`] and [`MSG_PIPE_RECEIVE`] without shared memory.
 pub const PIPE_INLINE: usize = IPC_MAX_DATA - PipeBlock::SIZE;
+/// So many bytes, or fewer, never mix with those of other writers (`PIPE_BUF`). A pipe is ready for
+/// writing when it has room for them.
+pub const PIPE_WHOLE: usize = 4096;
+/// What a pipe holds, and so the most bytes that one request can move.
+pub const PIPE_SIZE: usize = 64 * 1024;
+/// The last bytes of shared memory that its program uses for many requests: this, and the number of
+/// the process (`u32`). `svc.pipe` keeps it mapped for a while, and only for that process.
+pub const PIPE_KEPT: [u8; 12] = *b"\x9Dkept\xE3pipe\x7A\x01";
 pub const PIPE_POLL_ENTRY: usize = 5;
 pub const PIPE_POLL_MOST: usize = (IPC_MAX_DATA - 4) / PIPE_POLL_ENTRY;
 pub const PIPE_POLL_MS: u32 = 1000;

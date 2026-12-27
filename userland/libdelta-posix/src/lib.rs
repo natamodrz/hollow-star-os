@@ -173,13 +173,17 @@ unsafe extern "C" {
     fn __cxa_finalize(dso: *mut core::ffi::c_void);
     /// `src/c/unix.c`: runs what `atexit` registered.
     fn __delta_run_atexit();
+    /// `src/c/stdio.c`: writes what waits in the buffers of all files.
+    fn __delta_end_streams();
 }
 
 fn finish(code: c_int) -> usize {
-    // SAFETY: runs registered C++ static destructors and `atexit` handlers before exit.
+    // SAFETY: runs registered C++ static destructors and `atexit` handlers before exit, and then
+    // what they have written goes out.
     unsafe {
         __cxa_finalize(null_mut());
         __delta_run_atexit();
+        __delta_end_streams();
     }
     files::flush_all();
     files::close_pipes();

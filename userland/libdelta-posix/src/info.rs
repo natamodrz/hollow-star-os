@@ -86,6 +86,10 @@ pub unsafe extern "C" fn stat(name: *const c_char, out: *mut Stat) -> c_int {
     let Some(path) = path::from_c(name) else {
         return fail(code::ENOENT);
     };
+    if let Some(fd) = files::named_descriptor(path.as_str()) {
+        // SAFETY: the same promise.
+        return unsafe { fstat(fd, out) };
+    }
     if files::device(path.as_str()).is_some() {
         return fill(out, S_IFCHR, 0, number(path.as_str()), 0);
     }
@@ -131,6 +135,13 @@ pub extern "C" fn access(name: *const c_char, _mode: c_int) -> c_int {
     let path = path::from_c(name);
     if path.is_some_and(|p| files::device(p.as_str()).is_some()) {
         return 0;
+    }
+    if let Some(fd) = path.and_then(|p| files::named_descriptor(p.as_str())) {
+        return if files::get(fd).is_some() {
+            0
+        } else {
+            fail(code::ENOENT)
+        };
     }
     match path.map(|p| fs::stat(p.as_str())) {
         Some(Ok(_)) => 0,

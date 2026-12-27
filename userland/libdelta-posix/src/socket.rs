@@ -31,6 +31,7 @@ const SO_TYPE: c_int = 3;
 const SO_ERROR: c_int = 4;
 const MSG_PEEK: c_int = 2;
 const MSG_DONTWAIT: c_int = 0x40;
+const MSG_NOSIGNAL: c_int = 0x4000;
 pub const POLLIN: i16 = 0x001;
 pub const POLLOUT: i16 = 0x004;
 pub const POLLERR: i16 = 0x008;
@@ -274,12 +275,19 @@ pub unsafe extern "C" fn accept4(
     }
 }
 
+fn fail_to_send(error: isize, flags: c_int) -> isize {
+    if error == code::EPIPE && flags & MSG_NOSIGNAL == 0 {
+        crate::signal::nobody_reads();
+    }
+    fail(error) as isize
+}
+
 /// Sends from `data`; for TCP everything unless the socket does not wait.
 pub fn send_bytes(fd: c_int, data: &[u8], flags: c_int, to: Option<(Ip, u16)>) -> isize {
     if local::is_local(fd) {
         return match local::send(fd, data, &[], flags & MSG_DONTWAIT != 0) {
             Ok(count) => count as isize,
-            Err(error) => fail(error) as isize,
+            Err(error) => fail_to_send(error, flags),
         };
     }
     let (id, nonblock) = match socket_of(fd) {
@@ -523,7 +531,7 @@ pub unsafe extern "C" fn sendmsg(fd: c_int, message: *const Msghdr, flags: c_int
             unsafe { (slice::from_raw_parts(block, total), control_of(&*message)) };
         match local::send(fd, data, control, flags & MSG_DONTWAIT != 0) {
             Ok(count) => count as isize,
-            Err(error) => fail(error) as isize,
+            Err(error) => fail_to_send(error, flags),
         }
     } else {
         // SAFETY: the block has `total` bytes.

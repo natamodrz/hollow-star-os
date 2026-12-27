@@ -60,7 +60,7 @@ hollow-star-os/
 │   │   ├── guard/            # The command guard: firewall, developer mode, trusted keys
 │   │   ├── server/           # Ring-3 server svc.guardian: the question in its window, starts the program after the answer; network.rs: the question of the firewall
 │   │   └── sudo/             # The command sudo
-│   ├── pipes/                # Pipes, AF_UNIX sockets, shared memory and timers (svc.pipe) for programs in C
+│   ├── pipes/                # Pipes (buffer.rs, kept.rs: memory of programs that stays mapped), AF_UNIX sockets, shared memory and timers (svc.pipe) for programs in C
 │   ├── wayland/              # Wayland server: windows of programs from Linux on the desktop (client.rs, requests.rs, surface.rs, screen.rs, input.rs, popup.rs, cursor.rs, clipboard.rs, keymap.xkb), and the window manager of X11 programs (x11.rs)
 │   ├── pty/                  # Terminal of programs in a pseudoterminal (forkpty): their svc.uart
 │   ├── line-input/           # Line editing, echo and raw keys for the Terminal window and pty

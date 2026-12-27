@@ -1,7 +1,14 @@
 /* printf and FILE, for C programs (libdelta-posix). The bytes go through read and write, so the
- * Rust part decides where they end up. */
+ * Rust part decides where they end up.
+ *
+ * Each FILE has a buffer, for what was read ahead or for what is not written yet. Output waits there
+ * until the buffer is full, and for a connection until the end of a line. The terminal gets its text
+ * at once, and so does stderr. As on other systems, what still waits is written by fflush, fclose and
+ * exit, but not by _exit or when a signal ends the program. */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,13 +17,33 @@
 
 #include "float-text.h"
 
+#define SIZE 4096
+/* So many bytes fit before what was read, for ungetc. */
+#define UNGET 8
+/* As the file needs it (__delta_buffering). */
+#define AUTOMATIC (-1)
+
 struct FILE {
     int fd;
     int error;
     int eof;
-    int unget;
+    /* _IOFBF, _IOLBF or _IONBF as setvbuf wants it, or AUTOMATIC. */
+    int mode;
+    /* The buffer: bytes from `start` to `end` were read ahead, or with `writing` still wait. */
+    unsigned char *bytes;
+    size_t size, start, end;
+    int writing;
+    /* The mode of what waits there. */
+    int now;
+    /* When there is no memory for a buffer. */
+    unsigned char small[UNGET + 8];
     /* Of open_memstream, or null. */
     struct memory *memory;
+    /* The thread that uses it, and how often it has locked it. */
+    unsigned long owner;
+    int depth;
+    /* All files of fopen and fdopen. */
+    struct FILE *next;
 };
 
 /* Text that grows in memory, and where the program wants to find it. */
@@ -27,27 +54,203 @@ struct memory {
     size_t used, room;
 };
 
-static FILE files[3] = {{0, 0, 0, EOF, NULL}, {1, 0, 0, EOF, NULL}, {2, 0, 0, EOF, NULL}};
+static FILE files[3] = {
+    {.fd = 0, .mode = AUTOMATIC},
+    {.fd = 1, .mode = AUTOMATIC},
+    {.fd = 2, .mode = _IONBF},
+};
 FILE *stdin = &files[0], *stdout = &files[1], *stderr = &files[2];
 
-static ssize_t put(FILE *file, const void *data, size_t len) {
-    struct memory *memory = file->memory;
-    if (!memory) return write(file->fd, data, len);
+/* The list of the others, and the lock around it. */
+static FILE *opened;
+static FILE list = {.fd = -1};
+
+/* pthread.rs: whether the program has made threads. */
+extern int __delta_threads;
+/* files.rs */
+int __delta_buffering(int fd);
+void __delta_flush_terminal(void);
+
+/* Tries `rounds` times, or for ever with 0. The thread that has the lock may take it again. */
+static int lock_within(FILE *file, int rounds) {
+    if (!__atomic_load_n(&__delta_threads, __ATOMIC_RELAXED)) return 1;
+    unsigned long me = pthread_self(), nobody = 0;
+    if (__atomic_load_n(&file->owner, __ATOMIC_RELAXED) != me) {
+        for (int round = 1; !__atomic_compare_exchange_n(&file->owner, &nobody, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED); round++) {
+            if (round == rounds) return 0;
+            nobody = 0;
+            if (round < 1000) sched_yield();
+            else usleep(1000), round = 1000;
+        }
+    }
+    file->depth++;
+    return 1;
+}
+
+static void lock(FILE *file) { lock_within(file, 0); }
+
+static void unlock(FILE *file) {
+    /* Without threads nothing was locked. */
+    if (file->depth && --file->depth == 0) __atomic_store_n(&file->owner, 0, __ATOMIC_RELEASE);
+}
+
+/* In the copy after fork, where the other threads are not. */
+void __delta_streams_forked(void) {
+    list.owner = list.depth = 0;
+    for (int i = 0; i < 3; i++) files[i].owner = files[i].depth = 0;
+    for (FILE *file = opened; file; file = file->next) file->owner = file->depth = 0;
+}
+
+static FILE *new_file(int fd, struct memory *memory) {
+    FILE *file = calloc(1, sizeof(FILE));
+    if (!file) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    file->fd = fd;
+    file->mode = AUTOMATIC;
+    file->memory = memory;
+    lock(&list);
+    file->next = opened;
+    opened = file;
+    unlock(&list);
+    return file;
+}
+
+static void drop_file(FILE *file) {
+    if (file->bytes != file->small) free(file->bytes);
+    file->bytes = NULL;
+    file->start = file->end = 0;
+    file->writing = 0;
+    if (file >= files && file < files + 3) return;
+    lock(&list);
+    FILE **place = &opened;
+    while (*place && *place != file) place = &(*place)->next;
+    if (*place) *place = file->next;
+    unlock(&list);
+    free(file);
+}
+
+/* Makes the buffer, the first time. */
+static void prepare(FILE *file) {
+    if (file->bytes) return;
+    file->bytes = malloc(UNGET + SIZE);
+    file->size = SIZE;
+    if (!file->bytes) {
+        file->bytes = file->small;
+        file->size = sizeof file->small - UNGET;
+    }
+    file->start = file->end = UNGET;
+}
+
+static int mode_of(FILE *file) {
+    if (file->mode == _IOFBF || file->mode == _IONBF) return file->mode;
+    int own = __delta_buffering(file->fd);
+    return file->mode == AUTOMATIC || own == _IONBF ? own : file->mode;
+}
+
+/* Writes what waits. After a signal, or when the other end takes no more now, the rest still waits;
+ * after other errors it is gone. */
+static int flush(FILE *file) {
+    if (!file->writing) return 0;
+    while (file->start < file->end) {
+        ssize_t written = write(file->fd, file->bytes + file->start, file->end - file->start);
+        if (written > 0) {
+            file->start += (size_t)written;
+            continue;
+        }
+        file->error = 1;
+        if (written < 0 && (errno == EINTR || errno == EAGAIN)) {
+            memmove(file->bytes, file->bytes + file->start, file->end - file->start);
+            file->end -= file->start;
+        } else {
+            file->end = 0;
+        }
+        file->start = 0;
+        return EOF;
+    }
+    file->start = file->end = 0;
+    return 0;
+}
+
+/* The place in the file moves back to where the program is, before what was read ahead. A pipe has no
+ * place, so there it stays in the buffer. */
+static int give_back(FILE *file) {
+    if (file->writing || file->start == file->end) return 0;
+    int error = errno;
+    off_t ahead = (off_t)(file->end - file->start);
+    if (lseek(file->fd, -ahead, SEEK_CUR) < 0) {
+        errno = error;
+        return EOF;
+    }
+    file->start = file->end = UNGET;
+    return 0;
+}
+
+/* Writes past the buffer. */
+static size_t write_through(FILE *file, const unsigned char *data, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t written = write(file->fd, data + done, len - done);
+        if (written <= 0) {
+            file->error = 1;
+            break;
+        }
+        done += (size_t)written;
+    }
+    return done;
+}
+
+static size_t put_in_memory(struct memory *memory, const void *data, size_t len) {
     if (len >= memory->room - memory->used) {
         size_t room = memory->room;
         while (room - memory->used <= len) {
-            if (room > (size_t)-1 / 2) return errno = ENOMEM, -1;
+            if (room > (size_t)-1 / 2) return errno = ENOMEM, 0;
             room *= 2;
         }
         char *more = realloc(memory->data, room);
-        if (!more) return errno = ENOMEM, -1;
+        if (!more) return errno = ENOMEM, 0;
         memory->data = more;
         memory->room = room;
     }
     memcpy(memory->data + memory->used, data, len);
     memory->used += len;
     memory->data[memory->used] = 0;
-    return (ssize_t)len;
+    return len;
+}
+
+/* All output comes here. Returns how many bytes were taken; fewer than `len` after an error. */
+static size_t put(FILE *file, const void *data, size_t len) {
+    if (file->memory) {
+        size_t taken = put_in_memory(file->memory, data, len);
+        if (taken < len) file->error = 1;
+        return taken;
+    }
+    if (!file->writing) {
+        /* What was read ahead from a connection is still wanted. */
+        if (give_back(file)) return write_through(file, data, len);
+        file->start = file->end = 0;
+        file->writing = 1;
+    }
+    if (file->end == 0) file->now = mode_of(file);
+    /* Much is written straight from where it is, after what came before. */
+    if (file->now == _IONBF || len >= SIZE) return flush(file) ? 0 : write_through(file, data, len);
+    if (!file->bytes) {
+        prepare(file);
+        file->start = file->end = 0;
+    }
+    if (len > file->size) return flush(file) ? 0 : write_through(file, data, len);
+    size_t end = file->end;
+    if (len > file->size - end) {
+        if (flush(file) && !file->end) return 0;
+        end = file->end;
+        /* Something may still wait there. */
+        if (len > file->size - end) len = file->size - end;
+    }
+    memcpy(file->bytes + end, data, len);
+    file->end = end + len;
+    if (file->now == _IOLBF && memchr(data, '\n', len) && flush(file) && !file->end) return 0;
+    return len;
 }
 
 static void show(struct memory *memory) {
@@ -55,17 +258,26 @@ static void show(struct memory *memory) {
     *memory->len = memory->used;
 }
 
-/* Where formatted text goes: into memory, or into a file. */
+/* Where formatted text goes: into memory, or into a file, in pieces. */
 struct sink {
     char *out;
     size_t size;
     size_t len;
     FILE *file;
+    int failed;
+    size_t waiting;
+    char piece[256];
 };
+
+static void spill(struct sink *sink) {
+    if (sink->waiting && put(sink->file, sink->piece, sink->waiting) < sink->waiting) sink->failed = 1;
+    sink->waiting = 0;
+}
 
 static void emit(struct sink *sink, char c) {
     if (sink->file) {
-        fputc(c, sink->file);
+        if (sink->waiting == sizeof sink->piece) spill(sink);
+        sink->piece[sink->waiting++] = c;
     } else if (sink->len + 1 < sink->size) {
         sink->out[sink->len] = c;
     }
@@ -222,7 +434,9 @@ static int format(struct sink *sink, const char *f, va_list args) {
 }
 
 int vsnprintf(char *out, size_t size, const char *f, va_list args) {
-    struct sink sink = {out, size, 0, NULL};
+    /* The piece stays as it is: this is called often. */
+    struct sink sink;
+    sink.out = out, sink.size = size, sink.len = 0, sink.file = NULL;
     int len = format(&sink, f, args);
     if (size) out[sink.len < size ? sink.len : size - 1] = 0;
     return len;
@@ -231,8 +445,13 @@ int vsnprintf(char *out, size_t size, const char *f, va_list args) {
 int vsprintf(char *out, const char *f, va_list args) { return vsnprintf(out, (size_t)-1, f, args); }
 
 int vfprintf(FILE *file, const char *f, va_list args) {
-    struct sink sink = {NULL, 0, 0, file};
-    return format(&sink, f, args);
+    struct sink sink;
+    sink.len = sink.waiting = 0, sink.file = file, sink.failed = 0;
+    lock(file);
+    int len = format(&sink, f, args);
+    spill(&sink);
+    unlock(file);
+    return sink.failed ? -1 : len;
 }
 
 int vprintf(const char *f, va_list args) { return vfprintf(stdout, f, args); }
@@ -256,121 +475,186 @@ FILE *fopen(const char *path, const char *mode) {
     if (strchr(mode, '+')) flags = (flags & ~O_WRONLY) | O_RDWR;
     int fd = open(path, flags, 0666);
     if (fd < 0) return NULL;
-    FILE *file = malloc(sizeof(FILE));
+    FILE *file = new_file(fd, NULL);
     if (!file) {
         close(fd);
         errno = ENOMEM;
-        return NULL;
     }
-    *file = (FILE){fd, 0, 0, EOF, NULL};
     return file;
 }
 
 FILE *open_memstream(char **out, size_t *len) {
-    FILE *file = malloc(sizeof(FILE));
     struct memory *memory = malloc(sizeof(struct memory));
     char *data = calloc(1, 128);
-    if (!file || !memory || !data) {
-        free(file);
+    FILE *file = memory && data ? new_file(-1, memory) : NULL;
+    if (!file) {
         free(memory);
         free(data);
         errno = ENOMEM;
         return NULL;
     }
     *memory = (struct memory){out, len, data, 0, 128};
-    *file = (FILE){-1, 0, 0, EOF, memory};
     show(memory);
     return file;
 }
 
 int fclose(FILE *file) {
+    int result = 0;
+    lock(file);
     if (file->memory) {
         /* The text now belongs to the program. */
         show(file->memory);
         free(file->memory);
-        free(file);
-        return 0;
+    } else {
+        result = flush(file);
+        give_back(file);
+        /* The error of the write is what the program wants to know. */
+        int error = errno;
+        if (close(file->fd)) result = EOF;
+        else errno = error;
     }
-    int result = close(file->fd);
-    if (file < files || file >= files + 3) free(file);
-    return result ? EOF : 0;
+    unlock(file);
+    drop_file(file);
+    return result;
 }
 
-void __delta_flush_terminal(void);
+/* Writes what waits, unless another thread keeps the file for too many rounds. */
+static int flush_within(FILE *file, int rounds) {
+    if (file->memory) show(file->memory);
+    /* One that is read stays alone: a thread may wait for input there. */
+    if (!file->writing || !lock_within(file, rounds)) return 0;
+    int result = flush(file);
+    unlock(file);
+    return result;
+}
+
+static int flush_all(int rounds) {
+    int result = 0;
+    for (int i = 0; i < 3; i++) result |= flush_within(&files[i], rounds);
+    lock(&list);
+    for (FILE *file = opened; file; file = file->next) result |= flush_within(file, rounds);
+    unlock(&list);
+    return result;
+}
 
 int fflush(FILE *file) {
-    // Files are written at once; only the terminal keeps a short buffer.
-    if (file && file->memory) {
-        show(file->memory);
-        return 0;
+    int result = 0;
+    if (!file) {
+        result = flush_all(0);
+    } else {
+        lock(file);
+        if (file->memory) show(file->memory);
+        else if (file->writing) result = flush(file);
+        else give_back(file);
+        unlock(file);
     }
     __delta_flush_terminal();
+    return result;
+}
+
+/* At exit, after the functions of atexit. */
+void __delta_end_streams(void) {
+    flush_all(100);
+    /* Another program that has the same file goes on where this one has stopped reading. */
+    for (int i = 0; i < 3; i++) give_back(&files[i]);
+    for (FILE *file = opened; file; file = file->next)
+        if (!file->memory) give_back(file);
+}
+
+/* Makes sure that there is something to read in the buffer. */
+static int fill(FILE *file) {
+    if (file->writing) {
+        if (flush(file)) return 0;
+        file->writing = 0;
+        file->start = file->end = file->bytes ? UNGET : 0;
+    }
+    if (file->start < file->end) return 1;
+    /* The end stays until clearerr, fseek or ungetc (C11): one Ctrl+D ends `od` and `cat`. */
+    if (file->eof) return 0;
+    prepare(file);
+    /* A question is shown before the program waits for the answer. */
+    if (stdout->writing && stdout->end && file != stdout && mode_of(stdout) == _IOLBF && lock_within(stdout, 100)) {
+        flush(stdout);
+        unlock(stdout);
+    }
+    ssize_t got = read(file->fd, file->bytes + UNGET, file->mode == _IONBF ? 1 : file->size);
+    file->start = file->end = UNGET;
+    if (got > 0) {
+        file->end += (size_t)got;
+        return 1;
+    }
+    if (got < 0) file->error = 1;
+    else file->eof = 1;
     return 0;
 }
 
 int fgetc(FILE *file) {
-    if (file->unget != EOF) {
-        int c = file->unget;
-        file->unget = EOF;
-        return c;
-    }
-    /* The end stays until clearerr, fseek or ungetc (C11): one Ctrl+D ends `od` and `cat`. */
-    if (file->eof) return EOF;
-    unsigned char c;
-    ssize_t got = read(file->fd, &c, 1);
-    if (got == 1) return c;
-    if (got < 0) file->error = 1;
-    else file->eof = 1;
-    return EOF;
-}
-
-int getc(FILE *file) { return fgetc(file); }
-
-/* The terminal gives whole lines, so stdin keeps the rest of one. */
-int getchar(void) {
-    static char line[256];
-    static int len, next;
-    if (stdin->unget != EOF) return fgetc(stdin);
-    if (next >= len) {
-        if (stdin->eof) return EOF;
-        ssize_t got = read(0, line, sizeof line);
-        if (got <= 0) {
-            stdin->eof = 1;
-            return EOF;
-        }
-        len = (int)got;
-        next = 0;
-    }
-    return (unsigned char)line[next++];
-}
-
-int ungetc(int c, FILE *file) {
-    if (c == EOF) return EOF;
-    file->unget = c;
-    file->eof = 0;
+    lock(file);
+    int c = fill(file) ? file->bytes[file->start++] : EOF;
+    unlock(file);
     return c;
 }
 
-char *fgets(char *out, int size, FILE *file) {
-    int i = 0;
-    while (i + 1 < size) {
-        int c = file == stdin ? getchar() : fgetc(file);
-        if (c == EOF) break;
-        out[i++] = (char)c;
-        if (c == '\n') break;
+int getc(FILE *file) { return fgetc(file); }
+int getchar(void) { return fgetc(stdin); }
+
+int ungetc(int c, FILE *file) {
+    if (c == EOF) return EOF;
+    lock(file);
+    if (file->writing && !flush(file)) {
+        file->writing = 0;
+        file->start = file->end = file->bytes ? UNGET : 0;
     }
-    if (i == 0) return NULL;
-    out[i] = 0;
+    prepare(file);
+    if (file->writing || file->start == 0) {
+        c = EOF;
+    } else {
+        file->bytes[--file->start] = (unsigned char)c;
+        file->eof = 0;
+        c = (unsigned char)c;
+    }
+    unlock(file);
+    return c;
+}
+
+/* Copies what can be read now, at most `most` bytes and only up to the first `delimiter`, if that is
+ * not EOF. Returns 0 at the end. */
+static size_t take(FILE *file, char *out, size_t most, int delimiter) {
+    if (!fill(file)) return 0;
+    const unsigned char *from = file->bytes + file->start;
+    size_t len = file->end - file->start;
+    if (len > most) len = most;
+    const unsigned char *found = delimiter == EOF ? NULL : memchr(from, delimiter, len);
+    if (found) len = (size_t)(found - from) + 1;
+    memcpy(out, from, len);
+    file->start += len;
+    return len;
+}
+
+char *fgets(char *out, int size, FILE *file) {
+    size_t len = 0;
+    if (size < 1) return NULL;
+    lock(file);
+    while (len + 1 < (size_t)size) {
+        size_t more = take(file, out + len, (size_t)size - 1 - len, '\n');
+        len += more;
+        if (!more || out[len - 1] == '\n') break;
+    }
+    unlock(file);
+    if (len == 0) return NULL;
+    out[len] = 0;
     return out;
 }
 
 int fputc(int c, FILE *file) {
     unsigned char byte = (unsigned char)c;
-    if (put(file, &byte, 1) != 1) {
-        file->error = 1;
-        return EOF;
-    }
-    return byte;
+    size_t taken = 1;
+    lock(file);
+    /* The short way, for programs that write each letter alone. */
+    if (file->writing && file->end && file->end < file->size && file->now == _IOFBF) file->bytes[file->end++] = byte;
+    else taken = put(file, &byte, 1);
+    unlock(file);
+    return taken ? byte : EOF;
 }
 
 int putc(int c, FILE *file) { return fputc(c, file); }
@@ -378,54 +662,83 @@ int putchar(int c) { return fputc(c, stdout); }
 
 int fputs(const char *s, FILE *file) {
     size_t len = strlen(s);
-    return put(file, s, len) == (ssize_t)len ? 0 : EOF;
+    lock(file);
+    size_t taken = put(file, s, len);
+    unlock(file);
+    return taken == len ? 0 : EOF;
 }
 
 int puts(const char *s) {
-    if (fputs(s, stdout) == EOF) return EOF;
-    return putchar('\n') == EOF ? EOF : 0;
+    lock(stdout);
+    int result = fputs(s, stdout) == EOF || putchar('\n') == EOF ? EOF : 0;
+    unlock(stdout);
+    return result;
 }
 
 size_t fread(void *out, size_t size, size_t count, FILE *file) {
     if (!size || !count) return 0;
     char *p = out;
     size_t total = size * count, done = 0;
+    lock(file);
     while (done < total) {
-        /* A byte from ungetc comes first, and the terminal gives single bytes. */
-        if (file->fd == 0 || file->unget != EOF || file->eof) {
-            int c = fgetc(file);
-            if (c == EOF) break;
-            p[done++] = (char)c;
+        size_t rest = total - done;
+        /* Much is read straight to where it belongs. */
+        if (!file->memory && !file->writing && !file->eof && file->start == file->end && rest >= SIZE) {
+            ssize_t got = read(file->fd, p + done, rest);
+            if (got <= 0) {
+                if (got == 0) file->eof = 1;
+                else file->error = 1;
+                break;
+            }
+            done += (size_t)got;
             continue;
         }
-        ssize_t got = read(file->fd, p + done, total - done);
-        if (got <= 0) {
-            if (got == 0) file->eof = 1;
-            else file->error = 1;
-            break;
-        }
-        done += (size_t)got;
+        size_t more = take(file, p + done, rest, EOF);
+        if (!more) break;
+        done += more;
     }
+    unlock(file);
     return done / size;
 }
 
 size_t fwrite(const void *data, size_t size, size_t count, FILE *file) {
     if (!size || !count) return 0;
-    ssize_t written = put(file, data, size * count);
-    if (written < 0) {
-        file->error = 1;
-        return 0;
+    lock(file);
+    size_t taken = put(file, data, size * count);
+    unlock(file);
+    return taken / size;
+}
+
+int fseeko(FILE *file, off_t offset, int whence) {
+    int result = -1;
+    lock(file);
+    if (!flush(file)) {
+        /* The program does not know what was read ahead. */
+        if (whence == SEEK_CUR && !file->writing) offset -= (off_t)(file->end - file->start);
+        if (lseek(file->fd, offset, whence) >= 0) {
+            file->writing = 0;
+            file->start = file->end = file->bytes ? UNGET : 0;
+            file->eof = 0;
+            result = 0;
+        }
     }
-    return (size_t)written / size;
+    unlock(file);
+    return result;
 }
 
-int fseek(FILE *file, long offset, int whence) {
-    file->unget = EOF;
-    file->eof = 0;
-    return lseek(file->fd, offset, whence) < 0 ? -1 : 0;
+off_t ftello(FILE *file) {
+    off_t place = -1;
+    lock(file);
+    if (!flush(file)) {
+        place = lseek(file->fd, 0, SEEK_CUR);
+        if (place >= 0 && !file->writing) place -= (off_t)(file->end - file->start);
+    }
+    unlock(file);
+    return place;
 }
 
-long ftell(FILE *file) { return (long)lseek(file->fd, 0, SEEK_CUR) - (file->unget != EOF); }
+int fseek(FILE *file, long offset, int whence) { return fseeko(file, offset, whence); }
+long ftell(FILE *file) { return (long)ftello(file); }
 void rewind(FILE *file) { fseek(file, 0, SEEK_SET); file->error = 0; }
 int feof(FILE *file) { return file->eof; }
 int ferror(FILE *file) { return file->error; }
@@ -433,8 +746,9 @@ int fileno(FILE *file) { return file->fd; }
 int remove(const char *path) { return unlink(path); }
 
 void perror(const char *what) {
-    if (what && *what) fprintf(stderr, "%s: ", what);
-    fprintf(stderr, "%s\n", strerror(errno));
+    const char *text = strerror(errno);
+    if (what && *what) fprintf(stderr, "%s: %s\n", what, text);
+    else fprintf(stderr, "%s\n", text);
 }
 
 void clearerr(FILE *file) {
@@ -448,70 +762,70 @@ FILE *fdopen(int fd, const char *mode) {
         errno = EBADF;
         return NULL;
     }
-    FILE *file = malloc(sizeof(FILE));
-    if (!file) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    *file = (FILE){fd, 0, 0, EOF, NULL};
-    return file;
+    return new_file(fd, NULL);
 }
 
 FILE *freopen(const char *path, const char *mode, FILE *file) {
-    FILE *opened = fopen(path, mode);
-    if (!opened) return NULL;
-    int fd = opened->fd;
-    free(opened);
-    if (dup2(fd, file->fd) < 0) {
-        close(fd);
-        return NULL;
-    }
-    close(fd);
+    FILE *other = fopen(path, mode);
+    if (!other) return NULL;
+    lock(file);
+    flush(file);
+    give_back(file);
+    int moved = dup2(other->fd, file->fd);
+    file->writing = 0;
+    file->start = file->end = file->bytes ? UNGET : 0;
     clearerr(file);
-    file->unget = EOF;
-    return file;
+    unlock(file);
+    /* A file that was closed gets the same number again. */
+    if (other->fd == file->fd) drop_file(other);
+    else fclose(other);
+    return moved < 0 ? NULL : file;
 }
-
-int fseeko(FILE *file, off_t offset, int whence) {
-    if (lseek(file->fd, offset, whence) < 0) return -1;
-    file->eof = 0;
-    file->unget = EOF;
-    return 0;
-}
-
-off_t ftello(FILE *file) { return lseek(file->fd, 0, SEEK_CUR); }
 
 ssize_t getdelim(char **line, size_t *size, int delimiter, FILE *file) {
     size_t length = 0;
-    int c;
     if (!*line || *size == 0) {
         *size = 128;
         *line = malloc(*size);
         if (!*line) return -1;
     }
-    while ((c = fgetc(file)) != EOF) {
+    delimiter = (unsigned char)delimiter;
+    lock(file);
+    for (;;) {
         if (length + 2 > *size) {
             char *more = realloc(*line, *size * 2);
-            if (!more) return -1;
+            if (!more) {
+                unlock(file);
+                return -1;
+            }
             *line = more;
             *size *= 2;
         }
-        (*line)[length++] = (char)c;
-        if (c == delimiter) break;
+        size_t more = take(file, *line + length, *size - 1 - length, delimiter);
+        length += more;
+        if (!more || (unsigned char)(*line)[length - 1] == delimiter) break;
     }
+    unlock(file);
     (*line)[length] = 0;
     return length ? (ssize_t)length : -1;
 }
 
 ssize_t getline(char **line, size_t *size, FILE *file) { return getdelim(line, size, '\n', file); }
 
+/* The buffer of the program is not used: this library has its own. */
 int setvbuf(FILE *file, char *buffer, int mode, size_t size) {
-    (void)file;
     (void)buffer;
-    (void)mode;
     (void)size;
+    if (mode != _IOFBF && mode != _IOLBF && mode != _IONBF) {
+        errno = EINVAL;
+        return -1;
+    }
+    lock(file);
+    flush(file);
+    file->mode = mode;
+    unlock(file);
     return 0;
 }
 
-void setbuf(FILE *file, char *buffer) { (void)file; (void)buffer; }
-void setlinebuf(FILE *file) { (void)file; }
+void setbuf(FILE *file, char *buffer) { setvbuf(file, buffer, buffer ? _IOFBF : _IONBF, BUFSIZ); }
+void setlinebuf(FILE *file) { setvbuf(file, NULL, _IOLBF, 0); }

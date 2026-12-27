@@ -181,6 +181,7 @@ extern "C" fn main(_: c_int, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
 }
 
 fn run() -> Option<()> {
+    sys::survive_clients();
     let keymap = concat!(include_str!("keymap.xkb"), "\0");
     let mut server = Server {
         clients: (0..CLIENTS).map(|_| None).collect(),

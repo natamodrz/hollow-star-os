@@ -112,6 +112,7 @@ unsafe extern "C" {
         environment: *const *const c_char,
     ) -> c_int;
     fn kill(pid: c_int, signal: c_int) -> c_int;
+    fn signal(number: c_int, handler: usize) -> usize;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     static environ: *const *const c_char;
     fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
@@ -387,6 +388,14 @@ pub fn end(pid: c_int) {
         kill(pid, SIGKILL);
         waitpid(pid, null_mut(), 0);
     }
+}
+
+/// A program that closes its pipe or ends does not end this one, and those that this one starts do
+/// not learn about it (`SIGPIPE`).
+pub fn survive_clients() {
+    extern "C" fn nothing(_: c_int) {}
+    // SAFETY: the handler does nothing.
+    unsafe { signal(13, nothing as *const () as usize) };
 }
 
 pub fn read_some(fd: &Owned, out: &mut [u8]) -> usize {

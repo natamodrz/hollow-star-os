@@ -323,6 +323,11 @@ pub unsafe extern "C" fn wait(status: *mut c_int) -> c_int {
     unsafe { waitpid(-1, status, 0) }
 }
 
+unsafe extern "C" {
+    /// `src/c/stdio.c`: no other thread uses a `FILE` any more.
+    fn __delta_streams_forked();
+}
+
 /// Copies this program. The copy gets 0, this one the process id of the copy. Both have the
 /// same descriptors, and share the memory of `MAP_SHARED`; other shared memory is not copied.
 #[unsafe(no_mangle)]
@@ -337,12 +342,16 @@ pub extern "C" fn fork() -> c_int {
     });
     match libdelta::fork() {
         Ok(0) => {
+            // Everything that asks `svc.pipe` comes after this.
+            pipe::forked();
             // The children of the original are not the copy's.
             children().fill(0);
             // Before anything else gets memory, as it needs the same addresses.
             crate::memory::forked();
             files::forked();
             crate::pthread::forked();
+            // SAFETY: the copy has one thread, and it is here.
+            unsafe { __delta_streams_forked() };
             0
         }
         Ok(pid) => {

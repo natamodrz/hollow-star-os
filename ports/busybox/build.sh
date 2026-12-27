@@ -50,6 +50,8 @@ done
 sed -i.bak "s|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH=\"$INSTALL\"|" "$work/.config"
 # Without an answer `less` shows one line only.
 sed -i.bak 's/^CONFIG_FEATURE_LESS_MAXLINES=.*/CONFIG_FEATURE_LESS_MAXLINES=9999999/' "$work/.config"
+# `cat`, `cp` and others move as much at once as a pipe holds.
+sed -i.bak 's/^CONFIG_FEATURE_COPYBUF_KB=.*/CONFIG_FEATURE_COPYBUF_KB=64/' "$work/.config"
 # Clang keeps the old value of `ptr_to_globals` when that is const.
 sed -i.bak 's|^CONFIG_EXTRA_CFLAGS=.*|CONFIG_EXTRA_CFLAGS="-DBB_GLOBAL_CONST="|' "$work/.config"
 # `yes` ends with SIGPIPE once oldconfig has its answers.

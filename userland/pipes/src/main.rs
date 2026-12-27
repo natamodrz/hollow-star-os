@@ -1,7 +1,8 @@
-//! Pipes and sockets of `AF_UNIX` between programs in C (`svc.pipe`). Each pipe keeps up to 4 KiB,
-//! and a connection of sockets is two pipes. It also has the memory that programs share
-//! (`memory.rs`) and the numbers of `eventfd` and `timerfd` (`counter.rs`). Readers of an empty pipe, writers of a full one and
-//! those that wait for a connection get their answer later, when there is something to do.
+//! Pipes and sockets of `AF_UNIX` between programs in C (`svc.pipe`). Each pipe keeps up to 64 KiB
+//! (`buffer.rs`), and a connection of sockets is two pipes. It also has the memory that programs
+//! share (`memory.rs`) and the numbers of `eventfd` and `timerfd` (`counter.rs`). Readers of an empty
+//! pipe, writers of a full one and those that wait for a connection get their answer later, when there
+//! is something to do.
 
 #![no_std]
 #![no_main]
@@ -16,24 +17,27 @@ use libdelta::delta_abi::{
     MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
     MSG_PIPE_PTY, MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE,
     PIPE_COUNTER, PIPE_INLINE, PIPE_LISTENER, PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK,
-    PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PTY_GROUP, PTY_NEW, PTY_SIZE,
-    PipeBlock, SVC_PIPE, errno,
+    PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PIPE_WHOLE, PTY_GROUP, PTY_NEW,
+    PTY_SIZE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{
-    Shm, net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
+    net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
     uptime_ms,
 };
 
+use buffer::{Buffer, Spare};
 use counter::Counter;
+use kept::Kept;
 use memory::Memory;
 use uses::Uses;
 
+mod buffer;
 mod counter;
+mod kept;
 mod memory;
 mod uses;
 
 const MOST: usize = 64;
-const SIZE: usize = 4096;
 const WAITING: usize = 8;
 const LISTENERS: usize = 16;
 const BACKLOG: usize = 8;
@@ -58,9 +62,7 @@ const POLLNVAL: u8 = 0x20;
 const NONE: u32 = 0xFFFF;
 
 struct Pipe {
-    bytes: [u8; SIZE],
-    start: usize,
-    len: usize,
+    buffer: Buffer,
     /// Bytes that were read since the pipe was made.
     taken: u64,
     /// Open ends.
@@ -77,9 +79,7 @@ struct Pipe {
 
 impl Pipe {
     const EMPTY: Self = Self {
-        bytes: [0; SIZE],
-        start: 0,
-        len: 0,
+        buffer: Buffer::EMPTY,
         taken: 0,
         readers: 0,
         writers: 0,
@@ -100,20 +100,6 @@ impl Pipe {
 
     fn broken(&self) -> bool {
         self.readers == 0 || self.ended
-    }
-
-    fn put(&mut self, data: &[u8]) {
-        for byte in data {
-            self.bytes[(self.start + self.len) % SIZE] = *byte;
-            self.len += 1;
-        }
-    }
-
-    /// Copies the first bytes and leaves them here.
-    fn copy(&self, out: &mut [u8]) {
-        for (i, place) in out.iter_mut().enumerate() {
-            *place = self.bytes[(self.start + i) % SIZE];
-        }
     }
 }
 
@@ -174,6 +160,8 @@ struct Poll {
 
 struct State {
     pipes: [Pipe; MOST],
+    spare: Spare,
+    kept: Kept,
     listeners: [Listener; LISTENERS],
     passed: [Option<Passed>; PASSED],
     polls: [Option<Poll>; POLLS],
@@ -192,6 +180,8 @@ unsafe impl Sync for Shared {}
 
 static STATE: Shared = Shared(UnsafeCell::new(State {
     pipes: [const { Pipe::EMPTY }; MOST],
+    spare: Spare::EMPTY,
+    kept: Kept::EMPTY,
     listeners: [const { Listener::EMPTY }; LISTENERS],
     passed: [const { None }; PASSED],
     polls: [const { None }; POLLS],
@@ -397,6 +387,7 @@ impl State {
     fn create(&mut self, peer: (u32, u32)) -> Option<u32> {
         let id = self.pipes.iter().position(|p| !p.used())?;
         self.uses.forget(id as u32);
+        self.pipes[id].buffer.release(&mut self.spare);
         self.pipes[id] = Pipe {
             readers: 1,
             writers: 1,
@@ -408,19 +399,24 @@ impl State {
 
     // Reading and writing.
 
-    /// Answers a request if that is possible now. A reader that is gone takes nothing out.
+    /// Answers a request if that is possible now. A reader that is gone takes nothing out, and one that
+    /// wrote (a signal has ended its call, and it will write again) leaves nothing here.
     fn try_answer(&mut self, id: u32, request: &IpcMessage) -> bool {
-        let mut taken = 0;
+        let (mut taken, mut added) = (0, 0);
         let reply = match request.tag {
-            MSG_PIPE_WRITE => self.write(id, request),
+            MSG_PIPE_WRITE => self.write(id, request, &mut added),
             MSG_PIPE_READ => self.read(id, request, &mut taken),
-            MSG_PIPE_SEND => self.send(id, request),
+            MSG_PIPE_SEND => self.send(id, request, &mut added),
             _ => self.receive(id, request, &mut taken),
         };
         let Some(reply) = reply else {
             return false;
         };
-        if port_reply(request, &reply).is_ok() && taken > 0 {
+        let answered = port_reply(request, &reply).is_ok();
+        if !answered {
+            self.pipes[id as usize].buffer.take_back(added);
+        }
+        if answered && taken > 0 {
             // The reader has the descriptors at the start only if it asked for them.
             let has_text = request.tag == MSG_PIPE_RECEIVE && reply.data[..4] != [0; 4];
             if has_text {
@@ -431,23 +427,24 @@ impl State {
         true
     }
 
-    fn write(&mut self, id: u32, request: &IpcMessage) -> Option<IpcMessage> {
+    fn write(&mut self, id: u32, request: &IpcMessage, added: &mut usize) -> Option<IpcMessage> {
         let pipe = &mut self.pipes[id as usize];
         if pipe.broken() {
             return Some(status(request, errno::EPIPE));
         }
         let data = &request.data[..(request.len as usize).min(IPC_MAX_DATA)];
-        if SIZE - pipe.len < data.len() {
+        if pipe.buffer.prepare(data.len(), &mut self.spare) < data.len() {
             return None;
         }
-        pipe.put(data);
+        pipe.buffer.put(data);
+        *added = data.len();
         Some(status(request, data.len() as isize))
     }
 
     /// How many bytes a reader may have at once: a message with descriptors is read alone.
     fn readable(&self, id: u32, most: usize) -> usize {
         let pipe = &self.pipes[id as usize];
-        let mut count = pipe.len.min(most);
+        let mut count = pipe.buffer.len().min(most);
         for passed in self.passed.iter().flatten().filter(|p| p.pipe == id) {
             let end = match passed.at.checked_sub(pipe.taken) {
                 Some(0) => passed.size,
@@ -471,13 +468,13 @@ impl State {
             return None;
         }
         let mut reply = status(request, count as isize);
-        pipe.copy(&mut reply.data[..count]);
+        pipe.buffer.copy(&mut reply.data[..count]);
         reply.len = count as u32;
         *taken = count;
         Some(reply)
     }
 
-    fn send(&mut self, id: u32, request: &IpcMessage) -> Option<IpcMessage> {
+    fn send(&mut self, id: u32, request: &IpcMessage, added: &mut usize) -> Option<IpcMessage> {
         let block = PipeBlock::read(&request.data);
         let pipe = &mut self.pipes[id as usize];
         if pipe.broken() {
@@ -487,7 +484,7 @@ impl State {
         if len == 0 || extra > PIPE_PASS_MAX {
             return Some(status(request, errno::EINVAL));
         }
-        let count = len.min(SIZE - pipe.len);
+        let count = pipe.buffer.prepare(len, &mut self.spare);
         if count == 0 {
             return (block.mode & PIPE_NOW != 0).then(|| status(request, errno::EAGAIN));
         }
@@ -499,11 +496,12 @@ impl State {
             if extra > 0 {
                 return Some(status(request, errno::EINVAL));
             }
-            pipe.put(data);
+            pipe.buffer.put(data);
+            *added = count;
             return Some(status(request, count as isize));
         }
-        // A sender that no longer waits has taken its memory away.
-        let Ok(shm) = Shm::open(block.shm as usize) else {
+        // A sender that no longer waits may have taken its memory away.
+        let Ok(shm) = self.kept.open(block.shm, request.sender_pid) else {
             return Some(status(request, errno::EINVAL));
         };
         let (Some(data), Some(about)) = (shm.get(..count), shm.get(len..len + extra)) else {
@@ -517,7 +515,7 @@ impl State {
             text[..extra].copy_from_slice(about);
             *free = Some(Passed {
                 pipe: id,
-                at: pipe.taken + pipe.len as u64,
+                at: pipe.taken + pipe.buffer.len() as u64,
                 size: count,
                 text,
                 len: extra,
@@ -527,8 +525,10 @@ impl State {
             for end in passed_ends(text) {
                 self.uses.change(request.sender_pid as u32, end, -1);
             }
+        } else {
+            *added = count;
         }
-        pipe.put(data);
+        pipe.buffer.put(data);
         Some(status(request, count as isize))
     }
 
@@ -545,21 +545,21 @@ impl State {
                 return Some(status(request, errno::EMSGSIZE));
             }
             let mut reply = status(request, count as isize);
-            pipe.copy(&mut reply.data[4..4 + count]);
+            pipe.buffer.copy(&mut reply.data[4..4 + count]);
             reply.len = 4 + count as u32;
             if block.mode & PIPE_PEEK == 0 {
                 *taken = count;
             }
             return Some(reply);
         }
-        let Ok(mut shm) = Shm::open(block.shm as usize) else {
+        let Ok(mut shm) = self.kept.open(block.shm, request.sender_pid) else {
             return Some(status(request, errno::EINVAL));
         };
         let start = block.len as usize;
         if shm.len() < start.saturating_add(block.extra as usize) {
             return Some(status(request, errno::EINVAL));
         }
-        pipe.copy(&mut shm[..count]);
+        pipe.buffer.copy(&mut shm[..count]);
         let mut reply = status(request, count as isize);
         reply.len = 4;
         if block.mode & PIPE_PEEK != 0 {
@@ -593,8 +593,7 @@ impl State {
     fn take(&mut self, id: u32, count: usize, kept: bool) {
         let pipe = &mut self.pipes[id as usize];
         let first = pipe.taken;
-        pipe.start = (pipe.start + count) % SIZE;
-        pipe.len -= count;
+        pipe.buffer.drop_first(count);
         pipe.taken += count as u64;
         let now = pipe.taken;
         for place in 0..PASSED {
@@ -685,6 +684,10 @@ impl State {
         *count = count.saturating_sub(1);
         // Readers see the end, writers see that nobody reads.
         self.serve(id);
+        let pipe = &mut self.pipes[id as usize];
+        if !pipe.used() {
+            pipe.buffer.release(&mut self.spare);
+        }
         if self.pipes[id as usize].readers == 0 {
             for waiting in self.pipes[id as usize].waiting.iter_mut() {
                 if let Some(request) = waiting.take() {
@@ -719,7 +722,7 @@ impl State {
         let block = PipeBlock::read(&request.data);
         let owner = who(request);
         let len = block.len as usize;
-        let shm = Shm::open(block.shm as usize)?;
+        let shm = self.kept.open(block.shm, request.sender_pid)?;
         let name = shm.get(..len).ok_or(errno::EINVAL)?;
         if name.is_empty() || len > NAME {
             return Err(errno::EINVAL);
@@ -745,10 +748,10 @@ impl State {
     }
 
     /// The listening socket with the name in the request.
-    fn find(&self, request: &IpcMessage) -> Result<usize, isize> {
+    fn find(&mut self, request: &IpcMessage) -> Result<usize, isize> {
         let block = PipeBlock::read(&request.data);
         let (_, user) = who(request);
-        let shm = Shm::open(block.shm as usize)?;
+        let shm = self.kept.open(block.shm, request.sender_pid)?;
         let name = shm.get(..block.len as usize).ok_or(errno::EINVAL)?;
         let named = |l: &Listener| {
             l.users > 0 && l.backlog > 0 && l.name_len > 0 && &l.name[..l.name_len] == name
@@ -867,16 +870,21 @@ impl State {
     // Shared memory.
 
     fn memory(&mut self, id: u32) -> Option<&mut Memory> {
+        self.memory_at(id).map(|place| &mut self.memories[place])
+    }
+
+    fn memory_at(&self, id: u32) -> Option<usize> {
         let place = (id & !PIPE_MEMORY) as usize;
-        let found = self.memories.get_mut(place).filter(|m| m.used());
-        found.filter(|_| id & PIPE_MEMORY != 0 && id & PIPE_LISTENER == 0)
+        let found = self.memories.get(place).is_some_and(Memory::used);
+        (found && id & PIPE_MEMORY != 0 && id & PIPE_LISTENER == 0).then_some(place)
     }
 
     /// Reads or writes at the common place.
     fn move_memory(&mut self, request: &IpcMessage) -> Result<isize, isize> {
         let block = PipeBlock::read(&request.data);
-        let memory = self.memory(request.flags).ok_or(errno::EBADF)?;
-        let mut shm = Shm::open(block.shm as usize)?;
+        let place = self.memory_at(request.flags).ok_or(errno::EBADF)?;
+        let memory = &mut self.memories[place];
+        let mut shm = self.kept.open(block.shm, request.sender_pid)?;
         let bytes = shm.get_mut(..block.len as usize).ok_or(errno::EINVAL)?;
         match request.tag {
             MSG_PIPE_SEND if block.extra == 0 => memory.write(bytes).map(|count| count as isize),
@@ -969,6 +977,7 @@ impl State {
         }
         self.sweep = now + SWEEP_MS;
         self.memories.iter_mut().for_each(Memory::sweep);
+        self.kept.sweep(now);
         while let Some(((id, writing), count)) = self.uses.take_lost() {
             for _ in 0..count {
                 self.close(id, writing);
@@ -1058,7 +1067,7 @@ impl State {
             .pipes
             .iter()
             .any(|p| p.waiting.iter().any(Option::is_some));
-        let mapped = self.memories.iter().any(Memory::mapped);
+        let mapped = self.memories.iter().any(Memory::mapped) || !self.kept.is_empty();
         polls
             .chain(timers.filter_map(Counter::next))
             .chain((mapped || waits || reads).then_some(self.sweep))
@@ -1137,8 +1146,9 @@ impl State {
         if let Some(counter) = self.counter(read) {
             return counter.changes();
         }
-        self.pipe(read)
-            .map_or(0, |pipe| (pipe.taken as u32).wrapping_add(pipe.len as u32))
+        self.pipe(read).map_or(0, |pipe| {
+            (pipe.taken as u32).wrapping_add(pipe.buffer.len() as u32)
+        })
     }
 
     fn events(&mut self, read: u32, write: u32) -> u8 {
@@ -1161,7 +1171,7 @@ impl State {
             let Some(pipe) = self.pipe(read) else {
                 return POLLNVAL;
             };
-            if pipe.len > 0 {
+            if pipe.buffer.len() > 0 {
                 events |= POLLIN;
             }
             if pipe.at_end() {
@@ -1175,7 +1185,7 @@ impl State {
             };
             if pipe.broken() {
                 events |= if read != NONE { POLLOUT } else { POLLERR };
-            } else if pipe.len < SIZE {
+            } else if pipe.buffer.room() >= PIPE_WHOLE {
                 events |= POLLOUT;
             }
         }

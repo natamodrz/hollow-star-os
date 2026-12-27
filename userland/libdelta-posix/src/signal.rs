@@ -259,6 +259,12 @@ pub extern "C" fn killpg(group: c_int, number: c_int) -> c_int {
     kill(-group, number)
 }
 
+/// Nobody reads what this program writes: as on other systems it ends without a word, unless it
+/// handles or ignores `SIGPIPE`. Then it gets `EPIPE`.
+pub fn nobody_reads() {
+    let _ = libdelta::send_signal(libdelta::getpid() as isize, sig::PIPE);
+}
+
 /// The handler runs before the kernel returns from sending.
 #[unsafe(no_mangle)]
 pub extern "C" fn raise(number: c_int) -> c_int {

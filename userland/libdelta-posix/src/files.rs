@@ -15,7 +15,7 @@ use core::ptr::null_mut;
 use core::slice;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use libdelta::delta_abi::errno as code;
+use libdelta::delta_abi::{IPC_MAX_DATA, errno as code};
 use libdelta::{Shm, fs};
 
 use crate::large::{FROM as LARGE, Large, Windows};
@@ -589,6 +589,20 @@ pub fn device(name: &str) -> Option<Fd> {
     }
 }
 
+/// The descriptor that has a name, as `<(command)` of Bash gives one to a program.
+pub fn named_descriptor(name: &str) -> Option<c_int> {
+    match name {
+        "/dev/stdin" => Some(0),
+        "/dev/stdout" => Some(1),
+        "/dev/stderr" => Some(2),
+        _ => {
+            let number = name.strip_prefix("/dev/fd/");
+            let number = number.or_else(|| name.strip_prefix("/proc/self/fd/"))?;
+            number.parse().ok().filter(|fd| *fd >= 0)
+        }
+    }
+}
+
 struct Table {
     fds: [Option<Fd>; MOST],
     /// Descriptors that new programs do not get.
@@ -691,6 +705,18 @@ pub fn flush_out() {
 #[unsafe(no_mangle)]
 pub extern "C" fn __delta_flush_terminal() {
     flush_out();
+}
+
+/// How `stdio.c` writes to a descriptor unless the program asks for something else: `_IOFBF` (0)
+/// when a buffer is full, `_IOLBF` (1) after each line, or `_IONBF` (2) at once. The terminal has a
+/// buffer of its own (`OUT`), and at the other end of a connection somebody may wait for a line.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_buffering(fd: c_int) -> c_int {
+    match get(fd) {
+        Some(Fd::Terminal) => 2,
+        Some(Fd::Pair { .. }) => 1,
+        _ => 0,
+    }
 }
 
 fn to_screen(mut bytes: &[u8]) {
@@ -817,6 +843,13 @@ pub extern "C" fn open(name: *const c_char, flags: c_int, _mode: c_int) -> c_int
     let Some(path) = path::from_c(name) else {
         return fail(code::ENOENT);
     };
+    if let Some(fd) = named_descriptor(path.as_str()) {
+        let new = dup(fd);
+        if new >= 0 {
+            table().private[new as usize] = flags & O_CLOEXEC != 0;
+        }
+        return new;
+    }
     let Some(fd) = free_fd(0) else {
         return fail(-24);
     };
@@ -895,7 +928,12 @@ pub extern "C" fn write(fd: c_int, data: *const c_void, count: usize) -> isize {
             };
             match result {
                 Ok(count) => count as isize,
-                Err(error) => fail(error) as isize,
+                Err(error) => {
+                    if error == code::EPIPE {
+                        signal::nobody_reads();
+                    }
+                    fail(error) as isize
+                }
             }
         }
         Some(Fd::Socket { .. }) => socket::send_bytes(fd, data, 0, None),
@@ -972,8 +1010,8 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
                 read: id, nonblock, ..
             },
         ) if count > 0 => {
-            let result = match nonblock {
-                true => pipe::receive(id, out, true, false).map(|got| {
+            let result = match nonblock || count > IPC_MAX_DATA {
+                true => pipe::receive(id, out, nonblock, false).map(|got| {
                     // Plain reading gives no descriptors.
                     let passed = got.about().split(';').filter(|text| !text.is_empty());
                     passed.filter_map(take_one).for_each(drop_taken);

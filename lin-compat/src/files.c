@@ -184,14 +184,6 @@ long linux_close_range(unsigned first, unsigned last, unsigned flags) {
     return 0;
 }
 
-struct linux_stat {
-    uint64_t dev, ino, nlink;
-    uint32_t mode, uid, gid, pad;
-    uint64_t rdev;
-    int64_t size, blksize, blocks;
-    int64_t times[6], unused[3];
-};
-
 static long give_stat(int error, struct stat *info, struct linux_stat *out) {
     if (error) return result(-1);
     /* Our files have no rights of their own. All may be programs. */
@@ -250,7 +242,7 @@ struct linux_dirent {
     char name[];
 };
 
-long linux_getdents(int fd, void *out, size_t size) {
+long linux_getdents(int fd, void *out, size_t size, int old) {
     struct folder *folder = folder_of(fd);
     if (!folder) return -ENOTDIR;
     if (!folder->list && !(folder->list = opendir(folder->path))) return result(-1);
@@ -261,7 +253,9 @@ long linux_getdents(int fd, void *out, size_t size) {
         if (!entry) return done;
         if (!is_listed(folder->path, entry->d_name)) continue;
         size_t name = strlen(entry->d_name) + 1;
-        size_t length = (offsetof(struct linux_dirent, name) + name + 7) & ~7ul;
+        /* The old form has the type behind the name, in the last byte. */
+        size_t begin = old ? offsetof(struct linux_dirent, type) : offsetof(struct linux_dirent, name);
+        size_t length = (begin + name + old + 7) & ~7ul;
         if (done + length > size) {
             folder->waiting = entry;
             return done ? (long)done : -EINVAL;
@@ -272,8 +266,9 @@ long linux_getdents(int fd, void *out, size_t size) {
         to->length = length;
         /* Links are files too, so programs have to look. */
         enum { UNKNOWN = 0, DIRECTORY = 4 };
-        to->type = entry->d_type == DIRECTORY ? DIRECTORY : UNKNOWN;
-        memcpy(to->name, entry->d_name, name);
+        *(old ? (uint8_t *)to + length - 1 : &to->type) =
+            entry->d_type == DIRECTORY ? DIRECTORY : UNKNOWN;
+        memcpy((char *)to + begin, entry->d_name, name);
         done += length;
     }
 }

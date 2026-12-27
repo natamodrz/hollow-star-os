@@ -100,9 +100,18 @@ long folder_path(int fd, char out[PATH_LENGTH]);
 long linux_open(int folder, const char *path, int flags, int mode);
 long linux_close(int fd);
 long linux_close_range(unsigned first, unsigned last, unsigned flags);
+/* `struct stat` of Linux. */
+struct linux_stat {
+    uint64_t dev, ino, nlink;
+    uint32_t mode, uid, gid, pad;
+    uint64_t rdev;
+    int64_t size, blksize, blocks;
+    int64_t times[6], unused[3];
+};
 long linux_stat(int folder, const char *path, void *out, int flags);
 long linux_fstat(int fd, void *out);
-long linux_getdents(int fd, void *out, size_t size);
+/* `old`: as `getdents` gives it, not `getdents64`. */
+long linux_getdents(int fd, void *out, size_t size, int old);
 long linux_ioctl(int fd, unsigned long request, void *argument);
 long linux_getcwd(char *out, size_t size);
 void folder_copied(int fd, int copy);
@@ -117,6 +126,14 @@ int memory_keeps(int fd);
 int events_keep(int fd);
 void close_events(int fd);
 void events_forked(void);
+long linux_statx(int folder, const char *path, int flags, unsigned mask, void *out);
+long linux_waitid(int kind, int id, void *out, int options);
+struct iovec;
+long linux_parts(int fd, const struct iovec *parts, int count, long place, int flags, int writes);
+long linux_copy_range(int from, int64_t *from_place, int to, int64_t *to_place, size_t length,
+                      unsigned flags);
+long linux_mknod(int folder, const char *path, unsigned mode);
+long linux_priority(int policy, int most);
 struct epoll_event;
 long linux_epoll_ctl(int fd, int what, int of, struct epoll_event *event);
 /* `mask` is one of Linux, or null. */

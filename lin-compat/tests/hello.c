@@ -139,6 +139,66 @@ static void test_events(void) {
     check(!call(CLOSE, list, 0, 0, 0, 0, 0), "close of a list");
 }
 
+/* Older forms of calls, and ones that programs use only when they are there. */
+static void test_simple(void) {
+    enum { OPEN = 2, CLOSE = 3, SEEK = 8, FORK = 57, TRUNCATE = 76, DENTS = 78 };
+    enum { CREAT = 85, UNLINK = 87, MKNOD = 133, WAITID = 247, WRITEV = 296, COPY = 326, READV = 327 };
+    enum { STATX = 332, SET_TIMER = 38, GET_TIMER = 36, PRIORITY = 146, PERSONALITY = 135 };
+    const char *first = "/tmp/linux-test.a", *second = "/tmp/linux-test.b";
+    word parts[4] = {(word) "hello ", 6, (word) "world", 5}, info[32], place = 6;
+    char text[16] = "", more[16] = "";
+    call(UNLINK, (long)first, 0, 0, 0, 0, 0);
+    call(UNLINK, (long)second, 0, 0, 0, 0, 0);
+    long fd = call(CREAT, (long)first, 0600, 0, 0, 0, 0);
+    check(fd >= 0 && call(WRITEV, fd, (long)parts, 2, 0, 0, 0) == 11, "creat and pwritev");
+    call(CLOSE, fd, 0, 0, 0, 0, 0);
+    check(!call(STATX, -100, (long)first, 0, 0x7FF, (long)info, 0) && info[5] == 11, "statx");
+    check((info[3] >> 32 & 0170000) == 0100000 && (unsigned)info[2] == 1, "statx of a file");
+    fd = call(OPEN, (long)first, 0, 0, 0, 0, 0);
+    word into[4] = {(word)text, 5, (word)more, 10};
+    check(call(READV, fd, (long)into, 2, 1, 0, 0) == 10 && text[0] == 'e' && more[4] == 'd', "preadv2");
+    check(!call(MKNOD, (long)second, 0100600, 0, 0, 0, 0), "mknod");
+    check(call(MKNOD, (long)second, 0100600, 0, 0, 0, 0) == -17, "mknod twice");
+    long out = call(OPEN, (long)second, 2, 0, 0, 0, 0);
+    check(call(COPY, fd, (long)&place, out, 0, 100, 0) == 5 && place == 11, "copy_file_range");
+    check(call(SEEK, out, 0, 1, 0, 0, 0) == 5 && !call(SEEK, fd, 0, 1, 0, 0, 0), "places after it");
+    check(!call(COPY, fd, (long)&place, out, 0, 100, 0), "copy_file_range at the end");
+    call(CLOSE, fd, 0, 0, 0, 0, 0);
+    call(CLOSE, out, 0, 0, 0, 0, 0);
+    check(!call(TRUNCATE, (long)second, 3, 0, 0, 0, 0), "truncate");
+    check(!call(STATX, -100, (long)second, 0, 0x7FF, (long)info, 0) && info[5] == 3, "size after it");
+    char names[1024];
+    long length, seen = 0;
+    fd = call(OPEN, (long)"/tmp", 0200000, 0, 0, 0, 0);
+    while ((length = call(DENTS, fd, (long)names, sizeof names, 0, 0, 0)) > 0)
+        for (long at = 0; at < length; at += *(unsigned short *)(names + at + 16)) {
+            char *name = names + at + 18;
+            int same = 0;
+            while (name[same] && name[same] == (second + 5)[same]) same++;
+            seen += !name[same] && !(second + 5)[same];
+        }
+    check(!length && seen == 1, "getdents");
+    call(CLOSE, fd, 0, 0, 0, 0, 0);
+    call(UNLINK, (long)first, 0, 0, 0, 0, 0);
+    call(UNLINK, (long)second, 0, 0, 0, 0, 0);
+
+    int child[32] = {0};
+    long id = call(FORK, 0, 0, 0, 0, 0, 0);
+    if (!id) leave(9);
+    check(call(WAITID, 1, id, (long)child, 0, 0, 0) == -22, "waitid for nothing");
+    check(!call(WAITID, 1, id, (long)child, 4, 0, 0), "waitid");
+    check(child[0] == 17 && child[2] == 1 && child[4] == id && child[6] == 9, "what waitid says");
+    check(call(WAITID, 0, 0, (long)child, 4, 0, 0) == -10, "no child left");
+    word timer[4] = {0, 0, 50, 0}, left[4] = {0};
+    check(!call(SET_TIMER, 0, (long)timer, 0, 0, 0, 0), "setitimer");
+    check(!call(GET_TIMER, 0, (long)left, 0, 0, 0, 0) && left[2] >= 48 && left[2] <= 50, "getitimer");
+    timer[2] = 0;
+    check(!call(SET_TIMER, 0, (long)timer, 0, 0, 0, 0), "setitimer stops");
+    check(call(PRIORITY, 1, 0, 0, 0, 0, 0) == 99 && !call(PRIORITY, 0, 0, 0, 0, 0, 0), "priorities");
+    call(PERSONALITY, 0x40000, 0, 0, 0, 0, 0);
+    check(call(PERSONALITY, 0, 0, 0, 0, 0, 0) == 0x40000, "personality");
+}
+
 /* A pseudoterminal opened by name, as `apt` does. */
 static void test_terminal(void) {
     enum { READ = 0, WRITE = 1, OPEN = 2, CLOSE = 3, IOCTL = 16 };
@@ -185,6 +245,7 @@ __attribute__((used)) static void start(word *stack) {
     test_lock();
     test_file_ids();
     test_events();
+    test_simple();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

@@ -10,6 +10,7 @@ fn main() {
         "src/memory.c",
         "src/files.c",
         "src/events.c",
+        "src/simple.c",
         "src/terminals.c",
         "src/names.c",
         "src/threads.c",

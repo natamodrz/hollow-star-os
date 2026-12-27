@@ -274,6 +274,9 @@ static long call(struct frame *f) {
         return copy;
     }
     case 35: return result(nanosleep(P(a), P(b)));
+    case 34: return result(pause());
+    case 36: return result(getitimer(a, P(b)));
+    case 38: return result(setitimer(a, P(b), P(c)));
     case 37: return alarm(a);
     case 39: return getpid();
     case 40: return c ? -EINVAL : copy_file(a, b, d); /* sendfile */
@@ -325,7 +328,10 @@ static long call(struct frame *f) {
         sync();
         return 0;
     }
+    case 76: return WITH_PATH(AT_FDCWD, P(a), truncate(real, b));
     case 77: return result(ftruncate(a, b));
+    case 78: return linux_getdents(a, P(b), c, 1);
+    case 85: return linux_open(AT_FDCWD, P(a), O_WRONLY | O_CREAT | O_TRUNC, b);
     case 79: return linux_getcwd(P(a), b);
     case 81: { /* fchdir */
         char real[PATH_LENGTH];
@@ -410,6 +416,41 @@ static long call(struct frame *f) {
     case 126: return user(getuid()) ? -EPERM : 0; /* capset */
     case 130: return result(sigsuspend(&(sigset_t){*(unsigned long *)P(a) << 1}));
     case 131: return 0; /* sigaltstack */
+    case 133: return linux_mknod(AT_FDCWD, P(a), b);
+    case 259: return linux_mknod(a, P(b), c);
+    case 135: { /* personality: kept, but everything stays as it is */
+        static unsigned kept;
+        unsigned before = kept;
+        if ((unsigned)a != ~0u) kept = a;
+        return before;
+    }
+    case 142: return 0; /* sched_setparam: only a wish */
+    case 143: *(int *)P(b) = 0; return 0;
+    case 146:
+    case 147: return linux_priority(a, f->rax == 146);
+    case 148: *(struct timespec *)P(b) = (struct timespec){0, 10000000}; return 0;
+    case 149:
+    case 150:
+    case 151:
+    case 152:
+    case 325: return 0; /* mlock and so on: only wishes */
+    case 160: return 0; /* setrlimit, as prlimit64 */
+    case 187: return 0; /* readahead */
+    case 247: {
+        long error = linux_waitid(a, b, P(c), d);
+        if (e) memset(P(e), 0, RUSAGE_BYTES);
+        return error;
+    }
+    case 295: return linux_parts(a, P(b), c, d < 0 ? -2 : d, 0, 0);
+    case 296: return linux_parts(a, P(b), c, d < 0 ? -2 : d, 0, 1);
+    case 327: return linux_parts(a, P(b), c, d, g, 0);
+    case 328: return linux_parts(a, P(b), c, d, g, 1);
+    case 309: /* getcpu */
+        if (a) *(unsigned *)P(a) = 0;
+        if (b) *(unsigned *)P(b) = 0;
+        return 0;
+    case 326: return linux_copy_range(a, P(b), c, P(d), e, g);
+    case 332: return linux_statx(a, P(b), c, d, P(e));
     case 140: return 20; /* getpriority: 20 - 0 */
     case 141:
     case 144: return 0; /* setpriority, sched_setscheduler: only wishes */
@@ -440,7 +481,7 @@ static long call(struct frame *f) {
         if (b < 8) return -EINVAL;
         *(uint64_t *)P(c) = 1;
         return 8;
-    case 217: return linux_getdents(a, P(b), c);
+    case 217: return linux_getdents(a, P(b), c, 0);
     case 218: set_clear_address(P(a)); return delta_call(GET_TID, 0, 0, 0, 0);
     case 221: return 0;        /* fadvise64 */
     case 213: return result(epoll_create(a));
@@ -462,8 +503,10 @@ static long call(struct frame *f) {
         return result(nanosleep(&wanted, P(d)));
     }
     case 234: return result(kill(a, c)); /* tgkill */
+    case 132:
     case 235:
-    case 280: return 0; /* utimes, utimensat: files get the time when they are written */
+    case 261:
+    case 280: return 0; /* utime, utimes, futimesat, utimensat: files get the time when they are written */
     case 257: return linux_open(a, P(b), c, d);
     case 258: return make_folder(a, P(b), c);
     case 262: return linux_stat(a, P(b), P(c), d);
@@ -472,6 +515,7 @@ static long call(struct frame *f) {
     case 265: return linux_link(a, P(b), c, P(d), e & 0x400);
     case 266: return linux_symlink(P(a), b, P(c));
     case 267: return linux_readlink(a, P(b), P(c), d);
+    case 452: /* fchmodat2 */
     case 268: return WITH_PATH(a, P(b), chmod(real, c));
     case 269:
     case 439: return WITH_PATH(a, P(b), access(real, c));
@@ -523,7 +567,8 @@ static long call(struct frame *f) {
 static int runs_alone(long number) {
     /* The libraries have locks of their own, and one thread may wait there for another. */
     if (number == GRAPHICS_CALL) return 1;
-    static const short list[] = {7, 23, 24, 35, 60, 61, 130, 202, 230, 232, 270, 271, 281, 441};
+    static const short list[] = {7,   23,  24,  34,  35,  60,  61,  130, 202,
+                                 230, 232, 247, 270, 271, 281, 441};
     for (size_t i = 0; i < sizeof list / sizeof *list; i++)
         if (list[i] == number) return 1;
     return 0;

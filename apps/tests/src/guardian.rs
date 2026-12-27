@@ -15,7 +15,8 @@ use libdelta::delta_abi::{
     APP_NAME, DESKTOP_GUARDIAN, DesktopPacket, FbPacket, GUARDIAN_NOT_ADMIN, GUARDIAN_OK,
     GuardianRequest, IpcMessage, KbdPacket, KeyCode, MSG_DESKTOP_CONNECT, MSG_FB_PRESENT,
     MSG_GUARDIAN_NETWORK, MSG_GUARDIAN_RUN, MSG_KBD_READ, MSG_KBD_USB_KEY, MSG_NET_RULE,
-    START_INFO, SVC_DESKTOP, SVC_FB, SVC_GUARDIAN, SVC_KBD, SVC_NET, errno, pack_msg, unpack_msg,
+    MSG_SD_READ, START_INFO, SVC_BLK, SVC_DESKTOP, SVC_FB, SVC_GUARDIAN, SVC_KBD, SVC_NET,
+    SdIoPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::net::Socket;
 use libdelta::{
@@ -103,6 +104,14 @@ fn refused() -> Result<()> {
     let drawn = port_call(service_lookup(SVC_FB)?, &pack_msg(MSG_FB_PRESENT, &picture))?;
     let status = unpack_msg::<FbPacket>(&drawn).map_or(0, |packet| packet.status);
     check("drawing on the screen", status as isize == errno::EPERM);
+    // The hashes of passwords, as a file and past the file server.
+    for path in ["/user/accounts", "/user/.swap"] {
+        check(path, fs::read(path).is_err());
+    }
+    let list = fs::list("/user")?;
+    let list = core::str::from_utf8(&list).unwrap_or("accounts");
+    check("the file in the folder", !list.contains("accounts"));
+    check("a sector of a disk", sector() == Err(errno::EPERM));
     // What Guardian and the firewall go by.
     for path in ["/system/guardian/keys", "/system/guardian/firewall"] {
         check(path, fs::write(path, b"developer=on\nnew=allow\n").is_err());
@@ -137,6 +146,24 @@ fn refused() -> Result<()> {
         failed => println!("GUARDIAN: {failed} ATTACKS WORKED"),
     }
     Ok(())
+}
+
+/// Reads the first sector of the first disk.
+fn sector() -> Result<()> {
+    let server = service_lookup(SVC_BLK)?;
+    let buffer = Shm::new(512)?;
+    buffer.allow(server)?;
+    let packet = SdIoPacket {
+        lba: 0,
+        shm_id: buffer.id() as u64,
+        count: 1,
+        status: 0,
+    };
+    let reply = port_call(server, &pack_msg(MSG_SD_READ, &packet))?;
+    match unpack_msg::<SdIoPacket>(&reply).ok_or(errno::EIO)?.status {
+        0 => Ok(()),
+        code => Err(code as isize),
+    }
 }
 
 fn net() -> Result<()> {

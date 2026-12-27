@@ -27,7 +27,7 @@ use delta_abi::VfsPartitionStat;
 
 use audio::AudioCd;
 
-use accounts::{Caller, Change, Names, Refusal, Session};
+use accounts::{Account, Caller, Change, Names, Refusal, Session, Slow};
 
 use batch::{Batch, Step};
 use deltafs::{DeltaFs, Grouped, ROLE_DATA, ROLE_SYSTEM, ROLE_USER, Waiting};
@@ -240,6 +240,8 @@ struct Mount {
     fs: AnyFs,
 }
 
+/// More than `/user/accounts` can have.
+const ACCOUNTS_MAX: usize = 4096;
 /// User number of the first login; those below are free for the system.
 pub const FIRST_USER: u32 = 1000;
 
@@ -644,10 +646,37 @@ impl<D: Disk> Vfs<D> {
 
     /// Reads the accounts again, after `/user/accounts` may have changed.
     pub fn read_accounts(&mut self) {
-        let mut text = [0; 4096];
+        let mut text = [0; ACCOUNTS_MAX];
         let len = self.read(accounts::FILE, 0, &mut text).unwrap_or(0);
         let text = core::str::from_utf8(&text[..len.min(text.len())]).unwrap_or("");
         self.names = Names::read(text);
+    }
+
+    /// Whether `password` belongs to the account `name`: `Denied` if not. An old hash of it is
+    /// replaced with a new one. Returns whether the account is an administrator.
+    pub fn check_password(&mut self, name: &str, password: &str, slow: Slow) -> Result<bool> {
+        let mut text = [0; ACCOUNTS_MAX];
+        let len = self.read(accounts::FILE, 0, &mut text)?;
+        let text = core::str::from_utf8(&text[..len.min(text.len())]).unwrap_or("");
+        self.names = Names::read(text);
+        let account = accounts::find(text, name).ok_or(Error::NotFound)?;
+        if !account.check(password, slow).ok_or(Error::Later)? {
+            return Err(Error::Denied);
+        }
+        self.renew(text, &account, password, slow)?;
+        Ok(account.admin)
+    }
+
+    /// Replaces an old hash of the right `password` in the file `text`.
+    fn renew(&mut self, text: &str, account: &Account, password: &str, slow: Slow) -> Result<()> {
+        if account.is_old() {
+            let line = account.renewed(password, slow).ok_or(Error::Later)?;
+            let mut new = [0; ACCOUNTS_MAX];
+            let len = accounts::change(text, account.name, Some(&line), &mut new);
+            // The old one still works if this disk cannot be written.
+            let _ = self.write(accounts::FILE, &new[..len]);
+        }
+        Ok(())
     }
 
     /// Chooses the account whose folder `/user` is for the next requests: the one of the
@@ -685,24 +714,17 @@ impl<D: Disk> Vfs<D> {
 
     /// Logs in to the account `name`, whose folder then is `/user`, or goes back to it if it is
     /// still logged in. An empty name logs out.
-    pub fn log_in(&mut self, name: &str, password: &str) -> Result<()> {
+    pub fn log_in(&mut self, name: &str, password: &str, slow: Slow) -> Result<()> {
         if name.is_empty() {
             self.log_out();
             return Ok(());
         }
-        let mut text = [0; 4096];
-        let len = self.read(accounts::FILE, 0, &mut text)?;
-        let text = core::str::from_utf8(&text[..len.min(text.len())]).unwrap_or("");
-        self.names = Names::read(text);
-        let account = accounts::find(text, name).ok_or(Error::NotFound)?;
-        if !account.check(password) {
-            return Err(Error::Denied);
-        }
+        let admin = self.check_password(name, password, slow)?;
         let folder = self.stat_raw(name);
         if !folder.is_ok_and(|entry| entry.is_dir) {
             return Err(Error::NotFound);
         }
-        let session = Session::new(name, account.admin).ok_or(Error::NotFound)?;
+        let session = Session::new(name, admin).ok_or(Error::NotFound)?;
         let mut logins = self.logins.iter_mut().flatten();
         let user = match logins.find(|login| login.0.name() == name) {
             Some(login) => {
@@ -728,15 +750,21 @@ impl<D: Disk> Vfs<D> {
         system: bool,
         name: &str,
         password: &str,
+        slow: Slow,
     ) -> core::result::Result<(), isize> {
-        let mut text = [0; 4096];
+        let mut text = [0; ACCOUNTS_MAX];
         let len = match self.read(accounts::FILE, 0, &mut text) {
             Err(Error::NotFound) => 0,
             other => other.map_err(Error::errno)?,
         };
         let text = str::from_utf8(&text[..len.min(text.len())]).map_err(|_| -13_isize)?;
-        accounts::opens_console(text, system, name, password)
-            .map_err(accounts::ConsoleRefusal::errno)
+        accounts::opens_console(text, system, name, password, slow)
+            .map_err(accounts::ConsoleRefusal::errno)?;
+        match accounts::find(text, name) {
+            Some(account) => self.renew(text, &account, password, slow),
+            None => Ok(()),
+        }
+        .map_err(Error::errno)
     }
 
     pub fn session(&self) -> Option<&Session> {
@@ -811,7 +839,10 @@ impl<D: Disk> Vfs<D> {
             }
             Some("proc") => {
                 let _ = write!(text, "[PROC] version\n[PROC] mounts\n[PROC] disks\n");
-                let _ = write!(text, "[PROC] session\n[PROC] logins\n[PROC] users\n");
+                let _ = write!(
+                    text,
+                    "[PROC] session\n[PROC] logins\n[PROC] users\n[PROC] accounts\n"
+                );
                 if let Some(kernel) = self.kernel {
                     proc::list(kernel, "", self.reader, &mut text)?;
                 }
@@ -838,7 +869,7 @@ impl<D: Disk> Vfs<D> {
                 let names = self.names;
                 let visible = |name: &&str| session.admin || *name == session.name();
                 let accounts = names.iter().filter(visible);
-                for name in accounts.chain(accounts::SHARED) {
+                for name in accounts.chain(accounts::shared()) {
                     let mut path = [0; 6 + accounts::NAME_MAX];
                     path[..6].copy_from_slice(b"/user/");
                     path[6..6 + name.len()].copy_from_slice(name.as_bytes());
@@ -972,16 +1003,23 @@ impl<D: Disk> Vfs<D> {
     /// Makes `change` to the account `name` for the one logged in, with its folder: a new account
     /// gets `config` with the settings of the one who made it and an empty `desktop`; the folder
     /// of a removed one goes to `/user/trash` of the one who removed it.
-    pub fn change_account(&mut self, name: &str, change: Change, seed: u64) -> Result<()> {
-        let mut text = [0; 4096];
+    pub fn change_account(
+        &mut self,
+        name: &str,
+        change: Change,
+        seed: u64,
+        slow: Slow,
+    ) -> Result<()> {
+        let mut text = [0; ACCOUNTS_MAX];
         let len = match self.read(accounts::FILE, 0, &mut text) {
             Err(Error::NotFound) => 0,
             other => other?,
         };
         let old = str::from_utf8(&text[..len.min(text.len())]).map_err(|_| Error::Damaged)?;
-        let mut new = [0; 4096];
-        let len = accounts::apply(old, self.session.as_ref(), name, change, seed, &mut new)
-            .map_err(Error::Refused)?;
+        let mut new = [0; ACCOUNTS_MAX];
+        let me = self.session.as_ref();
+        let len =
+            accounts::apply(old, me, name, change, seed, &mut new, slow).map_err(Error::Refused)?;
         let mut logins = self.logins.iter_mut().flatten();
         let login = logins.find(|login| login.0.name() == name);
         match (change, login) {
@@ -1123,6 +1161,23 @@ impl<D: Disk> Vfs<D> {
             "proc/users" => {
                 for (_, user) in self.logins.iter().flatten() {
                     let _ = writeln!(text, "{user}");
+                }
+            }
+            // All accounts without what is needed to guess passwords (see `accounts::LIST`).
+            "proc/accounts" => {
+                let mut file = [0; ACCOUNTS_MAX];
+                let len = match self.read(accounts::FILE, 0, &mut file) {
+                    Err(Error::NotFound) => 0,
+                    other => other?,
+                };
+                let lines = file[..len.min(file.len())].split(|b| *b == b'\n');
+                for line in lines.filter(|line| !line.trim_ascii().is_empty()) {
+                    let account = str::from_utf8(line).ok().and_then(Account::parse);
+                    let _ = match account {
+                        Some(account) => writeln!(text, "{}", account.public().as_str()),
+                        // Nobody may think that there are no accounts.
+                        None => writeln!(text, "?"),
+                    };
                 }
             }
             "proc/mounts" => {

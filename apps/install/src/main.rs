@@ -11,8 +11,10 @@ use core::cell::RefCell;
 use core::fmt::Write;
 
 use disk::{BUFFER, RemoteDisk};
-use libdelta::delta_abi::{KeyCode, POWER_CMD_REBOOT, SVC_BLK};
-use libdelta::{Shm, fs, println, reboot, service_lookup, vm_allocate};
+use libdelta::delta_abi::{GUARDIAN_CANCELLED, GUARDIAN_OK, KeyCode, POWER_CMD_REBOOT, SVC_BLK};
+use libdelta::{
+    Shm, fs, guardian, println, process_user, reboot, service_lookup, vm_allocate, wait_pid,
+};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::WARN_RED;
@@ -80,6 +82,14 @@ type Failure = (&'static str, &'static str);
 fn delta_main() -> usize {
     // For the language of the title.
     let _ = settings::load();
+    // Only the system writes sectors.
+    let refused = match process_user(0) {
+        Ok(0) => None,
+        _ => match ask_guardian() {
+            Ok(()) => return 0,
+            Err(failure) => Some(failure),
+        },
+    };
     let title = tr("Install Hollow Star OS", "Instalacja Hollow Star OS");
     let mut window = match Window::open(title, WIDTH as usize, HEIGHT as usize) {
         Ok(window) => window,
@@ -96,7 +106,10 @@ fn delta_main() -> usize {
         armed: false,
         failure: ("", ""),
     };
-    if fs::stat(PAYLOAD).is_err() {
+    if let Some(failure) = refused {
+        installer.page = Page::Failed;
+        installer.failure = failure;
+    } else if fs::stat(PAYLOAD).is_err() {
         installer.page = Page::Unavailable;
     } else {
         find_disks(&mut installer.disks);
@@ -115,6 +128,27 @@ fn delta_main() -> usize {
         };
         if installer.act(action, &mut window) {
             return 0;
+        }
+    }
+}
+
+/// Lets Guardian start this program again with the rights of the system, and waits for its end.
+fn ask_guardian() -> Result<(), Failure> {
+    // Its path, an empty argument, and no variables.
+    const COMMAND: &[u8] = b"/user/desktop/Install.hsapp/exec\0\0\0";
+    let reply = guardian::run(COMMAND, "", "").map(|reply| (reply.code, reply.number()));
+    match reply {
+        Ok((GUARDIAN_OK, pid)) => {
+            let _ = wait_pid(pid as usize);
+            Ok(())
+        }
+        Ok((GUARDIAN_CANCELLED, _)) => Ok(()),
+        other => {
+            println!("Guardian did not start the installer: {other:?}");
+            Err((
+                "Only an administrator can install the system.",
+                "Tylko administrator może zainstalować system.",
+            ))
         }
     }
 }

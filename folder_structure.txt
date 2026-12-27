@@ -49,7 +49,7 @@ hollow-star-os/
 │   ├── netdrive/             # Clients for network drives without a heap: ftp.rs, smb.rs (SMB 2), ntlm.rs (NTLMv2), with host tests
 │   ├── netfs/                # Ring-3 server of network drives (svc.netfs): /net/<name>, one thread for each drive, news.rs (changes for inotify)
 │   ├── swapd/                # Ring-3 pager: keeps the swap file /user/.swap for the kernel
-│   └── vfsd/                 # Ring-3 file server (svc.vfs); counters.rs: what programs and disks read and wrote, growing.rs: spare room of files that grow, watches.rs: tells programs about changes (fs/src/batch.rs: many files at once)
+│   └── vfsd/                 # Ring-3 file server (svc.vfs); counters.rs: what programs and disks read and wrote, growing.rs: spare room of files that grow, watches.rs: tells programs about changes, passwords.rs: a thread for their slow hashes (fs/src/batch.rs: many files at once)
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, PS/2 set-1 to USB usage table in scancode.rs, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, files, new_file.rs (files larger than the memory, for downloads), print!/println!, net.rs: sockets, DNS, ping, HTTP
@@ -75,7 +75,7 @@ hollow-star-os/
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Intel GMA/HD blitter, VSync flip, 64×64 HW cursor, and Gen7.5 Haswell 3D RCS0/pipeline (rcs.rs, gen75.rs)
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor, or by the Mac of a virtual machine (remote.rs)
-│   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, Ed25519 (only checking), RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
+│   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, Ed25519 (only checking), Argon2id (argon2.rs, blake2.rs), RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
 │   ├── libtouch/             # Fingers on Synaptics touchpads
 │   ├── libunpack/            # Unpacks tar, gzip and xz (tests/make.py makes its samples)

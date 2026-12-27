@@ -12,4 +12,5 @@ bench = false
 
 [dependencies]
 libdelta = { path = "../../userland/libdelta" }
+libcrypto = { path = "../../userland/libcrypto" }
 vfs-core = { path = ".." }

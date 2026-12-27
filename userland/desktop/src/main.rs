@@ -1496,7 +1496,7 @@ impl Desktop {
     fn start_tests(&mut self) -> Result<()> {
         let program = fs::read(TESTS_PROGRAM).or_else(|error| {
             // The first account got the desktop with the program.
-            let file = fs::read(vfs_core::accounts::FILE)?;
+            let file = fs::read(vfs_core::accounts::LIST)?;
             let text = core::str::from_utf8(&file).unwrap_or("");
             let mut found = Err(error);
             for account in vfs_core::accounts::all(text) {
@@ -4525,9 +4525,9 @@ fn launch_hint_rect(screen: Rect) -> Rect {
     Rect::new((screen.w - w) / 2, TOPBAR_HEIGHT + 10, w, 30)
 }
 
-/// How many accounts `/user/accounts` has.
+/// How many accounts there are.
 fn count_accounts() -> usize {
-    let Ok(file) = fs::read(vfs_core::accounts::FILE) else {
+    let Ok(file) = fs::read(vfs_core::accounts::LIST) else {
         return 0;
     };
     let text = core::str::from_utf8(&file).unwrap_or("");

@@ -107,14 +107,14 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     hash.finish()
 }
 
-/// Reads 64 hexadecimal digits.
-pub fn parse_hex(text: &str) -> Option<[u8; 32]> {
+/// Reads a digest of 64 hexadecimal digits, or as many as another number of bytes has.
+pub fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let bytes = text.as_bytes();
-    if bytes.len() != 64 {
+    if bytes.len() != 2 * N {
         return None;
     }
     let digit = |c: u8| (c as char).to_digit(16);
-    let mut out = [0; 32];
+    let mut out = [0; N];
     for (i, byte) in out.iter_mut().enumerate() {
         *byte = (digit(bytes[2 * i])? * 16 + digit(bytes[2 * i + 1])?) as u8;
     }

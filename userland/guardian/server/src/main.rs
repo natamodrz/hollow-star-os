@@ -93,6 +93,15 @@ struct Origin {
     line: Text<160>,
 }
 
+/// Whether the file server says that `password` belongs to the account.
+fn is_password(name: &str, password: &str) -> Result<bool> {
+    match fs::check_password(name, password) {
+        Ok(()) => Ok(true),
+        Err(errno::EACCES) => Ok(false),
+        Err(code) => Err(code),
+    }
+}
+
 impl Server {
     /// Answers the next request, if one comes within `ms` milliseconds (0: waits for it).
     fn next(&mut self, ms: usize) {
@@ -134,7 +143,7 @@ impl Server {
         if process_user(sender) != Ok(0) {
             return (GUARDIAN_NOT_ADMIN, 0);
         }
-        let file = fs::read(accounts::FILE);
+        let file = fs::read(accounts::LIST);
         let text = file.as_deref().map_or("", text_of);
         self.check(text, request.name, Proof::Password(request.password))
     }
@@ -149,7 +158,10 @@ impl Server {
         if wait > 0 {
             return (GUARDIAN_WAIT, wait as u32);
         }
-        let right = method::confirm(&account, proof);
+        let right = match method::confirm(&account, proof, &is_password) {
+            Ok(right) => right,
+            Err(code) => return (GUARDIAN_FAILED, code as u32),
+        };
         self.limits.tried(name, now, right);
         match right {
             true => (GUARDIAN_OK, 0),
@@ -174,7 +186,7 @@ impl Server {
         let Ok(origin) = origin(sender) else {
             return self.answer(msg, (GUARDIAN_FAILED, errno::ESRCH as u32));
         };
-        let file = fs::read(accounts::FILE);
+        let file = fs::read(accounts::LIST);
         let text = file.as_deref().map_or("", text_of);
         let session = fs::session();
         let present = session.as_ref().map(|session| Present {
@@ -188,7 +200,7 @@ impl Server {
         };
         // A name or password from a program of an account is not even looked at.
         if let Way::Console(account) = &way
-            && !method::confirm(account, Proof::Presence)
+            && account.has_password()
         {
             if request.name.is_empty() {
                 let mut reply = IpcMessage::from_bytes(msg.tag, account.name.as_bytes());

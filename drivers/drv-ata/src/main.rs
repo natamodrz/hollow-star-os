@@ -17,7 +17,8 @@ use libdelta::delta_abi::{
     MSG_SD_READ, MSG_SD_WRITE, SD_INFO_DISC, SVC_BLK, SdIoPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, disk_controller, port_create, port_recv, port_reply, println, service_register,
+    Result, Shm, disk_controller, may_use_sectors, port_create, port_recv, port_reply, println,
+    service_register,
 };
 
 use cd::Contents;
@@ -252,7 +253,11 @@ fn serve() -> Result<()> {
         let msg = port_recv(port)?;
         let reply = match unpack_msg::<SdIoPacket>(&msg) {
             Some(mut packet) => {
-                let result = disks.handle(msg.tag, &mut packet);
+                let allowed = msg.tag == MSG_SD_INFO || may_use_sectors(msg.sender_pid);
+                let result = match allowed {
+                    true => disks.handle(msg.tag, &mut packet),
+                    false => Err(errno::EPERM),
+                };
                 packet.status = result.err().unwrap_or(0) as i32;
                 pack_msg(MSG_SD_ACK, &packet)
             }

@@ -249,6 +249,14 @@ pub fn problem(code: isize) -> &'static str {
             "To konto może zmienić tylko pierwszy administrator.",
         ),
         -28 => tr("There are too many accounts.", "Kont jest za dużo."),
+        -11 => tr(
+            "Too many wrong passwords. Wait a minute.",
+            "Za dużo złych haseł. Poczekaj minutę.",
+        ),
+        -12 => tr(
+            "There is not enough free memory. Close a program.",
+            "Za mało wolnej pamięci. Zamknij jakiś program.",
+        ),
         _ => tr(
             "This did not work. Is there a disk with /user?",
             "To się nie udało. Czy jest dysk z /user?",
@@ -304,9 +312,9 @@ mod requests {
         path
     }
 
-    /// The accounts in `/user/accounts`, with their pictures.
+    /// All accounts, with their pictures.
     pub fn people() -> People {
-        let file = fs::read(accounts::FILE).ok();
+        let file = fs::read(accounts::LIST).ok();
         let text = file.as_deref().and_then(|t| core::str::from_utf8(t).ok());
         let mut people = People::read(text.unwrap_or(""));
         for index in 0..people.count {

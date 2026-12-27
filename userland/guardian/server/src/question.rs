@@ -263,7 +263,7 @@ impl View<'_> {
             false => Proof::Presence,
         };
         // As it is now: the account may have changed since the window was opened.
-        let file = fs::read(accounts::FILE);
+        let file = fs::read(accounts::LIST);
         let text = file.as_deref().map_or("", text_of);
         if accounts::find(text, account.name).is_none_or(|now| !now.admin) {
             return Some(GUARDIAN_NOT_ADMIN);

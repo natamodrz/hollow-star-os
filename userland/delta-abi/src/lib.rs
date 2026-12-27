@@ -162,6 +162,8 @@ pub const LOGIN_OUT: u64 = 0;
 pub const LOGIN_LOCK: u64 = 1;
 /// Logs out all accounts.
 pub const LOGIN_ALL_OUT: u64 = 2;
+/// Only checks the password of the account `path`, for programs of the system. Nobody is logged in.
+pub const LOGIN_CHECK: u64 = 3;
 /// Changes the account `path` for the account that is logged in: `offset` has the change in its
 /// low byte (1 add, 2 remove, 3 password, 4 kind) and bit 8 for an administrator; the `Shm` has
 /// the password, or the old and the new one separated by a zero byte. `EPERM` when only an
@@ -1557,6 +1559,9 @@ pub mod kernel_console {
     pub const END_PROCESS: u32 = 11;
     /// Stops the system with the crash screen.
     pub const CRASH: u32 = 12;
+    /// Whether process `place` was let in (`value` 1) or not (0). Any program of the system may ask,
+    /// for example a driver that others ask for sectors of a disk.
+    pub const IS_ALLOWED: u32 = 13;
 }
 
 /// Exit code of a process ended with [`SyscallId::ProcessKill`].

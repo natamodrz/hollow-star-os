@@ -19,6 +19,8 @@ pub enum Error {
     Exists,
     /// Wrong password.
     Denied,
+    /// The slow hash of a password is not known yet (see `accounts::Slow`).
+    Later,
     /// A change of the accounts that is not allowed.
     Refused(crate::accounts::Refusal),
 }
@@ -36,6 +38,7 @@ impl Error {
             Self::ReadOnly => -30,
             Self::NotEmpty => -39,
             Self::Denied => -13,
+            Self::Later => errno::EAGAIN,
             Self::Refused(refusal) => refusal.errno(),
         }
     }

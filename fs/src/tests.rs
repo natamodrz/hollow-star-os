@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use crate::accounts;
 use crate::batch::Batch;
 use crate::deltafs::{self, DeltaFs, Grouped, ROLE_SYSTEM, ROLE_USER, Waiting, crc32};
 use crate::disk::{CACHE_BYTES, Cached, Disk, Error, LARGE_BYTES, Partition, Result, SECTOR, put};
@@ -892,13 +893,71 @@ fn one_tree_for_all_partitions() {
     assert_eq!(mounts[0], (b'b', true));
 }
 
+/// A hash of passwords for tests.
+fn quick(salt: &accounts::Salt, password: &str) -> Option<accounts::Hash> {
+    let all = [&salt[..], b"quick", password.as_bytes()].concat();
+    Some(crate::sha256::digest(&all))
+}
+
+fn line(name: &str, admin: bool, password: &str, seed: u64) -> accounts::Line {
+    accounts::line(name, admin, password, seed, &mut quick).unwrap()
+}
+
+/// `ola` with the password `tajne hasło`, as version 0.7.186 wrote it.
+const OLD: &str = "ola:admin:2d711642b726b04401627ca9fbac32f5:\
+    7e1b1479377aced9f3bd236bb2b222914aa4ef4a362f221d235e7eb8e5bf59b5";
+
+#[test]
+fn old_hashes_get_new_ones() {
+    let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
+    let file = format!("ewa:user::\n{OLD}\n");
+    vfs.write(accounts::FILE, file.as_bytes()).unwrap();
+    vfs.make_dir("/user/ola").unwrap();
+    let text = |vfs: &mut Vfs<_>, path| {
+        let mut out = [0; 1000];
+        let len = vfs.read(path, 0, &mut out).unwrap();
+        String::from_utf8(out[..len].to_vec()).unwrap()
+    };
+    let wrong = vfs.log_in("ola", "tajne haslo", &mut |_, _| panic!("not needed"));
+    assert_eq!(wrong, Err(Error::Denied));
+    // Nothing changes until the new hash is known.
+    let later = vfs.log_in("ola", "tajne hasło", &mut |_, _| None);
+    assert_eq!((later, vfs.session_user()), (Err(Error::Later), 0));
+    assert_eq!(text(&mut vfs, accounts::FILE), file);
+    vfs.check_password("ola", "tajne hasło", &mut quick)
+        .unwrap();
+    assert_eq!(vfs.session_user(), 0);
+    let new = text(&mut vfs, accounts::FILE);
+    assert!(new.starts_with("ewa:user::\nola:admin:") && !new.contains(OLD));
+    assert!(new.ends_with(":argon2id,m=7168,t=5,p=1\n"));
+    vfs.log_in("ola", "tajne hasło", &mut quick).unwrap();
+    assert_eq!(text(&mut vfs, accounts::FILE), new);
+    let wrong = vfs.log_in("ola", "tajne haslo", &mut quick);
+    assert_eq!(wrong, Err(Error::Denied));
+
+    // Programs see the accounts, but neither hashes nor the file.
+    assert_eq!(text(&mut vfs, accounts::LIST), "ewa:user::\nola:admin:*:\n");
+    let mut out = [0; 1000];
+    let len = vfs.list("/user", &mut out).unwrap();
+    let list = String::from_utf8(out[..len].to_vec()).unwrap();
+    assert!(list.contains("ola") && !list.contains("accounts"));
+    // The list does not open an account, and a damaged line is not the same as none.
+    let ola = accounts::find("ola:admin:*:", "ola").unwrap();
+    assert!(ola.has_password());
+    for password in ["", "*", "tajne hasło"] {
+        assert_eq!(ola.check(password, &mut quick), Some(false));
+    }
+    vfs.write(accounts::FILE, b"ola:admin:12:34\n").unwrap();
+    assert_eq!(text(&mut vfs, accounts::LIST), "?\n");
+}
+
 #[test]
 fn several_accounts_stay_logged_in() {
     use crate::accounts::{Caller, Change, Refusal};
 
     let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
-    let ola = crate::accounts::line("ola", true, "pies", 1);
-    let jan = crate::accounts::line("jan", false, "", 2);
+    let ola = line("ola", true, "pies", 1);
+    let jan = line("jan", false, "", 2);
     let file = [ola.as_bytes(), b"\n", jan.as_bytes(), b"\n"].concat();
     vfs.write("/user/accounts", &file).unwrap();
     for name in ["ola", "jan"] {
@@ -912,27 +971,27 @@ fn several_accounts_stay_logged_in() {
         let len = vfs.read("/user/who", 0, &mut out).ok()?;
         Some(String::from_utf8(out[..len].to_vec()).unwrap())
     };
-    vfs.log_in("ola", "pies").unwrap();
+    vfs.log_in("ola", "pies", &mut quick).unwrap();
     vfs.lock();
     assert_eq!(who(&mut vfs, 0), None);
     // The programs of a locked account go on in its folder.
     assert_eq!(who(&mut vfs, 1000).as_deref(), Some("ola"));
     vfs.select(0);
-    assert_eq!(vfs.log_in("ola", "kot"), Err(Error::Denied));
-    vfs.log_in("jan", "").unwrap();
+    assert_eq!(vfs.log_in("ola", "kot", &mut quick), Err(Error::Denied));
+    vfs.log_in("jan", "", &mut quick).unwrap();
     assert_eq!(vfs.session_user(), 1001);
     assert_eq!(who(&mut vfs, 0).as_deref(), Some("jan"));
     assert_eq!(who(&mut vfs, 1000).as_deref(), Some("ola"));
     assert!(matches!(vfs.caller(1000), Caller::Account(s) if s.admin));
     assert!(matches!(vfs.caller(1001), Caller::Account(s) if !s.admin));
     vfs.select(1000);
-    let remove = vfs.change_account("jan", Change::Remove, 1);
+    let remove = vfs.change_account("jan", Change::Remove, 1, &mut quick);
     assert_eq!(remove, Err(Error::Refused(Refusal::LoggedIn)));
     vfs.select(0);
-    vfs.log_in("", "").unwrap();
+    vfs.log_in("", "", &mut quick).unwrap();
     assert_eq!(vfs.caller(1001), Caller::Nobody);
     // Back to the programs from before.
-    vfs.log_in("ola", "pies").unwrap();
+    vfs.log_in("ola", "pies", &mut quick).unwrap();
     assert_eq!(vfs.session_user(), 1000);
     vfs.log_out_all();
     assert_eq!(vfs.caller(1000), Caller::Nobody);
@@ -942,17 +1001,17 @@ fn several_accounts_stay_logged_in() {
 #[test]
 fn user_is_the_folder_of_the_account_that_logged_in() {
     let mut vfs = Vfs::mount([Some(partitioned()), None, None, None]);
-    let line = crate::accounts::line("ola", false, "pies", 1);
+    let line = line("ola", false, "pies", 1);
     vfs.write("/user/accounts", &[line.as_bytes(), b"\n"].concat())
         .unwrap();
     vfs.make_dir("/user/apps").unwrap();
     vfs.make_dir("/user/config").unwrap();
     vfs.write("/user/config/os.cfg", b"lang=pl\n").unwrap();
-    assert_eq!(vfs.log_in("ola", "pies"), Err(Error::NotFound));
+    assert_eq!(vfs.log_in("ola", "pies", &mut quick), Err(Error::NotFound));
     vfs.make_dir("/user/ola").unwrap();
-    assert_eq!(vfs.log_in("ola", "kot"), Err(Error::Denied));
-    assert_eq!(vfs.log_in("ala", ""), Err(Error::NotFound));
-    vfs.log_in("ola", "pies").unwrap();
+    assert_eq!(vfs.log_in("ola", "kot", &mut quick), Err(Error::Denied));
+    assert_eq!(vfs.log_in("ala", "", &mut quick), Err(Error::NotFound));
+    vfs.log_in("ola", "pies", &mut quick).unwrap();
     // Each login gives the programs of the account a new number.
     assert_eq!(vfs.session_user(), crate::FIRST_USER);
     assert_eq!(vfs.caller(0), crate::accounts::Caller::System);
@@ -972,16 +1031,13 @@ fn user_is_the_folder_of_the_account_that_logged_in() {
     vfs.write("/user/apps/x", b"1").unwrap();
     let len = vfs.list("/user", &mut out).unwrap();
     let names = str::from_utf8(&out[..len]).unwrap();
-    assert_eq!(
-        names,
-        "[DIR]  ola/\n[FILE] accounts (107 B)\n[DIR]  apps/\n"
-    );
+    assert_eq!(names, "[DIR]  ola/\n[DIR]  apps/\n");
     let len = vfs.list("/user/ola", &mut out).unwrap();
     assert_eq!(&out[..len], b"[DIR]  config/\n");
     assert_eq!(vfs.read("/user/ola/config/os.cfg", 0, &mut out), Ok(8));
     assert_eq!(&out[..8], b"lang=en\n");
 
-    vfs.log_in("", "").unwrap();
+    vfs.log_in("", "", &mut quick).unwrap();
     assert_eq!(vfs.caller(1000), crate::accounts::Caller::Nobody);
     assert_eq!(vfs.read("/proc/session", 0, &mut out), Ok(0));
     assert_eq!(vfs.read("/user/config/os.cfg", 0, &mut out), Ok(8));
@@ -999,28 +1055,30 @@ fn accounts_are_added_and_removed_with_their_folders() {
     let add = |admin, password| Change::Add { admin, password };
     // Nobody is logged in: only the first administrator can be made.
     assert_eq!(
-        vfs.change_account("ola", add(false, ""), 1),
+        vfs.change_account("ola", add(false, ""), 1, &mut quick),
         Err(Error::Refused(Refusal::NotAllowed))
     );
-    vfs.change_account("ola", add(true, "pies"), 1).unwrap();
+    vfs.change_account("ola", add(true, "pies"), 1, &mut quick)
+        .unwrap();
     assert_eq!(
-        vfs.change_account("jan", add(false, ""), 2),
+        vfs.change_account("jan", add(false, ""), 2, &mut quick),
         Err(Error::Refused(Refusal::NotAllowed))
     );
     let mut out = [0; 400];
     assert_eq!(vfs.read("/user/ola/config/os.cfg", 0, &mut out), Ok(8));
     assert!(vfs.stat("/user/ola/desktop").unwrap().is_dir);
 
-    vfs.log_in("ola", "pies").unwrap();
+    vfs.log_in("ola", "pies", &mut quick).unwrap();
     vfs.write("/user/config/os.cfg", b"lang=en\nvol=30\n")
         .unwrap();
-    vfs.change_account("jan", add(false, ""), 2).unwrap();
+    vfs.change_account("jan", add(false, ""), 2, &mut quick)
+        .unwrap();
     assert_eq!(
-        vfs.change_account("jan", add(false, ""), 3),
+        vfs.change_account("jan", add(false, ""), 3, &mut quick),
         Err(Error::Refused(Refusal::Exists))
     );
     assert_eq!(
-        vfs.change_account("Bad", add(false, ""), 3),
+        vfs.change_account("Bad", add(false, ""), 3, &mut quick),
         Err(Error::Refused(Refusal::BadName))
     );
     // The new account starts with the settings of the one who made it.
@@ -1034,36 +1092,39 @@ fn accounts_are_added_and_removed_with_their_folders() {
     assert!(vfs.stat("/user/ola/desktop/a.txt").is_ok());
 
     assert_eq!(
-        vfs.change_account("ola", Change::Remove, 4),
+        vfs.change_account("ola", Change::Remove, 4, &mut quick),
         Err(Error::Refused(Refusal::Yourself))
     );
     assert_eq!(
-        vfs.change_account("ola", Change::Kind { admin: false }, 4),
+        vfs.change_account("ola", Change::Kind { admin: false }, 4, &mut quick),
         Err(Error::Refused(Refusal::Yourself))
     );
-    vfs.change_account("jan", Change::Kind { admin: true }, 4)
+    vfs.change_account("jan", Change::Kind { admin: true }, 4, &mut quick)
         .unwrap();
-    vfs.change_account("jan", Change::Remove, 5).unwrap();
+    vfs.change_account("jan", Change::Remove, 5, &mut quick)
+        .unwrap();
     assert_eq!(vfs.stat("/user/jan"), Err(Error::NotFound));
     assert!(vfs.stat("/user/trash/jan/desktop/note.txt").is_ok());
     assert!(vfs.stat("/user/ola/trash/jan/config/os.cfg").is_ok());
 
     // A second account of the same name goes to the Trash beside the first.
-    vfs.change_account("jan", add(false, "x"), 6).unwrap();
-    vfs.change_account("jan", Change::Remove, 7).unwrap();
+    vfs.change_account("jan", add(false, "x"), 6, &mut quick)
+        .unwrap();
+    vfs.change_account("jan", Change::Remove, 7, &mut quick)
+        .unwrap();
     assert!(vfs.stat("/user/trash/jan-1").is_ok());
 
     // Passwords: the own one only with the old one.
     let password = |old, new| Change::Password { old, new };
     assert_eq!(
-        vfs.change_account("ola", password("kot", "mysz"), 8),
+        vfs.change_account("ola", password("kot", "mysz"), 8, &mut quick),
         Err(Error::Refused(Refusal::WrongPassword))
     );
-    vfs.change_account("ola", password("pies", "mysz"), 8)
+    vfs.change_account("ola", password("pies", "mysz"), 8, &mut quick)
         .unwrap();
-    vfs.log_in("", "").unwrap();
-    assert_eq!(vfs.log_in("ola", "pies"), Err(Error::Denied));
-    vfs.log_in("ola", "mysz").unwrap();
+    vfs.log_in("", "", &mut quick).unwrap();
+    assert_eq!(vfs.log_in("ola", "pies", &mut quick), Err(Error::Denied));
+    vfs.log_in("ola", "mysz", &mut quick).unwrap();
 }
 
 #[test]
@@ -1915,12 +1976,17 @@ mod install {
 }
 
 mod accounts_tests {
+    use super::{line, quick};
     use crate::accounts::{self, Account, Names, Session};
+
+    fn opens(account: &Account, password: &str) -> bool {
+        account.check(password, &mut quick).unwrap()
+    }
 
     #[test]
     fn passwords_open_only_their_account() {
-        let first = accounts::line("ola", true, "tajne hasło", 7);
-        let second = accounts::line("jan", false, "", 8);
+        let first = line("ola", true, "tajne hasło", 7);
+        let second = line("jan", false, "", 8);
         let mut text = [0; 512];
         let len = accounts::change("", "ola", Some(&first), &mut text);
         let file = String::from_utf8(text[..len].to_vec()).unwrap();
@@ -1928,12 +1994,12 @@ mod accounts_tests {
         let file = String::from_utf8(text[..len].to_vec()).unwrap();
         let ola = accounts::find(&file, "ola").unwrap();
         assert!(ola.admin && ola.has_password());
-        assert!(ola.check("tajne hasło"));
-        assert!(!ola.check("tajne haslo") && !ola.check(""));
+        assert!(opens(&ola, "tajne hasło"));
+        assert!(!opens(&ola, "tajne haslo") && !opens(&ola, ""));
         let jan = accounts::find(&file, "jan").unwrap();
-        assert!(!jan.admin && !jan.has_password() && jan.check("") && !jan.check("x"));
+        assert!(!jan.admin && !jan.has_password() && opens(&jan, "") && !opens(&jan, "x"));
         // The same password has another hash with another salt.
-        let again = accounts::line("ola", true, "tajne hasło", 9);
+        let again = line("ola", true, "tajne hasło", 9);
         assert_ne!(again.as_str(), first.as_str());
         // Removing one keeps the other.
         let len = accounts::change(&file, "ola", None, &mut text);
@@ -1946,7 +2012,7 @@ mod accounts_tests {
 
     #[test]
     fn only_the_first_administrator_opens_the_console() {
-        use accounts::{ConsoleRefusal, Guard, line, opens_console};
+        use accounts::{ConsoleRefusal, Guard, opens_console};
         let file = |all: &[(&str, bool, &str)]| {
             let lines = all.iter().map(|(name, admin, password)| {
                 format!("{}\n", line(name, *admin, password, 7).as_str())
@@ -1954,18 +2020,21 @@ mod accounts_tests {
             lines.collect::<String>()
         };
         let both = file(&[("ola", true, "tajne"), ("jan", true, "inne")]);
-        assert_eq!(opens_console(&both, false, "ola", "tajne"), Ok(()));
+        assert_eq!(
+            opens_console(&both, false, "ola", "tajne", &mut quick),
+            Ok(())
+        );
         for (name, password) in [("ola", ""), ("ola", "inne"), ("jan", "inne"), ("ewa", "")] {
-            let answer = opens_console(&both, true, name, password);
+            let answer = opens_console(&both, true, name, password, &mut quick);
             assert_eq!(answer, Err(ConsoleRefusal::Wrong));
         }
         let empty = file(&[("ola", true, "")]);
-        let answer = opens_console(&empty, true, "ola", "");
+        let answer = opens_console(&empty, true, "ola", "", &mut quick);
         assert_eq!(answer, Err(ConsoleRefusal::NoPassword));
         // Without accounts only the system comes in, and not when the file is damaged.
-        assert_eq!(opens_console("", true, "", ""), Ok(()));
+        assert_eq!(opens_console("", true, "", "", &mut quick), Ok(()));
         for (text, system) in [("", false), (&*both, true), ("??", true)] {
-            let answer = opens_console(text, system, "", "");
+            let answer = opens_console(text, system, "", "", &mut quick);
             assert_eq!(answer, Err(ConsoleRefusal::NeedsName));
         }
 
@@ -1990,7 +2059,15 @@ mod accounts_tests {
         let mut file = String::new();
         let mut run = |file: &mut String, me: Option<(&str, bool)>, name, change| {
             let session = me.and_then(|(n, a)| Session::new(n, a));
-            let len = apply(file, session.as_ref(), name, change, 5, &mut out)?;
+            let len = apply(
+                file,
+                session.as_ref(),
+                name,
+                change,
+                5,
+                &mut out,
+                &mut quick,
+            )?;
             *file = String::from_utf8(out[..len].to_vec()).unwrap();
             Ok::<(), Refusal>(())
         };
@@ -2023,7 +2100,7 @@ mod accounts_tests {
             Change::Password { old: "b", new: "c" },
         )
         .unwrap();
-        assert!(accounts::find(&file, "jan").unwrap().check("c"));
+        assert!(opens(&accounts::find(&file, "jan").unwrap(), "c"));
         // An administrator sets a forgotten password without the old one.
         run(
             &mut file,
@@ -2032,11 +2109,11 @@ mod accounts_tests {
             Change::Password { old: "", new: "d" },
         )
         .unwrap();
-        assert!(accounts::find(&file, "jan").unwrap().check("d"));
+        assert!(opens(&accounts::find(&file, "jan").unwrap(), "d"));
         // The kind changes, the password stays.
         run(&mut file, ola, "jan", Change::Kind { admin: true }).unwrap();
         let account = accounts::find(&file, "jan").unwrap();
-        assert!(account.admin && account.check("d"));
+        assert!(account.admin && opens(&account, "d"));
         // Nobody else changes the first administrator.
         let jan = Some(("jan", true));
         for change in [
@@ -2046,7 +2123,7 @@ mod accounts_tests {
         ] {
             assert_eq!(run(&mut file, jan, "ola", change), Err(Refusal::Head));
         }
-        assert!(accounts::find(&file, "ola").unwrap().check("a"));
+        assert!(opens(&accounts::find(&file, "ola").unwrap(), "a"));
         assert_eq!(
             run(
                 &mut file,
@@ -2086,16 +2163,18 @@ mod accounts_tests {
             assert!(may(caller, "/system/apps/Paint.hsapp/exec", Access::Read));
             assert!(may(caller, "/user/config/os.cfg", Access::Write));
             assert!(may(caller, "/user/apps/x", Access::Write));
-            assert!(may(caller, "/user/accounts", Access::Read));
             assert!(may(caller, "/user/linux/bin/sh", Access::Read));
             assert!(may(caller, "/disk1/a", Access::Write));
         }
         assert!(!may(&jan, "/user/linux/bin/sh", Access::Write));
         assert!(!may(&jan, "/user/linux-systems/a/bin/sh", Access::Write));
         assert!(may(&ola, "/user/linux/bin/sh", Access::Write));
-        // It holds memory of all programs.
-        assert!(!may(&ola, accounts::SWAP, Access::Read));
-        assert!(may(&Caller::System, accounts::SWAP, Access::Write));
+        // Memory of all programs, and what is needed to guess passwords.
+        for path in [accounts::SWAP, accounts::FILE, "/user//./accounts"] {
+            assert!(!may(&ola, path, Access::Read) && !may(&jan, path, Access::Read));
+            assert!(may(&Caller::System, path, Access::Write));
+        }
+        assert!(may(&jan, accounts::LIST, Access::Read));
         assert!(!may(&jan, "/system/apps/x", Access::Write));
         assert!(!may(&jan, "system//apps", Access::Write));
         assert!(may(&ola, "/system/apps/x", Access::Write));

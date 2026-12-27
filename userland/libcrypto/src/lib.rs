@@ -3,12 +3,15 @@
 
 //! Cryptography for secure connections (TLS 1.3 for HTTPS, SSH for SFTP), written for Hollow
 //! Star OS without a heap: SHA-256, HMAC, HKDF, ChaCha20-Poly1305 (RFC 8439) and X25519
-//! (RFC 7748), and Ed25519 (RFC 8032) for signed drivers, packages and updates. Every part is checked against the examples of its standard.
+//! (RFC 7748), Ed25519 (RFC 8032) for signed drivers, packages and updates, and Argon2id (RFC 9106)
+//! for passwords. Every part is checked against the examples of its standard.
 //!
 //! The code takes the same time for every secret, as far as the language allows: no branches
 //! or table lookups depend on keys.
 
+pub mod argon2;
 pub mod bignum;
+pub mod blake2;
 pub mod chacha;
 pub mod ecc;
 pub mod ed25519;

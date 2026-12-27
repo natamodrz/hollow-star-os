@@ -9,7 +9,7 @@ use vfs_core::accounts;
 /// and logs in. The file server makes the folder with the settings chosen so far. Goes on with an
 /// account that was made before but whose files were not all moved, if the password is right.
 pub fn create(name: &str, password: &str) -> Result<()> {
-    let old = fs::read(accounts::FILE).ok();
+    let old = fs::read(accounts::LIST).ok();
     let old = old
         .as_deref()
         .and_then(|t| core::str::from_utf8(t).ok())

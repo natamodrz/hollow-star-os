@@ -112,7 +112,7 @@ impl<'a> Own<'a> {
 
 /// Whether `text` can be a public key: 64 hexadecimal digits, no capital letters.
 pub fn is_key(text: &str) -> bool {
-    sha256::parse_hex(text).is_some() && !text.bytes().any(|c| c.is_ascii_uppercase())
+    sha256::parse_hex::<32>(text).is_some() && !text.bytes().any(|c| c.is_ascii_uppercase())
 }
 
 /// Whether `text` can be the name of a key.
@@ -137,8 +137,8 @@ fn split(text: &str) -> Result<Option<Parts<'_>>, ()> {
     }
     let mut bytes = [0; 64];
     let (first, second) = signature.split_at(64);
-    bytes[..32].copy_from_slice(&sha256::parse_hex(first).ok_or(())?);
-    bytes[32..].copy_from_slice(&sha256::parse_hex(second).ok_or(())?);
+    bytes[..32].copy_from_slice(&sha256::parse_hex::<32>(first).ok_or(())?);
+    bytes[32..].copy_from_slice(&sha256::parse_hex::<32>(second).ok_or(())?);
     Ok(Some((&text[..start], key, bytes)))
 }
 

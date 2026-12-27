@@ -258,6 +258,13 @@ pub fn kernel_console(what: u32, size: u32, place: u64, value: u64) -> Result<u6
     Ok(request.value)
 }
 
+/// Whether process `pid` may read and write sectors of disks, past the rights to files: programs of
+/// the system and the kernel console. For drivers of disks.
+pub fn may_use_sectors(pid: u64) -> bool {
+    let console = || kernel_console(delta_abi::kernel_console::IS_ALLOWED, 0, pid, 0);
+    process_user(pid as usize) == Ok(0) || console() == Ok(1)
+}
+
 /// Whether programs made for Linux may run. `ENOSYS` if this computer cannot run them. An administrator
 /// changes it with [`fs::allow_linux`].
 pub fn linux_allowed() -> Result<bool> {

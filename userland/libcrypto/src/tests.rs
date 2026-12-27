@@ -372,3 +372,40 @@ fn ed25519_has_one_way_to_write_things() {
         assert!(!verify(&wrong, &[], &signature));
     }
 }
+
+#[test]
+fn blake2b() {
+    use crate::blake2::Blake2b;
+    // RFC 7693, appendix A.
+    let mut sum = Blake2b::new(64);
+    sum.update(b"abc");
+    let expected = "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1\
+        7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923";
+    assert_eq!(sum.finish(), hex(expected));
+    // In pieces, over the ends of blocks.
+    let long = [b'a'; 1000];
+    for size in [1, 7, 127, 128, 129, 256, 1000] {
+        let (mut whole, mut parts) = (Blake2b::new(32), Blake2b::new(32));
+        whole.update(&long);
+        long.chunks(size).for_each(|part| parts.update(part));
+        assert_eq!(whole.finish(), parts.finish());
+    }
+}
+
+#[test]
+fn argon2id() {
+    use crate::argon2::{Input, argon2id};
+    // RFC 9106, section 5.3.
+    let input = Input {
+        password: &[1; 32],
+        salt: &[2; 16],
+        secret: &[3; 8],
+        data: &[4; 12],
+        passes: 3,
+        lanes: 4,
+    };
+    let mut out = [0; 32];
+    argon2id(&input, &mut [[7; 128]; 32], &mut out);
+    let expected = "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659";
+    assert_eq!(out, hex(expected));
+}

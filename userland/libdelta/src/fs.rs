@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use delta_abi::{
-    BATCH_HEAD, BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE, LOGIN_ALL_OUT, LOGIN_LOCK,
+    BATCH_HEAD, BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE, LOGIN_ALL_OUT, LOGIN_CHECK, LOGIN_LOCK,
     MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_BATCH, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
     MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
     MSG_VFS_MODIFY, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
@@ -353,6 +353,15 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
 
 /// Logs in to an account: `/user` becomes its folder. `EACCES` for a wrong password.
 pub fn log_in(name: &str, password: &str) -> Result<()> {
+    with_password(name, password, 0)
+}
+
+/// Whether `password` belongs to the account, only for programs of the system. `EACCES` if not.
+pub fn check_password(name: &str, password: &str) -> Result<()> {
+    with_password(name, password, LOGIN_CHECK)
+}
+
+fn with_password(name: &str, password: &str, what: u64) -> Result<()> {
     if name.is_empty() {
         return Err(errno::EINVAL);
     }
@@ -365,7 +374,7 @@ pub fn log_in(name: &str, password: &str) -> Result<()> {
             Some(memory)
         }
     };
-    request(MSG_VFS_LOGIN, name, memory.as_ref()).map(drop)
+    request_at(MSG_VFS_LOGIN, name, what, memory.as_ref()).map(drop)
 }
 
 /// Lets this program use `kernel_console` with the name and password of the head administrator

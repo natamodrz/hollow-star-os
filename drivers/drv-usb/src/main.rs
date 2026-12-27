@@ -24,8 +24,8 @@ use libdelta::delta_abi::{
     unpack_msg,
 };
 use libdelta::{
-    Result, port_create, port_recv_timeout, port_reply, println, service_register, sleep,
-    usb_controller,
+    Result, may_use_sectors, port_create, port_recv_timeout, port_reply, println, service_register,
+    sleep, usb_controller,
 };
 use libdelta_ui::Text;
 use ohci::Ohci;
@@ -104,7 +104,10 @@ fn use_disk(msg: &IpcMessage, buses: &mut [Option<AnyBus>]) {
     let mut reply = IpcMessage::new(MSG_SD_ACK);
     if let Some(mut request) = unpack_msg::<SdIoPacket>(msg) {
         let mut buses = buses.iter_mut().flatten();
-        let result = if request.status < 0 {
+        let allowed = msg.tag == MSG_SD_INFO || may_use_sectors(msg.sender_pid);
+        let result = if !allowed {
+            Err(errno::EPERM)
+        } else if request.status < 0 {
             // The number of a disk in the list of all disks.
             let mut left = -1 - request.status;
             let mut found = Err(errno::ENODEV);

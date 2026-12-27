@@ -21,7 +21,14 @@ pub fn run(me: Current, address: usize) -> Result<(), isize> {
     if request.what == ask::ALLOW {
         return allow(me, request.place);
     }
-    if !proc::may_use_console(me) {
+    if request.what == ask::IS_ALLOWED {
+        if proc::user(me, me.pid) != Ok(0) {
+            return Err(errno::EPERM);
+        }
+        request.value = proc::may_use_console(request.place).into();
+        return user::write_value(me.space, address, &request);
+    }
+    if !proc::may_use_console(me.pid) {
         return Err(errno::EPERM);
     }
     let KernelRequest { size, place, .. } = request;

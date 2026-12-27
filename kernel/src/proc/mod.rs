@@ -1338,8 +1338,8 @@ pub fn allow_console(pid: u64) -> Result<(), isize> {
     Ok(())
 }
 
-pub fn may_use_console(me: Current) -> bool {
-    TABLE.lock().get(me.pid).is_some_and(|p| p.console)
+pub fn may_use_console(pid: u64) -> bool {
+    TABLE.lock().get(pid).is_some_and(|p| p.console)
 }
 
 /// Ends another program. Parts of the system cannot be ended.

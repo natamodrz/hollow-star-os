@@ -33,7 +33,7 @@ pub enum Way<'a> {
     Window(Account<'a>),
 }
 
-/// `file` is `/user/accounts`. An error is one of `GUARDIAN_*`.
+/// `file` is `/proc/accounts`. An error is one of `GUARDIAN_*`.
 pub fn way<'a>(asker: Asker, now: Option<Present>, file: &'a str) -> Result<Way<'a>, u32> {
     match asker {
         Asker::System => Ok(Way::Free),

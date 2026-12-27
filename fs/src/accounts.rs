@@ -1,7 +1,11 @@
 //! Accounts of the people who use the computer, kept in `/user/accounts`.
 //!
-//! One line per account: `name:admin|user:salt:hash`. The salt is 32 hexadecimal digits and the
-//! hash 64. Both are empty when the account has no password. After logging in, `/user/...` means
+//! One line per account: `name:admin|user:salt:hash:method`. The salt is 32 hexadecimal digits and
+//! the hash 64. All three are empty when the account has no password. Lines from before 0.7.187 have
+//! no method and a hash that is quick to compute; they get a new one when the password is typed.
+//! Only the system reads the file. Programs get [`LIST`], without salts and hashes.
+//!
+//! After logging in, `/user/...` means
 //! the folder `/user/<name>/...` of the account, except for the names in [`SHARED`], which all
 //! accounts share, and the folders of the accounts themselves.
 
@@ -11,6 +15,11 @@ use crate::sha256::{Sha256, parse_hex};
 pub const PLACE_BYTES: usize = 256 + 32;
 /// The file with the accounts, outside the folders of the accounts.
 pub const FILE: &str = "/user/accounts";
+/// The accounts for programs: the lines of [`FILE`] with [`SECRET`] in place of salt, hash and method,
+/// and `?` for a damaged line.
+pub const LIST: &str = "/proc/accounts";
+/// Salt of an account whose password only the file server can check.
+const SECRET: &str = "*";
 /// The swap file, which only the system may open.
 pub const SWAP: &str = "/user/.swap";
 /// Names in `/user` that are the same for all accounts: programs, packages, fonts and sounds that
@@ -31,14 +40,27 @@ pub const SHARED: [&str; 13] = [
     "tmp",
     "update",
 ];
+/// Those of them that only the system may open. Programs do not see them in `/user` either.
+const HIDDEN: [&str; 2] = [".swap", "accounts"];
 /// Longest name of an account.
 pub const NAME_MAX: usize = 16;
 /// Most accounts.
 pub const MAX: usize = 16;
 /// Longest password.
 pub const PASSWORD_MAX: usize = 64;
-/// Times the hash is computed again, so that guessing takes long.
+/// Times the old hash is computed again.
 const ROUNDS: u32 = 2000;
+/// The hash of new passwords: Argon2id (RFC 9106) with [`SLOW_KIB`] of memory, which is filled
+/// [`SLOW_PASSES`] times. OWASP recommends these numbers where memory is short.
+const METHOD: &str = "argon2id,m=7168,t=5,p=1";
+pub const SLOW_KIB: usize = 7168;
+pub const SLOW_PASSES: u32 = 5;
+
+pub type Salt = [u8; 16];
+pub type Hash = [u8; 32];
+/// Computes the slow hash of a password ([`METHOD`]). `None` if it is not known yet: then nothing
+/// is changed, the answer is `Later`, and the same request is made again when it is.
+pub type Slow<'a> = &'a mut dyn FnMut(&Salt, &str) -> Option<Hash>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Account<'a> {
@@ -46,6 +68,8 @@ pub struct Account<'a> {
     pub admin: bool,
     salt: &'a str,
     hash: &'a str,
+    /// [`METHOD`], or nothing for an old hash.
+    method: &'a str,
 }
 
 impl<'a> Account<'a> {
@@ -60,36 +84,74 @@ impl<'a> Account<'a> {
         };
         let salt = parts.next().unwrap_or("");
         let hash = parts.next().unwrap_or("");
-        let shape =
-            (salt.is_empty() && hash.is_empty()) || (salt.len() == 32 && parse_hex(hash).is_some());
+        let method = parts.next().unwrap_or("");
+        let shape = match (salt, hash) {
+            ("" | SECRET, "") => method.is_empty(),
+            _ => {
+                let salt = parse_hex(salt).map(|_: Salt| ());
+                let hash = parse_hex(hash).map(|_: Hash| ());
+                salt.and(hash).is_some() && matches!(method, "" | METHOD)
+            }
+        };
         shape.then_some(Self {
             name,
             admin,
             salt,
             hash,
+            method,
         })
     }
 
     pub fn has_password(&self) -> bool {
-        !self.hash.is_empty()
+        !self.salt.is_empty()
     }
 
-    /// Whether `password` opens the account. Without a password, only an empty one does.
-    pub fn check(&self, password: &str) -> bool {
+    /// Whether `password` opens the account. Without a password, only an empty one does. `None`:
+    /// later (see [`Slow`]).
+    pub fn check(&self, password: &str, slow: Slow) -> Option<bool> {
         if !self.has_password() {
-            return password.is_empty();
+            return Some(password.is_empty());
         }
-        let Some(expected) = parse_hex(self.hash) else {
-            return false;
+        let expected: Option<Hash> = parse_hex(self.hash);
+        let (Some(expected), true) = (expected, password.len() <= PASSWORD_MAX) else {
+            return Some(false);
+        };
+        let found = match self.method {
+            METHOD => slow(&parse_hex(self.salt)?, password)?,
+            _ => old_hash(self.salt, password),
         };
         // Compared in full, so that the time says nothing about the first wrong byte.
-        let found = hash(self.salt, password);
-        expected
-            .iter()
-            .zip(found)
-            .fold(0, |all, (a, b)| all | (a ^ b))
-            == 0
+        let differences = expected.iter().zip(found);
+        Some(differences.fold(0, |all, (a, b)| all | (a ^ b)) == 0)
     }
+
+    /// Whether the hash of the password is one from before 0.7.187.
+    pub fn is_old(&self) -> bool {
+        !self.hash.is_empty() && self.method.is_empty()
+    }
+
+    /// The line with a new hash of `password`, which must be the right one. `None`: later.
+    pub fn renewed(&self, password: &str, slow: Slow) -> Option<Line> {
+        let salt = parse_hex(self.salt)?;
+        let mut line = Line::start(self.name, self.admin);
+        line.push_password(&salt, &slow(&salt, password)?);
+        Some(line)
+    }
+
+    /// The line for [`LIST`].
+    pub fn public(&self) -> Line {
+        let mut line = Line::start(self.name, self.admin);
+        if self.has_password() {
+            line.push(SECRET.as_bytes());
+        }
+        line.push(b":");
+        line
+    }
+}
+
+/// Names in `/user` that all accounts share and that programs see.
+pub fn shared<'a>() -> impl Iterator<Item = &'a str> {
+    SHARED.into_iter().filter(|name| !HIDDEN.contains(name))
 }
 
 /// All accounts of the file, in its order.
@@ -114,6 +176,7 @@ pub fn opens_console(
     system: bool,
     name: &str,
     password: &str,
+    slow: Slow,
 ) -> Result<(), ConsoleRefusal> {
     if name.is_empty() {
         // A damaged file is not the same as none.
@@ -125,8 +188,12 @@ pub fn opens_console(
     let head = head(text).filter(|head| head.name == name);
     match head {
         Some(head) if !head.has_password() => Err(ConsoleRefusal::NoPassword),
-        Some(head) if head.check(password) => Ok(()),
-        _ => Err(ConsoleRefusal::Wrong),
+        Some(head) => match head.check(password, slow) {
+            Some(true) => Ok(()),
+            Some(false) => Err(ConsoleRefusal::Wrong),
+            None => Err(ConsoleRefusal::Later),
+        },
+        None => Err(ConsoleRefusal::Wrong),
     }
 }
 
@@ -138,6 +205,8 @@ pub enum ConsoleRefusal {
     NoPassword,
     /// The name is not the one of the head administrator, or the password is wrong.
     Wrong,
+    /// See [`Slow`].
+    Later,
 }
 
 impl ConsoleRefusal {
@@ -146,11 +215,12 @@ impl ConsoleRefusal {
             Self::NeedsName => -2,
             Self::NoPassword => -1,
             Self::Wrong => -13,
+            Self::Later => -11,
         }
     }
 }
 
-/// Makes guessing the password of the kernel console slow: after the third wrong one in a row, each
+/// Makes guessing a password slow: after the third wrong one in a row, each
 /// makes everybody wait twice as long, up to a minute.
 #[derive(Clone, Copy, Default)]
 pub struct Guard {
@@ -186,8 +256,8 @@ pub fn valid_name(name: &str) -> bool {
     first && rest && name.len() <= NAME_MAX && !SHARED.contains(&name) && name != "config"
 }
 
-/// Hash of a password with its salt: SHA-256, computed again [`ROUNDS`] times.
-fn hash(salt: &str, password: &str) -> [u8; 32] {
+/// Hash of a password from before 0.7.187: SHA-256, computed again [`ROUNDS`] times.
+fn old_hash(salt: &str, password: &str) -> [u8; 32] {
     let mut sum = Sha256::new();
     sum.update(salt.as_bytes());
     sum.update(password.as_bytes());
@@ -202,25 +272,19 @@ fn hash(salt: &str, password: &str) -> [u8; 32] {
     digest
 }
 
-/// Line of the file without its end. `seed` makes the salt, so it should differ every time.
-pub fn line(name: &str, admin: bool, password: &str, seed: u64) -> Line {
-    let mut line = Line::default();
-    line.push(name.as_bytes());
-    line.push(if admin { b":admin:" } else { b":user:" });
+/// Line of the file without its end. `seed` makes the salt, so it should differ every time. `None`:
+/// later (see [`Slow`]).
+pub fn line(name: &str, admin: bool, password: &str, seed: u64, slow: Slow) -> Option<Line> {
+    let mut line = Line::start(name, admin);
     if !password.is_empty() {
-        let mut salt = [0; 32];
         let mut sum = Sha256::new();
         sum.update(&seed.to_le_bytes());
         sum.update(name.as_bytes());
-        hex(&sum.finish()[..16], &mut salt);
-        let salt = core::str::from_utf8(&salt).unwrap_or("");
-        let mut digits = [0; 64];
-        hex(&hash(salt, password), &mut digits);
-        line.push(salt.as_bytes());
-        line.push(b":");
-        line.push(&digits);
+        let mut salt = [0; 16];
+        salt.copy_from_slice(&sum.finish()[..16]);
+        line.push_password(&salt, &slow(&salt, password)?);
     }
-    line
+    Some(line)
 }
 
 /// The file with one account changed: `new` replaces the line of its name, or is added. `None`
@@ -252,31 +316,43 @@ pub fn change(text: &str, name: &str, new: Option<&Line>, out: &mut [u8]) -> usi
     len
 }
 
-fn hex(bytes: &[u8], out: &mut [u8]) {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for (i, byte) in bytes.iter().enumerate() {
-        out[2 * i] = DIGITS[usize::from(byte >> 4)];
-        out[2 * i + 1] = DIGITS[usize::from(byte & 15)];
-    }
-}
+const LINE_MAX: usize = NAME_MAX + 8 + 32 + 1 + 64 + 1 + METHOD.len();
 
 /// One line of the file.
 #[derive(Clone, Copy)]
 pub struct Line {
-    bytes: [u8; NAME_MAX + 8 + 32 + 1 + 64],
+    bytes: [u8; LINE_MAX],
     len: usize,
 }
 
-impl Default for Line {
-    fn default() -> Self {
-        Self {
-            bytes: [0; NAME_MAX + 8 + 32 + 1 + 64],
+impl Line {
+    /// The name and kind of an account.
+    fn start(name: &str, admin: bool) -> Self {
+        let mut line = Self {
+            bytes: [0; LINE_MAX],
             len: 0,
+        };
+        line.push(name.as_bytes());
+        line.push(if admin { b":admin:" } else { b":user:" });
+        line
+    }
+
+    fn push_password(&mut self, salt: &Salt, hash: &Hash) {
+        self.push_hex(salt);
+        self.push(b":");
+        self.push_hex(hash);
+        self.push(b":");
+        self.push(METHOD.as_bytes());
+    }
+
+    fn push_hex(&mut self, bytes: &[u8]) {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        for byte in bytes {
+            let digits = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
+            self.push(&digits);
         }
     }
-}
 
-impl Line {
     fn push(&mut self, bytes: &[u8]) {
         let end = (self.len + bytes.len()).min(self.bytes.len());
         self.bytes[self.len..end].copy_from_slice(&bytes[..end - self.len]);
@@ -470,6 +546,8 @@ pub enum Refusal {
     LoggedIn,
     /// There are [`MAX`] accounts.
     Full,
+    /// See [`Slow`].
+    Later,
 }
 
 impl Refusal {
@@ -484,6 +562,7 @@ impl Refusal {
             Self::LastAdmin | Self::Yourself | Self::LoggedIn => -16,
             Self::Full => -28,
             Self::Head => -95,
+            Self::Later => -11,
         }
     }
 }
@@ -497,6 +576,7 @@ pub fn apply(
     change: Change,
     seed: u64,
     out: &mut [u8],
+    slow: Slow,
 ) -> Result<usize, Refusal> {
     let found = find(text, name);
     let admins = all(text).filter(|account| account.admin).count();
@@ -532,7 +612,7 @@ pub fn apply(
             if password.len() > PASSWORD_MAX {
                 return Err(Refusal::TooLong);
             }
-            Some(line(name, kind, password, seed))
+            Some(line(name, kind, password, seed, slow).ok_or(Refusal::Later)?)
         }
         Change::Remove => {
             let account = found.ok_or(Refusal::NotFound)?;
@@ -553,13 +633,13 @@ pub fn apply(
                 return Err(Refusal::TooLong);
             }
             if yourself {
-                if !account.check(old) {
+                if !account.check(old, slow).ok_or(Refusal::Later)? {
                     return Err(Refusal::WrongPassword);
                 }
             } else if !admin {
                 return Err(Refusal::NotAllowed);
             }
-            Some(line(name, account.admin, new, seed))
+            Some(line(name, account.admin, new, seed, slow).ok_or(Refusal::Later)?)
         }
         Change::Kind { admin: kind } => {
             let account = found.ok_or(Refusal::NotFound)?;
@@ -576,13 +656,9 @@ pub fn apply(
                 return Ok(change_same(text, out));
             }
             // The password stays: only the kind in the line changes.
-            let mut new = Line::default();
-            new.push(name.as_bytes());
-            new.push(if kind { b":admin:" } else { b":user:" });
-            if account.has_password() {
-                new.push(account.salt.as_bytes());
-                new.push(b":");
-                new.push(account.hash.as_bytes());
+            let mut new = Line::start(name, kind);
+            for part in [account.salt, ":", account.hash, ":", account.method] {
+                new.push(part.as_bytes());
             }
             Some(new)
         }
@@ -631,9 +707,9 @@ pub fn is_home(names: &Names, path: &str) -> bool {
 }
 
 /// Whether `caller` may do `access` on `path`. `names` are the accounts. Plain accounts may not
-/// change `/system` and `/user/linux`, look into the folders of other accounts, change `/user/accounts` directly
-/// (only through `MSG_VFS_ACCOUNT`) or format and eject disks; administrators may all of it
-/// except changing `/user/accounts` directly and `/system/guardian`.
+/// change `/system` and `/user/linux`, look into the folders of other accounts or format and eject
+/// disks; administrators may all of it except changing `/system/guardian`. Only the system opens the
+/// swap file and `/user/accounts`, which others change through `MSG_VFS_ACCOUNT`.
 pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bool {
     let session = match caller {
         Caller::System => return true,
@@ -654,11 +730,10 @@ pub fn allowed(caller: &Caller, names: &Names, path: &str, access: Access) -> bo
         // does anybody put another folder in the place of the one above.
         ("system", None | Some("guardian")) => access == Access::Read,
         ("system", _) => admin || access == Access::Read,
-        // Memory of all programs, also of other accounts.
-        ("user", Some(".swap")) => false,
+        // Memory of all programs, also of other accounts, and what is needed to guess passwords.
+        ("user", Some(name)) if HIDDEN.contains(&name) => false,
         // Programs that all accounts run.
         ("user", Some("linux" | "linux-systems")) => admin || access == Access::Read,
-        ("user", Some("accounts")) => access == Access::Read,
         ("user", Some(other)) if names.contains(other) && other != session.name() => admin,
         _ => true,
     }

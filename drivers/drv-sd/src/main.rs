@@ -17,8 +17,8 @@ use libdelta::delta_abi::{
     SD_REALTEK, SD_STANDARD, SVC_SD, SdIoPacket, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, port_create, port_recv_timeout, port_reply, println, service_register, sleep,
-    uptime_ms, usb_controller,
+    Result, Shm, may_use_sectors, port_create, port_recv_timeout, port_reply, println,
+    service_register, sleep, uptime_ms, usb_controller,
 };
 use libdelta_ui::sound::{self, Sound};
 use realtek::Realtek;
@@ -250,7 +250,11 @@ fn serve() -> Result<()> {
         };
         let mut reply = IpcMessage::new(MSG_SD_ACK);
         if let Some(mut request) = unpack_msg::<SdIoPacket>(&msg) {
-            let result = answer(&mut readers, msg.tag, &mut request);
+            let allowed = msg.tag == MSG_SD_INFO || may_use_sectors(msg.sender_pid);
+            let result = match allowed {
+                true => answer(&mut readers, msg.tag, &mut request),
+                false => Err(errno::EPERM),
+            };
             request.status = result.err().unwrap_or(0) as i32;
             reply = pack_msg(MSG_SD_ACK, &request);
         }

@@ -15,9 +15,13 @@ pub trait Method: Sync {
     /// Whether the account can be confirmed this way.
     fn suits(&self, account: &Account) -> bool;
 
-    /// Whether `proof` is right. A proof of another kind never is.
-    fn check(&self, account: &Account, proof: Proof) -> bool;
+    /// Whether `proof` is right. A proof of another kind never is. `passwords` asks whether a
+    /// password belongs to the account of that name.
+    fn check(&self, account: &Account, proof: Proof, passwords: Passwords) -> Result<bool, isize>;
 }
+
+/// Asks the file server, which alone has the hashes. An error is its code when it cannot tell.
+pub type Passwords<'a> = &'a dyn Fn(&str, &str) -> Result<bool, isize>;
 
 /// The password of the account, as for logging in.
 pub struct Password;
@@ -27,8 +31,11 @@ impl Method for Password {
         account.has_password()
     }
 
-    fn check(&self, account: &Account, proof: Proof) -> bool {
-        matches!(proof, Proof::Password(password) if account.has_password() && account.check(password))
+    fn check(&self, account: &Account, proof: Proof, passwords: Passwords) -> Result<bool, isize> {
+        match proof {
+            Proof::Password(password) if self.suits(account) => passwords(account.name, password),
+            _ => Ok(false),
+        }
     }
 }
 
@@ -40,8 +47,8 @@ impl Method for Presence {
         !account.has_password()
     }
 
-    fn check(&self, account: &Account, proof: Proof) -> bool {
-        self.suits(account) && matches!(proof, Proof::Presence | Proof::Password(""))
+    fn check(&self, account: &Account, proof: Proof, _: Passwords) -> Result<bool, isize> {
+        Ok(self.suits(account) && matches!(proof, Proof::Presence | Proof::Password("")))
     }
 }
 
@@ -49,32 +56,47 @@ impl Method for Presence {
 pub static METHODS: [&dyn Method; 2] = [&Password, &Presence];
 
 /// Whether any method that suits the account accepts `proof`.
-pub fn confirm(account: &Account, proof: Proof) -> bool {
-    let mut methods = METHODS.iter().filter(|method| method.suits(account));
-    methods.any(|method| method.check(account, proof))
+pub fn confirm(account: &Account, proof: Proof, passwords: Passwords) -> Result<bool, isize> {
+    let mut answer = Ok(false);
+    for method in METHODS.iter().filter(|method| method.suits(account)) {
+        match method.check(account, proof, passwords) {
+            Ok(false) => {}
+            Ok(true) => return Ok(true),
+            error => answer = error,
+        }
+    }
+    answer
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vfs_core::accounts::{self, find};
+    use vfs_core::accounts::find;
+
+    fn passwords(name: &str, password: &str) -> Result<bool, isize> {
+        Ok((name, password) == ("bob", "zażółć 7"))
+    }
 
     #[test]
     fn a_password_is_needed_where_there_is_one() {
-        let line = accounts::line("bob", true, "zażółć 7", 5);
-        let account = find(line.as_str(), "bob").expect("just made");
-        assert!(confirm(&account, Proof::Password("zażółć 7")));
+        let account = find("bob:admin:*:", "bob").expect("a good line");
+        let confirm = |proof| confirm(&account, proof, &passwords);
+        assert_eq!(confirm(Proof::Password("zażółć 7")), Ok(true));
         for wrong in ["", "zażółć", "zażółć 7 ", "ZAŻÓŁĆ 7"] {
-            assert!(!confirm(&account, Proof::Password(wrong)));
+            assert_eq!(confirm(Proof::Password(wrong)), Ok(false));
         }
-        assert!(!confirm(&account, Proof::Presence));
+        assert_eq!(confirm(Proof::Presence), Ok(false));
+        // The file server had no memory: that is not a wrong password.
+        let busy = super::confirm(&account, Proof::Password("zażółć 7"), &|_, _| Err(-12));
+        assert_eq!(busy, Err(-12));
     }
 
     #[test]
     fn a_button_is_enough_without_a_password() {
         let account = find("ann:admin::", "ann").expect("a good line");
-        assert!(confirm(&account, Proof::Presence));
-        assert!(confirm(&account, Proof::Password("")));
-        assert!(!confirm(&account, Proof::Password("guess")));
+        let confirm = |proof| confirm(&account, proof, &passwords);
+        assert_eq!(confirm(Proof::Presence), Ok(true));
+        assert_eq!(confirm(Proof::Password("")), Ok(true));
+        assert_eq!(confirm(Proof::Password("guess")), Ok(false));
     }
 }

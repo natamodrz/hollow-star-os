@@ -1,21 +1,34 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-//! Turns the fingers on a Synaptics touchpad into what a mouse would report.
+//! Turns the fingers on a touchpad into what a mouse would report. It knows those of Synaptics,
+//! Elantech and ALPS, and how to make them tell where the fingers are.
 //!
 //! One finger moves the pointer. Two fingers scroll, and so does one at the right edge. A tap is a
 //! click, one with two fingers a click with the right button. A tap and another touch drag.
 
+mod alps;
+mod elantech;
+mod line;
+mod synaptics;
+
+use core::fmt::{self, Display, Formatter};
+
+pub use line::{Line, reset};
+
+use alps::Alps;
+use elantech::Elantech;
+
 pub const LEFT: u8 = 1;
 pub const RIGHT: u8 = 2;
 
-/// Size of a packet.
-pub const LENGTH: usize = 6;
-/// Lighter touches do not count.
-const PRESSURE: u8 = 28;
-/// Touches that start behind this place scroll. The pad ends at about 5500.
-const RIGHT_EDGE: i32 = 5150;
-/// Units for one step of a wheel. A millimeter has about 90.
+/// Longest packet.
+const LENGTH: usize = 6;
+/// A touchpad that sends so many wrong bytes in a row is no touchpad.
+const MOST_WRONG: u32 = 200;
+/// How exact the places in a [`Frame`] are: about so many units for a millimeter.
+const UNITS: i32 = 88;
+/// Units for one step of a wheel.
 const STEP: i32 = 220;
 /// Longest touch that is a tap, and how far it may move.
 const TAP_MS: u64 = 180;
@@ -53,36 +66,188 @@ struct Contact {
     last: (i32, i32),
 }
 
-#[derive(Debug, Default)]
+/// Why a touchpad does not work as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// There is another device.
+    Absent,
+    /// The maker, and what the touchpad calls itself.
+    Unknown(&'static str, u32),
+    /// It has not accepted a command. It must be reset before it can be a mouse.
+    Failed,
+}
+
+/// What a packet says.
+enum Event {
+    Nothing,
+    Touch(Frame),
+    /// The stick between the keys. Positive numbers go right and down. Without buttons, they stay.
+    Stick {
+        x: i16,
+        y: i16,
+        buttons: Option<u8>,
+    },
+}
+
+/// What is on the pad.
+struct Frame {
+    fingers: u8,
+    /// Of the finger, or between them. Starts at the left and at the bottom.
+    place: (i32, i32),
+    /// Too wide for a finger.
+    palm: bool,
+    buttons: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    Synaptics,
+    Elantech(Elantech),
+    Alps(Alps),
+}
+
+/// A touchpad that tells where fingers are.
+#[derive(Debug)]
 pub struct Touchpad {
+    maker: Maker,
+    packet: [u8; LENGTH],
+    received: usize,
+    wrong: u32,
+    hand: Hand,
+}
+
+impl Display for Touchpad {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match &self.maker {
+            Maker::Synaptics => write!(f, "Synaptics touchpad"),
+            Maker::Elantech(pad) => write!(
+                f,
+                "Elantech touchpad (version {}, firmware {:06x})",
+                pad.version, pad.firmware
+            ),
+            Maker::Alps(pad) => write!(f, "ALPS touchpad (model {:04x})", pad.model),
+        }
+    }
+}
+
+impl Touchpad {
+    /// Makes the touchpad tell where fingers are, if there is a known one.
+    pub fn start(line: &mut dyn Line) -> Result<Self, Fault> {
+        let maker = match synaptics::start(line) {
+            Ok(()) => Maker::Synaptics,
+            Err(Fault::Absent) => match Elantech::start(line) {
+                Ok(pad) => Maker::Elantech(pad),
+                Err(Fault::Absent) => Maker::Alps(Alps::start(line)?),
+                Err(fault) => return Err(fault),
+            },
+            Err(fault) => return Err(fault),
+        };
+        Ok(Self::new(maker))
+    }
+
+    fn new(maker: Maker) -> Self {
+        Self {
+            hand: Hand::new(match &maker {
+                Maker::Synaptics => synaptics::EDGE,
+                Maker::Elantech(pad) => pad.edge(),
+                Maker::Alps(_) => alps::EDGE,
+            }),
+            maker,
+            packet: [0; LENGTH],
+            received: 0,
+            wrong: 0,
+        }
+    }
+
+    /// The touchpad does not do what it has promised.
+    pub const fn is_confused(&self) -> bool {
+        self.wrong > MOST_WRONG
+    }
+
+    /// Whether [`Self::tick`] must be called soon.
+    pub const fn waits(&self) -> bool {
+        self.hand.release.is_some()
+    }
+
+    /// Ends a tap when it is time.
+    pub fn tick(&mut self, now: u64, out: &mut dyn FnMut(Report)) {
+        self.hand.tick(now, out);
+    }
+
+    /// Takes the next byte.
+    pub fn byte(&mut self, byte: u8, now: u64, out: &mut dyn FnMut(Report)) {
+        let fits = match &self.maker {
+            Maker::Synaptics => synaptics::fits(byte, self.received),
+            Maker::Elantech(pad) => pad.fits(&self.packet, self.received, byte),
+            Maker::Alps(pad) => pad.fits(&self.packet, self.received, byte),
+        };
+        // Out of step: wait for the start of a packet.
+        if !fits {
+            self.received = 0;
+            self.wrong += 1;
+            return;
+        }
+        self.packet[self.received] = byte;
+        self.received += 1;
+        let length = match &self.maker {
+            Maker::Synaptics => LENGTH,
+            Maker::Elantech(pad) => pad.length(),
+            Maker::Alps(pad) => pad.length(&self.packet),
+        };
+        if self.received < length {
+            return;
+        }
+        (self.received, self.wrong) = (0, 0);
+        let event = match &mut self.maker {
+            Maker::Synaptics => synaptics::packet(&self.packet),
+            Maker::Elantech(pad) => pad.packet(&self.packet),
+            Maker::Alps(pad) => {
+                if pad.is_split(&self.packet) {
+                    self.received = 3;
+                }
+                pad.packet(&self.packet)
+            }
+        };
+        match event {
+            Event::Nothing => {}
+            Event::Touch(frame) => self.hand.frame(&frame, now, out),
+            Event::Stick { x, y, buttons } => self.hand.stick((x, y), buttons, out),
+        }
+    }
+}
+
+/// What the fingers do.
+#[derive(Debug)]
+struct Hand {
     contact: Option<Contact>,
+    /// Touches that start behind this place scroll.
+    edge: i32,
     /// Movement that was less than a pixel or a step of the wheel.
     rest: (i32, i32),
     scrolled: i32,
-    /// Buttons of the pad, and the one that a tap holds.
+    /// Buttons of the pad, those of its stick, and the one that a tap holds.
     buttons: u8,
+    of_stick: u8,
     tapped: u8,
     /// When that is released, unless another touch drags.
     release: Option<u64>,
 }
 
-/// Whether a byte can be at this place of a packet.
-pub const fn fits(byte: u8, place: usize) -> bool {
-    match place {
-        0 => byte & 0xC8 == 0x80,
-        3 => byte & 0xC8 == 0xC0,
-        _ => true,
+impl Hand {
+    const fn new(edge: i32) -> Self {
+        Self {
+            contact: None,
+            edge,
+            rest: (0, 0),
+            scrolled: 0,
+            buttons: 0,
+            of_stick: 0,
+            tapped: 0,
+            release: None,
+        }
     }
-}
 
-impl Touchpad {
-    /// Whether [`Self::tick`] must be called soon.
-    pub fn waits(&self) -> bool {
-        self.release.is_some()
-    }
-
-    /// Ends a tap when it is time.
-    pub fn tick(&mut self, now: u64, out: &mut dyn FnMut(Report)) {
+    fn tick(&mut self, now: u64, out: &mut dyn FnMut(Report)) {
         if self.release.is_some_and(|time| now >= time) {
             self.let_go(out);
         }
@@ -96,56 +261,58 @@ impl Touchpad {
 
     fn report(&self, report: Report, out: &mut dyn FnMut(Report)) {
         out(Report {
-            buttons: self.buttons | self.tapped,
+            buttons: self.buttons | self.of_stick | self.tapped,
             ..report
         });
     }
 
-    pub fn packet(&mut self, p: [u8; LENGTH], now: u64, out: &mut dyn FnMut(Report)) {
-        let width = (p[0] & 0x30) >> 2 | (p[0] & 0x04) >> 1 | (p[3] & 0x04) >> 2;
-        // The second finger, or another device.
-        if matches!(width, 2 | 3) {
-            return;
-        }
-        let part = |byte: u8, mask: u8, shift: u32| i32::from(byte & mask) << shift;
-        let x = part(p[3], 0x10, 8) | part(p[1], 0x0F, 8) | i32::from(p[4]);
-        let y = part(p[3], 0x20, 7) | part(p[1], 0xF0, 4) | i32::from(p[5]);
-        let fingers = match width {
-            _ if p[2] < PRESSURE => 0,
-            0 => 2,
-            1 => 3,
-            _ => 1,
-        };
-        self.tick(now, out);
-        let buttons = p[0] & (LEFT | RIGHT);
-        if buttons != self.buttons {
-            self.buttons = buttons;
-            self.report(Report::default(), out);
-        }
-        match (self.contact, fingers) {
-            (None, 0) => {}
-            (Some(contact), 0) => self.end(contact, now, out),
-            (None, _) => self.begin(fingers, width, (x, y), now),
-            (Some(contact), _) => self.movement(contact, fingers, (x, y), out),
+    fn stick(&mut self, way: (i16, i16), buttons: Option<u8>, out: &mut dyn FnMut(Report)) {
+        let buttons = buttons.unwrap_or(self.of_stick);
+        if way != (0, 0) || buttons != self.of_stick {
+            self.of_stick = buttons;
+            self.report(
+                Report {
+                    x: way.0,
+                    y: way.1,
+                    ..Report::default()
+                },
+                out,
+            );
         }
     }
 
-    fn begin(&mut self, fingers: u8, width: u8, place: (i32, i32), now: u64) {
+    fn frame(&mut self, frame: &Frame, now: u64, out: &mut dyn FnMut(Report)) {
+        self.tick(now, out);
+        if frame.buttons != self.buttons {
+            self.buttons = frame.buttons;
+            self.report(Report::default(), out);
+        }
+        match (self.contact, frame.fingers) {
+            (None, 0) => {}
+            (Some(contact), 0) => self.end(contact, now, out),
+            (None, _) => self.begin(frame, now),
+            (Some(contact), fingers) => self.movement(contact, fingers, frame.place, out),
+        }
+    }
+
+    fn begin(&mut self, frame: &Frame, now: u64) {
         // This touch drags what the tap holds.
         self.release = None;
-        let kind = match width {
-            12.. => Touch::Ignored,
-            _ if place.0 > RIGHT_EDGE && self.tapped == 0 => Touch::Edge,
-            _ => Touch::Move,
+        let kind = if frame.palm {
+            Touch::Ignored
+        } else if frame.place.0 > self.edge && self.tapped == 0 {
+            Touch::Edge
+        } else {
+            Touch::Move
         };
         (self.rest, self.scrolled) = ((0, 0), 0);
         self.contact = Some(Contact {
             kind,
-            fingers,
-            now: fingers,
+            fingers: frame.fingers,
+            now: frame.fingers,
             start: now,
             moved: 0,
-            last: place,
+            last: frame.place,
         });
     }
 
@@ -191,7 +358,7 @@ impl Touchpad {
             contact.moved += x.abs() + y.abs();
         }
         self.contact = Some(contact);
-        let held = self.buttons | self.tapped != 0;
+        let held = self.buttons | self.of_stick | self.tapped != 0;
         match contact.kind {
             _ if !steady => {}
             Touch::Edge => self.scroll(-y, out),

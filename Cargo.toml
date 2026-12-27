@@ -104,7 +104,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.191"
+version = "0.7.192"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

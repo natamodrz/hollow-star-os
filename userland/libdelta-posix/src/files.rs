@@ -15,7 +15,9 @@ use core::ptr::null_mut;
 use core::slice;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use libdelta::delta_abi::{IPC_MAX_DATA, errno as code};
+use libdelta::delta_abi::{
+    IPC_MAX_DATA, WATCH_ACCESS, WATCH_CLOSE_READ, WATCH_CLOSE_WRITE, WATCH_OPENED, errno as code,
+};
 use libdelta::{Shm, fs};
 
 use crate::large::{FROM as LARGE, Large, Windows};
@@ -120,6 +122,10 @@ struct File {
     whole: bool,
     /// It has no name any more, only a place in `/tmp` until the last descriptor closes.
     removed: bool,
+    /// Somebody wants to know what programs do with it (`inotify`).
+    watched: bool,
+    /// The file server got something to write, so it tells them about the end itself.
+    written: bool,
 }
 
 /// Version (4 bytes) and place (8 bytes) of a shared file.
@@ -144,6 +150,8 @@ impl File {
             saved: 0,
             whole: false,
             removed: false,
+            watched: false,
+            written: false,
         }
     }
 
@@ -267,6 +275,7 @@ impl File {
 
     fn save(&mut self) -> Result<(), isize> {
         if self.dirty {
+            self.written = true;
             if let Content::Large(file) = &mut self.content {
                 match file.flush(self.path.as_str()) {
                     Err(code::EOPNOTSUPP) => self.back_to_memory()?,
@@ -391,6 +400,13 @@ impl File {
                 _ => Ok(()),
             })
         };
+        if self.watched && !self.written && !self.removed {
+            let end = match self.flags & O_ACCMODE {
+                O_RDONLY => WATCH_CLOSE_READ,
+                _ => WATCH_CLOSE_WRITE,
+            };
+            fs::happened(path.as_str(), end);
+        }
         if self.removed && !open_files().any(|other| other.path.as_str() == path.as_str()) {
             let _ = fs::remove(path.as_str());
         }
@@ -518,6 +534,8 @@ pub fn forked() {
         }
         // What the original could not write is its own business, and so is what it removes.
         (file.dirty, file.removed) = (false, false);
+        // The original tells them.
+        file.watched = false;
     }
 }
 
@@ -783,6 +801,7 @@ fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
     if let Some(device) = device(name) {
         return Ok(device);
     }
+    fs::take_watched();
     let stat = fs::stat(name);
     if stat.as_ref().is_ok_and(|s| s.is_dir) {
         return Err(-21);
@@ -811,6 +830,10 @@ fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
     file.dirty = empty && stat.is_ok_and(|stat| stat.size > 0);
     if flags & O_APPEND != 0 {
         file.place = file.content.len();
+    }
+    file.watched = fs::take_watched();
+    if file.watched {
+        fs::happened(name, WATCH_OPENED);
     }
     add_file(file)
 }
@@ -1070,6 +1093,9 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
                         }
                     };
                     file.place += len;
+                    if file.watched && len > 0 {
+                        fs::happened(file.path.as_str(), WATCH_ACCESS);
+                    }
                     Ok(len)
                 })
             });
@@ -1563,6 +1589,9 @@ pub fn describe_one(what: Fd, out: &mut impl Write) -> fmt::Result {
                 Some(id) => write!(out, "{id}")?,
                 None => out.write_str("-")?,
             }
+            if file.watched {
+                out.write_str(",w")?;
+            }
             write!(out, ":{};", Name(file.path.as_str()))
         }
     }
@@ -1705,6 +1734,7 @@ fn inherited_file(text: &str) -> Option<Fd> {
     let mut file = File::new(path_from(name)?, Content::Unread, flags);
     file.place = numbers.next()?.parse().ok()?;
     file.note = numbers.next()?.parse().ok();
+    file.watched = numbers.next().is_some();
     add_file(file).ok()
 }
 

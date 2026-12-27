@@ -1,14 +1,15 @@
 //! `inotify`: a counter of `svc.pipe` whose list of paths and events is in the file server
 //! (`fs/src/watch.rs`), so that copies of a program share it, and changes by all programs count.
 //!
-//! What does not come: `IN_ACCESS`, `IN_ATTRIB`, `IN_OPEN` and `IN_CLOSE_NOWRITE`. A small file is
-//! written when a program closes it, so its `IN_MODIFY` and `IN_CLOSE_WRITE` come together.
+//! `IN_ATTRIB` does not come. A small file is written when a program closes it, so its `IN_MODIFY` and
+//! `IN_CLOSE_WRITE` come together. The file server does not see when files are opened, read and closed,
+//! so this library tells it about files that somebody watches (`files.rs`).
 
 use core::ffi::{c_char, c_int};
 
 use libdelta::delta_abi::{
-    COUNTER_NOTIFY, MSG_COUNTER_NEW, MSG_COUNTER_TIMER, PIPE_NOTIFY, WATCH_ADD, WATCH_END,
-    WATCH_OPEN, WATCH_READ, WATCH_REMOVE, WATCH_SIZE, errno as code,
+    COUNTER_NOTIFY, MSG_COUNTER_NEW, MSG_COUNTER_TIMER, PIPE_NOTIFY, WATCH_ADD, WATCH_ADD_FAR,
+    WATCH_END, WATCH_IS_DIR, WATCH_OPEN, WATCH_READ, WATCH_REMOVE, WATCH_SIZE, errno as code,
 };
 use libdelta::{Shm, fs};
 
@@ -72,11 +73,17 @@ pub unsafe extern "C" fn inotify_add_watch(fd: c_int, name: *const c_char, mask:
     let Some(path) = path::from_c(name) else {
         return fail(code::ENOENT);
     };
-    // Those have a server of their own, which does not hear of changes on the other computer.
-    if fs::is_network(path.as_str()) {
-        return fail(code::EOPNOTSUPP);
-    }
-    match fs::watch(WATCH_ADD, id, mask, path.as_str(), None) {
+    let path = path.as_str();
+    // Those have a server of their own, which tells the file server what programs here change.
+    let result = match fs::is_network(path) {
+        true => fs::stat(path).and_then(|stat| {
+            let folder = if stat.is_dir { WATCH_IS_DIR } else { 0 };
+            let mask = mask & !WATCH_IS_DIR | folder;
+            fs::watch(WATCH_ADD_FAR, id, mask, path, None)
+        }),
+        false => fs::watch(WATCH_ADD, id, mask, path, None),
+    };
+    match result {
         Ok((number, _)) => number as c_int,
         Err(error) => fail(error),
     }

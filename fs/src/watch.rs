@@ -4,9 +4,11 @@
 //! `svc.pipe`. That counter can be read as long as there are events that the program did not get.
 
 use delta_abi::{
-    WATCH_CLOSE_WRITE, WATCH_CREATE, WATCH_DELETE, WATCH_DELETE_SELF, WATCH_EVENTS, WATCH_IGNORED,
-    WATCH_IS_DIR, WATCH_MASK_ADD, WATCH_MASK_CREATE, WATCH_MODIFY, WATCH_MOVE_SELF,
-    WATCH_MOVED_FROM, WATCH_MOVED_TO, WATCH_ONE_SHOT, WATCH_ONLY_DIR, WATCH_OVERFLOW, errno,
+    MSG_VFS_CREATE, MSG_VFS_MKDIR, MSG_VFS_MODIFY, MSG_VFS_REMOVE, MSG_VFS_SHORTEN,
+    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, WATCH_ACCESS, WATCH_CLOSE_READ, WATCH_CLOSE_WRITE,
+    WATCH_CREATE, WATCH_DELETE, WATCH_DELETE_SELF, WATCH_EVENTS, WATCH_IGNORED, WATCH_IS_DIR,
+    WATCH_MASK_ADD, WATCH_MASK_CREATE, WATCH_MODIFY, WATCH_MOVE_SELF, WATCH_MOVED_FROM,
+    WATCH_MOVED_TO, WATCH_ONE_SHOT, WATCH_ONLY_DIR, WATCH_OPENED, WATCH_OVERFLOW, errno,
 };
 
 /// As many as there are counters in `svc.pipe`.
@@ -22,6 +24,37 @@ const ENOTDIR: isize = -20;
 const ENOSPC: isize = -28;
 
 type Result<T> = core::result::Result<T, isize>;
+
+/// What the file server does not see itself, so that programs must say it.
+pub const QUIET: u32 = WATCH_OPENED | WATCH_ACCESS | WATCH_CLOSE_READ | WATCH_CLOSE_WRITE;
+
+/// What a request changes, as `WATCH_*`. `size` and `offset` are those of the request, `before` is the
+/// size of the file or folder that was there.
+pub fn kinds(tag: u64, size: u32, offset: u64, before: Option<u64>) -> u32 {
+    let new = if before.is_some() { 0 } else { WATCH_CREATE };
+    match tag {
+        MSG_VFS_WRITE_FILE => new | written(before.is_some(), size as usize),
+        MSG_VFS_CREATE if before.is_some() => WATCH_MODIFY,
+        MSG_VFS_WRITE_AT if offset + u64::from(size) >= before.unwrap_or(0) => {
+            WATCH_MODIFY | WATCH_CLOSE_WRITE
+        }
+        MSG_VFS_WRITE_AT | MSG_VFS_MODIFY => WATCH_MODIFY,
+        // The end of many changes; the size stays.
+        MSG_VFS_SHORTEN if offset == u64::MAX => WATCH_CLOSE_WRITE,
+        MSG_VFS_SHORTEN => WATCH_MODIFY,
+        MSG_VFS_CREATE | MSG_VFS_MKDIR => new,
+        MSG_VFS_REMOVE => WATCH_DELETE,
+        _ => 0,
+    }
+}
+
+/// Files are written as a whole when a program closes them. An empty new one was only opened.
+pub fn written(before: bool, len: usize) -> u32 {
+    match before || len > 0 {
+        true => WATCH_MODIFY | WATCH_CLOSE_WRITE,
+        false => 0,
+    }
+}
 
 /// All zero is an unused one, for all structures here.
 #[repr(C)]
@@ -273,21 +306,39 @@ impl<'a> Watches<'a> {
 
     /// Whether somebody wants to know about `path`.
     pub fn is_watched(&self, path: &str) -> bool {
+        self.wanted(path) != 0
+    }
+
+    /// What somebody wants to know about `path`.
+    pub fn wanted(&self, path: &str) -> u32 {
         let Some(store) = self.store.as_ref().filter(|_| self.count > 0) else {
-            return false;
+            return 0;
         };
         let keys = [key(path), key(split(path).0)];
         store.watches[..self.count]
             .iter()
-            .any(|w| keys.contains(&w.key))
+            .filter(|w| keys.contains(&w.key))
+            .fold(0, |all, w| all | w.mask)
     }
 
     /// `path` was changed: `kinds` are `WATCH_*` for the folder it is in.
     pub fn changed(&mut self, path: &str, kinds: u32, is_dir: bool) {
-        for kind in [WATCH_CREATE, WATCH_MODIFY, WATCH_CLOSE_WRITE, WATCH_DELETE] {
+        let order = [
+            WATCH_CREATE,
+            WATCH_OPENED,
+            WATCH_ACCESS,
+            WATCH_MODIFY,
+            WATCH_CLOSE_WRITE,
+            WATCH_CLOSE_READ,
+            WATCH_DELETE,
+        ];
+        for kind in order {
             if kinds & kind != 0 {
                 self.inside(path, kind, is_dir, 0);
-                self.itself(path, kind);
+                match is_dir && kind & QUIET != 0 {
+                    true => self.tell(key(path), kind, kind | WATCH_IS_DIR, 0, ""),
+                    false => self.itself(path, kind),
+                }
             }
         }
     }
@@ -614,6 +665,42 @@ mod tests {
             (1, WATCH_MOVED_TO),
         ];
         assert_eq!(masks, expected);
+    }
+
+    #[test]
+    fn what_programs_say_about_files() {
+        let mut all = watches();
+        all.add(3, "a", ALL, true).unwrap();
+        all.add(3, "b/file", WATCH_ACCESS, false).unwrap();
+        assert_eq!(all.wanted("a/x") & QUIET, QUIET);
+        assert_eq!(all.wanted("b/file"), WATCH_ACCESS);
+        assert_eq!(all.wanted("b/other") | all.wanted("b"), 0);
+        all.changed("a/x", QUIET, false);
+        all.changed("a", WATCH_OPENED, true);
+        all.changed("b/file", QUIET, false);
+        let expected = [
+            event(1, WATCH_OPENED, "x"),
+            event(1, WATCH_ACCESS, "x"),
+            event(1, WATCH_CLOSE_WRITE, "x"),
+            event(1, WATCH_CLOSE_READ, "x"),
+            event(1, WATCH_OPENED | WATCH_IS_DIR, ""),
+            event(2, WATCH_ACCESS, ""),
+        ];
+        assert_eq!(read(&mut all, 3), expected);
+    }
+
+    #[test]
+    fn requests_change_files() {
+        let both = WATCH_MODIFY | WATCH_CLOSE_WRITE;
+        let write = |size, before| kinds(MSG_VFS_WRITE_FILE, size, 0, before);
+        assert_eq!(write(0, None), WATCH_CREATE);
+        assert_eq!(write(5, None), WATCH_CREATE | both);
+        assert_eq!(write(0, Some(5)), both);
+        assert_eq!(kinds(MSG_VFS_WRITE_AT, 10, 0, Some(20)), WATCH_MODIFY);
+        assert_eq!(kinds(MSG_VFS_WRITE_AT, 10, 10, Some(20)), both);
+        assert_eq!(kinds(MSG_VFS_SHORTEN, 0, u64::MAX, None), WATCH_CLOSE_WRITE);
+        assert_eq!(kinds(MSG_VFS_MKDIR, 0, 0, None), WATCH_CREATE);
+        assert_eq!(kinds(MSG_VFS_MKDIR, 0, 0, Some(0)), 0);
     }
 
     #[test]

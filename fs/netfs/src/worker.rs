@@ -17,6 +17,7 @@ use netdrive::{Address, Drive};
 
 use crate::mailbox::{CLOSED, CLOSING, Mailbox, OPEN};
 use crate::net::Internet;
+use crate::news::{Growing, News};
 use crate::{CHANGES, MAILBOXES, answer};
 
 const PAGE: usize = 4096;
@@ -128,13 +129,19 @@ fn serve(mailbox: &Mailbox, first: &IpcMessage, drive: &mut dyn Drive) -> Result
     CHANGES.fetch_add(1, Ordering::Relaxed);
     answer(first, VfsPacket::for_path(path.as_bytes()), Ok(()));
     let root = path.len();
+    let mut growing = Growing::default();
     loop {
         // The request before has its answer, but the drive stays in use.
         let msg = mailbox.receive();
         if let Some(mut packet) = unpack_msg::<VfsPacket>(&msg)
             && msg.tag != MSG_VFS_EJECT
         {
+            let asked = packet;
+            let news = News::new(drive, msg.tag, msg.sender_pid, &asked);
             let result = handle(drive, root, msg.tag, &mut packet);
+            if let Some(news) = news.filter(|_| result.is_ok()) {
+                news.tell(msg.tag, &asked, &mut packet, &mut growing);
+            }
             if result.is_ok() && is_change(msg.tag) {
                 CHANGES.fetch_add(1, Ordering::Relaxed);
             }

@@ -23,8 +23,8 @@ use libdelta::delta_abi::{
     MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_MODIFY, MSG_VFS_READ_FILE,
     MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_SHORTEN, MSG_VFS_STAT, MSG_VFS_STATFS,
     MSG_VFS_SYNC, MSG_VFS_WATCH, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB,
-    SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY, VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno,
-    kernel_console as ask, pack_msg, unpack_msg,
+    SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY, VFS_WATCHED, VFS_WRITE_SOON, VfsPacket,
+    VfsPartitionStat, errno, kernel_console as ask, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, port_create, port_recv, port_recv_timeout, port_reply, service_lookup,
@@ -208,6 +208,16 @@ fn serve() -> Result<()> {
                 let changes = matches!(msg.tag, MSG_VFS_WRITE_FILE | MSG_VFS_RENAME);
                 if changes && accounts && result.is_ok() {
                     files.read_accounts();
+                }
+                if let Ok(path) = path
+                    && result.is_ok()
+                    && matches!(
+                        msg.tag,
+                        MSG_VFS_STAT | MSG_VFS_READDIR | MSG_VFS_WRITE_FILE | MSG_VFS_CREATE
+                    )
+                    && watches::is_quiet(&watched, &files, path)
+                {
+                    packet.flags |= VFS_WATCHED;
                 }
                 packet.status = result.err().unwrap_or(0) as i32;
                 pack_msg(MSG_VFS_ACK, &packet)

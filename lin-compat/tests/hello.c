@@ -204,7 +204,8 @@ static void test_watch(void) {
     enum { WRITE = 1, OPEN = 2, CLOSE = 3, POLL = 7, IOCTL = 16, RENAME = 82, MKDIR = 83 };
     enum { RMDIR = 84, UNLINK = 87, ADD = 254, REMOVE = 255, INIT = 294, NOW = 04000 };
     const char *folder = "/tmp/watched", *old = "/tmp/watched/a", *new = "/tmp/watched/b";
-    unsigned masks[] = {0x100, 0x2, 0x8, 0x40, 0x80, 0x200}, room[256];
+    unsigned masks[] = {0x100, 0x20, 0x2, 0x8, 0x20, 0x1, 0x10, 0x40, 0x80, 0x200}, room[256];
+    enum { ALL = sizeof masks / sizeof *masks };
     call(UNLINK, (long)old, 0, 0, 0, 0, 0);
     call(UNLINK, (long)new, 0, 0, 0, 0, 0);
     call(RMDIR, (long)folder, 0, 0, 0, 0, 0);
@@ -218,22 +219,25 @@ static void test_watch(void) {
     long file = call(OPEN, (long)old, 0101, 0600, 0, 0, 0);
     call(WRITE, file, (long)"text", 4, 0, 0, 0);
     call(CLOSE, file, 0, 0, 0, 0, 0);
+    file = call(OPEN, (long)old, 0, 0, 0, 0, 0);
+    call(0, file, (long)room, 4, 0, 0, 0);
+    call(CLOSE, file, 0, 0, 0, 0, 0);
     call(RENAME, (long)old, (long)new, 0, 0, 0, 0);
     call(UNLINK, (long)new, 0, 0, 0, 0, 0);
     struct { int fd; short events, found; } wait = {fd, 1, 0};
     int size = 0;
     check(call(POLL, (long)&wait, 1, 1000, 0, 0, 0) == 1, "poll of inotify");
-    check(!call(IOCTL, fd, 0x541B, (long)&size, 0, 0, 0) && size == 6 * 32, "FIONREAD of inotify");
+    check(!call(IOCTL, fd, 0x541B, (long)&size, 0, 0, 0) && size == ALL * 32, "FIONREAD of inotify");
     check(call(0, fd, (long)room, 40, 0, 0, 0) == 32 && room[1] == masks[0], "one event");
     check(call(POLL, (long)&wait, 1, 1000, 0, 0, 0) == 1, "more events");
-    check(call(0, fd, (long)(room + 8), sizeof room - 32, 0, 0, 0) == 5 * 32, "read of inotify");
+    check(call(0, fd, (long)(room + 8), sizeof room - 32, 0, 0, 0) == (ALL - 1) * 32, "read of inotify");
     int good = 1;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < ALL; i++) {
         unsigned *event = room + 8 * i;
         good &= event[0] == watch && event[1] == masks[i] && event[3] == 16;
-        good &= ((char *)(event + 4))[0] == (i < 4 ? 'a' : 'b');
+        good &= ((char *)(event + 4))[0] == (i < ALL - 2 ? 'a' : 'b');
     }
-    check(good && room[26] && room[26] == room[34], "events of a file");
+    check(good && room[8 * ALL - 22] && room[8 * ALL - 22] == room[8 * ALL - 14], "events of a file");
     check(!call(POLL, (long)&wait, 1, 0, 0, 0, 0), "all events were read");
     check(!call(REMOVE, fd, watch, 0, 0, 0, 0), "inotify_rm_watch");
     check(call(0, fd, (long)room, sizeof room, 0, 0, 0) == 16 && room[1] == 0x8000, "IN_IGNORED");

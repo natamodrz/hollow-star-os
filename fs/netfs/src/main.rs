@@ -9,6 +9,7 @@
 
 mod mailbox;
 mod net;
+mod news;
 mod worker;
 
 use core::fmt::Write;

@@ -3,7 +3,9 @@
 use core::ffi::{c_char, c_int, c_long};
 use core::ptr::null_mut;
 
-use libdelta::delta_abi::errno as code;
+use libdelta::delta_abi::{
+    WATCH_ACCESS, WATCH_CLOSE_READ, WATCH_IS_DIR, WATCH_OPENED, errno as code,
+};
 use libdelta::{Shm, fs};
 
 use crate::files::{self, Fd};
@@ -232,8 +234,14 @@ pub extern "C" fn opendir(name: *const c_char) -> *mut core::ffi::c_void {
         fail(-24);
         return null_mut();
     };
+    fs::take_watched();
     match fs::list(path.as_str()) {
         Ok(list) => {
+            // All of it was read, and the server has nothing open.
+            if fs::take_watched() {
+                let all = WATCH_OPENED | WATCH_ACCESS | WATCH_CLOSE_READ | WATCH_IS_DIR;
+                fs::happened(path.as_str(), all);
+            }
             dirs()[slot] = Some(Dir {
                 list,
                 place: 0,

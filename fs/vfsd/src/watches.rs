@@ -1,15 +1,17 @@
 //! `MSG_VFS_WATCH`: programs that want to know about changes of files (`vfs_core::watch`).
 
+use core::fmt::{self, Write};
+
 use libdelta::delta_abi::{
     BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE, IpcMessage, MSG_COUNTER_TELL, MSG_VFS_BATCH,
-    MSG_VFS_CREATE, MSG_VFS_MKDIR, MSG_VFS_MODIFY, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_SHORTEN,
-    MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, PIPE_COUNTER, PIPE_NOTIFY, SVC_PIPE, VFS_LONG_PATH,
-    VfsPacket, WATCH_ADD, WATCH_CLOSE_WRITE, WATCH_CREATE, WATCH_DELETE, WATCH_END, WATCH_MODIFY,
-    WATCH_OPEN, WATCH_READ, WATCH_REMOVE, WATCH_SIZE, errno,
+    MSG_VFS_MKDIR, MSG_VFS_RENAME, NET_FOLDER, PIPE_COUNTER, PIPE_NOTIFY, SVC_PIPE, VFS_LONG_PATH,
+    VfsPacket, WATCH_ADD, WATCH_ADD_FAR, WATCH_CREATE, WATCH_DELETE, WATCH_END, WATCH_FAR,
+    WATCH_HAPPENED, WATCH_IS_DIR, WATCH_LOOK, WATCH_MOVED, WATCH_OPEN, WATCH_READ, WATCH_REMOVE,
+    WATCH_SIZE, errno,
 };
 use libdelta::{Result, Shm, port_try_send, process_user, service_lookup, vm_allocate};
 use vfs_core::batch::Step;
-use vfs_core::watch::{Store, Watches};
+use vfs_core::watch::{QUIET, Store, Watches, kinds, written};
 use vfs_core::{Entry, WHOLE_PATH};
 
 use crate::{Files, PAGE};
@@ -42,8 +44,35 @@ impl Whole {
         copy
     }
 
+    /// One that is on a network drive if it starts with [`NET_FOLDER`].
+    fn anywhere(files: &Files, path: &str) -> Self {
+        let far = path.strip_prefix(NET_FOLDER);
+        let Some(rest) = far.filter(|rest| rest.is_empty() || rest.starts_with('/')) else {
+            return Self::new(files, path);
+        };
+        let mut whole = Self([0; WHOLE_PATH], 0);
+        // As `svc.netfs` writes them. One that is too long matches nothing.
+        let _ = write!(
+            whole,
+            "{WATCH_FAR}{}{}",
+            files.user(),
+            rest.trim_end_matches('/')
+        );
+        whole
+    }
+
     fn as_str(&self) -> &str {
         core::str::from_utf8(&self.0[..self.1]).unwrap_or("")
+    }
+}
+
+impl Write for Whole {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.1 + text.len();
+        let place = self.0.get_mut(self.1..end).ok_or(fmt::Error)?;
+        place.copy_from_slice(text.as_bytes());
+        self.1 = end;
+        Ok(())
     }
 }
 
@@ -69,16 +98,20 @@ pub fn answer(
     if what == WATCH_OPEN {
         return watches.open(id, value, user, pid);
     }
+    if matches!(what, WATCH_HAPPENED | WATCH_MOVED | WATCH_LOOK) {
+        return happened(watches, files, packet, path, what, user == 0);
+    }
     watches.check(id, user, pid)?;
     match what {
+        WATCH_ADD_FAR => {
+            prepare(watches)?;
+            let whole = Whole::anywhere(files, path);
+            let is_dir = value & WATCH_IS_DIR != 0;
+            packet.offset = watches.add(id, whole.as_str(), value, is_dir)? as u64;
+        }
         WATCH_ADD => {
             let entry = files.stat(path).map_err(vfs_core::disk::Error::errno)?;
-            if watches.needs_memory() {
-                watches.give(memory()?);
-            }
-            if watches.is_full() {
-                forget_lost(watches);
-            }
+            prepare(watches)?;
             let whole = Whole::new(files, path);
             packet.offset = watches.add(id, whole.as_str(), value, entry.is_dir)? as u64;
         }
@@ -91,6 +124,56 @@ pub fn answer(
         WATCH_SIZE => packet.size = watches.bytes(id) as u32,
         WATCH_END => watches.end(id),
         _ => return Err(errno::EINVAL),
+    }
+    Ok(())
+}
+
+/// Makes room for a path.
+fn prepare(watches: &mut Watches) -> Result<()> {
+    if watches.needs_memory() {
+        watches.give(memory()?);
+    }
+    if watches.is_full() {
+        forget_lost(watches);
+    }
+    Ok(())
+}
+
+/// What a program did with a file, or what `svc.netfs` (`system`) asks and says.
+fn happened(
+    watches: &mut Watches,
+    files: &mut Files,
+    packet: &mut VfsPacket,
+    path: &str,
+    what: u64,
+    system: bool,
+) -> Result<()> {
+    let value = (packet.offset >> 32) as u32;
+    let far = path.starts_with(WATCH_FAR);
+    if far && !system || what != WATCH_HAPPENED && !far {
+        return Err(errno::EPERM);
+    }
+    match what {
+        _ if !watches.has_paths() => packet.offset = 0,
+        WATCH_LOOK => packet.offset = watches.wanted(path).into(),
+        WATCH_MOVED => {
+            let memory = Shm::open(packet.shm_id as usize)?;
+            let mut copy = [0; WHOLE_PATH];
+            let target = memory.get(..packet.size as usize).ok_or(errno::EINVAL)?;
+            let copy = copy.get_mut(..target.len()).ok_or(errno::EINVAL)?;
+            copy.copy_from_slice(target);
+            let target = core::str::from_utf8(copy).map_err(|_| errno::EINVAL)?;
+            watches.moved(path, target, value & 1 != 0, value & 2 != 0);
+        }
+        _ => {
+            let is_dir = value & WATCH_IS_DIR != 0;
+            if far {
+                watches.changed(path, value, is_dir);
+            } else {
+                let whole = Whole::anywhere(files, path);
+                watches.changed(whole.as_str(), value & QUIET, is_dir);
+            }
+        }
     }
     Ok(())
 }
@@ -210,38 +293,17 @@ pub fn done(
         } => (path.as_str(), before, target),
     };
     let is_dir = before.as_ref().is_some_and(|entry| entry.is_dir);
-    let there = before.is_some();
-    let size = before.as_ref().map_or(0, |entry| entry.size);
-    let kinds = match tag {
-        MSG_VFS_WRITE_FILE => new(there) | written(there, packet.size as usize),
-        MSG_VFS_CREATE if there => WATCH_MODIFY,
-        MSG_VFS_CREATE => WATCH_CREATE,
-        MSG_VFS_WRITE_AT if packet.offset + u64::from(packet.size) >= size => {
-            WATCH_MODIFY | WATCH_CLOSE_WRITE
-        }
-        MSG_VFS_WRITE_AT | MSG_VFS_MODIFY => WATCH_MODIFY,
-        // The end of many changes; the size stays.
-        MSG_VFS_SHORTEN if packet.offset == u64::MAX => WATCH_CLOSE_WRITE,
-        MSG_VFS_SHORTEN => WATCH_MODIFY,
-        MSG_VFS_MKDIR => return watches.changed(name, new(there), true),
-        MSG_VFS_REMOVE => WATCH_DELETE,
-        MSG_VFS_RENAME => {
-            if let Some((target, replaced)) = target {
-                watches.moved(name, target.as_str(), is_dir, *replaced);
-            }
-            return;
-        }
-        _ => return,
-    };
-    watches.changed(name, kinds, is_dir);
+    if let Some((target, replaced)) = target {
+        return watches.moved(name, target.as_str(), is_dir, *replaced);
+    }
+    let size = before.as_ref().map(|entry| entry.size);
+    let kinds = kinds(tag, packet.size, packet.offset, size);
+    watches.changed(name, kinds, is_dir || tag == MSG_VFS_MKDIR);
 }
 
-/// Files are written as a whole when a program closes them. An empty new one was only opened.
-fn written(before: bool, len: usize) -> u32 {
-    match before || len > 0 {
-        true => WATCH_MODIFY | WATCH_CLOSE_WRITE,
-        false => 0,
-    }
+/// Whether a program should say what it does with a file (`VFS_WATCHED`).
+pub fn is_quiet(watches: &Watches, files: &Files, path: &str) -> bool {
+    watches.has_paths() && watches.wanted(Whole::new(files, path).as_str()) & QUIET != 0
 }
 
 /// Calls `act` with the number of each step of `MSG_VFS_BATCH`, its kind (`BATCH_*`), its

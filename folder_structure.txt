@@ -47,7 +47,7 @@ hollow-star-os/
 │   ├── src/sha256.rs         # SHA-256 for checking update files
 │   ├── examples/mkdisk.rs    # Creates disk and USB stick images, and installs on a copy of a disk
 │   ├── netdrive/             # Clients for network drives without a heap: ftp.rs, smb.rs (SMB 2), ntlm.rs (NTLMv2), with host tests
-│   ├── netfs/                # Ring-3 server of network drives (svc.netfs): /net/<name>, one thread for each drive
+│   ├── netfs/                # Ring-3 server of network drives (svc.netfs): /net/<name>, one thread for each drive, news.rs (changes for inotify)
 │   ├── swapd/                # Ring-3 pager: keeps the swap file /user/.swap for the kernel
 │   └── vfsd/                 # Ring-3 file server (svc.vfs); counters.rs: what programs and disks read and wrote, growing.rs: spare room of files that grow, watches.rs: tells programs about changes (fs/src/batch.rs: many files at once)
 ├── userland/

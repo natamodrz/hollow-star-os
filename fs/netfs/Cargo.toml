@@ -14,3 +14,4 @@ bench = false
 libcrypto = { path = "../../userland/libcrypto" }
 libdelta = { path = "../../userland/libdelta" }
 netdrive = { path = "../netdrive" }
+vfs-core = { path = ".." }

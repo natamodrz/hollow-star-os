@@ -211,16 +211,37 @@ pub const WATCH_READ: u64 = 3;
 pub const WATCH_SIZE: u64 = 4;
 /// Nobody has the counter any more.
 pub const WATCH_END: u64 = 5;
+/// As [`WATCH_ADD`], for a path on a network drive that the program has found there. The value has
+/// [`WATCH_IS_DIR`] too if it is a folder.
+pub const WATCH_ADD_FAR: u64 = 6;
+/// The value has what the program did with the file: [`WATCH_OPENED`], [`WATCH_ACCESS`],
+/// [`WATCH_CLOSE_READ`], [`WATCH_CLOSE_WRITE`], and [`WATCH_IS_DIR`]. Programs in C say this for files
+/// whose replies had [`VFS_WATCHED`]. `svc.netfs` says all changes this way, with paths that start
+/// with [`WATCH_FAR`].
+pub const WATCH_HAPPENED: u64 = 7;
+/// Only for `svc.netfs`: the path is now the one in the `Shm` (`size` bytes). The value has 1 for a
+/// folder and 2 if there was another file before.
+pub const WATCH_MOVED: u64 = 8;
+/// Only for `svc.netfs`. Reply: `offset` = what somebody wants to know about the path, 0 for nothing.
+pub const WATCH_LOOK: u64 = 9;
+/// Paths of network drives between `svc.netfs` and `svc.vfs`: `net:<user>/<drive>/<path>`, as every
+/// account has drives of its own.
+pub const WATCH_FAR: &str = "net:";
 /// Events and other bits, as those of `inotify` on Linux.
+pub const WATCH_ACCESS: u32 = 0x1;
 pub const WATCH_MODIFY: u32 = 0x2;
 pub const WATCH_CLOSE_WRITE: u32 = 0x8;
+/// `IN_CLOSE_NOWRITE`.
+pub const WATCH_CLOSE_READ: u32 = 0x10;
+/// `IN_OPEN`.
+pub const WATCH_OPENED: u32 = 0x20;
 pub const WATCH_MOVED_FROM: u32 = 0x40;
 pub const WATCH_MOVED_TO: u32 = 0x80;
 pub const WATCH_CREATE: u32 = 0x100;
 pub const WATCH_DELETE: u32 = 0x200;
 pub const WATCH_DELETE_SELF: u32 = 0x400;
 pub const WATCH_MOVE_SELF: u32 = 0x800;
-/// All that a program can ask for. Some of them never come.
+/// All that a program can ask for. `IN_ATTRIB` (4) never comes.
 pub const WATCH_EVENTS: u32 = 0xFFF;
 pub const WATCH_OVERFLOW: u32 = 0x4000;
 pub const WATCH_IGNORED: u32 = 0x8000;
@@ -1055,6 +1076,9 @@ pub const VFS_LONG_PATH: usize = 256;
 /// Bit of `VfsPacket::flags` in `MSG_VFS_WRITE_AT` (Standard edition): the answer comes before the
 /// data is safe from a power failure, which is faster.
 pub const VFS_WRITE_SOON: u8 = 1;
+/// Bit of `VfsPacket::flags` in replies about a file (Standard edition): somebody wants to know when
+/// it is opened, read or closed ([`WATCH_HAPPENED`]).
+pub const VFS_WATCHED: u8 = 4;
 /// Bit of `VfsPacket::flags` (Standard edition): the path has more than [`VFS_MAX_PATH`] bytes and
 /// is in shared memory. `VfsPacket::path` starts with the number of that memory (`u64`).
 pub const VFS_PATH_IN_MEMORY: u8 = 2;

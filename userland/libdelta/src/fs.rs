@@ -1,5 +1,7 @@
 //! Files, served by `svc.vfs`.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use delta_abi::{
     BATCH_HEAD, BATCH_MAKE_DIR, BATCH_REMOVE, BATCH_WRITE, LOGIN_ALL_OUT, LOGIN_LOCK,
     MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_BATCH, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
@@ -7,11 +9,15 @@ use delta_abi::{
     MSG_VFS_MODIFY, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
     MSG_VFS_SHORTEN, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WATCH, MSG_VFS_WRITE_AT,
     MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_LONG_PATH, VFS_MAX_PATH,
-    VFS_PATH_IN_MEMORY, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
+    VFS_PATH_IN_MEMORY, VFS_WATCHED, VfsPacket, VfsPartitionStat, WATCH_HAPPENED, errno, pack_msg,
+    unpack_msg,
 };
 
 pub use crate::new_file::NewFile;
 use crate::{Result, Shm, port_call, service_lookup};
+
+/// See [`take_watched`].
+static WATCHED: AtomicBool = AtomicBool::new(false);
 
 /// Longest file that can be read or written at once.
 pub const MAX_FILE: usize = 16 * 1024 * 1024;
@@ -306,6 +312,17 @@ pub fn watch(
     Ok((reply.offset, reply.size))
 }
 
+/// Whether a file that this program asked about since the last call is watched by somebody who wants to
+/// know what programs do with it.
+pub fn take_watched() -> bool {
+    WATCHED.swap(false, Ordering::Relaxed)
+}
+
+/// Tells those that watch `path` what this program did with it (`WATCH_OPENED` and others).
+pub fn happened(path: &str, kinds: u32) {
+    let _ = watch(WATCH_HAPPENED, 0, kinds, path, None);
+}
+
 /// Waits until all changes made so far survive a power failure. Otherwise the file server collects
 /// changes in `/user` for about a second, as that is much faster.
 pub fn sync() -> Result<()> {
@@ -585,6 +602,9 @@ fn request_to(
     }
     let reply = port_call(vfs, &pack_msg(tag, &packet))?;
     let reply: VfsPacket = unpack_msg(&reply).ok_or(errno::EIO)?;
+    if reply.flags & VFS_WATCHED != 0 {
+        WATCHED.store(true, Ordering::Relaxed);
+    }
     match reply.status {
         0 => Ok(reply),
         error => Err(error as isize),

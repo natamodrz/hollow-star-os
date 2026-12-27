@@ -758,6 +758,11 @@ impl<D: Disk> Vfs<D> {
         }
     }
 
+    /// The account of [`Self::select`].
+    pub fn user(&self) -> u32 {
+        self.user
+    }
+
     pub fn names(&self) -> &Names {
         &self.names
     }

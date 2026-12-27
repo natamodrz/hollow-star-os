@@ -106,6 +106,7 @@ speed_t cfgetispeed(const struct termios *t) { return t->c_ispeed; }
 int cfsetospeed(struct termios *t, speed_t s) { t->c_ospeed = s; return 0; }
 int cfsetispeed(struct termios *t, speed_t s) { t->c_ispeed = s; return 0; }
 
+int __delta_watch_size(int fd);
 int __delta_pty_size(int fd, unsigned short *columns, unsigned short *rows, int set);
 
 int ioctl(int fd, unsigned long request, ...) {
@@ -129,6 +130,11 @@ int ioctl(int fd, unsigned long request, ...) {
         return 0;
     }
     if (request == FIONREAD && out && !isatty(fd)) {
+        int size = __delta_watch_size(fd);
+        if (size >= 0) {
+            *(int *)out = size;
+            return 0;
+        }
         char waiting[4096];
         ssize_t count = recv(fd, waiting, sizeof waiting, MSG_PEEK | MSG_DONTWAIT);
         if (count < 0 && errno != EAGAIN) return -1;

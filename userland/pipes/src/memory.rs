@@ -9,7 +9,7 @@ use libdelta::{
 
 const EFBIG: isize = -27;
 pub const NAME: usize = 64;
-const MAPPERS: usize = 8;
+const MAPPERS: usize = 32;
 const PAGE: usize = 4096;
 /// As the kernel allows for one region.
 const LARGEST: u64 = 128 * 1024 * 1024;
@@ -71,6 +71,11 @@ impl Memory {
 
     pub fn mapped(&self) -> bool {
         self.mappers.iter().any(|(_, count)| *count > 0)
+    }
+
+    /// How often it is mapped.
+    pub fn maps(&self) -> u32 {
+        self.mappers.iter().map(|(_, count)| count).sum()
     }
 
     pub fn used(&self) -> bool {

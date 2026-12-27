@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -164,4 +165,13 @@ long linux_priority(int policy, int most) {
     enum { OTHER, FIFO, ROUND, BATCH, IDLE = 5, DEADLINE };
     if (policy == FIFO || policy == ROUND) return most ? 99 : 1;
     return policy == OTHER || policy == BATCH || policy == IDLE || policy == DEADLINE ? 0 : -EINVAL;
+}
+
+/* `inotify_add_watch`. Symbolic links are files here, so their folder tells about them. */
+long linux_watch(int fd, const char *path, unsigned mask) {
+    char real[PATH_LENGTH];
+    long kind = find_file(AT_FDCWD, path, !(mask & IN_DONT_FOLLOW), real);
+    if (kind < 0) return kind;
+    if (kind == MISSING) return -ENOENT;
+    return result(inotify_add_watch(fd, real, mask));
 }

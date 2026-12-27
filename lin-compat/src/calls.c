@@ -11,8 +11,10 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <sys/random.h>
 #include <sys/select.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -260,6 +262,10 @@ static long call(struct frame *f) {
     case 26: return linux_msync(a, b);
     case 27: return linux_mincore(a, b, P(c));
     case 28: return 0; /* madvise: only advice */
+    case 29: return result(shmget(a, b, c));
+    case 30: return result((long)shmat(a, P(b), c));
+    case 31: return result(shmctl(a, b, P(c)));
+    case 67: return result(shmdt(P(a)));
     case 32: {
         long copy = result(dup(a));
         if (copy >= 0) folder_copied(a, copy);
@@ -507,6 +513,10 @@ static long call(struct frame *f) {
     case 235:
     case 261:
     case 280: return 0; /* utime, utimes, futimesat, utimensat: files get the time when they are written */
+    case 253: return result(inotify_init1(0));
+    case 294: return result(inotify_init1(a));
+    case 254: return linux_watch(a, P(b), c);
+    case 255: return result(inotify_rm_watch(a, b));
     case 257: return linux_open(a, P(b), c, d);
     case 258: return make_folder(a, P(b), c);
     case 262: return linux_stat(a, P(b), P(c), d);

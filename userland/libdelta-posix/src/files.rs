@@ -22,7 +22,7 @@ use crate::large::{FROM as LARGE, Large, Windows};
 use crate::memory::{free, realloc};
 use crate::path::{self, Path};
 use crate::socket::{POLLIN, POLLOUT};
-use crate::{Global, events, fail, memory, pipe, signal, socket};
+use crate::{Global, events, fail, memory, notify, pipe, signal, socket};
 
 pub const MOST: usize = 256;
 const FILES: usize = 64;
@@ -1029,6 +1029,12 @@ pub extern "C" fn read(fd: c_int, out: *mut c_void, count: usize) -> isize {
             Ok(len) => len as isize,
             Err(error) => fail(error) as isize,
         },
+        Some(Fd::Counter { id, nonblock }) if notify::is_one(id) => {
+            match notify::read(id, nonblock, out) {
+                Ok(len) => len as isize,
+                Err(error) => fail(error) as isize,
+            }
+        }
         Some(Fd::Counter { id, nonblock }) => match events::take(id, nonblock, out) {
             Ok(len) => len as isize,
             Err(error) => fail(error) as isize,
@@ -1148,6 +1154,9 @@ pub extern "C" fn close(fd: c_int) -> c_int {
         }
         Fd::Listener { id, .. } | Fd::Memory { id } | Fd::Counter { id, .. } => {
             pipe::close(id, false);
+            if matches!(what, Fd::Counter { .. }) && notify::is_one(id) {
+                notify::closed(id);
+            }
             0
         }
         Fd::Epoll(slot) => {

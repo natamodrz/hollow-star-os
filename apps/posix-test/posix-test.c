@@ -23,7 +23,9 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/inotify.h>
 #include <sys/select.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/timerfd.h>
@@ -1429,6 +1431,50 @@ static void streams(void) {
     check(freopen("/dev/full.none", "r", stdin) == NULL && fopen("/user/none.tmp", "r") == NULL, "files that are not there");
 }
 
+/* Changes of files that another program makes, and memory of System V between two programs. */
+static void other_programs(void) {
+    const char *folder = "/tmp/posix-watched", *name = "/tmp/posix-watched/file";
+    union {
+        struct inotify_event event;
+        char bytes[512];
+    } got;
+    unlink(name);
+    rmdir(folder);
+    mkdir(folder, 0700);
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    int watch = inotify_add_watch(fd, folder, IN_CREATE | IN_CLOSE_WRITE | IN_DELETE);
+    check(fd >= 0 && watch > 0, "inotify_add_watch");
+    int id = shmget(IPC_PRIVATE, 6000, IPC_CREAT | 0600);
+    volatile int *shared = shmat(id, NULL, 0);
+    check(id >= 0 && shared != (void *)-1 && !shared[1499], "shmget and shmat");
+    if (fd < 0 || shared == (void *)-1) return;
+    pid_t pid = fork();
+    if (!pid) {
+        int file = open(name, O_CREAT | O_WRONLY, 0600);
+        write(file, "x", 1);
+        close(file);
+        shared[1499] = 77;
+        _exit(unlink(name));
+    }
+    struct pollfd wait = {fd, POLLIN, 0};
+    check(poll(&wait, 1, 3000) == 1, "poll of inotify");
+    int status = -1, bytes = 0;
+    waitpid(pid, &status, 0);
+    check(status == 0 && shared[1499] == 77, "memory that another program wrote");
+    check(!ioctl(fd, FIONREAD, &bytes) && bytes == 96, "FIONREAD of inotify");
+    ssize_t count = read(fd, &got, sizeof got);
+    check(count == 96 && got.event.mask == IN_CREATE && !strcmp(got.event.name, "file"),
+          "events of another program");
+    check(read(fd, &got, sizeof got) == -1 && errno == EAGAIN, "no more events");
+    struct shmid_ds about;
+    check(!shmctl(id, IPC_STAT, &about) && about.shm_segsz == 6000 && about.shm_nattch == 1 &&
+              about.shm_cpid == getpid(),
+          "shmctl");
+    check(!shmctl(id, IPC_RMID, NULL) && !shmdt((void *)shared), "end of shared memory");
+    close(fd);
+    rmdir(folder);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
@@ -1459,6 +1505,7 @@ int main(int argc, char **argv) {
         local_sockets();
         shared_memory();
         events();
+        other_programs();
         killed_programs();
         pseudoterminals();
         processes();
@@ -1750,6 +1797,7 @@ int main(int argc, char **argv) {
     local_sockets();
     shared_memory();
     events();
+    other_programs();
     killed_programs();
     pseudoterminals();
     for_commands();

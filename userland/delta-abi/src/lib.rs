@@ -193,6 +193,42 @@ pub const MSG_VFS_SYNC: u64 = 0x38B;
 /// until the computer is restarted. `EBUSY` while one of them runs, `EPERM` for other accounts. The
 /// path is empty. Standard edition.
 pub const MSG_VFS_LINUX: u64 = 0x38C;
+/// Changes of files for `inotify` (Standard edition). `offset` has the place of a counter of
+/// [`COUNTER_NOTIFY`] in its lowest 8 bits, one of `WATCH_OPEN` to `WATCH_END` in the next 8, and in
+/// its upper half a value. The path is empty except for `WATCH_ADD`.
+pub const MSG_VFS_WATCH: u64 = 0x38F;
+/// The counter is new. The value is its serial number.
+pub const WATCH_OPEN: u64 = 0;
+/// Watches the path; the value has the events and other bits of `inotify_add_watch`. Reply: `offset` =
+/// number of the watch.
+pub const WATCH_ADD: u64 = 1;
+/// Ends the watch whose number is the value.
+pub const WATCH_REMOVE: u64 = 2;
+/// Reads events (`struct inotify_event`) to the `Shm`, which has room for `size` bytes. Reply: `size` =
+/// bytes, 0 if there are no events.
+pub const WATCH_READ: u64 = 3;
+/// Reply: `size` = how many bytes could be read.
+pub const WATCH_SIZE: u64 = 4;
+/// Nobody has the counter any more.
+pub const WATCH_END: u64 = 5;
+/// Events and other bits, as those of `inotify` on Linux.
+pub const WATCH_MODIFY: u32 = 0x2;
+pub const WATCH_CLOSE_WRITE: u32 = 0x8;
+pub const WATCH_MOVED_FROM: u32 = 0x40;
+pub const WATCH_MOVED_TO: u32 = 0x80;
+pub const WATCH_CREATE: u32 = 0x100;
+pub const WATCH_DELETE: u32 = 0x200;
+pub const WATCH_DELETE_SELF: u32 = 0x400;
+pub const WATCH_MOVE_SELF: u32 = 0x800;
+/// All that a program can ask for. Some of them never come.
+pub const WATCH_EVENTS: u32 = 0xFFF;
+pub const WATCH_OVERFLOW: u32 = 0x4000;
+pub const WATCH_IGNORED: u32 = 0x8000;
+pub const WATCH_ONLY_DIR: u32 = 0x0100_0000;
+pub const WATCH_MASK_CREATE: u32 = 0x1000_0000;
+pub const WATCH_MASK_ADD: u32 = 0x2000_0000;
+pub const WATCH_IS_DIR: u32 = 0x4000_0000;
+pub const WATCH_ONE_SHOT: u32 = 0x8000_0000;
 /// Creates or replaces a file with the data.
 pub const BATCH_WRITE: u32 = 1;
 /// Creates a folder unless it exists.
@@ -469,6 +505,8 @@ pub const PIPE_REPLACE: u32 = 4;
 pub const PIPE_MEMORY: u32 = 0x4000;
 /// `eventfd` and `timerfd`: numbers with this bit.
 pub const PIPE_COUNTER: u32 = 0x2000;
+/// In the number of a counter of [`COUNTER_NOTIFY`].
+pub const PIPE_NOTIFY: u32 = 0x1000;
 /// New memory without bytes, or that with a name: `data` = [`MEMORY_CREATE`] and the others
 /// (`u32`), then the name, which belongs to an account. Reply: `flags` = its number.
 pub const MSG_MEMORY_OPEN: u64 = 0x7AE;
@@ -479,7 +517,7 @@ pub const MSG_MEMORY_UNLINK: u64 = 0x7AF;
 pub const MSG_MEMORY_MAP: u64 = 0x7B0;
 pub const MSG_MEMORY_UNMAP: u64 = 0x7B1;
 /// Size of the memory `flags`, after changing it to the `u64` in `data` if there is one. Reply:
-/// `data` = size (`u64`).
+/// `data` = size (`u64`) and how often it is mapped (`u32`).
 pub const MSG_MEMORY_SIZE: u64 = 0x7B2;
 /// Moves the place in the memory as `lseek`: `data` = whence (`u32`), offset (`i64`). Reply:
 /// `data` = place (`u64`).
@@ -497,6 +535,9 @@ pub const MSG_COUNTER_TIMER: u64 = 0x7B6;
 pub const MSG_COUNTER_TAKE: u64 = 0x7B7;
 /// Adds to a counter: `data` = `u64`, then `mode` as above for when it is full.
 pub const MSG_COUNTER_ADD: u64 = 0x7B8;
+/// The file server has events for the counter `flags` of [`COUNTER_NOTIFY`] with the serial number in
+/// `data` (`u32`). There is no reply.
+pub const MSG_COUNTER_TELL: u64 = 0x7BB;
 /// The process `data[1..5]` (`u32`) has one end of the caller from now on: `flags` and `data[0]` as
 /// in [`MSG_PIPE_CLOSE`]. After starting a program with it, so that its ends close when it is
 /// killed.
@@ -522,6 +563,9 @@ pub const MEMORY_SEALABLE: u32 = 8;
 pub const COUNTER_EVENT: u32 = 0;
 pub const COUNTER_SEMAPHORE: u32 = 1;
 pub const COUNTER_TIMER: u32 = 2;
+/// Of `inotify`: only [`MSG_COUNTER_TELL`] sets it. Its number has [`PIPE_NOTIFY`] too, and the reply to
+/// [`MSG_COUNTER_NEW`] has its serial number in `data` (`u32`).
+pub const COUNTER_NOTIFY: u32 = 3;
 
 /// The start of `data` in requests of `svc.pipe` with shared memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

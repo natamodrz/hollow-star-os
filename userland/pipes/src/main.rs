@@ -10,15 +10,16 @@
 use core::cell::UnsafeCell;
 
 use libdelta::delta_abi::{
-    COUNTER_TIMER, IPC_MAX_DATA, IpcMessage, MEMORY_CREATE, MEMORY_EMPTY, MEMORY_NEW,
-    MEMORY_SEALABLE, MSG_COUNTER_ADD, MSG_COUNTER_NEW, MSG_COUNTER_TIMER, MSG_MEMORY_MAP,
-    MSG_MEMORY_OPEN, MSG_MEMORY_SEAL, MSG_MEMORY_SEEK, MSG_MEMORY_SIZE, MSG_MEMORY_UNLINK,
-    MSG_MEMORY_UNMAP, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
-    MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
-    MSG_PIPE_PTY, MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE,
-    PIPE_COUNTER, PIPE_INLINE, PIPE_LISTENER, PIPE_MEMORY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK,
-    PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE, PIPE_WHOLE, PTY_GROUP, PTY_NEW,
-    PTY_SIZE, PipeBlock, SVC_PIPE, errno,
+    COUNTER_NOTIFY, COUNTER_TIMER, IPC_MAX_DATA, IpcMessage, MEMORY_CREATE, MEMORY_EMPTY,
+    MEMORY_NEW, MEMORY_SEALABLE, MSG_COUNTER_ADD, MSG_COUNTER_NEW, MSG_COUNTER_TELL,
+    MSG_COUNTER_TIMER, MSG_MEMORY_MAP, MSG_MEMORY_OPEN, MSG_MEMORY_SEAL, MSG_MEMORY_SEEK,
+    MSG_MEMORY_SIZE, MSG_MEMORY_UNLINK, MSG_MEMORY_UNMAP, MSG_PIPE_ACCEPT, MSG_PIPE_BIND,
+    MSG_PIPE_CLOSE, MSG_PIPE_CONNECT, MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE,
+    MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL, MSG_PIPE_PTY, MSG_PIPE_READ, MSG_PIPE_RECEIVE,
+    MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_COUNTER, PIPE_INLINE, PIPE_LISTENER,
+    PIPE_MEMORY, PIPE_NOTIFY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST,
+    PIPE_POLL_MS, PIPE_REPLACE, PIPE_WHOLE, PTY_GROUP, PTY_NEW, PTY_SIZE, PipeBlock, SVC_PIPE,
+    errno,
 };
 use libdelta::{
     net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
@@ -365,6 +366,13 @@ impl State {
                     .unwrap_or_else(|code| status(request, code)),
             ),
             MSG_COUNTER_NEW..=MSG_COUNTER_ADD => self.about_counter(request),
+            MSG_COUNTER_TELL => {
+                if let Some(counter) = self.counter(id) {
+                    counter.tell(long(&request.data, 0) as u32);
+                    serve_counter(counter);
+                }
+                None
+            }
             MSG_PIPE_READ | MSG_PIPE_WRITE | MSG_PIPE_SEND | MSG_PIPE_RECEIVE => {
                 if self.pipe(id).is_none() {
                     return done(errno::EBADF);
@@ -959,13 +967,20 @@ impl State {
                 if len >= 8 {
                     memory.resize(long(data, 0))?;
                 }
+                // Without programs that have just ended.
+                memory.sweep();
+                reply.data[8..12].copy_from_slice(&memory.maps().to_le_bytes());
                 memory.size()
             }
             MSG_MEMORY_SEEK => memory.seek(word, long(data, 4) as i64)?,
             _ => u64::from(memory.seal(word)?),
         };
         reply.data[..8].copy_from_slice(&value.to_le_bytes());
-        reply.len = 8;
+        reply.len = if request.tag == MSG_MEMORY_SIZE {
+            12
+        } else {
+            8
+        };
         Ok(reply)
     }
 
@@ -988,8 +1003,10 @@ impl State {
     // Counters.
 
     fn counter(&mut self, id: u32) -> Option<&mut Counter> {
-        let place = (id & !PIPE_COUNTER) as usize;
+        let place = (id & !(PIPE_COUNTER | PIPE_NOTIFY)) as usize;
         let found = self.counters.get_mut(place).filter(|c| c.users > 0);
+        let notifies = id & PIPE_NOTIFY != 0;
+        let found = found.filter(|c| (c.kind == COUNTER_NOTIFY) == notifies);
         let counter = found.filter(|_| id & PIPE_COUNTER != 0)?;
         counter.look(uptime_ms());
         Some(counter)
@@ -1003,10 +1020,17 @@ impl State {
                 return done(EMFILE);
             };
             self.counters[place] = Counter::new(u32::from(data[0]), long(data, 4));
-            let id = place as u32 | PIPE_COUNTER;
+            let counter = &self.counters[place];
+            let mut id = place as u32 | PIPE_COUNTER;
+            if counter.kind == COUNTER_NOTIFY {
+                id |= PIPE_NOTIFY;
+            }
+            let mut reply = status(request, id as isize);
+            reply.data[..4].copy_from_slice(&counter.serial.to_le_bytes());
+            reply.len = 4;
             self.uses.forget(id);
             self.uses.change(request.sender_pid as u32, (id, false), 1);
-            return done(id as isize);
+            return Some(reply);
         }
         let Some(counter) = self.counter(request.flags) else {
             return done(errno::EBADF);
@@ -1027,7 +1051,7 @@ impl State {
             return Some(reply);
         }
         let now = match request.tag {
-            MSG_COUNTER_ADD if counter.kind == COUNTER_TIMER => return done(errno::EINVAL),
+            MSG_COUNTER_ADD if !counter.is_open() => return done(errno::EINVAL),
             MSG_COUNTER_ADD => data[8],
             _ => data[0],
         };

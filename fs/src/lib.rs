@@ -19,6 +19,7 @@ pub mod proc;
 pub mod releases;
 pub mod sha256;
 pub mod table;
+pub mod watch;
 
 use core::fmt::{self, Write};
 
@@ -34,6 +35,10 @@ use disk::{Disk, Error, Partition, Result, SECTOR, Unflushed, u16_at, u32_at};
 use ext2::Ext2;
 use fat32::Fat32;
 use iso9660::Iso9660;
+
+const USER: &str = "user/";
+/// Room for [`Vfs::whole_path`].
+pub const WHOLE_PATH: usize = USER.len() + accounts::PLACE_BYTES;
 
 pub const MAX_DISKS: usize = 4;
 /// Disks that can be plugged in later. Their numbers follow those of the others.
@@ -898,15 +903,43 @@ impl<D: Disk> Vfs<D> {
         data: &[u8],
         allowed: &dyn Fn(&str, bool) -> bool,
     ) -> Result<()> {
+        let batch = self.steps(path, data, allowed);
+        self.on(path, |fs, disk, _| fs.batch(disk, &batch))
+    }
+
+    /// The steps of a [`Self::batch`].
+    pub fn steps<'a>(
+        &self,
+        path: &'a str,
+        data: &'a [u8],
+        allowed: &'a dyn Fn(&str, bool) -> bool,
+    ) -> Batch<'a> {
         let mount = path.trim_start_matches('/').split('/').next();
-        let batch = Batch {
+        Batch {
             data,
             mount: mount.unwrap_or(""),
             session: self.session,
             names: self.names,
             allowed,
+        }
+    }
+
+    /// The one name of `path` for all accounts, without `/` at its ends.
+    pub fn whole_path<'a>(&self, path: &'a str, buffer: &'a mut [u8; WHOLE_PATH]) -> &'a str {
+        let path = path.trim_matches('/');
+        let rest = match path.strip_prefix("user") {
+            Some("") => "",
+            Some(rest) if rest.starts_with('/') => &rest[1..],
+            _ => return path,
         };
-        self.on(path, |fs, disk, _| fs.batch(disk, &batch))
+        let mut place = [0; accounts::PLACE_BYTES];
+        let place = accounts::place(self.session.as_ref(), &self.names, rest, &mut place);
+        let len = USER.len() + place.len();
+        buffer[..USER.len()].copy_from_slice(USER.as_bytes());
+        buffer[USER.len()..len].copy_from_slice(place.as_bytes());
+        core::str::from_utf8(&buffer[..len])
+            .unwrap_or(path)
+            .trim_end_matches('/')
     }
 
     /// Moves a file or directory to a free path on the same partition.

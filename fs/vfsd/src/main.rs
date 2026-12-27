@@ -10,6 +10,7 @@ mod disk;
 mod growing;
 mod programs;
 mod usb;
+mod watches;
 
 use core::cell::RefCell;
 
@@ -21,8 +22,8 @@ use libdelta::delta_abi::{
     MSG_VFS_BATCH, MSG_VFS_CHANGES, MSG_VFS_CONSOLE, MSG_VFS_CREATE, MSG_VFS_EJECT, MSG_VFS_FORMAT,
     MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR, MSG_VFS_MODIFY, MSG_VFS_READ_FILE,
     MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME, MSG_VFS_SHORTEN, MSG_VFS_STAT, MSG_VFS_STATFS,
-    MSG_VFS_SYNC, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB, SVC_VFS,
-    VFS_LONG_PATH, VFS_PATH_IN_MEMORY, VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno,
+    MSG_VFS_SYNC, MSG_VFS_WATCH, MSG_VFS_WRITE_AT, MSG_VFS_WRITE_FILE, SVC_BLK, SVC_SD, SVC_USB,
+    SVC_VFS, VFS_LONG_PATH, VFS_PATH_IN_MEMORY, VFS_WRITE_SOON, VfsPacket, VfsPartitionStat, errno,
     kernel_console as ask, pack_msg, unpack_msg,
 };
 use libdelta::{
@@ -35,11 +36,14 @@ use vfs_core::deltafs::Waiting;
 use vfs_core::disk::{CACHE_BYTES, Cached, Error, LARGE_BYTES, MOST_LARGE};
 use vfs_core::proc::Reader;
 use vfs_core::table::Table;
+use vfs_core::watch::Watches;
 use vfs_core::{MAX_DISKS, PARTITION_FAT32, Vfs, linux};
 
 const PAGE: usize = 4096;
 /// How often the drives are asked for their disc.
 const DISC_CHECK_MS: u64 = 2000;
+/// Programs that watch files are told again after so long if `svc.pipe` had no time.
+const TELL_MS: usize = 10;
 /// Changes in `/user` are written after so long without another request...
 const IDLE_MS: usize = 200;
 /// ...and at the latest after this time.
@@ -85,6 +89,7 @@ fn serve() -> Result<()> {
     start_linux(&mut files);
     let mut usb = Usb::new(&buffer)?;
     let mut changes = Changes::new();
+    let mut watched = Watches::new();
     let mut growing = Growing::new();
     let mut guard = Guard::default();
     let mut next_disc_check = uptime_ms() + DISC_CHECK_MS;
@@ -107,11 +112,15 @@ fn serve() -> Result<()> {
             Some(_) => Some(IDLE_MS),
             None => growing.wait_ms(uptime_ms()),
         };
+        let limit = match watches::tell(&mut watched) {
+            true => Some(limit.map_or(TELL_MS, |limit| limit.min(TELL_MS))),
+            false => limit,
+        };
         let msg = match limit {
             None => port_recv(port)?,
             Some(limit) => match port_recv_timeout(port, limit) {
                 Err(errno::EAGAIN) => {
-                    if waits_since.take().is_some() {
+                    if limit > TELL_MS && waits_since.take().is_some() {
                         lost = lost.and(files.sync());
                     }
                     continue;
@@ -140,8 +149,19 @@ fn serve() -> Result<()> {
                 let mut long = [0; VFS_LONG_PATH];
                 let copy = packet;
                 let path = path(&copy, buffer_id, &mut long);
-                let result = match permitted(&files, &caller, msg.tag, path) {
+                let allowed = permitted(&files, &caller, msg.tag, path);
+                let plan = match path {
+                    Ok(path) if allowed.is_ok() && is_change(msg.tag) => {
+                        watches::plan(&watched, &mut files, msg.tag, &copy, path)
+                    }
+                    _ => watches::Plan::Nothing,
+                };
+                let result = match allowed {
                     Err(code) => Err(code),
+                    Ok(()) if msg.tag == MSG_VFS_WATCH => path.and_then(|path| {
+                        let who = (user, msg.sender_pid);
+                        watches::answer(&mut watched, &mut files, &mut packet, path, who)
+                    }),
                     Ok(()) if msg.tag == MSG_VFS_EJECT => {
                         path.and_then(|path| match files.drive_of(path) {
                             Some(drive) => eject_disc(&mut files, drive),
@@ -175,6 +195,7 @@ fn serve() -> Result<()> {
                         _ => growing.forget(user, path),
                     }
                     changes.add(path.as_bytes(), msg.sender_pid);
+                    watches::done(&mut watched, &mut files, msg.tag, &copy, path, &plan);
                     if msg.tag == MSG_VFS_RENAME
                         && let Ok(target) = Shm::open(packet.shm_id as usize)
                     {
@@ -193,6 +214,8 @@ fn serve() -> Result<()> {
             }
             _ => IpcMessage::new(MSG_VFS_ACK),
         };
+        // Before the answer, so that the counter is ready when the program looks at it again.
+        watches::tell(&mut watched);
         let _ = port_reply(&msg, &reply);
         if !files.is_waiting() {
             waits_since = None;
@@ -387,6 +410,9 @@ fn permitted(files: &Files, caller: &Caller, tag: u64, path: Result<&str>) -> Re
                 _ => Err(errno::EPERM),
             };
         }
+        // Except for new paths, only its own list.
+        MSG_VFS_WATCH if *caller != Caller::Nobody && path == Ok("") => return Ok(()),
+        MSG_VFS_WATCH => Access::Read,
         MSG_VFS_LOGIN | MSG_VFS_CHANGES if *caller == Caller::System => return Ok(()),
         MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE if *caller != Caller::Nobody => return Ok(()),
         MSG_VFS_LOGIN | MSG_VFS_CHANGES | MSG_VFS_ACCOUNT | MSG_VFS_CONSOLE => {

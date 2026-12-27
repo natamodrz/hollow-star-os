@@ -1,6 +1,8 @@
 //! `eventfd` and `timerfd`: numbers that programs wait for.
 
-use libdelta::delta_abi::{COUNTER_SEMAPHORE, COUNTER_TIMER, IpcMessage};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use libdelta::delta_abi::{COUNTER_NOTIFY, COUNTER_SEMAPHORE, COUNTER_TIMER, IpcMessage};
 
 const WAITING: usize = 8;
 
@@ -16,6 +18,8 @@ pub struct Counter {
     /// The next end of a timer (`uptime_ms`), or 0, and the time between later ones, or 0.
     next: u64,
     every: u64,
+    /// Of `COUNTER_NOTIFY`: tells it from other ones that had its number.
+    pub serial: u32,
     pub waiting: [Option<IpcMessage>; WAITING],
 }
 
@@ -28,18 +32,22 @@ impl Counter {
         changes: 0,
         next: 0,
         every: 0,
+        serial: 0,
         waiting: [None; WAITING],
     };
 
     /// The first value of a timer is its clock.
     pub fn new(kind: u32, value: u64) -> Self {
+        static SERIAL: AtomicU32 = AtomicU32::new(1);
         let timer = kind == COUNTER_TIMER;
+        let empty = timer || kind == COUNTER_NOTIFY;
         Self {
             users: 1,
             kind,
             clock: if timer { value as u8 } else { 0 },
-            value: if timer { 0 } else { value },
+            value: if empty { 0 } else { value },
             changes: 1,
+            serial: SERIAL.fetch_add(1, Ordering::Relaxed),
             ..Self::EMPTY
         }
     }
@@ -79,7 +87,20 @@ impl Counter {
 
     /// Whether 1 can be added.
     pub fn has_room(&self) -> bool {
-        self.kind != COUNTER_TIMER && self.value < u64::MAX - 1
+        self.is_open() && self.value < u64::MAX - 1
+    }
+
+    /// Whether programs may add to it.
+    pub fn is_open(&self) -> bool {
+        !matches!(self.kind, COUNTER_TIMER | COUNTER_NOTIFY)
+    }
+
+    /// The file server has events for the counter with this serial number.
+    pub fn tell(&mut self, serial: u32) {
+        if self.kind == COUNTER_NOTIFY && self.serial == serial {
+            self.value = 1;
+            self.changes = self.changes.wrapping_add(1);
+        }
     }
 
     pub fn take(&mut self) -> Option<u64> {

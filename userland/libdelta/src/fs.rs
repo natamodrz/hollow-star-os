@@ -5,7 +5,7 @@ use delta_abi::{
     MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_BATCH, MSG_VFS_CONSOLE, MSG_VFS_CREATE,
     MSG_VFS_EJECT, MSG_VFS_FORMAT, MSG_VFS_LABEL, MSG_VFS_LINUX, MSG_VFS_LOGIN, MSG_VFS_MKDIR,
     MSG_VFS_MODIFY, MSG_VFS_READ_FILE, MSG_VFS_READDIR, MSG_VFS_REMOVE, MSG_VFS_RENAME,
-    MSG_VFS_SHORTEN, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WRITE_AT,
+    MSG_VFS_SHORTEN, MSG_VFS_STAT, MSG_VFS_STATFS, MSG_VFS_SYNC, MSG_VFS_WATCH, MSG_VFS_WRITE_AT,
     MSG_VFS_WRITE_FILE, NET_FOLDER, SVC_NETFS, SVC_VFS, VFS_LONG_PATH, VFS_MAX_PATH,
     VFS_PATH_IN_MEMORY, VfsPacket, VfsPartitionStat, errno, pack_msg, unpack_msg,
 };
@@ -290,6 +290,20 @@ impl Batch {
         let path = path.map_err(|_| errno::EINVAL)?;
         request_at(MSG_VFS_BATCH, path, len as u64, Some(&self.memory)).map(drop)
     }
+}
+
+/// Asks about the list with the counter `id` (`WATCH_*`, see `MSG_VFS_WATCH`). Returns the offset and the
+/// size of the answer.
+pub fn watch(
+    what: u64,
+    id: u32,
+    value: u32,
+    path: &str,
+    memory: Option<(&Shm, usize)>,
+) -> Result<(u64, u32)> {
+    let offset = u64::from(id & 0xFF) | what << 8 | u64::from(value) << 32;
+    let reply = request_to(SVC_VFS, MSG_VFS_WATCH, path, offset, memory)?;
+    Ok((reply.offset, reply.size))
 }
 
 /// Waits until all changes made so far survive a power failure. Otherwise the file server collects

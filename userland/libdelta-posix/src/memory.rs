@@ -263,7 +263,7 @@ const PROT_WRITE: c_int = 2;
 const PROT_EXEC: c_int = 4;
 const MAP_SHARED: c_int = 0x01;
 const MAP_ANONYMOUS: c_int = 0x20;
-const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
+pub const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
 const MAX_MAPS: usize = 64;
 
 #[derive(Clone, Copy)]
@@ -323,7 +323,7 @@ impl Mapped {
 }
 
 /// Number of new memory: without a name, or that called `name`.
-fn open_memory(name: &[u8], flags: u32) -> Result<u32, isize> {
+pub fn open_memory(name: &[u8], flags: u32) -> Result<u32, isize> {
     let mut data = [0; IPC_MAX_DATA];
     let len = 4 + name.len();
     data[..4].copy_from_slice(&flags.to_le_bytes());
@@ -596,7 +596,7 @@ fn keep(map: Map) -> Result<(), isize> {
 }
 
 /// Maps the shared memory `id`, or new memory that only copies of this program get (`fork`).
-fn map_shared(id: Option<u32>, length: usize, offset: i64) -> Result<*mut u8, isize> {
+pub fn map_shared(id: Option<u32>, length: usize, offset: i64) -> Result<*mut u8, isize> {
     let offset = usize::try_from(offset).map_err(|_| code::EINVAL)?;
     let end = offset.checked_add(length).ok_or(code::EINVAL)?;
     if !offset.is_multiple_of(PAGE) {

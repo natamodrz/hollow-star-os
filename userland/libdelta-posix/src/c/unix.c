@@ -13,6 +13,7 @@
 #include <grp.h>
 #include <libgen.h>
 #include <poll.h>
+#include <sys/ipc.h>
 #include <sys/select.h>
 #include <strings.h>
 #include <pwd.h>
@@ -451,6 +452,14 @@ int mknod(const char *path, mode_t mode, dev_t device) {
     (void)device;
     return unsupported();
 }
+/* As usual, from the number of the file and that of its disk. */
+key_t ftok(const char *path, int project) {
+    struct stat info;
+    if (stat(path, &info)) return -1;
+    return (key_t)((unsigned)(project & 0xFF) << 24 | (unsigned)(info.st_dev & 0xFF) << 16 |
+                   (unsigned)(info.st_ino & 0xFFFF));
+}
+
 int mkfifo(const char *path, mode_t mode) { return mknod(path, mode, 0); }
 const char *delta_program_path(void);
 

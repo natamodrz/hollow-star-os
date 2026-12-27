@@ -134,6 +134,7 @@ long linux_copy_range(int from, int64_t *from_place, int to, int64_t *to_place, 
                       unsigned flags);
 long linux_mknod(int folder, const char *path, unsigned mode);
 long linux_priority(int policy, int most);
+long linux_watch(int fd, const char *path, unsigned mask);
 struct epoll_event;
 long linux_epoll_ctl(int fd, int what, int of, struct epoll_event *event);
 /* `mask` is one of Linux, or null. */

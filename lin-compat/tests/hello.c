@@ -199,6 +199,85 @@ static void test_simple(void) {
     check(call(PERSONALITY, 0, 0, 0, 0, 0, 0) == 0x40000, "personality");
 }
 
+/* What programs hear about the files in a folder. */
+static void test_watch(void) {
+    enum { WRITE = 1, OPEN = 2, CLOSE = 3, POLL = 7, IOCTL = 16, RENAME = 82, MKDIR = 83 };
+    enum { RMDIR = 84, UNLINK = 87, ADD = 254, REMOVE = 255, INIT = 294, NOW = 04000 };
+    const char *folder = "/tmp/watched", *old = "/tmp/watched/a", *new = "/tmp/watched/b";
+    unsigned masks[] = {0x100, 0x2, 0x8, 0x40, 0x80, 0x200}, room[256];
+    call(UNLINK, (long)old, 0, 0, 0, 0, 0);
+    call(UNLINK, (long)new, 0, 0, 0, 0, 0);
+    call(RMDIR, (long)folder, 0, 0, 0, 0, 0);
+    check(!call(MKDIR, (long)folder, 0700, 0, 0, 0, 0), "mkdir");
+    long fd = call(INIT, NOW, 0, 0, 0, 0, 0);
+    check(fd >= 0 && call(INIT, 1, 0, 0, 0, 0, 0) == -22, "inotify_init1");
+    check(call(ADD, fd, (long)"/tmp/no-such-file", 0xFFF, 0, 0, 0) == -2, "watch of nothing");
+    long watch = call(ADD, fd, (long)folder, 0xFFF, 0, 0, 0);
+    check(watch > 0 && call(ADD, fd, (long)folder, 0xFFF, 0, 0, 0) == watch, "inotify_add_watch");
+    check(call(0, fd, (long)room, sizeof room, 0, 0, 0) == -11, "no events yet");
+    long file = call(OPEN, (long)old, 0101, 0600, 0, 0, 0);
+    call(WRITE, file, (long)"text", 4, 0, 0, 0);
+    call(CLOSE, file, 0, 0, 0, 0, 0);
+    call(RENAME, (long)old, (long)new, 0, 0, 0, 0);
+    call(UNLINK, (long)new, 0, 0, 0, 0, 0);
+    struct { int fd; short events, found; } wait = {fd, 1, 0};
+    int size = 0;
+    check(call(POLL, (long)&wait, 1, 1000, 0, 0, 0) == 1, "poll of inotify");
+    check(!call(IOCTL, fd, 0x541B, (long)&size, 0, 0, 0) && size == 6 * 32, "FIONREAD of inotify");
+    check(call(0, fd, (long)room, 40, 0, 0, 0) == 32 && room[1] == masks[0], "one event");
+    check(call(POLL, (long)&wait, 1, 1000, 0, 0, 0) == 1, "more events");
+    check(call(0, fd, (long)(room + 8), sizeof room - 32, 0, 0, 0) == 5 * 32, "read of inotify");
+    int good = 1;
+    for (int i = 0; i < 6; i++) {
+        unsigned *event = room + 8 * i;
+        good &= event[0] == watch && event[1] == masks[i] && event[3] == 16;
+        good &= ((char *)(event + 4))[0] == (i < 4 ? 'a' : 'b');
+    }
+    check(good && room[26] && room[26] == room[34], "events of a file");
+    check(!call(POLL, (long)&wait, 1, 0, 0, 0, 0), "all events were read");
+    check(!call(REMOVE, fd, watch, 0, 0, 0, 0), "inotify_rm_watch");
+    check(call(0, fd, (long)room, sizeof room, 0, 0, 0) == 16 && room[1] == 0x8000, "IN_IGNORED");
+    check(call(REMOVE, fd, watch, 0, 0, 0, 0) == -22, "removed twice");
+    check(!call(CLOSE, fd, 0, 0, 0, 0, 0), "close of inotify");
+    check(!call(RMDIR, (long)folder, 0, 0, 0, 0, 0), "rmdir");
+}
+
+/* Memory of System V, between two programs. */
+static void test_shared_memory(void) {
+    enum { GET = 29, ATTACH = 30, CONTROL = 31, DETACH = 67, FORK = 57, WAIT = 61, KEY = 0x4853 };
+    enum { CREATE = 01000, ONLY_NEW = 02000, REMOVE = 0, STAT = 2 };
+    word about[14];
+    long old = call(GET, KEY, 0, 0, 0, 0, 0);
+    if (old >= 0) call(CONTROL, old, REMOVE, 0, 0, 0, 0);
+    check(call(GET, KEY, 100, 0600, 0, 0, 0) == -2, "shmget of nothing");
+    long id = call(GET, KEY, 5000, CREATE | 0640, 0, 0, 0);
+    check(id >= 0 && call(GET, KEY, 100, 0, 0, 0, 0) == id, "shmget");
+    check(call(GET, KEY, 100, CREATE | ONLY_NEW, 0, 0, 0) == -17, "shmget with IPC_EXCL");
+    check(call(GET, KEY, 6000, 0, 0, 0, 0) == -22, "shmget of more than there is");
+    long at = call(ATTACH, id, 0, 0, 0, 0, 0);
+    check(at > 0 && !(at & 4095), "shmat");
+    volatile int *numbers = (volatile int *)at;
+    check(!numbers[0] && !numbers[1249], "new memory is empty");
+    int status = 0;
+    long child = call(FORK, 0, 0, 0, 0, 0, 0);
+    if (!child) {
+        numbers[0] = 41;
+        long again = call(ATTACH, id, 0, 0, 0, 0, 0);
+        ((volatile int *)again)[0]++;
+        leave(again > 0 && !call(DETACH, again, 0, 0, 0, 0, 0) ? 7 : 1);
+    }
+    call(WAIT, child, (long)&status, 0, 0, 0, 0);
+    check(status == 7 << 8 && numbers[0] == 42, "memory of two programs");
+    check(!call(CONTROL, id, STAT, (long)about, 0, 0, 0) && about[6] == 5000, "IPC_STAT");
+    check((int)about[0] == KEY && (about[2] >> 32 & 0777) == 0640, "key and mode");
+    check(!call(CONTROL, id, REMOVE, 0, 0, 0, 0), "IPC_RMID");
+    check(call(GET, KEY, 100, 0, 0, 0, 0) == -2 && numbers[0] == 42, "removed, but still attached");
+    check(!call(DETACH, at, 0, 0, 0, 0, 0) && call(DETACH, at, 0, 0, 0, 0, 0) == -22, "shmdt");
+    id = call(GET, 0, 10, 0600, 0, 0, 0);
+    check(id >= 0 && !call(CONTROL, id, REMOVE, 0, 0, 0, 0), "IPC_PRIVATE");
+    check(call(ATTACH, id, 0, 0, 0, 0, 0) == -22, "shmat of nothing");
+}
+
 /* A pseudoterminal opened by name, as `apt` does. */
 static void test_terminal(void) {
     enum { READ = 0, WRITE = 1, OPEN = 2, CLOSE = 3, IOCTL = 16 };
@@ -246,6 +325,8 @@ __attribute__((used)) static void start(word *stack) {
     test_file_ids();
     test_events();
     test_simple();
+    test_watch();
+    test_shared_memory();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

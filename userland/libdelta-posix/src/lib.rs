@@ -16,6 +16,7 @@ mod info;
 mod large;
 mod local;
 mod memory;
+mod notify;
 mod path;
 mod pipe;
 mod process;
@@ -23,6 +24,7 @@ mod pthread;
 mod random;
 mod signal;
 mod socket;
+mod sysv;
 mod terminal;
 mod window;
 

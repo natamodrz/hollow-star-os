@@ -86,6 +86,7 @@ members = [
     "apps/utilities/tasks",
     "apps/utilities/network",
     "apps/utilities/fonts",
+    "apps/utilities/app-icons",
     "apps/utilities/hspkg",
     "apps/utilities/packages",
     "apps/utilities/linux",
@@ -106,7 +107,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.196"
+version = "0.7.197"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

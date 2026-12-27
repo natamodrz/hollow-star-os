@@ -914,6 +914,21 @@ pub const DESKTOP_GRAPHICS_HOST: u64 = 1;
 /// value, `key_ch` the number of the window. For [`POINTER_LOOK_IMAGE`], `shm_id` has 64x64 pixels
 /// `0xAARRGGBB`, multiplied by their alpha, and `width`, `height` is the place that clicks.
 pub const MSG_DESKTOP_POINTER: u64 = 0x789;
+/// The icon of a program (Standard edition). `width` is its side length, at most [`ICON_SIZE`], and
+/// `shm_id` has that many rows of pixels `0xAARRGGBB`, which are not multiplied by their alpha.
+/// `arg` is an `ICON_OF_*` value.
+pub const MSG_DESKTOP_ICON: u64 = 0x78A;
+/// Of the window `key_ch`. `text` is the name of its program, such as the `app_id` of Wayland, with
+/// another one in a second line if there is one. Without `shm_id` the desktop looks for an icon by
+/// the name.
+pub const ICON_OF_WINDOW: u64 = 0;
+/// Of an installed program: `app:<name>` for a bundle, or `linux:<name>` for a `.desktop` file, with
+/// the class of its windows in a second line if it has another name. Only accepted from the program
+/// that the desktop has started for that.
+pub const ICON_OF_PROGRAM: u64 = 1;
+pub const ICON_SIZE: usize = 64;
+/// Smaller ones would look coarse.
+pub const ICON_LEAST: usize = 24;
 pub const POINTER_LOOK_ARROW: u64 = 0;
 pub const POINTER_LOOK_TEXT: u64 = 1;
 pub const POINTER_LOOK_HAND: u64 = 2;

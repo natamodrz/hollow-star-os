@@ -1,7 +1,7 @@
 //! Drawing into 32-bit pixels, limited to a rectangle.
 
-use crate::font::Font;
-use crate::icons::Icon;
+use crate::font::{self, Font};
+use crate::icons::{Icon, Pixel};
 use crate::theme::chosen;
 use crate::ttf::{Rasterizer, TrueType};
 use crate::{Rect, blur, lerp_color};
@@ -451,11 +451,19 @@ impl<'a> Canvas<'a> {
 
     /// Draws an icon in any size up to its largest one.
     pub fn scaled_icon(&mut self, icon: &Icon, area: Rect) {
-        let size = area.w;
-        if !icon.pixels(size).is_empty() {
-            return self.icon(icon, area.x, area.y, size);
+        if !icon.pixels(area.w).is_empty() {
+            return self.icon(icon, area.x, area.y, area.w);
         }
         let (side, source) = icon.largest();
+        self.scaled_pixels(area, side, source);
+    }
+
+    /// Draws a square picture, `side` pixels wide, in the size of `area`.
+    pub fn scaled_pixels(&mut self, area: Rect, side: i32, source: &[Pixel]) {
+        let size = area.w;
+        if size <= 0 || source.len() < (side * side) as usize {
+            return;
+        }
         // Pixels of the icon below one pixel of the screen, and how much of them.
         let below = |at: i32| {
             let (start, end) = (at * side, (at + 1) * side);
@@ -481,6 +489,64 @@ impl<'a> Canvas<'a> {
                     let color = u32::from_be_bytes([0, red, green, blue]);
                     *pixel = lerp_color(*pixel, color, (coverage / (side * side) as u32) as u8);
                 }
+            }
+        }
+    }
+
+    /// Draws a tile with a letter, for programs without an icon. It looks like the drawn icons.
+    pub fn letter_icon(&mut self, area: Rect, letter: char, color: u32) {
+        let size = area.w;
+        let edge = size / 24;
+        let tile = Rect::new(
+            area.x + edge,
+            area.y + edge,
+            size - 2 * edge,
+            size - 2 * edge,
+        );
+        if tile.w <= 0 {
+            return;
+        }
+        let radius = (size * 10 / 48).max(1);
+        // Lighter at the top, like the others.
+        for y in 0..tile.h {
+            let shade = (70 * y / tile.h) as u8;
+            let color = lerp_color(color, 0, shade);
+            let from_edge = y.min(tile.h - 1 - y);
+            let (x0, row) = self.row(tile.y + y, tile.x, tile.x + tile.w);
+            for (x, pixel) in (x0 - tile.x..).zip(row) {
+                let coverage = match from_edge < radius {
+                    true => corner(x.min(tile.w - 1 - x), from_edge, radius),
+                    false => 255,
+                };
+                *pixel = lerp_color(*pixel, color, coverage);
+            }
+        }
+        let font = &font::LOGO;
+        let Some(glyph) = font.glyph(letter) else {
+            return;
+        };
+        let (wide, high) = (glyph.width as i32, glyph.height as i32);
+        let source = font.pixels(glyph);
+        // Capitals have half the height of the tile. In parts of `font.capitals * 2`.
+        let whole = font.capitals * 2;
+        let (w, h) = (wide * size / whole, high * size / whole);
+        let (left, top) = (area.x + (size - w) / 2, area.y + (size - h) / 2);
+        let below = |at: i32, most: i32| {
+            let (start, end) = (at * whole, (at + 1) * whole);
+            let part = move |i: i32| end.min((i + 1) * size) - start.max(i * size);
+            (start / size..((end + size - 1) / size).min(most)).map(move |i| (i, part(i)))
+        };
+        for y in 0..=h {
+            let (x0, row) = self.row(top + y, left, left + w + 1);
+            for (x, pixel) in (x0 - left..).zip(row) {
+                let mut sum = 0;
+                for (from_y, part_y) in below(y, high) {
+                    for (from_x, part_x) in below(x, wide) {
+                        let coverage = source[(from_y * wide + from_x) as usize];
+                        sum += part_x * part_y * i32::from(coverage);
+                    }
+                }
+                *pixel = lerp_color(*pixel, 0x00FF_FFFF, (sum / (whole * whole)) as u8);
             }
         }
     }

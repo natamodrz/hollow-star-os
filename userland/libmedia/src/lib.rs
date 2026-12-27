@@ -7,6 +7,7 @@ pub mod aac;
 mod bits;
 #[rustfmt::skip]
 mod codes;
+pub mod icon;
 pub mod jpeg;
 pub mod mp3;
 mod mp3_tables;

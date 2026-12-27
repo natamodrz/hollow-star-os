@@ -302,6 +302,27 @@ fn complete(rows: &mut [u8], row: usize, step: usize) -> Option<()> {
 /// Writes the points of a picture as `0x00RRGGBB`, on white where it is transparent. `scratch` has
 /// the length of [`Info::scratch`], which must not be larger.
 pub fn decode(data: &[u8], info: &Info, scratch: &mut [u8], out: &mut [u32]) -> Option<()> {
+    decode_with(data, info, scratch, out, |[r, g, b, alpha]| {
+        let alpha = u32::from(alpha);
+        let mix = |v: u8| (u32::from(v) * alpha + 255 * (255 - alpha) + 127) / 255;
+        mix(r) << 16 | mix(g) << 8 | mix(b)
+    })
+}
+
+/// Like [`decode`], as `0xAARRGGBB`. The colors are not multiplied by their alpha.
+pub fn decode_clear(data: &[u8], info: &Info, scratch: &mut [u8], out: &mut [u32]) -> Option<()> {
+    let point = |[r, g, b, alpha]: [u8; 4]| u32::from_be_bytes([alpha, r, g, b]);
+    decode_with(data, info, scratch, out, point)
+}
+
+/// `point` makes a pixel of red, green, blue and alpha.
+fn decode_with(
+    data: &[u8],
+    info: &Info,
+    scratch: &mut [u8],
+    out: &mut [u32],
+    point: impl Fn([u8; 4]) -> u32,
+) -> Option<()> {
     let mut palette = [[0, 0, 0, 255]; 256];
     let mut at = START.len();
     while let Some((name, content, next)) = part(data, at) {
@@ -350,16 +371,13 @@ pub fn decode(data: &[u8], info: &Info, scratch: &mut [u8], out: &mut [u32]) -> 
         };
         for (x, pixel) in line.iter_mut().enumerate() {
             let at = x * info.channels;
-            let [r, g, b, alpha] = match info.channels {
+            *pixel = point(match info.channels {
                 1 if info.palette => palette[usize::from(value(at))],
                 1 => [gray(at), gray(at), gray(at), 255],
                 2 => [gray(at), gray(at), gray(at), gray(at + 1)],
                 3 => [gray(at), gray(at + 1), gray(at + 2), 255],
                 _ => [gray(at), gray(at + 1), gray(at + 2), gray(at + 3)],
-            };
-            let alpha = u32::from(alpha);
-            let mix = |v: u8| (u32::from(v) * alpha + 255 * (255 - alpha) + 127) / 255;
-            *pixel = mix(r) << 16 | mix(g) << 8 | mix(b);
+            });
         }
     }
     Some(())

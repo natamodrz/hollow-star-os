@@ -55,6 +55,9 @@ pub struct Entry<'a> {
     pub command: Text<160>,
     /// It needs a terminal.
     pub terminal: bool,
+    /// Name or path of its icon, and the class of its windows. Both may be empty.
+    pub icon: &'a str,
+    pub class: &'a str,
 }
 
 /// Reads a `.desktop` file. `None` if no menu shall show it.
@@ -75,6 +78,8 @@ pub fn entry(text: &str, polish: bool) -> Option<Entry<'_>> {
             "Name" => entry.name = value,
             "Name[pl]" if polish => translated = value,
             "Terminal" => entry.terminal = value == "true",
+            "Icon" => entry.icon = value,
+            "StartupWMClass" => entry.class = value,
             "NoDisplay" | "Hidden" if value == "true" => return None,
             "Exec" => entry.command = without_fields(value)?,
             _ => {}
@@ -115,9 +120,11 @@ mod tests {
     #[test]
     fn reads_desktop_files() {
         let text = "[Desktop Entry]\nType=Application\nName=Clock\nName[pl]=Zegar\n\
-                    Exec=xclock -d %U\nTerminal=false\n[Desktop Action new]\nName=New\nExec=no\n";
+                    Exec=xclock -d %U\nTerminal=false\nIcon=clock\n\
+                    StartupWMClass=XClock\n[Desktop Action new]\nName=New\nExec=no\n";
         let found = entry(text, true).unwrap();
         assert_eq!((found.name, &*found.command), ("Zegar", "xclock -d"));
+        assert_eq!((found.icon, found.class), ("clock", "XClock"));
         assert_eq!(entry(text, false).unwrap().name, "Clock");
         assert!(entry("[Desktop Entry]\nType=Link\nName=a\nExec=b\n", false).is_none());
         let hidden = text.replace("Terminal=false", "NoDisplay=true");

@@ -1,9 +1,10 @@
 //! The dock: where its icons are, and how they come, go and jump.
 
-use libdelta_ui::icons::{self, Icon};
+use libdelta_ui::icons;
 use libdelta_ui::{ACCENT, ACCENT_AMBER, BORDER, Canvas, PANEL, Rect, TEXT, ease_out_cubic, font};
 
 use crate::MAX_WINDOWS;
+use crate::pictures::{Look, Pictures};
 use crate::shell::{self, APPS, Glass};
 
 const GAP: i32 = 10;
@@ -103,8 +104,7 @@ pub enum Owner {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Item {
     pub owner: Owner,
-    /// Of the program, as a place in [`APPS`].
-    pub app: Option<usize>,
+    pub look: Look,
     pub linux: bool,
     /// It has an open window.
     pub open: bool,
@@ -113,18 +113,10 @@ pub struct Item {
 impl Item {
     pub const START: Self = Self {
         owner: Owner::Start,
-        app: None,
+        look: Look::Drawn(&icons::START),
         linux: false,
         open: false,
     };
-
-    fn icon(&self) -> &'static Icon {
-        match (self.owner, self.app) {
-            (Owner::Start, _) => &icons::START,
-            (_, Some(app)) => APPS[app].icon,
-            _ => &icons::APP,
-        }
-    }
 }
 
 /// How long icons take to come and go, and the dock to move away from a window.
@@ -409,6 +401,7 @@ impl Moving {
         canvas: &mut Canvas,
         hovered: Option<Owner>,
         start: bool,
+        pictures: &Pictures,
         glass: &mut Glass,
         scratch: &mut [u32],
     ) {
@@ -441,7 +434,7 @@ impl Moving {
             if hovered == Some(owner) {
                 canvas.rounded(place.grow(4), 9, TEXT, 30);
             }
-            canvas.scaled_icon(shown.item.icon(), place);
+            pictures.draw(canvas, shown.item.look, place);
             if shown.item.linux && size > FULL * 3 / 4 {
                 shell::linux_mark(canvas, place);
             }

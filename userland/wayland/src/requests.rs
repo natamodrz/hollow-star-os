@@ -352,7 +352,8 @@ impl Server {
         let same = old.is_some_and(|w| w.wanted == size && w.style == style && w.parent == parent);
         let mut smaller = None;
         if !same {
-            let number = surface.window.as_ref().map(|w| w.number).or(number);
+            let old_number = surface.window.as_ref().map(|w| w.number);
+            let number = old_number.or(number);
             let Some(number) = number else {
                 return;
             };
@@ -360,6 +361,9 @@ impl Server {
                 Ok(window) => {
                     let granted = (window.width, window.height);
                     smaller = (granted != size).then_some(granted);
+                    if old_number.is_none() {
+                        window.set_icon(&surface.program, surface.icon.as_ref());
+                    }
                     surface.window = Some(window);
                 }
                 Err(code) => {
@@ -860,6 +864,12 @@ impl Client {
                     window.set_title(&surface.title);
                 }
             }
+            3 => {
+                surface.program = String::from(args.text().ok_or(WRONG_ARGUMENTS)?);
+                if let Some(window) = &surface.window {
+                    window.set_icon(&surface.program, surface.icon.as_ref());
+                }
+            }
             5 => {
                 if let Some(window) = &surface.window {
                     window.follow_pointer(0);
@@ -905,8 +915,8 @@ impl Client {
                 };
                 return Ok(Next::Configure(number, new));
             }
-            // The parent, the name of the program, its menu, minimizing.
-            1 | 3 | 4 | 13 => {}
+            // The parent, its menu, minimizing.
+            1 | 4 | 13 => {}
             _ => return Err((id, INVALID_METHOD, "unknown request")),
         }
         Ok(Next::Nothing)

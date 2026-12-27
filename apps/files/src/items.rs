@@ -105,7 +105,10 @@ impl Item {
             Kind::Network => &icons::NETWORK,
             Kind::Folder => &icons::FOLDER,
             Kind::App if self.name.starts_with("Install.") => &icons::INSTALL,
-            Kind::App => &icons::APP,
+            Kind::App => {
+                let name = self.name.rsplit_once('.').map_or(&*self.name, |n| n.0);
+                icons::program(name).unwrap_or(&icons::APP)
+            }
             Kind::Text => &icons::TEXT,
             Kind::Sound | Kind::SoundTheme => &icons::SOUND,
             Kind::Picture => &icons::PICTURE,

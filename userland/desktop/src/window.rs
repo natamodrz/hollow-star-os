@@ -13,6 +13,7 @@ use libdelta_ui::{
     Canvas, PANEL, Rect, TEXT, Text, ease_in_out_quad, ease_out_cubic, font, glass, theme,
 };
 
+use crate::pictures::Look;
 use crate::queue::{Event, Queue};
 use crate::shell::Shape;
 
@@ -205,6 +206,12 @@ pub struct Window {
     pub media_keys: bool,
     /// Automatically activates Game Mode while this window is visible.
     pub game_mode: bool,
+    /// The name of its program for people who look for an icon, as [`ICON_OF_WINDOW`] says, and the
+    /// icon once it was found.
+    ///
+    /// [`ICON_OF_WINDOW`]: libdelta::delta_abi::ICON_OF_WINDOW
+    pub program: Text<64>,
+    pub look: Option<Look>,
     /// What the program wants the pointer to look like.
     pub pointer: Shape,
     /// The window that this menu belongs to.
@@ -260,6 +267,8 @@ impl Window {
             raw_keys: request.key_ch > 0,
             media_keys: false,
             game_mode: false,
+            program: Text::default(),
+            look: None,
             pointer: Shape::Program(Pointer::Arrow),
             parent: None,
             resizable: false,

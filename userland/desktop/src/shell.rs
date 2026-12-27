@@ -15,6 +15,7 @@ use libdelta_ui::{
     TEXT, Text, font, settings, shadow, theme,
 };
 
+use crate::pictures::{Look, Pictures};
 use crate::window::Edge;
 
 pub const TOPBAR_HEIGHT: i32 = 30;
@@ -174,16 +175,27 @@ pub struct UserApp {
     pub name: Text<32>,
     pub path: Text<160>,
     pub kind: Kind,
+    /// The name of its `.desktop` file, without the end.
+    pub file: Text<48>,
+    pub look: Look,
 }
 
 impl UserApp {
-    fn icon(&self) -> &'static Icon {
-        match self.kind {
-            Kind::Program | Kind::Linux { .. } => &icons::APP,
-            Kind::LinuxFolder => &icons::FOLDER,
-            Kind::LinuxTerminal => &icons::TERMINAL,
-            Kind::LinuxTool => &icons::LINUX,
-        }
+    /// Finds its icon.
+    pub fn find_look(&mut self, pictures: &Pictures) {
+        let own = match self.kind {
+            Kind::Program => pictures.program("app:", &self.name),
+            Kind::Linux { .. } => pictures.program("linux:", &self.file),
+            Kind::LinuxFolder => Some(Look::Drawn(&icons::FOLDER)),
+            Kind::LinuxTerminal => Some(Look::Drawn(&icons::TERMINAL)),
+            Kind::LinuxTool => Some(Look::Drawn(&icons::LINUX)),
+        };
+        let drawn = || {
+            let icon = icons::program(&self.name).or_else(|| icons::program(&self.file));
+            icon.map(Look::Drawn)
+        };
+        let look = own.or_else(drawn);
+        self.look = look.unwrap_or_else(|| Look::letter(&self.name));
     }
 
     fn is_linux(&self) -> bool {
@@ -558,7 +570,7 @@ pub fn start(
     canvas: &mut Canvas,
     screen: Rect,
     order: &StartOrder,
-    user_apps: &[UserApp],
+    (user_apps, pictures): (&[UserApp], &Pictures),
     selected: usize,
     glass: &mut Glass,
     scratch: &mut [u32],
@@ -586,7 +598,7 @@ pub fn start(
         if theme::aurora() { TEXT } else { ACCENT_AMBER },
     );
     canvas.fill(Rect::new(area.x + 16, area.y + 38, area.w - 32, 1), BORDER);
-    let draw_tile = |canvas: &mut Canvas, i: usize, icon: &Icon, name: &str| {
+    let draw_tile = |canvas: &mut Canvas, i: usize, look: Look, name: &str| {
         let tile = start_tile(screen, count, i);
         if tile.intersect(canvas.clip()).is_empty() {
             return;
@@ -606,7 +618,8 @@ pub fn start(
             canvas.rounded(tile, 8, if chosen { PANEL_ALT } else { BG }, clear);
             canvas.outline(tile, 8, if chosen { ACCENT } else { BORDER });
         }
-        canvas.icon(icon, tile.x + (tile.w - 48) / 2, tile.y + 9, 48);
+        let icon = Rect::new(tile.x + (tile.w - 48) / 2, tile.y + 9, 48, 48);
+        pictures.draw(canvas, look, icon);
         let label = Rect::new(tile.x, tile.y + 62, tile.w, 18);
         canvas.text_centered(&font::TEXT, label, name, TEXT);
     };
@@ -617,14 +630,14 @@ pub fn start(
         } else {
             &APPS[order.app_at(i)]
         };
-        draw_tile(canvas, i, app.icon, app.label());
+        draw_tile(canvas, i, Look::Drawn(app.icon), app.label());
     }
     for (j, app) in extras.iter().enumerate() {
         let idx = built_in.len() + j;
         if idx >= max_tiles {
             break;
         }
-        draw_tile(canvas, idx, app.icon(), &app.name);
+        draw_tile(canvas, idx, app.look, &app.name);
         if app.is_linux() {
             let tile = start_tile(screen, count, idx);
             let icon = Rect::new(tile.x + (tile.w - 48) / 2, tile.y + 9, 48, 48);

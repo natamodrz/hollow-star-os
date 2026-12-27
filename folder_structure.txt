@@ -68,11 +68,11 @@ hollow-star-os/
 │   ├── init/                 # First process: starts the file server, the self-test, drivers from /system/Library/Extensions and the shell
 │   ├── selftest/             # Program that tries forbidden accesses and checks IPC, Shm and cleanup
 │   ├── shell/                # Kernel console star> (serial port, and /system/bin/star in the Terminal; login.rs, hardware.rs)
-│   ├── desktop/              # Windows, top bar, dock (dock.rs: its movements), Start (enlarge + reorder), notifications with their panel (notify.rs), the window of Guardian (guard.rs) and help (svc.desktop)
+│   ├── desktop/              # Windows, top bar, dock (dock.rs: its movements; pictures.rs: icons of programs), Start (enlarge + reorder), notifications with their panel (notify.rs), the window of Guardian (guard.rs) and help (svc.desktop)
 │   ├── build_support.rs      # Shared build script code of the Ring-3 programs
 │   ├── user.ld               # Linker script of the Ring-3 programs
 │   ├── user-eh.ld            # The same for C++ programs of tools/delta-cxx: keeps .eh_frame for exceptions
-│   ├── libmedia/             # AAC/MP3 music (mp3.rs), MP4 files, texts of WAV files, JPEG covers and photos, sixels (sixel.rs) without a heap
+│   ├── libmedia/             # AAC/MP3 music (mp3.rs), MP4 files, texts of WAV files, JPEG covers and photos, sixels (sixel.rs), icons in the size of the desktop (icon.rs) without a heap
 │   ├── libaml/               # Runs the ACPI code of the BIOS without a heap
 │   ├── libgma/               # Intel GMA/HD blitter, VSync flip, 64×64 HW cursor, and Gen7.5 Haswell 3D RCS0/pipeline (rcs.rs, gen75.rs)
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor, or by the Mac of a virtual machine (remote.rs)
@@ -151,6 +151,7 @@ hollow-star-os/
 │       ├── nettools/         # Network commands for the terminal: ping, host, ifconfig, nc, wget (HTTP, HTTPS: https.rs, also used by update), ftp, ntp (ntp.rs, also used by settings/shell), netcfg
 │       ├── systools/         # Commands ps, top, free, df, uptime, pidof, killall, run and swap (swapon, swapoff)
 │       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
+│       ├── app-icons/        # Reads the icons of installed programs (PNG) for the desktop, which starts it
 │       ├── hspkg/            # The command hspkg: lists, checks and installs packages (with packages/src/install.rs)
 │       ├── update-command/   # The command update for star> and the Terminal (with update/src/engine.rs)
 │       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use crate::layers::{Layer, Picture, Reach, join};
 use crate::popup::Rule;
-use crate::screen::{Style, Window};
+use crate::screen::{Icon, Style, Window};
 use crate::sys::Map;
 
 /// A rectangle, whose right and lower edge may lie anywhere.
@@ -166,6 +166,10 @@ pub struct Surface {
     /// For the pointer.
     pub image: Vec<u32>,
     pub title: String,
+    /// What the desktop finds the icon by: the name of the program, and another one in a second
+    /// line.
+    pub program: String,
+    pub icon: Option<Icon>,
     pub least: (i32, i32),
     pub most: (i32, i32),
     /// Programs with rows and columns of text: size of one, and what is around them.

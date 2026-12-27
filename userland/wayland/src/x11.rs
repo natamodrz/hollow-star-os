@@ -15,7 +15,7 @@ use libdelta::delta_abi::CLIPBOARD_SIZE;
 use libdelta::println;
 
 use crate::client::Client;
-use crate::screen;
+use crate::screen::{self, Icon};
 use crate::surface::{Link, Role};
 use crate::sys::{self, Io, Owned};
 use crate::{Place, Server};
@@ -27,7 +27,7 @@ const PROGRAM: &core::ffi::CStr = c"/system/bin/Xwayland";
 const LINGER: &core::ffi::CStr = c"10";
 
 /// Atoms, which are texts with a number of the server. The constants are places in the list.
-const ATOMS: [&str; 17] = [
+const ATOMS: [&str; 18] = [
     "WL_SURFACE_ID",
     "WM_PROTOCOLS",
     "WM_DELETE_WINDOW",
@@ -45,6 +45,7 @@ const ATOMS: [&str; 17] = [
     "TARGETS",
     "TEXT",
     "_HOLLOW_STAR_TEXT",
+    "_NET_WM_ICON",
 ];
 const SURFACE_ID: usize = 0;
 const PROTOCOLS: usize = 1;
@@ -62,12 +63,14 @@ const CLIPBOARD: usize = 13;
 const TARGETS: usize = 14;
 const ANY_TEXT: usize = 15;
 const COPIED: usize = 16;
+const NET_ICON: usize = 17;
 /// Atoms with the same number everywhere.
 const ATOM: u32 = 4;
 const STRING: u32 = 31;
 const WINDOW: u32 = 33;
 const NAME: u32 = 39;
 const NORMAL_HINTS: u32 = 40;
+const CLASS: u32 = 67;
 
 // Requests.
 const CREATE_WINDOW: u8 = 1;
@@ -122,6 +125,8 @@ const STACK: u32 = 64;
 const PACKET: usize = 32;
 /// Longest text or list of a window that is read, in words.
 const LONGEST: u32 = 256;
+/// The same for icons. Programs have several sizes there, the small ones mostly first.
+const LONGEST_ICON: u32 = 128 * 1024;
 /// Most windows, and most bytes that wait for Xwayland.
 const WINDOWS: usize = 4096;
 const WAITING: usize = 1024 * 1024;
@@ -145,6 +150,11 @@ struct Window {
     size: (u32, u32),
     surface: Option<u32>,
     title: String,
+    /// The names of its program, one per line.
+    program: String,
+    icon: Option<Icon>,
+    /// The icon or the names are new.
+    new_icon: bool,
     /// The program was made for Linux.
     linux: bool,
     /// The title comes from `_NET_WM_NAME`, which is better than `WM_NAME`.
@@ -287,7 +297,11 @@ impl X11 {
     }
 
     fn ask_property(&mut self, window: u32, name: u32) {
-        self.request(GET_PROPERTY, 0, &[window, name, 0, 0, LONGEST]);
+        let longest = match name == self.atoms[NET_ICON] {
+            true => LONGEST_ICON,
+            false => LONGEST,
+        };
+        self.request(GET_PROPERTY, 0, &[window, name, 0, 0, longest]);
         self.expect(Wait::Property(window, name));
     }
 
@@ -630,9 +644,9 @@ impl X11 {
             CONFIGURE_REQUEST => self.allow(packet),
             PROPERTY => {
                 let (id, name) = (word(packet, 4), word(packet, 8));
-                let known = [self.atoms[NET_NAME], self.atoms[PROTOCOLS]];
+                let known = [NET_NAME, PROTOCOLS, NET_ICON].map(|atom| self.atoms[atom]);
                 if self.find(id).is_some()
-                    && (known.contains(&name) || name == NAME || name == NORMAL_HINTS)
+                    && (known.contains(&name) || [NAME, NORMAL_HINTS, CLASS].contains(&name))
                 {
                     self.ask_property(id, name);
                 }
@@ -666,8 +680,10 @@ impl X11 {
         for name in [
             NAME,
             NORMAL_HINTS,
+            CLASS,
             self.atoms[NET_NAME],
             self.atoms[PROTOCOLS],
+            self.atoms[NET_ICON],
         ] {
             self.ask_property(id, name);
         }
@@ -742,6 +758,22 @@ impl Window {
         } else if name == atoms[PROTOCOLS] {
             let has = |atom: usize| data.chunks(4).any(|part| word(part, 0) == atoms[atom]);
             (self.closes, self.takes_focus) = (has(DELETE_WINDOW), has(TAKE_FOCUS));
+        } else if name == CLASS {
+            // The class says more than the name of this window, which may be `Navigator`.
+            let mut names = data.split(|byte| *byte == 0).map(String::from_utf8_lossy);
+            let (instance, class) = (names.next(), names.next());
+            self.program = class.unwrap_or_default().into_owned();
+            let other = instance.filter(|name| !name.eq_ignore_ascii_case(&self.program));
+            if let Some(other) = other {
+                self.program.push('\n');
+                self.program.push_str(&other);
+            }
+            self.new_icon = true;
+        } else if name == atoms[NET_ICON] && !data.is_empty() {
+            let pixels = data.as_chunks().0.iter();
+            let pixels: Vec<u32> = pixels.map(|pixel| u32::from_le_bytes(*pixel)).collect();
+            self.icon = Icon::choose(&pixels);
+            self.new_icon = true;
         }
     }
 }
@@ -906,6 +938,13 @@ impl Server {
         (surface.step, surface.base) = (found.step, found.base);
         surface.linux = found.linux;
         (surface.least, surface.most) = (found.least, found.most);
+        if core::mem::take(&mut found.new_icon) || linked.is_some() {
+            surface.program.clone_from(&found.program);
+            surface.icon.clone_from(&found.icon);
+            if let Some(window) = &surface.window {
+                window.set_icon(&surface.program, surface.icon.as_ref());
+            }
+        }
         if surface.title != found.title {
             surface.title.clone_from(&found.title);
             if let Some(window) = &surface.window {

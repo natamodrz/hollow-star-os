@@ -16,6 +16,7 @@ wayland /system/bin/wayland
 pty /system/bin/pty
 sudo /system/bin/sudo
 guard /system/bin/guard
+app-icons /system/bin/app-icons
 hspkg /system/bin/hspkg
 update-command /system/bin/update
 snake /system/apps/Snake.hsapp/exec

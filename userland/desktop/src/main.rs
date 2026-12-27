@@ -7,6 +7,7 @@
 mod dock;
 mod guard;
 mod notify;
+mod pictures;
 mod queue;
 mod screen;
 mod shell;
@@ -24,22 +25,23 @@ use libdelta::delta_abi::{
     DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, DESKTOP_LINUX, DESKTOP_ON_TOP,
     DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_MEDIA,
     DESKTOP_POLL_RAW, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_POPUP, DESKTOP_PRESENT_LATER,
-    DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode,
-    LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE,
-    LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER,
-    LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE,
-    MSG_DESKTOP_GRAPHICS, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY,
-    MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
-    MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP,
-    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER,
-    MSG_KBD_READ, MSG_SOUND_SETTINGS, NOTIFY_ACTION, NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT,
-    POINTER_ABS_MAX, POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD,
-    POINTER_IMAGE_SIZE, POINTER_LOOK_ACROSS, POINTER_LOOK_ARROW, POINTER_LOOK_DOWN,
-    POINTER_LOOK_FALLING, POINTER_LOOK_HAND, POINTER_LOOK_HIDDEN, POINTER_LOOK_IMAGE,
-    POINTER_LOOK_MOVE, POINTER_LOOK_RISING, POINTER_LOOK_TEXT, POWER_CMD_REBOOT,
-    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_POWER,
-    SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
+    DESKTOP_RESIZABLE, DesktopPacket, ICON_OF_PROGRAM, ICON_OF_WINDOW, IpcMessage,
+    KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER,
+    LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM,
+    LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
+    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE, MSG_DESKTOP_GRAPHICS, MSG_DESKTOP_ICON,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POINTER,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
+    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL,
+    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ,
+    MSG_SOUND_SETTINGS, NOTIFY_ACTION, NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT, POINTER_ABS_MAX,
+    POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POINTER_IMAGE_SIZE,
+    POINTER_LOOK_ACROSS, POINTER_LOOK_ARROW, POINTER_LOOK_DOWN, POINTER_LOOK_FALLING,
+    POINTER_LOOK_HAND, POINTER_LOOK_HIDDEN, POINTER_LOOK_IMAGE, POINTER_LOOK_MOVE,
+    POINTER_LOOK_RISING, POINTER_LOOK_TEXT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
+    ProcessInfo, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_POWER, SVC_SOUNDS, errno, pack_msg,
+    pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -54,6 +56,7 @@ use libdelta_ui::motion::Motion;
 use libdelta_ui::sound::{self, Sound};
 use libdelta_ui::{Rect, Text, accounts, linux, menu, settings, shadow, theme, wallpaper};
 use notify::{Hit, NotifyStore};
+use pictures::{Look, Pictures};
 use queue::Event;
 use screen::Screen;
 use shell::{APPS, End, Glass, Pins, Shape, StartOrder, TOPBAR_HEIGHT, Tabs};
@@ -70,6 +73,8 @@ const BOOT_MAX_MS: u64 = 10_000;
 const MAX_CHILDREN: usize = 48;
 /// [`Child::argument`] of the Wayland server.
 const WAYLAND: &str = "wayland";
+/// That of the program that reads the icons of other programs.
+const ICONS: &str = "icons";
 /// How often programs that ended are looked for.
 const CLEANUP_MS: u64 = 500;
 /// The sound has started after the first time, and is cut off after the second one.
@@ -385,6 +390,9 @@ struct Desktop {
     /// User-installed programs discovered in `/user/apps` (and `/user/<account>/apps`).
     user_apps: [shell::UserApp; shell::MAX_USER_APPS],
     user_app_count: usize,
+    pictures: Pictures,
+    /// What Start and its folder of Linux programs had when their icons were read.
+    icons_known: [Option<u32>; 2],
     /// F2 opens the ★ menu. Otherwise programs get it.
     menu_key: bool,
     /// Of the mouse and of the touchpad.
@@ -514,6 +522,8 @@ fn serve() -> Result<()> {
         start_order: StartOrder::default(),
         user_apps: [shell::UserApp::default(); shell::MAX_USER_APPS],
         user_app_count: 0,
+        pictures: Pictures::new(),
+        icons_known: [None; 2],
         menu_key: true,
         motion: [false, true].map(|pad| Motion::new("", pad)),
         last_place: None,
@@ -848,6 +858,7 @@ impl Desktop {
             MSG_DESKTOP_DRAG => self.drag_file(sender, &packet),
             MSG_DESKTOP_MOVE => self.hold((sender, packet.key_ch), msg.flags),
             MSG_DESKTOP_POINTER => self.set_pointer((sender, packet.key_ch), &packet),
+            MSG_DESKTOP_ICON => self.set_icon((sender, packet.key_ch), &packet),
             MSG_DESKTOP_EXIT_TO_SHELL => {
                 match packet.key_ch {
                     0 => self.close_all_of(sender),
@@ -1039,6 +1050,8 @@ impl Desktop {
             // What one person has copied is not for the next one.
             if core::mem::replace(&mut self.clip_user, user) != user {
                 self.clips.iter_mut().for_each(|clip| clip.1 = 0);
+                self.pictures.forget_programs();
+                self.icons_known = [None; 2];
                 self.clean_temporary(user);
             }
         }
@@ -1656,6 +1669,10 @@ impl Desktop {
         if children.any(|c| &*c.argument == WAYLAND && c.user == user) {
             return Ok(());
         }
+        // Its programs may have icons there.
+        if self.icons_known[1].is_none() && linux::is_ready() {
+            self.ask_icons(shell::Folder::Linux, 0);
+        }
         let elf = fs::read("/system/bin/wayland")?;
         let free = self.children.iter_mut().find(|c| c.is_none());
         *free.ok_or(errno::ENOMEM)? = Some(Child {
@@ -1719,6 +1736,9 @@ impl Desktop {
         let menu = self.windows[index].as_ref().filter(|w| w.parent.is_some());
         let menu = menu.map(Window::covered);
         let number = self.windows[index].take().map(|window| window.number);
+        number
+            .into_iter()
+            .for_each(|n| self.pictures.forget_window(n));
         self.windows[index..].rotate_left(1);
         if number.is_some() && number == self.grabbed() {
             (self.grab, self.snap) = (Grab::None, None);
@@ -2231,9 +2251,15 @@ impl Desktop {
         let mut items = [Item::START; dock::SLOTS];
         let count = (self.dock.count + 1).min(items.len());
         for (slot, item) in items[..count].iter_mut().enumerate().skip(1) {
+            let window = slot.checked_sub(self.pins.list().len() + 1);
+            let window = window.and_then(|position| self.other(position).1);
             *item = Item {
                 owner: self.slot_owner(slot),
-                app: self.slot_app(slot),
+                look: match (window, self.slot_app(slot)) {
+                    (Some(index), _) => self.look(index),
+                    (_, Some(app)) => Look::Drawn(APPS[app].icon),
+                    _ => Look::default(),
+                },
                 linux: self
                     .slot_window(slot)
                     .is_some_and(|w| w.flags & DESKTOP_LINUX != 0),
@@ -2244,6 +2270,139 @@ impl Desktop {
             .moving
             .follow(self.dock, &items[..count], starting, self.now, slowly);
         self.screen.change_top(changed);
+    }
+
+    /// Icon of window `index`.
+    fn look(&mut self, index: usize) -> Look {
+        let Some(window) = &self.windows[index] else {
+            return Look::default();
+        };
+        if let Some(look) = window.look {
+            return look;
+        }
+        let look = self.find_look(window);
+        if let Some(window) = &mut self.windows[index] {
+            window.look = Some(look);
+        }
+        look
+    }
+
+    /// Its own icon, the one of its program, or a letter.
+    fn find_look(&self, window: &Window) -> Look {
+        if let Some(own) = self.pictures.window(window.number) {
+            return own;
+        }
+        if let Some(app) = self.child(window.pid).and_then(|child| child.app) {
+            return Look::Drawn(APPS[app].icon);
+        }
+        let drawn = |name: &str| icons::program(name).map(Look::Drawn);
+        if !window.program.is_empty() {
+            let mut names = window.program.lines();
+            let known = |name| {
+                self.pictures
+                    .program("linux:", name)
+                    .or_else(|| drawn(name))
+            };
+            let first = names.clone().next().unwrap_or("");
+            return names.find_map(known).unwrap_or_else(|| Look::letter(first));
+        }
+        let mut list = [ProcessInfo::default(); 64];
+        let count = libdelta::processes(&mut list).unwrap_or(0);
+        let mut list = list[..count.min(64)].iter();
+        let process = list.find(|process| u64::from(process.pid) == window.pid);
+        let name = process.map(|p| &p.name[..usize::from(p.name_len).min(p.name.len())]);
+        let name = name.and_then(|name| core::str::from_utf8(name).ok());
+        let name = name.unwrap_or("");
+        let name = name.split_once(".hsapp").map_or(name, |(name, _)| name);
+        let program = self.pictures.program("app:", name).or_else(|| drawn(name));
+        program.unwrap_or_else(|| {
+            Look::letter(if name.is_empty() {
+                window.title()
+            } else {
+                name
+            })
+        })
+    }
+
+    /// An icon has come, or a window says which program it belongs to.
+    fn set_icon(&mut self, owner: (u64, u8), packet: &DesktopPacket) -> Result<DesktopPacket> {
+        match packet.arg {
+            ICON_OF_PROGRAM => {
+                let child = self.child(owner.0);
+                if !child.is_some_and(|c| &*c.argument == ICONS && c.user == self.user()) {
+                    return Err(errno::EPERM);
+                }
+                self.pictures.take_program(packet)?;
+                self.windows
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|window| window.look = None);
+                for app in &mut self.user_apps[..self.user_app_count] {
+                    app.find_look(&self.pictures);
+                }
+                if matches!(self.menu, Menu::Start(_)) {
+                    let area = shell::start_area(self.screen.area, self.start_count());
+                    self.screen.change_top(area);
+                }
+            }
+            ICON_OF_WINDOW => {
+                let mut windows = self.windows.iter_mut().flatten();
+                let window = windows.find(|w| w.is(owner)).ok_or(errno::ENOENT)?;
+                if packet.shm_id != 0 {
+                    self.pictures.take_window(window.number, packet)?;
+                }
+                window.program = Text::from(packet.text_str());
+                window.look = None;
+            }
+            _ => return Err(errno::EINVAL),
+        }
+        self.screen.change_top(self.moving.rest());
+        Ok(DesktopPacket::empty())
+    }
+
+    /// Lets the program for that read the icons of the installed programs, if there are others than
+    /// the last time. `sum` stands for what `folder` has.
+    fn ask_icons(&mut self, folder: shell::Folder, sum: u32) {
+        let last = &mut self.icons_known[usize::from(folder == shell::Folder::Linux)];
+        if last.replace(sum) == Some(sum) {
+            return;
+        }
+        let user = self.user();
+        let start = || -> Result<usize> {
+            let elf = fs::read("/system/bin/app-icons")?;
+            spawn("app-icons", "app-icons", &elf, &[])
+        };
+        let free = self.children.iter_mut().find(|c| c.is_none());
+        let Some(free) = free else {
+            return;
+        };
+        match start() {
+            Ok(pid) => {
+                *free = Some(Child {
+                    pid,
+                    app: None,
+                    argument: Text::from(ICONS),
+                    kind: 0,
+                    user,
+                });
+            }
+            Err(code) => println!("[screen] The icons were not read: error {code}"),
+        }
+    }
+
+    /// The programs in the open folder of Start have changed: finds their icons.
+    fn look_at_apps(&mut self, folder: shell::Folder) {
+        let mix = |sum: u32, byte: u8| (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+        let mut sum = self.user();
+        for app in &mut self.user_apps[..self.user_app_count] {
+            app.find_look(&self.pictures);
+            if matches!(app.kind, shell::Kind::Program | shell::Kind::Linux { .. }) {
+                sum = app.path.bytes().chain(app.file.bytes()).fold(sum, mix);
+            }
+        }
+        if sum != self.user() {
+            self.ask_icons(folder, sum);
+        }
     }
 
     fn slot_name(&self, slot: usize) -> Text<64> {
@@ -2554,11 +2713,13 @@ impl Desktop {
             name: Text::from("Terminal"),
             path: Text::default(),
             kind: shell::Kind::LinuxTerminal,
+            ..Default::default()
         };
         list[1] = shell::UserApp {
             name: Text::from("Linux"),
             path: Text::default(),
             kind: shell::Kind::LinuxTool,
+            ..Default::default()
         };
         let mut count = 2;
         let mut folder = Text::<140>::from(&*linux::root());
@@ -2586,6 +2747,8 @@ impl Desktop {
                     kind: shell::Kind::Linux {
                         terminal: entry.terminal,
                     },
+                    file: Text::from(name.trim_end_matches(".desktop")),
+                    look: Look::default(),
                 };
                 count += 1;
             }
@@ -2593,6 +2756,7 @@ impl Desktop {
         list[2..count].sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
         self.user_apps = list;
         self.user_app_count = count;
+        self.look_at_apps(shell::Folder::Linux);
     }
 
     /// Scans `/user/apps` (and `/user/<account>/apps`) for user-installed `.hsapp` bundles or ELFs.
@@ -2612,6 +2776,7 @@ impl Desktop {
                 name: Text::from("Linux"),
                 path: Text::default(),
                 kind: shell::Kind::LinuxFolder,
+                ..Default::default()
             };
             count = 1;
         }
@@ -2677,13 +2842,19 @@ impl Desktop {
                     continue;
                 }
                 let kind = shell::Kind::Program;
-                list[count] = shell::UserApp { name, path, kind };
+                list[count] = shell::UserApp {
+                    name,
+                    path,
+                    kind,
+                    ..Default::default()
+                };
                 count += 1;
             }
         }
         list[first..count].sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
         self.user_apps = list;
         self.user_app_count = count;
+        self.look_at_apps(shell::Folder::Main);
     }
 
     fn launch_user_app(&mut self, app: shell::UserApp) {
@@ -4453,7 +4624,9 @@ impl Desktop {
         if !locked {
             let start = matches!(self.menu, Menu::Start(_));
             let glass = &mut self.dock_glass;
-            self.moving.draw(&mut canvas, under, start, glass, scratch);
+            let pictures = &self.pictures;
+            self.moving
+                .draw(&mut canvas, under, start, pictures, glass, scratch);
         }
         if let Some((slot, name)) = label {
             dock.draw_label(&mut canvas, slot, &name);
@@ -4484,7 +4657,7 @@ impl Desktop {
                     &mut canvas,
                     screen,
                     &self.start_order,
-                    &self.user_apps[..self.user_app_count],
+                    (&self.user_apps[..self.user_app_count], &self.pictures),
                     selected,
                     &mut self.start_glass,
                     scratch,

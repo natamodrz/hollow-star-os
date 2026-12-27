@@ -28,4 +28,32 @@ pub fn small(name: &str) -> Option<&'static Icon> {
     found.map(|icon| &icon.1)
 }
 
+/// The icon of a program that comes with the system and is not in Start, by its name.
+pub fn program(name: &str) -> Option<&'static Icon> {
+    const KNOWN: [(&str, &Icon); 19] = [
+        ("Snake", &SNAKE),
+        ("Bounce", &BOUNCE),
+        ("Demo3D", &CUBE),
+        ("VkCube", &CUBE),
+        ("Compute", &CUBE),
+        ("Shaders", &CUBE),
+        ("NetTest", &NETWORK),
+        ("Hello", &HELLO),
+        ("HelloC", &HELLO),
+        ("CcHello", &HELLO),
+        ("HelloWindow", &HELLO),
+        ("Tests", &CHECKS),
+        ("PosixTest", &CHECKS),
+        ("WaylandTest", &CHECKS),
+        ("SdlTest", &CHECKS),
+        ("CxxTest", &CHECKS),
+        ("xeyes", &XEYES),
+        ("xclock", &XCLOCK),
+        ("xterm", &TERMINAL),
+    ];
+    let mut known = KNOWN.iter();
+    let found = known.find(|(known, _)| known.eq_ignore_ascii_case(name))?;
+    Some(found.1)
+}
+
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));

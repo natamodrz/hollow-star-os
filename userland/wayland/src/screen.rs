@@ -6,12 +6,15 @@ use core::ffi::{c_int, c_void};
 
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BORDERLESS, DESKTOP_LINUX, DESKTOP_POLL_ALL,
-    DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket, KeyCode,
-    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL,
-    MSG_DESKTOP_MOVE, MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
-    POINTER_IMAGE_SIZE, SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket, ICON_OF_WINDOW,
+    ICON_SIZE, KeyCode, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
+    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_ICON, MSG_DESKTOP_MOVE, MSG_DESKTOP_POINTER,
+    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, POINTER_IMAGE_SIZE, SVC_DESKTOP, errno, pack_msg,
+    unpack_msg,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
+
+use libmedia::icon;
 
 use crate::surface::Area;
 use crate::sys;
@@ -167,6 +170,27 @@ pub fn set_pointer(window: u8, look: u64, image: Option<(&[u32], (u32, u32))>) {
     let _ = set();
 }
 
+/// The picture of a program in the dock.
+#[derive(Clone)]
+pub struct Icon {
+    side: usize,
+    pixels: Vec<u32>,
+}
+
+impl Icon {
+    /// Takes the best one of the property `_NET_WM_ICON`.
+    pub fn choose(property: &[u32]) -> Option<Self> {
+        const _: () = assert!(icon::SIDE == ICON_SIZE);
+        let (pixels, size) = icon::choose(property)?;
+        let mut out = [0; icon::SIDE * icon::SIDE];
+        let side = icon::fit(pixels, size, &mut out)?;
+        Some(Self {
+            side,
+            pixels: out[..side * side].into(),
+        })
+    }
+}
+
 /// Puts text on the clipboard of the desktop.
 pub fn copy(text: &str) -> Result<()> {
     if text.len() > CLIPBOARD_SIZE {
@@ -277,6 +301,33 @@ impl Window {
         let mut request = DesktopPacket::with_text(short(title));
         request.key_ch = self.number;
         let _ = call(MSG_DESKTOP_CONNECT, self.style.flags(), &request);
+    }
+
+    /// Tells the desktop which program this is, and its icon if it has brought one along.
+    pub fn set_icon(&self, program: &str, icon: Option<&Icon>) {
+        if self.parent.is_some() || program.is_empty() && icon.is_none() {
+            return;
+        }
+        let set = || -> Result<()> {
+            let mut request = DesktopPacket::with_text(short(program));
+            (request.key_ch, request.arg) = (self.number, ICON_OF_WINDOW);
+            let mut memory = None;
+            if let Some(icon) = icon {
+                let mut new = Shm::new(ICON_SIZE * ICON_SIZE * 4)?;
+                for (to, pixel) in new.as_chunks_mut().0.iter_mut().zip(&icon.pixels) {
+                    *to = pixel.to_ne_bytes();
+                }
+                new.allow(service_lookup(SVC_DESKTOP)?)?;
+                request.shm_id = new.id() as u64;
+                (request.width, request.height) = (icon.side as u32, icon.side as u32);
+                memory = Some(new);
+            }
+            let reply = call(MSG_DESKTOP_ICON, 0, &request);
+            drop(memory);
+            reply.map(drop)
+        };
+        // Without it the desktop shows a letter.
+        let _ = set();
     }
 
     /// A row of the picture from `x` on, `width` pixels long, within the window.

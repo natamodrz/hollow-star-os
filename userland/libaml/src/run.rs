@@ -515,8 +515,16 @@ impl<M: Machine> Aml<'_, M> {
                 return self.follow(value);
             }
             0x86 => {
-                self.target(f)?;
-                return self.term(f);
+                let target = self.target(f)?;
+                let value = self.term(f)?;
+                let device = match target {
+                    Value::Slot(slot) => self.values[slot as usize],
+                    target => target,
+                };
+                if let (Value::Node(node), Ok(what)) = (device, self.number(value)) {
+                    self.note(node, what as u8);
+                }
+                return Ok(Value::None);
             }
             0x87 => {
                 let target = self.target(f)?;
@@ -542,6 +550,7 @@ impl<M: Machine> Aml<'_, M> {
                     _ => return Err(Problem::Kind.into()),
                 }
             }
+            0x89 => return self.search(f),
             0x8A..=0x8D | 0x8F => {
                 let bits = match op {
                     0x8A => 32,
@@ -633,6 +642,38 @@ impl<M: Machine> Aml<'_, M> {
         let target = self.target(f)?;
         self.store(target, value)?;
         Ok(value)
+    }
+
+    /// Place of the first number in a list that fits two conditions, or all ones.
+    fn search(&mut self, f: &mut Frame) -> Step<Value> {
+        let list = self.term(f)?;
+        let list = self.follow(list)?;
+        let conditions = [
+            (self.byte(f)?, self.term_number(f)?),
+            (self.byte(f)?, self.term_number(f)?),
+        ];
+        let first = self.term_number(f)?;
+        let Value::Package(span) = list else {
+            return Err(Problem::Kind.into());
+        };
+        for index in first..span.len.into() {
+            let entry = self.entry(list, index as usize).unwrap_or_default();
+            // Entries of another kind never fit.
+            let Ok(number) = self.number(entry) else {
+                continue;
+            };
+            if conditions.iter().all(|(condition, other)| match condition {
+                0 => true,
+                1 => number == *other,
+                2 => number <= *other,
+                3 => number < *other,
+                4 => number >= *other,
+                _ => number > *other,
+            }) {
+                return Ok(Value::Number(index));
+            }
+        }
+        Ok(Value::Number(u64::MAX))
     }
 
     /// Gives a name to bits of a buffer.

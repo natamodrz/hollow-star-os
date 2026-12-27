@@ -7,6 +7,7 @@ Windows key + E|Klawisz Windows + E = Open the CD/DVD tray, also when it is empt
 Arrows, Enter|Strzałki, Enter = Choose and open|Wybierz i otwórz
 Esc = Close a menu|Zamknij menu
 Volume keys|Klawisze głośności = Quieter, louder, mute|Ciszej, głośniej, wycisz
+Brightness keys, ☀ in the top bar|Klawisze jasności, ☀ na górnym pasku = Darker, brighter (laptops)|Ciemniej, jaśniej (laptopy)
 Right click|Prawy przycisk = Menu of a file or the desktop|Menu pliku lub pulpitu
 [Windows|Okna]
 icon = windows

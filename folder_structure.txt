@@ -35,7 +35,7 @@ hollow-star-os/
 │   ├── drv-sd/               # Ring-3 driver for memory card readers (SD standard, Realtek RTS5227)
 │   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice, disks and hubs
 │   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files, memory for its graphics processor (desktop and 3D)
-│   ├── drv-power/            # Ring-3 battery server (svc.power), runs ACPI code of the BIOS
+│   ├── drv-power/            # Ring-3 server for the battery and the brightness of the screen (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
 │   └── drv-serial/           # Ring-3 16550 serial server (svc.uart)
 ├── fs/                       # DeltaFS, FAT32, ext2, ISO 9660 and the common file tree, with host tests
@@ -137,6 +137,7 @@ hollow-star-os/
 │   │   ├── clock/            # tray-clock: local time, date menu, automatic SNTP sync
 │   │   ├── battery/          # tray-battery: battery gauge, status menu, low-battery warning
 │   │   ├── network/          # tray-network: NIC link/IP icon and menu
+│   │   ├── brightness/       # tray-brightness: brightness of a laptop's screen, saved for each account
 │   │   ├── volume/           # tray-volume: volume/mute control and hardware volume keys
 │   │   ├── eject/            # tray-eject: removable USB/disc unmount and CD/DVD tray eject (Super+E)
 │   │   ├── gamemode/         # tray-gamemode: monochrome game controller indicator when Game Mode is active

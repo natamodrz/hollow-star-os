@@ -29,6 +29,8 @@ pub struct Hardware {
     /// Physical addresses of pages and where they are. 0 means that they are forbidden.
     pages: [(u64, usize); 16],
     next: usize,
+    /// Writes to the embedded controller and to the ports of the BIOS that were accepted.
+    reached: u32,
 }
 
 fn input(port: u16) -> u8 {
@@ -136,14 +138,20 @@ impl Machine for Hardware {
 
     fn write(&mut self, space: u8, address: u64, value: u8) {
         match space {
-            EMBEDDED_CONTROLLER => drop(controller(address as u8, Some(value))),
+            EMBEDDED_CONTROLLER => {
+                let accepted = controller(address as u8, Some(value)).is_some();
+                self.reached += u32::from(accepted);
+            }
             MEMORY => {
                 if let Some(place) = self.memory(address) {
                     // SAFETY: as in `read`.
                     unsafe { write_volatile(place, value) };
                 }
             }
-            PORTS if BIOS.contains(&address) => output(address as u16, value),
+            PORTS if BIOS.contains(&address) => {
+                output(address as u16, value);
+                self.reached += 1;
+            }
             _ => {}
         }
     }
@@ -154,5 +162,9 @@ impl Machine for Hardware {
 
     fn uptime_ms(&mut self) -> u64 {
         uptime_ms()
+    }
+
+    fn reached(&self) -> u32 {
+        self.reached
     }
 }

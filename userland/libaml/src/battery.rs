@@ -187,12 +187,12 @@ impl<M: Machine> Aml<'_, M> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Memory, Node, sample};
 
     /// Memory of the embedded controller.
-    struct Laptop([u8; 256], u64);
+    pub struct Laptop(pub [u8; 256], pub u64, pub u32);
 
     impl Machine for Laptop {
         fn read(&mut self, space: u8, address: u64) -> u8 {
@@ -201,12 +201,16 @@ mod tests {
         }
         fn write(&mut self, _space: u8, address: u64, value: u8) {
             self.0[address as usize] = value;
+            self.2 += 1;
         }
         fn sleep(&mut self, ms: u64) {
             self.1 += ms;
         }
         fn uptime_ms(&mut self) -> u64 {
             self.1
+        }
+        fn reached(&self) -> u32 {
+            self.2
         }
     }
 
@@ -218,7 +222,7 @@ mod tests {
             bytes: &mut [0; 1000],
             values: &mut [Value::None; 400],
         };
-        let mut laptop = Laptop([0; 256], 0);
+        let mut laptop = Laptop([0; 256], 0, 0);
         // 3000 of 4000 mAh, 11.1 V, charging.
         laptop.0[0x40..0x45].copy_from_slice(&[0xB8, 0x0B, 0x5C, 0x2B, 0b111]);
         let mut aml = Aml::new(&table, memory, laptop).unwrap();

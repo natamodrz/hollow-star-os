@@ -1982,6 +1982,10 @@ pub enum KeyCode {
     Presented = 83,
     /// Ctrl+Alt+Del. The desktop keeps it and shows a menu. Standard edition.
     CtrlAltDel = 84,
+    /// A key for the brightness of the screen. From `svc.kbd`: `ch` =
+    /// [`power::BRIGHTNESS_DOWN`] or [`power::BRIGHTNESS_UP`]. Programs in the system tray get it
+    /// after every change, with the new brightness in percent. Standard edition.
+    Brightness = 85,
 }
 
 /// `ch` of [`KeyCode::Volume`]. Standard edition.
@@ -2049,6 +2053,7 @@ impl KeyCode {
             82 => Self::PointerLeave,
             83 => Self::Presented,
             84 => Self::CtrlAltDel,
+            85 => Self::Brightness,
             _ => Self::None,
         }
     }
@@ -3080,10 +3085,10 @@ mod tests {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
         assert_eq!(KeyCode::from_u8(28), KeyCode::None);
-        for raw in 64..=84 {
+        for raw in 64..=85 {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
-        assert_eq!(KeyCode::from_u8(85), KeyCode::None);
+        assert_eq!(KeyCode::from_u8(86), KeyCode::None);
     }
 
     #[test]

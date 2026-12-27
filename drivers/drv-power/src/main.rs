@@ -2,8 +2,8 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Charge of the battery (`svc.power`), read with the ACPI code of the BIOS. Runs in Ring 3, and
-//! ends on computers without a battery.
+//! Charge of the battery and brightness of the screen (`svc.power`), with the ACPI code of the
+//! BIOS. Runs in Ring 3, and ends on computers that have neither.
 
 mod hardware;
 
@@ -11,10 +11,12 @@ use core::slice::from_raw_parts_mut;
 
 use hardware::Hardware;
 use libaml::battery::{Batteries, Status};
+use libaml::display::{Change, Displays};
 use libaml::{Aml, Memory, Node, Value};
 use libdelta::delta_abi::power::{
-    MSG_POWER_ACK, MSG_POWER_CODE, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL,
-    PowerCodePacket, PowerStatusPacket,
+    BRIGHTNESS_DOWN, BRIGHTNESS_SET, BRIGHTNESS_UP, BrightnessPacket, MSG_POWER_ACK,
+    MSG_POWER_BRIGHTNESS, MSG_POWER_CODE, MSG_POWER_STATUS, POWER_FLAG_CHARGING,
+    POWER_FLAG_EXTERNAL, PowerCodePacket, PowerStatusPacket,
 };
 use libdelta::delta_abi::{
     IpcMessage, KbdDiagPacket, MSG_KBD_DIAG, SVC_DESKTOP, SVC_POWER, SVC_SOUNDS, errno, pack_msg,
@@ -113,8 +115,12 @@ fn serve() -> Result<()> {
         }
         start += u32::from_le_bytes([length[0], length[1], length[2], length[3]]).max(8) as usize;
     }
-    let batteries = match Batteries::find(&mut aml) {
+    // First, because it prepares the embedded controller, which the screen may need too.
+    let batteries = Batteries::find(&mut aml);
+    let mut displays = Displays::find(&mut aml);
+    let batteries = match batteries {
         Some(batteries) => batteries,
+        None if displays.is_some() => Batteries::default(),
         // The battery may be in a part that was left out, which the tests must be able to tell.
         None if broken + aml.skipped > 0 => Batteries::default(),
         None => return Err(errno::ENODEV),
@@ -135,6 +141,12 @@ fn serve() -> Result<()> {
         aml.nodes(),
         aml.skipped
     );
+    if let Some(displays) = &displays {
+        println!(
+            "[power]  Brightness of the screen: {}%",
+            displays.brightness
+        );
+    }
     report(&status);
     let mut checked = uptime_ms();
     loop {
@@ -142,6 +154,20 @@ fn serve() -> Result<()> {
             let reply = match msg.tag {
                 MSG_POWER_STATUS => pack_msg(MSG_POWER_ACK, &packet(&status)),
                 MSG_KBD_DIAG => pack_msg(MSG_POWER_ACK, &problem(&status, aml.skipped)),
+                MSG_POWER_BRIGHTNESS => {
+                    let change = unpack_msg(&msg).and_then(|ask: BrightnessPacket| {
+                        Some(match ask.change {
+                            BRIGHTNESS_DOWN => Change::Down,
+                            BRIGHTNESS_UP => Change::Up,
+                            BRIGHTNESS_SET => Change::To(ask.percent),
+                            _ => return None,
+                        })
+                    });
+                    if let Some(change) = change {
+                        set_brightness(&mut displays, &mut aml, change);
+                    }
+                    pack_msg(MSG_POWER_ACK, &brightness(&displays))
+                }
                 MSG_POWER_CODE => {
                     let offset =
                         unpack_msg(&msg).map_or(u32::MAX, |ask: PowerCodePacket| ask.offset);
@@ -158,6 +184,12 @@ fn serve() -> Result<()> {
             };
             aml.controller_event(event);
             changed = true;
+        }
+        while let Some(notice) = aml.notice() {
+            let key = displays.as_ref().and_then(|d| d.key(&aml, notice));
+            if let Some(change) = key {
+                set_brightness(&mut displays, &mut aml, change);
+            }
         }
         if changed || uptime_ms() - checked >= CHECK_MS {
             let old = core::mem::replace(&mut status, batteries.status(&mut aml));
@@ -186,6 +218,22 @@ fn packet(status: &Status) -> PowerStatusPacket {
         flags: charging | external,
         millivolts: status.millivolts,
         ..PowerStatusPacket::default()
+    }
+}
+
+fn brightness(displays: &Option<Displays>) -> BrightnessPacket {
+    BrightnessPacket {
+        percent: displays.as_ref().map_or(0, |displays| displays.brightness),
+        ..BrightnessPacket::default()
+    }
+}
+
+/// Tells the desktop when the brightness has changed.
+fn set_brightness(displays: &mut Option<Displays>, aml: &mut Aml<Hardware>, change: Change) {
+    let changed = displays.as_mut().is_some_and(|d| d.change(aml, change));
+    if changed && let Ok(desktop) = service_lookup(SVC_DESKTOP) {
+        let packet = brightness(displays);
+        let _ = port_send(desktop, &pack_msg(MSG_POWER_BRIGHTNESS, &packet));
     }
 }
 

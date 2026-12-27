@@ -672,6 +672,8 @@ pub enum TrayEvent {
     Settings,
     /// Hardware volume key pressed (`VOLUME_MUTE`, `VOLUME_DOWN`, `VOLUME_UP`).
     Volume(u8),
+    /// The brightness of the screen has changed (percent).
+    Brightness(u8),
     /// Desktop shortcut forwarded to tray applets (e.g. `'e'` for `Super+E`).
     SuperLetter(char),
     /// The user logged out; session applets should exit cleanly.
@@ -775,6 +777,7 @@ impl TrayIcon {
             KeyCode::MenuAction => Some(TrayEvent::Menu(reply.arg as usize)),
             KeyCode::Settings => Some(TrayEvent::Settings),
             KeyCode::Volume => Some(TrayEvent::Volume(reply.height as u8)),
+            KeyCode::Brightness => Some(TrayEvent::Brightness(reply.height as u8)),
             KeyCode::SuperLetter => Some(TrayEvent::SuperLetter(reply.height as u8 as char)),
             KeyCode::SessionEnd => Some(TrayEvent::SessionEnd),
             _ => None,

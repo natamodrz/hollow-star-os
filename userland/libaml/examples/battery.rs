@@ -1,5 +1,5 @@
-//! Writes a table with a battery at 75%, for QEMU: `-acpitable file=...`. It charges if there is a
-//! second argument.
+//! Writes a table with a battery at 75% and a screen with 10 levels of brightness, for QEMU:
+//! `-acpitable file=...`. The battery charges if there is a second argument.
 
 #[path = "../src/sample.rs"]
 mod sample;

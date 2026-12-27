@@ -9,6 +9,9 @@ pub const MSG_POWER_STATUS: u64 = 0x801;
 /// Standard only: part of the ACPI code of the BIOS from [`PowerCodePacket::offset`] on, for the
 /// automatic tests. An empty part means the end.
 pub const MSG_POWER_CODE: u64 = 0x880;
+/// Standard only: the brightness of the built-in screen. Request and reply: [`BrightnessPacket`].
+/// The driver also sends it to `svc.desktop` after every change.
+pub const MSG_POWER_BRIGHTNESS: u64 = 0x881;
 /// Reply tag from `drv-power`.
 pub const MSG_POWER_ACK: u64 = 0x8FF;
 
@@ -82,6 +85,28 @@ impl PowerCodePacket {
 }
 
 const _: () = assert!(core::mem::size_of::<PowerCodePacket>() <= crate::IPC_MAX_DATA);
+
+/// [`BrightnessPacket::change`]: nothing changes.
+pub const BRIGHTNESS_ASK: u8 = 0;
+/// [`BrightnessPacket::change`]: the next darker level.
+pub const BRIGHTNESS_DOWN: u8 = 1;
+/// [`BrightnessPacket::change`]: the next brighter level.
+pub const BRIGHTNESS_UP: u8 = 2;
+/// [`BrightnessPacket::change`]: the nearest level to [`BrightnessPacket::percent`].
+pub const BRIGHTNESS_SET: u8 = 3;
+
+/// Request, reply and message of [`MSG_POWER_BRIGHTNESS`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrightnessPacket {
+    /// `BRIGHTNESS_*`, only in requests.
+    pub change: u8,
+    /// `1..=100`. In replies, `0` means that the brightness of this screen cannot be changed.
+    pub percent: u8,
+    pub _pad: [u8; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<BrightnessPacket>() == 4);
 
 /// MAX1704x `SOC` register (`0x04`, big-endian): high byte = whole percent.
 pub fn max1704x_percent(soc: u16) -> u8 {

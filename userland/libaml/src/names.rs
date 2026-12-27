@@ -2,7 +2,7 @@
 
 use crate::run::{ANSWER_MS, Failure, Frame};
 use crate::value::Value;
-use crate::{Aml, Error, Machine, Memory, Problem, Result};
+use crate::{Aml, Error, Machine, Memory, NOTICES, Problem, Result};
 
 pub(crate) const ROOT: u16 = 0;
 
@@ -85,6 +85,8 @@ impl<'a, M: Machine> Aml<'a, M> {
             limit: ANSWER_MS,
             end: u64::MAX,
             trouble: 0,
+            notices: [(0, 0); NOTICES],
+            noticed: 0,
             skipped: 0,
             machine,
         };
@@ -271,6 +273,23 @@ impl<'a, M: Machine> Aml<'a, M> {
             }
             None => self.add(parent, name, object),
         }
+    }
+
+    pub(crate) fn note(&mut self, node: u16, what: u8) {
+        if self.noticed == NOTICES {
+            self.notices.rotate_left(1);
+            self.noticed -= 1;
+        }
+        self.notices[self.noticed] = (node, what);
+        self.noticed += 1;
+    }
+
+    /// The oldest thing that the code has told: the device and the number of what happened.
+    pub fn notice(&mut self) -> Option<(u16, u8)> {
+        self.noticed = self.noticed.checked_sub(1)?;
+        let first = self.notices[0];
+        self.notices.rotate_left(1);
+        Some(first)
     }
 
     /// Gives back the memory of all strings, buffers and packages.

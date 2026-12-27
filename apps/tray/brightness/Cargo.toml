@@ -1,0 +1,15 @@
+[package]
+name = "tray-brightness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System tray daemon for the brightness of the screen"
+
+[[bin]]
+name = "tray-brightness"
+test = false
+bench = false
+
+[dependencies]
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }

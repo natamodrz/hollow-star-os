@@ -17,7 +17,7 @@ use core::fmt::Write as _;
 
 use dock::{Dock, Item, Moving, Owner};
 use guard::Guard;
-use libdelta::delta_abi::power::MSG_POWER_STATUS;
+use libdelta::delta_abi::power::{BrightnessPacket, MSG_POWER_BRIGHTNESS, MSG_POWER_STATUS};
 use libdelta::delta_abi::{
     APP_NAME, AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
     DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_GUARDIAN, DESKTOP_HIDDEN,
@@ -38,8 +38,8 @@ use libdelta::delta_abi::{
     POINTER_IMAGE_SIZE, POINTER_LOOK_ACROSS, POINTER_LOOK_ARROW, POINTER_LOOK_DOWN,
     POINTER_LOOK_FALLING, POINTER_LOOK_HAND, POINTER_LOOK_HIDDEN, POINTER_LOOK_IMAGE,
     POINTER_LOOK_MOVE, POINTER_LOOK_RISING, POINTER_LOOK_TEXT, POWER_CMD_REBOOT,
-    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_SOUNDS,
-    errno, pack_msg, pointer_btn, unpack_msg,
+    POWER_CMD_SHUTDOWN, PointerPacket, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_POWER,
+    SVC_SOUNDS, errno, pack_msg, pointer_btn, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -650,6 +650,15 @@ impl Desktop {
         }
         let result = match msg.tag {
             MSG_POWER_STATUS => Ok(DesktopPacket::empty()),
+            MSG_POWER_BRIGHTNESS => {
+                let system = libdelta::process_user(sender as usize) == Ok(0);
+                if let Some(now) = unpack_msg::<BrightnessPacket>(msg).filter(|_| system) {
+                    let percent = u32::from(now.percent);
+                    self.tray
+                        .broadcast(Some(self.user()), KeyCode::Brightness, percent, 0);
+                }
+                Ok(DesktopPacket::empty())
+            }
             MSG_DESKTOP_CONNECT if msg.flags & DESKTOP_GUARDIAN != 0 => {
                 self.connect_guard(sender, &packet)
             }
@@ -3184,6 +3193,17 @@ impl Desktop {
             return self
                 .tray
                 .broadcast(Some(self.user()), KeyCode::Volume, u32::from(ch), 0);
+        }
+        if key == KeyCode::Brightness {
+            // Its driver tells the new brightness later.
+            if let Ok(power) = service_lookup(SVC_POWER) {
+                let ask = BrightnessPacket {
+                    change: ch,
+                    ..BrightnessPacket::default()
+                };
+                let _ = port_send(power, &pack_msg(MSG_POWER_BRIGHTNESS, &ask));
+            }
+            return;
         }
         if self.is_guarded() {
             return self.guard_key(key, ch);

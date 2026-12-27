@@ -38,7 +38,7 @@ format <path> fat32|deltafs [mbr|gpt] [name]
                      erase a partition, or with a table the whole disk
                      (also /dev/usb/<n> and /dev/sd/<n>)
 run <path>           start a program (.hsapp or ELF file)
-swap [on|off|<MiB>]   memory on the disk: show it, switch it, change its size
+swap [on|off|<MiB>]  memory on the disk: show it, switch it, change its size
 sudo <command>       run a command of /system/bin or a program as administrator
 hello                start the built-in program
 jobs                 programs running in the background
@@ -49,6 +49,9 @@ host <name>          address of a computer (DNS)
 ping <host> [count]  send echo requests
 wget <url> [path]    download over HTTP (to a file, or count the bytes)
 ntp [server]         synchronize the clock over NTP (default pool.ntp.org)
+update [check] [address] [--restart]
+                     install the newest system from GitHub or a USB stick,
+                     or only look for it ('check')
 reboot               restart the computer
 poweroff             switch the computer off
 exit                 close the console (the next one asks for the password again)
@@ -160,10 +163,11 @@ fn run(line: &str, jobs: &mut Jobs) -> libdelta::Result<()> {
             };
             fs::format_named(path, table | u64::from(kind), name)?;
         }
-        "run" | "sudo" | "swap" | "swapon" | "swapoff" => {
+        "run" | "sudo" | "update" | "swap" | "swapon" | "swapoff" => {
             // The words after the program are its arguments.
             let (file, arguments) = match command {
                 "sudo" => ("/system/bin/sudo", rest),
+                "update" => ("/system/bin/update", rest),
                 // The command is an argument too.
                 "swap" | "swapon" | "swapoff" => ("/system/bin/systools", line),
                 _ => rest.split_once(' ').unwrap_or((rest, "")),

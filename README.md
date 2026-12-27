@@ -162,6 +162,8 @@ Type `star` in the Terminal, or use the serial port (115200 baud). It asks for t
 | `ps`, `kill`, `log`, `hw` | Processes (also drivers), kernel messages, found hardware |
 | `crash` | Stop the system with the crash screen |
 
+`update` installs the newest system without the desktop, also over the serial port; `update check` only looks for one, and `update --restart` starts it at once. The Terminal has the same command, for administrators.
+
 **Writing with these commands can stop the computer or damage data.** `exit` closes the console. Other administrators cannot change or remove the head administrator. Before the first account is made, the console on the serial port opens without a password.
 
 ---

@@ -1,0 +1,18 @@
+[package]
+name = "update-command"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command that updates the system, for the kernel console and the Terminal"
+
+[[bin]]
+name = "update-command"
+test = false
+bench = false
+
+[dependencies]
+guardian-core = { path = "../../../userland/guardian" }
+libcrypto = { path = "../../../userland/libcrypto" }
+libdelta = { path = "../../../userland/libdelta" }
+libdelta-ui = { path = "../../../userland/libdelta-ui" }
+vfs-core = { path = "../../../fs" }

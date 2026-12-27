@@ -150,6 +150,7 @@ hollow-star-os/
 │       ├── systools/         # Commands ps, top, free, df, uptime, pidof, killall, run and swap (swapon, swapoff)
 │       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
 │       ├── hspkg/            # The command hspkg: lists, checks and installs packages (with packages/src/install.rs)
+│       ├── update-command/   # The command update for star> and the Terminal (with update/src/engine.rs)
 │       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
 │       └── linux/            # Program "Linux" (package linux-tool): turns on lin-compat, installs and chooses systems, options (draw.rs: what it shows)
 └── tools/

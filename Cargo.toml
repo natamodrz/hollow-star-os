@@ -89,6 +89,7 @@ members = [
     "apps/utilities/packages",
     "apps/utilities/linux",
     "apps/utilities/update",
+    "apps/utilities/update-command",
     "apps/sounds",
     "apps/system",
     "apps/terminal",
@@ -103,7 +104,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.190"
+version = "0.7.191"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

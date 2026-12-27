@@ -721,7 +721,7 @@ cmd_smoke() {
     # On x86_64, a 32-bit x86 program (`Hello32.hsapp`) runs natively in IA-32 compatibility mode.
     # A program in C writes a file and reads it back (TBA-7).
     # TCP/IP (TBA-21): ping QEMU's gateway, download from the web server above, BSD sockets in C.
-    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;GUARDIAN OK;\[init]   Unsigned.dkex: refused, it has no signature;\[init]   Signed.dkex: signed by Smoke;\[init]   Driver Signed started;Developer mode: on;From a signed package;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;wget: 20000000 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;OPENCL OK;C++ OK;\[star]   Process;cr0 0x;00:00.0  8086:1237;0x00000000fee00;There is nothing at this place;Size:.*chosen by you;Swap is off$extra_expect" \
+    smoke_one "$a" ide "Exit code 0;ARM64 OK;Read back: second line;POSIX OK;GUARDIAN OK;\[init]   Unsigned.dkex: refused, it has no signature;\[init]   Signed.dkex: signed by Smoke;\[init]   Driver Signed started;Developer mode: on;From a signed package;\[init]   Isolation, IPC, shared memory and cleanup OK;Reply from 10.0.2.2;wget: 39 bytes;wget: 20000000 bytes;Fetched over TCP from the smoke server;NET OK;Read from the CD;GNU bash, version 5;SDL OK;GLES2 OK;OPENCL OK;C++ OK;\[star]   Process;cr0 0x;00:00.0  8086:1237;0x00000000fee00;There is nothing at this place;Size:.*chosen by you;Swap is off;This system: .*;Updates are for installed systems$extra_expect" \
       "regs" "pci" "mem 0xF0000 32" "msr 0x1b" "mem 0xFFFFFFFFFFF0" \
       "write /user/smoke.txt saved on IDE" "run /system/apps/Hello.hsapp" "run /system/apps/Arm64.hsapp" \
       "${extra_cmd[@]}" \
@@ -729,7 +729,7 @@ cmd_smoke() {
       "sudo echo GUARDIAN OK" "run /system/bin/guard" "run /system/bin/hspkg install /user/smoke.hspkg" \
       "cat /system/etc/smoke.txt" "ping 10.0.2.2 2" "wget http://10.0.2.2:$WEB_PORT/hello.txt /user/wget.txt" "cat /user/wget.txt" \
       "wget http://10.0.2.2:$WEB_PORT/large.bin /user/large.bin" "rm /user/large.bin" "run /system/apps/NetTest.hsapp" \
-      "cat /cd/Disc note.txt" "run /system/bin/bash --version" "swap 32" "swap off" \
+      "cat /cd/Disc note.txt" "run /system/bin/bash --version" "swap 32" "swap off" "update" \
       "run /system/apps/SdlTest.hsapp --selftest" "run /system/apps/Shaders.hsapp --selftest" \
       "run /system/apps/Compute.hsapp --selftest" \
       "run /system/apps/CxxTest.hsapp"

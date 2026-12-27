@@ -567,6 +567,35 @@ pub const COUNTER_TIMER: u32 = 2;
 /// [`MSG_COUNTER_NEW`] has its serial number in `data` (`u32`).
 pub const COUNTER_NOTIFY: u32 = 3;
 
+/// Semaphores and message queues of System V in `svc.pipe` (Standard edition). Errors are in `flags` of
+/// all replies. Finds or makes one: `data` = [`SYSV_SEMAPHORES`] or [`SYSV_QUEUE`], key, how many
+/// semaphores, flags and mode as for `semget`, and seconds since 1970 (`u32` each). Reply: `flags` =
+/// its number.
+pub const MSG_SYSV_GET: u64 = 0x7BC;
+/// `semop` on the set `flags`: `data` = when to stop waiting (ms since the start of the system, `u64`,
+/// `u64::MAX`: never), seconds since 1970, a number for [`MSG_SYSV_CANCEL`] (`u32` each), how many steps
+/// (`u8`), then for each `struct sembuf` ([`SYSV_ENTRY`] bytes).
+pub const MSG_SYSV_OPERATE: u64 = 0x7BD;
+/// `semctl` or `msgctl` on `flags`: `data` = kind and command (`u8` each), the semaphore or a mode
+/// (`u16`), a value, seconds since 1970 (`u32` each), then up to [`SYSV_VALUES`] values (`u16`).
+pub const MSG_SYSV_CONTROL: u64 = 0x7BE;
+/// `msgsnd` to the queue `flags`: `data` = [`PipeBlock`] (`mode` = flags), type (`i64`), a number for
+/// [`MSG_SYSV_CANCEL`], seconds since 1970 (`u32` each), then the message if there is no `Shm`.
+pub const MSG_SYSV_SEND: u64 = 0x7BF;
+/// `msgrcv`, with the same `data`. Reply: `flags` = length, `data` = type (`i64`), then the message
+/// if there is no `Shm`; `EMSGSIZE` if it is too long for that.
+pub const MSG_SYSV_RECEIVE: u64 = 0x7C8;
+/// The program no longer waits for its request with the number in `data` (`u32`).
+pub const MSG_SYSV_CANCEL: u64 = 0x7C9;
+pub const SYSV_SEMAPHORES: u32 = 0;
+pub const SYSV_QUEUE: u32 = 1;
+pub const SYSV_ENTRY: usize = 6;
+/// Most steps of one `semop`.
+pub const SYSV_OPERATIONS: usize = (IPC_MAX_DATA - 17) / SYSV_ENTRY;
+pub const SYSV_VALUES: usize = (IPC_MAX_DATA - 12) / 2;
+/// Where a short message begins in `data`.
+pub const SYSV_DATA: usize = 36;
+
 /// The start of `data` in requests of `svc.pipe` with shared memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipeBlock {

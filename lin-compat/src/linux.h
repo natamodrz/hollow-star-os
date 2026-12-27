@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <time.h>
 
 #define PAGE 4096ul
 #define PAGE_UP(n) (((n) + PAGE - 1) & ~(PAGE - 1))
@@ -135,6 +136,7 @@ long linux_copy_range(int from, int64_t *from_place, int to, int64_t *to_place, 
 long linux_mknod(int folder, const char *path, unsigned mode);
 long linux_priority(int policy, int most);
 long linux_watch(int fd, const char *path, unsigned mask);
+long linux_semtimedop(int id, const void *steps, size_t count, const struct timespec *limit);
 struct epoll_event;
 long linux_epoll_ctl(int fd, int what, int of, struct epoll_event *event);
 /* `mask` is one of Linux, or null. */

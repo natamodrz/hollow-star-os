@@ -113,7 +113,7 @@ static int memory_at(uintptr_t at) {
 static long map_memory(size_t length, int protection, int fd, long offset) {
     for (int i = 0; i < MEMORIES; i++) {
         if (memories[i].length) continue;
-        void *at = mmap(0, length, protection, MAP_SHARED, fd, offset);
+        void *at = mmap(0, length, protection, MAP_SHARED | (fd < 0 ? MAP_ANONYMOUS : 0), fd, offset);
         if (at == MAP_FAILED) return result(-1);
         memories[i].at = (uintptr_t)at;
         memories[i].length = PAGE_UP(length);
@@ -222,6 +222,11 @@ long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, 
     if (!length || length > USER_END || offset % PAGE) return -EINVAL;
     if ((flags & MAP_SHARED) && !anonymous && !(flags & MAP_FIXED) && is_memory(fd))
         return map_memory(length, protection, fd, offset);
+    if ((flags & MAP_SHARED) && anonymous && !(flags & MAP_FIXED)) {
+        long start = map_memory(length, protection, -1, 0);
+        /* Without room for more of it, programs after `fork` do not share it. */
+        if (start >= 0) return start;
+    }
     struct shared *file = 0;
     if ((flags & MAP_SHARED) && !anonymous && (protection & PROT_WRITE)) {
         for (int i = 0; i < SHARED && !file; i++)

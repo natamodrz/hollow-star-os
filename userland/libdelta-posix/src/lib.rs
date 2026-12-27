@@ -22,6 +22,7 @@ mod pipe;
 mod process;
 mod pthread;
 mod random;
+mod semaphores;
 mod signal;
 mod socket;
 mod sysv;

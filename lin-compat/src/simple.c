@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/sem.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -165,6 +166,13 @@ long linux_priority(int policy, int most) {
     enum { OTHER, FIFO, ROUND, BATCH, IDLE = 5, DEADLINE };
     if (policy == FIFO || policy == ROUND) return most ? 99 : 1;
     return policy == OTHER || policy == BATCH || policy == IDLE || policy == DEADLINE ? 0 : -EINVAL;
+}
+
+long linux_semtimedop(int id, const void *steps, size_t count, const struct timespec *limit) {
+    if (!limit) return delta_semop(id, steps, count, -1);
+    if (limit->tv_sec < 0 || limit->tv_nsec < 0 || limit->tv_nsec > 999999999) return -EINVAL;
+    if (limit->tv_sec > 1000000000) return delta_semop(id, steps, count, -1);
+    return delta_semop(id, steps, count, limit->tv_sec * 1000 + (limit->tv_nsec + 999999) / 1000000);
 }
 
 /* `inotify_add_watch`. Symbolic links are files here, so their folder tells about them. */

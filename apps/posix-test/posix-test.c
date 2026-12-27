@@ -24,7 +24,9 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/inotify.h>
+#include <sys/msg.h>
 #include <sys/select.h>
+#include <sys/sem.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -1431,6 +1433,39 @@ static void streams(void) {
     check(freopen("/dev/full.none", "r", stdin) == NULL && fopen("/user/none.tmp", "r") == NULL, "files that are not there");
 }
 
+/* Semaphores and messages of System V. */
+static void sysv_messages(void) {
+    int id = semget(IPC_PRIVATE, 2, IPC_CREAT | 0600), queue = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+    check(id >= 0 && queue >= 0, "semget and msgget");
+    struct sembuf take = {1, -1, 0}, give = {1, 1, 0}, zero[2] = {{0, 0, 0}, {0, 1, SEM_UNDO}};
+    struct {
+        long type;
+        char text[300];
+    } message = {7, "from the child"}, got = {0};
+    pid_t pid = fork();
+    if (!pid) {
+        if (semop(id, zero, 2) || msgsnd(queue, &message, sizeof message.text, 0)) _exit(1);
+        _exit(semop(id, &give, 1));
+    }
+    struct timespec limit = {5, 0};
+    check(!semtimedop(id, &take, 1, &limit), "semtimedop");
+    check(msgrcv(queue, &got, sizeof got.text, 7, 0) == 300 && !strcmp(got.text, message.text),
+          "msgrcv");
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check(!status && semctl(id, 0, GETVAL) == 0 && semctl(id, 1, GETPID) == getpid(), "SEM_UNDO");
+    check(!semctl(id, 1, SETVAL, 40000) == 0 && errno == ERANGE, "SETVAL of too much");
+    limit = (struct timespec){0, 20000000};
+    check(semtimedop(id, &take, 1, &limit) == -1 && errno == EAGAIN, "semtimedop in vain");
+    struct semid_ds about;
+    struct msqid_ds queued;
+    check(!semctl(id, 0, IPC_STAT, &about) && about.sem_nsems == 2, "IPC_STAT of semaphores");
+    check(!msgctl(queue, IPC_STAT, &queued) && queued.msg_qnum == 0 && queued.msg_lspid == pid,
+          "IPC_STAT of messages");
+    check(!semctl(id, 0, IPC_RMID) && !msgctl(queue, IPC_RMID, NULL), "IPC_RMID");
+    check(semop(id, &give, 1) == -1 && errno == EINVAL, "semop after IPC_RMID");
+}
+
 /* Changes of files that another program makes, and memory of System V between two programs. */
 static void other_programs(void) {
     const char *folder = "/tmp/posix-watched", *name = "/tmp/posix-watched/file";
@@ -1506,6 +1541,7 @@ int main(int argc, char **argv) {
         shared_memory();
         events();
         other_programs();
+        sysv_messages();
         killed_programs();
         pseudoterminals();
         processes();
@@ -1798,6 +1834,7 @@ int main(int argc, char **argv) {
     shared_memory();
     events();
     other_programs();
+    sysv_messages();
     killed_programs();
     pseudoterminals();
     for_commands();

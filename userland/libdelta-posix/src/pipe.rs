@@ -181,6 +181,13 @@ fn ask_with(
     ask(&request)
 }
 
+/// Memory for one request.
+pub fn shared(len: usize) -> Result<Shm> {
+    let shm = Shm::new(len)?;
+    shm.allow(server()?)?;
+    Ok(shm)
+}
+
 /// As [`ask_with`], for memory that is used once.
 fn call_with(tag: u64, id: u32, shm: &Shm, len: usize, mode: u32) -> Result<IpcMessage> {
     shm.allow(server()?)?;

@@ -14,6 +14,8 @@
 #include <sys/inotify.h>
 #include <sys/random.h>
 #include <sys/select.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -265,7 +267,15 @@ static long call(struct frame *f) {
     case 29: return result(shmget(a, b, c));
     case 30: return result((long)shmat(a, P(b), c));
     case 31: return result(shmctl(a, b, P(c)));
+    case 64: return result(semget(a, b, c));
+    case 65: return delta_semop(a, P(b), c, -1);
+    case 66: return delta_semctl(a, b, c, P(d));
     case 67: return result(shmdt(P(a)));
+    case 68: return result(msgget(a, b));
+    case 69: return delta_msgsnd(a, P(b), c, d);
+    case 70: return delta_msgrcv(a, P(b), c, d, e);
+    case 71: return result(msgctl(a, b, P(c)));
+    case 220: return linux_semtimedop(a, P(b), c, P(d));
     case 32: {
         long copy = result(dup(a));
         if (copy >= 0) folder_copied(a, copy);
@@ -577,7 +587,7 @@ static long call(struct frame *f) {
 static int runs_alone(long number) {
     /* The libraries have locks of their own, and one thread may wait there for another. */
     if (number == GRAPHICS_CALL) return 1;
-    static const short list[] = {7,   23,  24,  34,  35,  60,  61,  130, 202,
+    static const short list[] = {7,   23,  24,  34,  35,  60,  61,  65,  69,  70,  130, 202, 220,
                                  230, 232, 247, 270, 271, 281, 441};
     for (size_t i = 0; i < sizeof list / sizeof *list; i++)
         if (list[i] == number) return 1;

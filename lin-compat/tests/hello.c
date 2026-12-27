@@ -257,17 +257,22 @@ static void test_shared_memory(void) {
     long at = call(ATTACH, id, 0, 0, 0, 0, 0);
     check(at > 0 && !(at & 4095), "shmat");
     volatile int *numbers = (volatile int *)at;
+    /* Also memory without a number. */
+    volatile int *common = (volatile int *)call(9, 0, 5000, 3, 0x21, -1, 0);
+    check((long)common > 0 && !common[1249], "shared mmap");
     check(!numbers[0] && !numbers[1249], "new memory is empty");
     int status = 0;
     long child = call(FORK, 0, 0, 0, 0, 0, 0);
     if (!child) {
         numbers[0] = 41;
+        common[1249] = 5;
         long again = call(ATTACH, id, 0, 0, 0, 0, 0);
         ((volatile int *)again)[0]++;
         leave(again > 0 && !call(DETACH, again, 0, 0, 0, 0, 0) ? 7 : 1);
     }
     call(WAIT, child, (long)&status, 0, 0, 0, 0);
-    check(status == 7 << 8 && numbers[0] == 42, "memory of two programs");
+    check(status == 7 << 8 && numbers[0] == 42 && common[1249] == 5, "memory of two programs");
+    check(!call(11, (long)common, 5000, 0, 0, 0, 0), "munmap of shared memory");
     check(!call(CONTROL, id, STAT, (long)about, 0, 0, 0) && about[6] == 5000, "IPC_STAT");
     check((int)about[0] == KEY && (about[2] >> 32 & 0777) == 0640, "key and mode");
     check(!call(CONTROL, id, REMOVE, 0, 0, 0, 0), "IPC_RMID");
@@ -276,6 +281,69 @@ static void test_shared_memory(void) {
     id = call(GET, 0, 10, 0600, 0, 0, 0);
     check(id >= 0 && !call(CONTROL, id, REMOVE, 0, 0, 0, 0), "IPC_PRIVATE");
     check(call(ATTACH, id, 0, 0, 0, 0, 0) == -22, "shmat of nothing");
+}
+
+/* Semaphores of System V between two programs, and what a program that ended has left. */
+static void test_semaphores(void) {
+    enum { GET = 64, OPERATE = 65, CONTROL = 66, TIMED = 220, FORK = 57, WAIT = 61 };
+    enum { CREATE = 01000, REMOVE = 0, STAT = 2, VALUE = 12, ALL = 13, SET_VALUE = 16, SET_ALL = 17 };
+    struct step {
+        unsigned short place;
+        short add, flags;
+    } take = {1, -2, 0}, give = {1, 2, 0}, undo = {0, -1, 010000}, now = {0, -9, 04000};
+    word about[13], limit[2] = {0, 30000000};
+    unsigned short values[3] = {5, 0, 7}, read[3] = {0};
+    int status = 0;
+    long id = call(GET, 0, 3, CREATE | 0600, 0, 0, 0);
+    check(id >= 0, "semget");
+    check(!call(CONTROL, id, 0, SET_ALL, (long)values, 0, 0), "SETALL");
+    check(!call(CONTROL, id, 0, ALL, (long)read, 0, 0) && read[0] == 5 && read[2] == 7, "GETALL");
+    check(call(OPERATE, id, (long)&now, 1, 0, 0, 0) == -11, "semop with IPC_NOWAIT");
+    check(call(TIMED, id, (long)&take, 1, (long)limit, 0, 0) == -11, "semtimedop");
+    long child = call(FORK, 0, 0, 0, 0, 0, 0);
+    if (!child) leave(call(OPERATE, id, (long)&undo, 1, 0, 0, 0) || call(OPERATE, id, (long)&give, 1, 0, 0, 0));
+    check(!call(OPERATE, id, (long)&take, 1, 0, 0, 0), "semop that waits");
+    call(WAIT, child, (long)&status, 0, 0, 0, 0);
+    check(!status && call(CONTROL, id, 0, VALUE, 0, 0, 0) == 5, "SEM_UNDO");
+    check(!call(CONTROL, id, 2, SET_VALUE, 9, 0, 0) && call(CONTROL, id, 2, VALUE, 0, 0, 0) == 9, "SETVAL");
+    check(!call(CONTROL, id, 0, STAT, (long)about, 0, 0) && about[10] == 3, "IPC_STAT of semaphores");
+    check(!call(CONTROL, id, 0, REMOVE, 0, 0, 0), "IPC_RMID of semaphores");
+    check(call(OPERATE, id, (long)&give, 1, 0, 0, 0) == -22, "semop of nothing");
+}
+
+/* Message queues of System V. */
+static void test_messages(void) {
+    enum { GET = 68, SEND = 69, RECEIVE = 70, CONTROL = 71, FORK = 57, WAIT = 61 };
+    enum { CREATE = 01000, REMOVE = 0, STAT = 2, NOWAIT = 04000, CUT = 010000 };
+    static struct {
+        long kind;
+        char text[4000];
+    } out, in;
+    word about[15];
+    int status = 0;
+    long id = call(GET, 0, CREATE | 0600, 0, 0, 0, 0);
+    check(id >= 0 && call(RECEIVE, id, (long)&in, 9, 0, NOWAIT, 0) == -42, "msgget");
+    out.kind = 3, out.text[0] = 'a', out.text[3999] = 'z';
+    check(!call(SEND, id, (long)&out, 4000, 0, 0, 0), "msgsnd of much");
+    out.kind = 2, out.text[0] = 'b';
+    check(!call(SEND, id, (long)&out, 1, 0, 0, 0), "msgsnd");
+    check(!call(CONTROL, id, STAT, (long)about, 0, 0, 0) && about[9] == 4001 && about[10] == 2,
+          "IPC_STAT of messages");
+    check(call(RECEIVE, id, (long)&in, 9, -5, 0, 0) == 1 && in.kind == 2 && in.text[0] == 'b',
+          "the message with the lowest type");
+    check(call(RECEIVE, id, (long)&in, 9, 0, 0, 0) == -7, "msgrcv with little room");
+    check(call(RECEIVE, id, (long)&in, 4000, 3, 0, 0) == 4000 && in.text[3999] == 'z',
+          "msgrcv of much");
+    long child = call(FORK, 0, 0, 0, 0, 0, 0);
+    if (!child) {
+        long length = call(RECEIVE, id, (long)&in, 2, 0, CUT, 0);
+        leave(length != 2 || in.text[1] != 'k');
+    }
+    out.text[0] = 'o', out.text[1] = 'k';
+    check(!call(SEND, id, (long)&out, 3, 0, 0, 0), "msgsnd to another program");
+    call(WAIT, child, (long)&status, 0, 0, 0, 0);
+    check(!status, "msgrcv that waits");
+    check(!call(CONTROL, id, REMOVE, 0, 0, 0, 0), "IPC_RMID of messages");
 }
 
 /* A pseudoterminal opened by name, as `apt` does. */
@@ -327,6 +395,8 @@ __attribute__((used)) static void start(word *stack) {
     test_simple();
     test_watch();
     test_shared_memory();
+    test_semaphores();
+    test_messages();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

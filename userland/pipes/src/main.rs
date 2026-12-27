@@ -16,10 +16,10 @@ use libdelta::delta_abi::{
     MSG_MEMORY_SIZE, MSG_MEMORY_UNLINK, MSG_MEMORY_UNMAP, MSG_PIPE_ACCEPT, MSG_PIPE_BIND,
     MSG_PIPE_CLOSE, MSG_PIPE_CONNECT, MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE,
     MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL, MSG_PIPE_PTY, MSG_PIPE_READ, MSG_PIPE_RECEIVE,
-    MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_COUNTER, PIPE_INLINE, PIPE_LISTENER,
-    PIPE_MEMORY, PIPE_NOTIFY, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST,
-    PIPE_POLL_MS, PIPE_REPLACE, PIPE_WHOLE, PTY_GROUP, PTY_NEW, PTY_SIZE, PipeBlock, SVC_PIPE,
-    errno,
+    MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, MSG_SYSV_CANCEL, MSG_SYSV_GET, MSG_SYSV_RECEIVE,
+    MSG_SYSV_SEND, PIPE_COUNTER, PIPE_INLINE, PIPE_LISTENER, PIPE_MEMORY, PIPE_NOTIFY, PIPE_NOW,
+    PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE,
+    PIPE_WHOLE, PTY_GROUP, PTY_NEW, PTY_SIZE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{
     net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
@@ -30,12 +30,14 @@ use buffer::{Buffer, Spare};
 use counter::Counter;
 use kept::Kept;
 use memory::Memory;
+use sysv::SystemV;
 use uses::Uses;
 
 mod buffer;
 mod counter;
 mod kept;
 mod memory;
+mod sysv;
 mod uses;
 
 const MOST: usize = 64;
@@ -168,6 +170,7 @@ struct State {
     polls: [Option<Poll>; POLLS],
     memories: [Memory; MEMORIES],
     counters: [Counter; COUNTERS],
+    sysv: SystemV,
     uses: Uses,
     /// When to look for what ended programs had.
     sweep: u64,
@@ -188,6 +191,7 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     polls: [const { None }; POLLS],
     memories: [const { Memory::EMPTY }; MEMORIES],
     counters: [const { Counter::EMPTY }; COUNTERS],
+    sysv: SystemV::EMPTY,
     uses: Uses::EMPTY,
     sweep: 0,
 }));
@@ -366,6 +370,9 @@ impl State {
                     .unwrap_or_else(|code| status(request, code)),
             ),
             MSG_COUNTER_NEW..=MSG_COUNTER_ADD => self.about_counter(request),
+            MSG_SYSV_GET..=MSG_SYSV_SEND | MSG_SYSV_RECEIVE | MSG_SYSV_CANCEL => {
+                self.sysv.handle(request)
+            }
             MSG_COUNTER_TELL => {
                 if let Some(counter) = self.counter(id) {
                     counter.tell(long(&request.data, 0) as u32);
@@ -987,6 +994,7 @@ impl State {
     /// Programs that were killed do not say that they no longer use something.
     fn check_lost(&mut self) {
         let now = uptime_ms();
+        self.sysv.check(now >= self.sweep);
         if now < self.sweep {
             return;
         }
@@ -1095,6 +1103,7 @@ impl State {
         polls
             .chain(timers.filter_map(Counter::next))
             .chain((mapped || waits || reads).then_some(self.sweep))
+            .chain(self.sysv.next_time())
             .min()
     }
 

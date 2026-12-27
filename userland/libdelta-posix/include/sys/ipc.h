@@ -1,4 +1,4 @@
-/* Names of shared memory (libdelta-posix, src/sysv.rs). */
+/* What shared memory, semaphores and message queues of System V have in common. */
 #ifndef _SYS_IPC_H
 #define _SYS_IPC_H
 #include <stdint.h>

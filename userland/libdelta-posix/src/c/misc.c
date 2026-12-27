@@ -1,11 +1,14 @@
 /* Signals, time, terminal settings and other small calls, for C programs (libdelta-posix). */
 #include <errno.h>
+#include <stdarg.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -230,4 +233,53 @@ clock_t clock(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (clock_t)(now.tv_sec * 1000000 + now.tv_nsec / 1000);
+}
+
+/* Semaphores and messages of System V. The rest is in src/semaphores.rs. */
+static long finished(long result) {
+    if (result >= 0) return result;
+    errno = (int)-result;
+    return -1;
+}
+
+int semctl(int id, int semaphore, int command, ...) {
+    void *argument = NULL;
+    switch (command) {
+    case IPC_SET:
+    case IPC_STAT:
+    case IPC_INFO:
+    case GETALL:
+    case SETALL:
+    case SETVAL: {
+        va_list args;
+        va_start(args, command);
+        argument = va_arg(args, void *);
+        va_end(args);
+    }
+    }
+    return (int)finished(delta_semctl(id, semaphore, command, argument));
+}
+
+int semtimedop(int id, struct sembuf *steps, size_t count, const struct timespec *limit) {
+    long long ms = -1;
+    if (limit) {
+        if (limit->tv_sec < 0 || limit->tv_nsec < 0 || limit->tv_nsec > 999999999)
+            return (int)finished(-EINVAL);
+        /* Never shorter than asked for. */
+        ms = limit->tv_sec > 1000000000 ? -1
+                                        : limit->tv_sec * 1000LL + (limit->tv_nsec + 999999) / 1000000;
+    }
+    return (int)finished(delta_semop(id, steps, count, ms));
+}
+
+int semop(int id, struct sembuf *steps, size_t count) {
+    return (int)finished(delta_semop(id, steps, count, -1));
+}
+
+int msgsnd(int id, const void *message, size_t size, int flags) {
+    return (int)finished(delta_msgsnd(id, message, size, flags));
+}
+
+ssize_t msgrcv(int id, void *message, size_t most, long type, int flags) {
+    return finished(delta_msgrcv(id, message, most, type, flags));
 }

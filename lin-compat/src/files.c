@@ -330,6 +330,26 @@ long linux_getdents(int fd, void *out, size_t size, int old) {
     }
 }
 
+/* The place in a folder is the number of entries before it (`next` in the entries). */
+long linux_seek(int fd, int64_t place, int from) {
+    struct folder *folder = folder_of(fd);
+    if (!folder) return result(lseek(fd, place, from));
+    if (from == SEEK_CUR) place += folder->number;
+    if ((from != SEEK_SET && from != SEEK_CUR) || place < 0) return -EINVAL;
+    if (place && place == folder->number) return place;
+    /* Reading from the beginning also finds what is new. */
+    if (folder->list) closedir(folder->list);
+    folder->waiting = 0;
+    folder->number = 0;
+    if (!(folder->list = opendir(folder->path))) return result(-1);
+    while (folder->number < place) {
+        struct dirent *entry = readdir(folder->list);
+        if (!entry) break;
+        folder->number += is_listed(folder->path, entry->d_name);
+    }
+    return place;
+}
+
 struct linux_termios {
     uint32_t flags[4];
     uint8_t line, letters[19];

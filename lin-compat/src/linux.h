@@ -125,6 +125,7 @@ long linux_stat(int folder, const char *path, void *out, int flags);
 long linux_fstat(int fd, void *out);
 /* `old`: as `getdents` gives it, not `getdents64`. */
 long linux_getdents(int fd, void *out, size_t size, int old);
+long linux_seek(int fd, int64_t place, int from);
 long linux_ioctl(int fd, unsigned long request, void *argument);
 long linux_getcwd(char *out, size_t size);
 void folder_copied(int fd, int copy);

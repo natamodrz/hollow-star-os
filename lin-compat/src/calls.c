@@ -315,7 +315,7 @@ static long call(struct frame *f) {
     case 5: return linux_fstat(a, P(b));
     case 6: return linux_stat(AT_FDCWD, P(a), P(b), AT_SYMLINK_NOFOLLOW);
     case 7: return result(poll(P(a), b, c));
-    case 8: return result(lseek(a, b, c));
+    case 8: return linux_seek(a, b, c);
     case 9: return linux_mmap(a, b, c, d, e, g);
     case 10: return linux_mprotect(a, b, c);
     case 11: return linux_munmap(a, b);

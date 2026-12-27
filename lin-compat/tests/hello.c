@@ -182,14 +182,25 @@ static void test_simple(void) {
     char names[1024];
     long length, seen = 0;
     fd = call(OPEN, (long)"/tmp", 0200000, 0, 0, 0, 0);
+    long rounds = 0, entries = 0, last = 0;
+again:
     while ((length = call(DENTS, fd, (long)names, sizeof names, 0, 0, 0)) > 0)
         for (long at = 0; at < length; at += *(unsigned short *)(names + at + 16)) {
             char *name = names + at + 18;
             int same = 0;
             while (name[same] && name[same] == (second + 5)[same]) same++;
             seen += !name[same] && !(second + 5)[same];
+            entries++;
+            last = *(long *)(names + at + 8);
         }
-    check(!length && seen == 1, "getdents");
+    /* `rewinddir`: pacman counts the packages first and then reads them. */
+    if (!length && !rounds++ && !call(SEEK, fd, 0, 0, 0, 0, 0)) goto again;
+    check(!length && seen == 2, "getdents");
+    check(last * 2 == entries && call(SEEK, fd, 0, 1, 0, 0, 0) == last, "the place in a folder");
+    check(call(SEEK, fd, last - 1, 0, 0, 0, 0) == last - 1
+              && (length = call(DENTS, fd, (long)names, sizeof names, 0, 0, 0)) > 0
+              && length == *(unsigned short *)(names + 16),
+          "seekdir");
     call(CLOSE, fd, 0, 0, 0, 0, 0);
     call(UNLINK, (long)first, 0, 0, 0, 0, 0);
     call(UNLINK, (long)second, 0, 0, 0, 0, 0);

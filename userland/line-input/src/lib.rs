@@ -108,6 +108,11 @@ impl Input {
         }
     }
 
+    /// Whether a program waits for keys now.
+    pub fn is_awaited(&self) -> bool {
+        self.reader.is_some()
+    }
+
     /// Whether Ctrl+C, Ctrl+Z and Ctrl+\ make signals: not for readers that turned `ISIG` off.
     pub fn signals(&self) -> bool {
         self.last_flags & UART_READ_NO_SIGNALS == 0

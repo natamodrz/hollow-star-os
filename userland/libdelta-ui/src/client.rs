@@ -1,15 +1,15 @@
 //! Windows on the desktop (`svc.desktop`).
 
 use libdelta::delta_abi::{
-    CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_GAME_MODE,
-    DESKTOP_GUARDIAN, DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
-    DESKTOP_POLL_LOCK, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE, DESKTOP_SIDE_SHIFT,
-    DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
-    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_LAUNCH,
-    MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER,
-    MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU, MSG_DESKTOP_TRAY_POLL,
-    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, NOTIFY_ACTION, NOTIFY_INFO, NOTIFY_MAX_TEXT,
-    SVC_DESKTOP, errno, pack_msg, unpack_msg,
+    CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND, DESKTOP_BORDERLESS,
+    DESKTOP_GAME_MODE, DESKTOP_GUARDIAN, DESKTOP_HIDDEN, DESKTOP_ON_TOP, DESKTOP_POLL_HAND,
+    DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_RESIZABLE,
+    DESKTOP_SIDE_SHIFT, DesktopPacket, KeyCode, LAUNCH_ERROR, MSG_DESKTOP_CLIP_GET,
+    MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL,
+    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, NOTIFY_ACTION,
+    NOTIFY_INFO, NOTIFY_MAX_TEXT, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, exit, port_call, service_lookup, uptime_ms};
 
@@ -167,6 +167,12 @@ impl Window {
     /// Like [`Self::open`], for programs that react to [`Event::Resize`].
     pub fn resizable(title: &str, width: usize, height: usize) -> Result<Self> {
         Self::connect(title, width, height, DESKTOP_RESIZABLE)
+    }
+
+    /// Like [`Self::resizable`], for programs that decide themselves whether they close: the ×
+    /// gives them [`KeyCode::CloseWindow`]. When the account leaves, they end as others do.
+    pub fn asking(title: &str, width: usize, height: usize) -> Result<Self> {
+        Self::connect(title, width, height, DESKTOP_RESIZABLE | DESKTOP_ASKS_CLOSE)
     }
 
     /// Like [`Self::open`], but the window stays above the others.

@@ -1,4 +1,4 @@
-//! Top bar, dock, Start and pointer.
+//! Top bar, Start and pointer.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering as Atomic};
@@ -22,13 +22,6 @@ const WHITE: u32 = 0x00F4_F1E8;
 const BLACK: u32 = 0x0005_0811;
 const LOGO_WIDTH: i32 = 46;
 
-const DOCK_GAP: i32 = 10;
-const DOCK_EDGE: i32 = 12;
-/// Between the dock and the edges of the screen.
-const DOCK_MARGIN: i32 = 6;
-/// Above and below the icons.
-const DOCK_FRAME: i32 = 18;
-const DIVIDER: i32 = 14;
 /// Round corners of panels.
 const RADIUS: i32 = 12;
 
@@ -37,7 +30,7 @@ const TILE_HEIGHT: i32 = 94;
 const START_HEADER: i32 = 48;
 const START_FOOTER: i32 = 36;
 const START_EDGE: i32 = 16;
-pub const START_COLUMNS: usize = 5;
+pub const START_COLUMNS: usize = 7;
 const START_ROWS_DEFAULT: usize = 4;
 const START_COLS_MIN: usize = 4;
 const START_COLS_MAX: usize = 8;
@@ -508,102 +501,6 @@ pub fn topbar(
     tray.draw(canvas, screen, user, tray_open);
 }
 
-/// Place of the dock and its icons.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Dock {
-    screen: Rect,
-    /// Size of the icons.
-    icon: i32,
-    /// Slots after Start.
-    pub count: usize,
-    pub hidden: bool,
-}
-
-impl Dock {
-    /// The icons get smaller than `icon` if there are too many.
-    pub fn new(screen: Rect, icon: i32, count: usize) -> Self {
-        let slots = count as i32 + 1;
-        let room = screen.w - 2 * DOCK_MARGIN - 2 * DOCK_EDGE - DIVIDER;
-        Self {
-            screen,
-            icon: icon.min((room + DOCK_GAP) / slots - DOCK_GAP),
-            count,
-            hidden: false,
-        }
-    }
-
-    fn height(&self) -> i32 {
-        self.icon + DOCK_FRAME
-    }
-
-    /// Height with the space around it.
-    pub fn space(&self) -> i32 {
-        self.height() + DOCK_GAP
-    }
-
-    /// Empty while the dock is hidden.
-    pub fn area(&self) -> Rect {
-        if self.hidden {
-            return Rect::new(0, 0, 0, 0);
-        }
-        let last = self.slot(self.count);
-        let y = self.screen.h - self.height() - DOCK_MARGIN;
-        let width = last.x + last.w + DOCK_EDGE - DOCK_MARGIN;
-        Rect::new(DOCK_MARGIN, y, width, self.height())
-    }
-
-    /// Slot 0 opens Start. Programs follow, and then other open windows.
-    pub fn slot(&self, slot: usize) -> Rect {
-        let gap = if slot > 0 { DIVIDER } else { 0 };
-        let x = DOCK_MARGIN + DOCK_EDGE + slot as i32 * (self.icon + DOCK_GAP) + gap;
-        let y = self.screen.h - DOCK_MARGIN - self.height() + DOCK_FRAME / 2;
-        Rect::new(x, y, self.icon, self.icon)
-    }
-
-    /// Slot at a point.
-    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        let mut slots = 0..=self.count;
-        slots.find(|slot| !self.hidden && self.slot(*slot).grow(5).contains(x, y))
-    }
-
-    /// Place of the name above a slot.
-    pub fn label_area(&self, slot: usize, name: &str) -> Rect {
-        let y = self.screen.h - self.height() - DOCK_MARGIN - 28;
-        Rect::new(self.slot(slot).x - 8, y, font::TEXT.width(name) + 20, 24)
-    }
-}
-
-/// `programs` are the icons after Start, and `hovered` is the slot under the pointer.
-pub fn dock(
-    canvas: &mut Canvas,
-    dock: &Dock,
-    programs: &[&Icon],
-    start: bool,
-    hovered: Option<usize>,
-    glass: &mut Glass,
-    scratch: &mut [u32],
-) {
-    let area = dock.area();
-    panel(canvas, area, RADIUS, glass, scratch);
-    let divider = dock.slot(1).x - (DIVIDER + DOCK_GAP) / 2;
-    if !programs.is_empty() {
-        canvas.fill(Rect::new(divider, area.y + 12, 1, area.h - 24), BORDER);
-    }
-    let icons = [&icons::START].into_iter().chain(programs.iter().copied());
-    for (slot, icon) in icons.enumerate() {
-        let place = dock.slot(slot);
-        if hovered == Some(slot) {
-            canvas.rounded(place.grow(4), 9, TEXT, 30);
-        }
-        canvas.scaled_icon(icon, place);
-    }
-    if start {
-        let place = dock.slot(0);
-        let line = Rect::new(place.x + 6, place.y + place.h + 4, place.w - 12, 3);
-        canvas.rounded(line, 1, ACCENT, 255);
-    }
-}
-
 /// Eight dots in a circle, of which the brightest goes round with `step`.
 pub fn busy(canvas: &mut Canvas, area: Rect, step: u64) {
     const PLACES: [(i32, i32); 8] = [
@@ -622,21 +519,6 @@ pub fn busy(canvas: &mut Canvas, area: Rect, step: u64) {
         let dot = Rect::new(x + place.0 - 2, y + place.1 - 2, 4, 4);
         canvas.rounded(dot, 2, ACCENT, 255 - behind as u8 * 28);
     }
-}
-
-/// Dot below a program that is open.
-pub fn dock_dot(canvas: &mut Canvas, dock: &Dock, slot: usize) {
-    let place = dock.slot(slot);
-    let dot = Rect::new(place.x + place.w / 2 - 2, place.y + place.h + 3, 4, 4);
-    canvas.rounded(dot, 2, TEXT, 255);
-}
-
-/// Name above a slot.
-pub fn dock_label(canvas: &mut Canvas, dock: &Dock, slot: usize, name: &str) {
-    let area = dock.label_area(slot, name);
-    canvas.rounded(area, 6, PANEL, 255);
-    canvas.outline(area, 6, ACCENT);
-    canvas.text_centered(&font::TEXT, area, name, ACCENT_AMBER);
 }
 
 /// How many tiles fit in Start on `screen` after those of [`APPS`].
@@ -895,6 +777,19 @@ pub fn notices(canvas: &mut Canvas, area: Rect, glass: &mut Glass, scratch: &mut
 }
 
 fn panel(canvas: &mut Canvas, area: Rect, radius: i32, glass: &mut Glass, scratch: &mut [u32]) {
+    panel_below(canvas, area, 0, radius, glass, scratch);
+}
+
+/// A panel that is `below` its place `area`. The glass shows what lies there, because the picture
+/// would otherwise be made again for every step.
+pub fn panel_below(
+    canvas: &mut Canvas,
+    area: Rect,
+    below: i32,
+    radius: i32,
+    glass: &mut Glass,
+    scratch: &mut [u32],
+) {
     let picture = pixels(&mut glass.pixels);
     if glass.blur == 0 {
         glass.area = area;
@@ -913,7 +808,9 @@ fn panel(canvas: &mut Canvas, area: Rect, radius: i32, glass: &mut Glass, scratc
             clear::shine(&mut picture, Rect::new(0, 0, area.w, area.h), 0, 190);
         }
     }
-    if glass.blur > 0 && glass.area == area {
+    let glassy = glass.blur > 0 && glass.area == area;
+    let area = Rect::new(area.x, area.y + below, area.w, area.h);
+    if glassy {
         canvas.glass(area, radius, picture);
     } else {
         canvas.rounded(area, radius, PANEL, 255);

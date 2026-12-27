@@ -13,8 +13,9 @@ use libdelta_ui::{
 };
 use line_input::Input;
 
+use crate::ask::{Closing, Question, Running, name_of};
 use crate::screen::Screen;
-use crate::{Terminal, hang_up, resize, send_foreground, serve, start_shell};
+use crate::{Terminal, family, hang_up, resize, send_foreground, serve, start_shell};
 
 /// Height of the tabs above the text.
 pub const HEIGHT: i32 = 32;
@@ -56,6 +57,8 @@ pub struct Tabs {
     pub size: (i32, i32),
     /// The mouse was pressed on the bar and is still held.
     pub pressed: bool,
+    /// Waits for the answer of the user.
+    pub question: Option<Question>,
     has_linux: bool,
     /// Text of closed tabs, for new ones.
     spare: [Option<&'static mut Screen>; MOST],
@@ -74,6 +77,7 @@ impl Tabs {
             selected: 0,
             size,
             pressed: false,
+            question: None,
             has_linux,
             spare: [const { None }; MOST],
             leaving: [0; MOST],
@@ -157,6 +161,75 @@ impl Tabs {
         true
     }
 
+    /// The programs that end with the tabs that `closing` means.
+    fn running(&self, closing: Closing) -> Running {
+        let mut list = [ProcessInfo::default(); 64];
+        let count = libdelta::processes(&mut list).unwrap_or(0);
+        let list = &list[..count];
+        let mut running = Running::default();
+        for tab in self.list.iter().flatten() {
+            let shell = tab.terminal.shell;
+            if shell == 0 || (closing != Closing::Window && closing != Closing::Tab(shell)) {
+                continue;
+            }
+            let (family, len) = family(list, shell);
+            let is_child = |p: &&ProcessInfo| family[1..len].contains(&(p.pid as usize));
+            for program in list.iter().filter(is_child) {
+                running.add(&name_of(program));
+            }
+            // A loop of the shell itself. How a shell for Linux waits is not known here.
+            if len == 1 && !tab.linux && !tab.terminal.input.is_awaited() {
+                running.add(&tab.name);
+            }
+        }
+        running
+    }
+
+    /// Closes a tab, or asks first if programs run there.
+    pub fn close_or_ask(&mut self, index: usize) {
+        let Some(tab) = self.list.get(index).and_then(Option::as_ref) else {
+            return;
+        };
+        self.ask(Closing::Tab(tab.terminal.shell));
+        match self.question {
+            Some(_) => self.select(index),
+            None => self.close(index),
+        }
+    }
+
+    /// Closes all tabs, or asks first if programs run there.
+    pub fn close_all_or_ask(&mut self) {
+        self.ask(Closing::Window);
+        if self.question.is_none() {
+            self.close_all();
+        }
+    }
+
+    fn ask(&mut self, closing: Closing) {
+        let running = self.running(closing);
+        self.question = (!running.is_empty()).then(|| Question::new(closing, running));
+    }
+
+    /// Does what the user was asked about.
+    pub fn close_asked(&mut self) {
+        match self.question.take().map(|question| question.closing) {
+            None => {}
+            Some(Closing::Window) => self.close_all(),
+            Some(Closing::Tab(shell)) => {
+                let its = |t: &Option<Tab>| t.as_ref().is_some_and(|t| t.terminal.shell == shell);
+                if let Some(index) = self.list.iter().position(its) {
+                    self.close(index);
+                }
+            }
+        }
+    }
+
+    pub fn close_all(&mut self) {
+        while !self.is_empty() {
+            self.close(0);
+        }
+    }
+
     /// Ends the programs of a tab and closes it.
     pub fn close(&mut self, index: usize) {
         let Some(mut tab) = self.list.get_mut(index).and_then(Option::take) else {
@@ -165,6 +238,8 @@ impl Tabs {
         hang_up(&tab.terminal);
         tab.terminal.input.end();
         let shell = tab.terminal.shell;
+        self.question
+            .take_if(|question| question.closing == Closing::Tab(shell));
         if shell != 0
             && try_wait_pid(shell).is_err()
             && let Some(free) = self.leaving.iter_mut().find(|pid| **pid == 0)
@@ -217,14 +292,9 @@ impl Tabs {
             let Some(program) = list[..count].iter().find(leader) else {
                 continue;
             };
-            let name = &program.name[..usize::from(program.name_len)];
-            let name = match core::str::from_utf8(name) {
-                Ok("linux") => "Linux",
-                Ok(name) => name,
-                Err(_) => continue,
-            };
+            let name = name_of(program);
             if *tab.name != *name {
-                tab.name = Text::from(name);
+                tab.name = name;
                 changed = true;
             }
         }

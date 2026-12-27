@@ -147,6 +147,11 @@ impl Screen {
         add(&mut self.changes, area.intersect(self.area));
     }
 
+    /// Whether something must be drawn.
+    pub fn changed(&self) -> bool {
+        self.changes.iter().any(|area| !area.is_empty())
+    }
+
     pub fn take_below(&mut self) -> Rect {
         core::mem::replace(&mut self.below, Rect::new(0, 0, 0, 0))
     }

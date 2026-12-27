@@ -56,6 +56,8 @@ Good habits, which the desktop's own programs follow:
 - Colors from the theme (`BG`, `PANEL`, `TEXT`, `MUTED`, `ACCENT`), rounded panels
   (`canvas.rounded`), no pixel fonts; the window should look like the rest of the system.
 - `Esc` closes dialogs; `F1` belongs to the program.
+- A program that would lose something opens its window with `Window::asking`: the × then sends
+  `Event::Key(KeyCode::CloseWindow, _)`, and the program asks before it ends (see `apps/terminal/src/ask.rs`).
 - Show the keys at the bottom: `[Up, Down] Choose`.
 
 ### 3. Make your own

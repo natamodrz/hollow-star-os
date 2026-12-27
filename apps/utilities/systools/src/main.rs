@@ -1,6 +1,6 @@
 //! Commands about the system for the terminal, in one program: `ps`, `top`, `free`, `df`, `uptime`,
-//! `pidof` and `killall`. BusyBox has them too, but reads files of Linux in `/proc` for them. As
-//! with `nettools`, `/system/bin/systools.applets` lists the names for Bash.
+//! `pidof` and `killall`. BusyBox has them too, but reads files of Linux in `/proc` for them. `run`
+//! starts a program (`run.rs`). As with `nettools`, `/system/bin/systools.applets` lists the names for Bash.
 
 #![no_std]
 #![no_main]
@@ -101,6 +101,8 @@ macro_rules! complain {
     ($($arg:tt)*) => { { let _ = writeln!(Out::new(2), $($arg)*); } };
 }
 
+mod run;
+
 const MAX_ARGS: usize = 32;
 /// Most programs that are listed.
 const MOST: usize = 128;
@@ -130,6 +132,12 @@ pub unsafe extern "C" fn main(
         args = &args[1..];
     }
     let args = &args[1.min(args.len())..];
+    if command == "run" {
+        let place = count - args.len().min(count);
+        // SAFETY: the program stands at `place`, or the null pointer behind the last argument, and
+        // everything ends with zero.
+        return unsafe { run::run(args.first().unwrap_or(&""), argv.add(place)) };
+    }
     let result = match command {
         "ps" => ps(),
         "top" => top(args),
@@ -139,7 +147,7 @@ pub unsafe extern "C" fn main(
         "pidof" => return pidof(args),
         "killall" => return killall(args),
         _ => {
-            complain!("System commands: ps, top, free, df, uptime, pidof, killall");
+            complain!("System commands: ps, top, free, df, uptime, pidof, killall, run");
             return 2;
         }
     };

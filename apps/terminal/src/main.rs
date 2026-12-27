@@ -6,6 +6,7 @@
 //! of the shell among its ancestors. The kernel console `star>` runs on the serial port, and here
 //! as the command `star`. A tab can also have a shell of the Linux system (`lin-compat`).
 
+mod ask;
 mod pictures;
 mod screen;
 mod style;
@@ -13,6 +14,7 @@ mod tabs;
 
 use core::fmt::Write;
 
+use ask::{Answer, Question};
 use libdelta::delta_abi::{
     CLIPBOARD_SIZE, IpcMessage, KeyCode, MSG_UART_ACK, MSG_UART_FOREGROUND, MSG_UART_MODE,
     MSG_UART_READ, MSG_UART_SIZE, MSG_UART_WRITE, ProcessInfo, SVC_UART, UART_ANSWER_EDITED, errno,
@@ -71,7 +73,7 @@ fn run() -> Result<()> {
     service_register_for_children(SVC_UART, port)?;
     let width = COLUMNS * CHARACTER_WIDTH + 2 * MARGIN;
     let height = ROWS * LINE_HEIGHT + 2 * MARGIN + tabs::HEIGHT as usize;
-    let mut window = Window::resizable("Terminal", width, height)?;
+    let mut window = Window::asking("Terminal", width, height)?;
     window.reports_close = true;
     window.set_menus(|bar| {
         bar.menu(tr("Tab", "Karta")).item(
@@ -125,6 +127,9 @@ fn run() -> Result<()> {
         let width = window.canvas().width();
         for _ in 0..32 {
             let pointer = |x, y| match y >= tabs::HEIGHT && x < width - scroll::WIDTH {
+                _ if tabs.question.is_some() => {
+                    Pointer::hand(Question::hit(tabs.size, x, y).is_some())
+                }
                 true => Pointer::Text,
                 false => Pointer::hand(tabs.part_at(x, y).is_some()),
             };
@@ -148,6 +153,9 @@ fn run() -> Result<()> {
             screen.draw(canvas, tabs::HEIGHT, MARGIN as i32);
             screen.view(size).draw(canvas, bar.held());
             tabs.draw(canvas);
+            if let Some(question) = &tabs.question {
+                question.draw(canvas, &tabs);
+            }
             window.present();
         }
     }
@@ -157,9 +165,27 @@ fn run() -> Result<()> {
 fn handle(event: Event, tabs: &mut Tabs, bar: &mut ScrollBar) -> bool {
     match event {
         Event::Close => {
-            while !tabs.is_empty() {
-                tabs.close(0);
+            tabs.close_all();
+            return true;
+        }
+        Event::Resize { width, height } => {
+            tabs.resize((width, height));
+            return true;
+        }
+        // The end of a press on it is not for the program below.
+        _ if tabs.question.is_some() && !matches!(event, Event::Release { .. }) => {
+            tabs.pressed |= matches!(event, Event::Click { .. });
+            let size = tabs.size;
+            let answer = tabs.question.as_mut().map(|q| q.react(&event, size));
+            match answer {
+                Some(Answer::Keep) => tabs.question = None,
+                Some(Answer::Close) => tabs.close_asked(),
+                _ => {}
             }
+            return !matches!(event, Event::Hover { .. });
+        }
+        Event::Key(KeyCode::CloseWindow, _) => {
+            tabs.close_all_or_ask();
             return true;
         }
         Event::Key(KeyCode::Function, NEW_TAB) | Event::Key(KeyCode::Ctrl, 'T') => {
@@ -167,7 +193,7 @@ fn handle(event: Event, tabs: &mut Tabs, bar: &mut ScrollBar) -> bool {
         }
         Event::Key(KeyCode::Function, NEW_LINUX_TAB) => return tabs.open_or_tell(linux::TERMINAL),
         Event::Key(KeyCode::Function, CLOSE_TAB) | Event::Key(KeyCode::Ctrl, 'W') => {
-            tabs.close(tabs.selected);
+            tabs.close_or_ask(tabs.selected);
             return true;
         }
         Event::Key(KeyCode::Function, NEXT_TAB) | Event::Key(KeyCode::Ctrl, '\t') => {
@@ -177,9 +203,9 @@ fn handle(event: Event, tabs: &mut Tabs, bar: &mut ScrollBar) -> bool {
         Event::Click { x, y, buttons } if y < tabs::HEIGHT => {
             tabs.pressed = true;
             match tabs.part_at(x, y) {
-                Some(Part::Tab(index)) if buttons & 4 != 0 => tabs.close(index),
+                Some(Part::Tab(index)) if buttons & 4 != 0 => tabs.close_or_ask(index),
                 Some(Part::Tab(index)) => tabs.select(index),
-                Some(Part::Close(index)) => tabs.close(index),
+                Some(Part::Close(index)) => tabs.close_or_ask(index),
                 Some(Part::New) => return tabs.open_or_tell(""),
                 Some(Part::NewLinux) => return tabs.open_or_tell(linux::TERMINAL),
                 None => return false,
@@ -191,10 +217,6 @@ fn handle(event: Event, tabs: &mut Tabs, bar: &mut ScrollBar) -> bool {
         Event::Release { .. } if tabs.pressed => {
             tabs.pressed = false;
             return false;
-        }
-        Event::Resize { width, height } => {
-            tabs.resize((width, height));
-            return true;
         }
         _ => {}
     }
@@ -419,11 +441,17 @@ fn send_foreground(terminal: &Terminal, number: u32, or_children: bool) {
     }
     let mut list = [ProcessInfo::default(); 64];
     let count = libdelta::processes(&mut list).unwrap_or(0);
-    let list = &list[..count];
+    let (family, len) = family(&list[..count], terminal.shell);
+    for pid in &family[1..len] {
+        let _ = libdelta::send_signal(*pid as isize, number);
+    }
+}
+
+/// A shell with its children, grandchildren and so on, and how many there are.
+fn family(list: &[ProcessInfo], shell: usize) -> ([usize; 64], usize) {
     let mut family = [0; 64];
-    family[0] = terminal.shell;
+    family[0] = shell;
     let mut len = 1;
-    // Children, grandchildren and so on of the shell.
     let mut grew = true;
     while grew {
         grew = false;
@@ -439,9 +467,7 @@ fn send_foreground(terminal: &Terminal, number: u32, or_children: bool) {
             }
         }
     }
-    for pid in &family[1..len] {
-        let _ = libdelta::send_signal(*pid as isize, number);
-    }
+    (family, len)
 }
 
 /// Bit in the number of a button: the mouse moved.

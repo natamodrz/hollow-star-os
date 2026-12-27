@@ -4,6 +4,7 @@
 //! Desktop server (`svc.desktop`): shows the windows of all programs, and passes keyboard and
 //! pointer events on to them.
 
+mod dock;
 mod guard;
 mod notify;
 mod queue;
@@ -14,6 +15,7 @@ mod window;
 
 use core::fmt::Write as _;
 
+use dock::{Dock, Item, Moving, Owner};
 use guard::Guard;
 use libdelta::delta_abi::power::MSG_POWER_STATUS;
 use libdelta::delta_abi::{
@@ -54,7 +56,7 @@ use libdelta_ui::{Rect, Text, accounts, linux, menu, settings, shadow, theme, wa
 use notify::{Hit, NotifyStore};
 use queue::Event;
 use screen::Screen;
-use shell::{APPS, Dock, End, Glass, Pins, Shape, StartOrder, TOPBAR_HEIGHT, Tabs};
+use shell::{APPS, End, Glass, Pins, Shape, StartOrder, TOPBAR_HEIGHT, Tabs};
 use tray::TrayStore;
 use window::{Edge, MOTION_MS, Part, ProgramMenu, TITLE_HEIGHT, Window};
 
@@ -371,6 +373,8 @@ struct Desktop {
     dock_called: bool,
     /// How it was drawn.
     dock: Dock,
+    /// How it looks while it changes.
+    moving: Moving,
     /// Programs that stay in it.
     pins: Pins,
     start_glass: Glass,
@@ -503,6 +507,7 @@ fn serve() -> Result<()> {
         dock_hides: true,
         dock_called: false,
         dock: Dock::new(area, settings::DOCK_ICON, 0),
+        moving: Moving::new(Dock::new(area, settings::DOCK_ICON, 0)),
         pins: Pins::new(""),
         start_glass: Glass::new(shell::start_max_area(area))?,
         start_glass_live: true,
@@ -835,7 +840,7 @@ impl Desktop {
             MSG_DESKTOP_POINTER => self.set_pointer((sender, packet.key_ch), &packet),
             MSG_DESKTOP_EXIT_TO_SHELL => {
                 match packet.key_ch {
-                    0 => self.remove(sender),
+                    0 => self.close_all_of(sender),
                     sub => self.close_one((sender, sub)),
                 }
                 Ok(DesktopPacket::empty())
@@ -998,7 +1003,7 @@ impl Desktop {
         self.start_glass_live = !self.game_active && self.start_glass_pref;
         let cols = settings::get(&settings, "start_cols")
             .and_then(|v| v.parse().ok())
-            .unwrap_or(5);
+            .unwrap_or(shell::START_COLUMNS);
         let rows = settings::get(&settings, "start_rows")
             .and_then(|v| v.parse().ok())
             .unwrap_or(4);
@@ -1715,11 +1720,13 @@ impl Desktop {
     fn close_one(&mut self, owner: (u64, u8)) {
         let mut windows = self.windows.iter_mut().flatten();
         if let Some(window) = windows.find(|w| w.is(owner)) {
-            (window.gone, window.closing) = (true, true);
+            // The user may have closed it, and then it vanishes already.
+            let closing = core::mem::replace(&mut window.closing, true);
+            window.gone = true;
             if window.parent.is_some() {
                 return self.screen.change(window.covered());
             }
-            if window.ready && !window.away {
+            if window.ready && !window.away && !closing {
                 window.motion = Some(window::Motion::new(uptime_ms(), true, None));
                 sound::play(Sound::Close);
             }
@@ -1802,18 +1809,37 @@ impl Desktop {
         }
     }
 
+    /// A program needs none of its windows any more. They vanish as when the user closes them.
+    fn close_all_of(&mut self, pid: u64) {
+        let mut subs = [None; MAX_WINDOWS];
+        let windows = self.windows.iter().flatten();
+        let own = windows.filter(|w| w.pid == pid && !w.gone);
+        for (place, window) in subs.iter_mut().zip(own) {
+            *place = Some(window.sub);
+        }
+        for sub in subs.into_iter().flatten() {
+            self.close_one((pid, sub));
+        }
+        self.remove_rest(pid);
+    }
+
     fn remove(&mut self, pid: u64) {
         if self.is_guard(pid) {
             self.close_guard();
-        }
-        if self.home.as_ref().is_some_and(|home| home.pid == pid) {
-            self.home = None;
-            self.screen.change(self.screen.area);
         }
         for index in (0..MAX_WINDOWS).rev() {
             if self.windows[index].as_ref().is_some_and(|w| w.pid == pid) {
                 self.remove_window(index);
             }
+        }
+        self.remove_rest(pid);
+    }
+
+    /// What a program has besides windows.
+    fn remove_rest(&mut self, pid: u64) {
+        if self.home.as_ref().is_some_and(|home| home.pid == pid) {
+            self.home = None;
+            self.screen.change(self.screen.area);
         }
         self.change_notices(|n| n.forget_questions(pid));
         if self.tray.remove(pid) {
@@ -2169,6 +2195,45 @@ impl Desktop {
     fn slot_window(&self, slot: usize) -> Option<&Window> {
         let position = slot.checked_sub(self.pins.list().len() + 1)?;
         self.windows[self.other(position).1?].as_ref()
+    }
+
+    fn slot_owner(&self, slot: usize) -> Owner {
+        if slot == 0 {
+            return Owner::Start;
+        }
+        match self.pins.list().get(slot - 1) {
+            Some(app) => Owner::App(*app),
+            None => Owner::Window(self.slot_window(slot).map_or(0, |window| window.number)),
+        }
+    }
+
+    /// Takes the dock one step further.
+    fn move_dock(&mut self) {
+        let slowly = self.effects && !self.in_game_mode();
+        let launching = self.launching.filter(|new| slowly && !new.linux);
+        let place = |new: Launching| APPS.iter().position(|app| *app.name == *new.name);
+        let starting = launching.and_then(place);
+        let starting = starting.filter(|app| self.pins.list().contains(app));
+        let starting = starting.map(Owner::App);
+        if !self.moving.waits(starting) && !self.screen.changed() {
+            return;
+        }
+        let mut items = [Item::START; dock::SLOTS];
+        let count = (self.dock.count + 1).min(items.len());
+        for (slot, item) in items[..count].iter_mut().enumerate().skip(1) {
+            *item = Item {
+                owner: self.slot_owner(slot),
+                app: self.slot_app(slot),
+                linux: self
+                    .slot_window(slot)
+                    .is_some_and(|w| w.flags & DESKTOP_LINUX != 0),
+                open: (0..MAX_WINDOWS).any(|index| self.in_slot(index, slot)),
+            };
+        }
+        let changed = self
+            .moving
+            .follow(self.dock, &items[..count], starting, self.now, slowly);
+        self.screen.change_top(changed);
     }
 
     fn slot_name(&self, slot: usize) -> Text<64> {
@@ -4012,6 +4077,7 @@ impl Desktop {
             }
             self.dock = dock;
         }
+        self.move_dock();
         let below = self.screen.take_below();
         if !below
             .intersect(shell::topbar_area(self.screen.area))
@@ -4019,7 +4085,7 @@ impl Desktop {
         {
             self.topbar_glass.forget();
         }
-        if !below.intersect(dock.area()).is_empty() {
+        if !below.intersect(self.moving.rest()).is_empty() {
             self.dock_glass.forget();
         }
         let live = match self.menu {
@@ -4119,6 +4185,7 @@ impl Desktop {
             || self.menu != Menu::None
             || self.guard.is_some()
             || self.snap.is_some()
+            || !self.moving.area().intersect(area).is_empty()
             || self.notifs.any(self.user())
             || !matches!(self.grab, Grab::None | Grab::Content(_))
         {
@@ -4143,7 +4210,10 @@ impl Desktop {
             return area.intersect(self.screen.area);
         }
         let topbar = shell::topbar_area(self.screen.area);
-        let dock = self.dock.area();
+        let dock = match self.moving.area() {
+            hidden if hidden.is_empty() => hidden,
+            _ => self.moving.rest(),
+        };
         let start = self.menu_area(self.menu);
         let panels = [
             (topbar, &self.topbar_glass),
@@ -4220,20 +4290,7 @@ impl Desktop {
         let names = !self.locked() && !matches!(self.menu, Menu::Dock(..));
         let label = self.slot.filter(|slot| *slot <= slots && names);
         let label = label.map(|slot| (slot, self.slot_name(slot)));
-        // Slots with an open window.
-        let dots: [bool; APPS.len() + MAX_WINDOWS + 1] = core::array::from_fn(|slot| {
-            (0..MAX_WINDOWS).any(|i| slot > 0 && self.in_slot(i, slot))
-        });
-
-        let icons: [&Icon; APPS.len() + MAX_WINDOWS] = core::array::from_fn(|i| {
-            let app = self.slot_app(i + 1).filter(|_| i < slots);
-            app.map_or(&icons::APP, |app| APPS[app].icon)
-        });
-        let linux: [bool; APPS.len() + MAX_WINDOWS] = core::array::from_fn(|i| {
-            let window = self.slot_window(i + 1).filter(|_| i < slots);
-            window.is_some_and(|w| w.flags & DESKTOP_LINUX != 0)
-        });
-
+        let under = self.slot.map(|slot| self.slot_owner(slot));
         let menu_area = match self.menu_cover(self.menu).intersect(area) {
             visible if visible.is_empty() => Rect::new(0, 0, 0, 0),
             visible => visible,
@@ -4361,26 +4418,13 @@ impl Desktop {
                 scratch,
             );
         }
-        if !locked && !dock.area().intersect(area).is_empty() {
+        if !locked {
             let start = matches!(self.menu, Menu::Start(_));
-            shell::dock(
-                &mut canvas,
-                &dock,
-                &icons[..slots],
-                start,
-                self.slot,
-                &mut self.dock_glass,
-                scratch,
-            );
-            for (i, _) in linux.iter().enumerate().filter(|linux| *linux.1) {
-                shell::linux_mark(&mut canvas, dock.slot(i + 1));
-            }
-            for (slot, _) in dots.iter().enumerate().filter(|dot| *dot.1) {
-                shell::dock_dot(&mut canvas, &dock, slot);
-            }
+            let glass = &mut self.dock_glass;
+            self.moving.draw(&mut canvas, under, start, glass, scratch);
         }
         if let Some((slot, name)) = label {
-            shell::dock_label(&mut canvas, &dock, slot, &name);
+            dock.draw_label(&mut canvas, slot, &name);
         }
         if !locked {
             let open = self.menu == Menu::Notices;

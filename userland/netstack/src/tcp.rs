@@ -202,7 +202,7 @@ impl Stack {
         if waiting >= self.sockets[l].backlog {
             return;
         }
-        let Some(c) = self.sockets.iter().position(|s| s.kind == Kind::Free) else {
+        let Some(c) = self.sockets.find_free(|s| s.kind == Kind::Free) else {
             return;
         };
         let iss = self.random();

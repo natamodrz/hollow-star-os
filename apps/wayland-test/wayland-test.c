@@ -20,10 +20,11 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { COMPOSITOR = 0, SHM, SEAT, OUTPUT, WM_BASE, DECORATIONS, GLOBALS };
+enum { COMPOSITOR = 0, SHM, SEAT, OUTPUT, WM_BASE, DECORATIONS, SUBCOMPOSITOR, GLOBALS };
 static const char *const names[GLOBALS] = {"wl_compositor", "wl_shm",      "wl_seat",
-                                           "wl_output",     "xdg_wm_base", "zxdg_decoration_manager_v1"};
-static const uint32_t versions[GLOBALS] = {4, 1, 5, 3, 2, 1};
+                                           "wl_output",     "xdg_wm_base", "zxdg_decoration_manager_v1",
+                                           "wl_subcompositor"};
+static const uint32_t versions[GLOBALS] = {4, 1, 5, 3, 2, 1, 1};
 
 struct window {
     uint32_t surface, xdg, toplevel, decoration, buffer, frame;
@@ -350,6 +351,48 @@ static void close_window(struct window *window) {
     memset(window, 0, sizeof *window);
 }
 
+/* A picture inside a window: it appears with the next one of the window, or at once. */
+static void check_layers(struct window *window) {
+    uint32_t surface = new_id(), layer, region, picture;
+    ASK(objects[COMPOSITOR], 0, surface);
+    layer = new_id();
+    ASK(objects[SUBCOMPOSITOR], 1, layer, surface, window->surface);
+    ASK(layer, 1, 20, 30);
+    ASK(layer, 3, window->surface);
+    ASK(layer, 2, window->surface);
+    region = new_id();
+    ASK(objects[COMPOSITOR], 1, region);
+    ASK(surface, 5, region);
+    ASK_ONLY(region, 0);
+    picture = new_id();
+    ASK(pool, 0, picture, 0, 64, 48, 256, 0);
+    ASK(surface, 1, picture, 0, 0);
+    ASK(surface, 2, 0, 0, 64, 48);
+    window->frame = new_id();
+    int before = callbacks;
+    ASK(surface, 3, window->frame);
+    ASK_ONLY(surface, 6);
+    round_trip();
+    events(100);
+    check(callbacks == before, "a wl_subsurface waits for its window");
+    ASK_ONLY(window->surface, 6);
+    check(until(&callbacks, before + 1), "and appears with it");
+    ASK_ONLY(layer, 5);
+    ASK(surface, 1, picture, 0, 0);
+    ASK(surface, 2, 0, 0, 64, 48);
+    window->frame = new_id();
+    ASK(surface, 3, window->frame);
+    ASK_ONLY(surface, 6);
+    check(until(&callbacks, before + 2), "or without it");
+    paint(window);
+    check(until(&callbacks, before + 3) && !server_error, "the window under it changes as well");
+    ASK_ONLY(layer, 0);
+    ASK_ONLY(surface, 0);
+    ASK_ONLY(picture, 0);
+    callbacks = before;
+    check(round_trip() && !server_error, "wl_subsurface.destroy");
+}
+
 static void checks(void) {
     check(round_trip() && !server_error, "wl_display.sync");
     struct window *one = open_window("Wayland 1", 320, 200);
@@ -370,6 +413,8 @@ static void checks(void) {
     long passed = now_ms() - begin;
     printf("30 pictures in %ld ms\n", passed);
     check(callbacks == 31 && passed >= 400, "pictures follow the screen");
+
+    check_layers(one);
 
     one->width = 400, one->height = 300;
     check(!need(largest()), "wl_shm_pool.resize");

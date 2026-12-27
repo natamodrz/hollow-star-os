@@ -225,7 +225,7 @@ pub fn any_foreign() -> bool {
 pub fn set_foreign(settings: Settings) {
     let flags = arch::save_flags_disable_irqs();
     *EXTRA[current().slot()].foreign.lock() = settings;
-    arch::set_thread_pointer(settings.thread_pointer);
+    arch::set_thread_pointers(settings.thread_pointers);
     arch::restore_flags(flags);
 }
 
@@ -280,6 +280,20 @@ pub fn while_unused<T>(space: Space, action: impl FnOnce() -> T) -> Option<T> {
     (!used).then(action)
 }
 
+/// Runs `action` for every other CPU that has a thread of `space` now, with the scheduler locked. A
+/// CPU that is about to leave it loads another space before it does anything else.
+pub fn for_other_cpus_in(space: Space, mut action: impl FnMut(usize)) {
+    let sched = SCHED.lock();
+    let me = arch::cpu_index();
+    for cpu in (0..hal_core::MAX_CPUS).filter(|cpu| *cpu != me) {
+        if let Some(id) = sched.current(cpu)
+            && EXTRA[id.slot()].space.load(Ordering::Acquire) == space.as_raw()
+        {
+            action(cpu);
+        }
+    }
+}
+
 /// Sleeps until [`wake`]. May return early, so callers re-check their condition in a loop.
 pub fn block() {
     reschedule(|sched, cpu| sched.block(cpu), false);
@@ -311,48 +325,62 @@ pub fn ring_alarms(now: u64) {
     }
 }
 
+/// How much of a list an interrupt has on its stack at once.
+const PART: usize = 64;
+const PARTS: usize = MAX_THREADS / PART;
+
 // Two functions, so that an interrupt never needs the stack for both lists.
 #[inline(never)]
 fn wake_sleepers(now: u64) {
-    let mut to_wake = [None; MAX_THREADS];
-    {
-        let mut alarms = ALARMS.lock();
-        let mut next = u64::MAX;
-        for (alarm, thread) in alarms.iter_mut().zip(&mut to_wake) {
-            if let Some((_, sleeper)) = alarm.take_if(|(tick, _)| *tick <= now) {
-                *thread = Some(sleeper);
-            } else if let Some((tick, _)) = alarm {
-                next = next.min(*tick);
+    for part in 0..PARTS {
+        let mut to_wake = [None; PART];
+        {
+            let mut alarms = ALARMS.lock();
+            if part == 0 {
+                NEXT_ALARM.store(u64::MAX, Ordering::Release);
             }
+            let mut next = u64::MAX;
+            for (alarm, thread) in alarms[part * PART..].iter_mut().zip(&mut to_wake) {
+                if let Some((_, sleeper)) = alarm.take_if(|(tick, _)| *tick <= now) {
+                    *thread = Some(sleeper);
+                } else if let Some((tick, _)) = alarm {
+                    next = next.min(*tick);
+                }
+            }
+            NEXT_ALARM.fetch_min(next, Ordering::AcqRel);
         }
-        NEXT_ALARM.store(next, Ordering::Release);
-    }
-    for thread in to_wake.iter().flatten() {
-        wake(*thread);
+        for thread in to_wake.iter().flatten() {
+            wake(*thread);
+        }
     }
 }
 
 #[inline(never)]
 fn ring_signals(now: u64) {
-    let mut to_signal = [None; MAX_THREADS];
-    {
-        let mut timers = SIGNAL_TIMERS.lock();
-        let mut next = u64::MAX;
-        for (timer, target) in timers.iter_mut().zip(&mut to_signal) {
-            if let Some((tick, every, thread)) = *timer
-                && tick <= now
-            {
-                *timer = (every > 0).then_some((now + every, every, thread));
-                *target = Some(thread);
+    for part in 0..PARTS {
+        let mut to_signal = [None; PART];
+        {
+            let mut timers = SIGNAL_TIMERS.lock();
+            if part == 0 {
+                NEXT_SIGNAL.store(u64::MAX, Ordering::Release);
             }
-            if let Some((tick, _, _)) = *timer {
-                next = next.min(tick);
+            let mut next = u64::MAX;
+            for (timer, target) in timers[part * PART..].iter_mut().zip(&mut to_signal) {
+                if let Some((tick, every, thread)) = *timer
+                    && tick <= now
+                {
+                    *timer = (every > 0).then_some((now + every, every, thread));
+                    *target = Some(thread);
+                }
+                if let Some((tick, _, _)) = *timer {
+                    next = next.min(tick);
+                }
             }
+            NEXT_SIGNAL.fetch_min(next, Ordering::AcqRel);
         }
-        NEXT_SIGNAL.store(next, Ordering::Release);
-    }
-    for thread in to_signal.iter().flatten() {
-        signal::raise(*thread, delta_abi::signal::ALRM);
+        for thread in to_signal.iter().flatten() {
+            signal::raise(*thread, delta_abi::signal::ALRM);
+        }
     }
 }
 
@@ -521,9 +549,9 @@ fn activate(switch: Switch) {
         arch::fpu::save(FPU_STATES[switch.from].0.get());
         arch::fpu::restore(FPU_STATES[switch.to].0.get());
     }
-    let [old, new] = [from, to].map(|t| t.foreign.lock().thread_pointer);
+    let [old, new] = [from, to].map(|t| t.foreign.lock().thread_pointers);
     if old != new {
-        arch::set_thread_pointer(new);
+        arch::set_thread_pointers(new);
     }
     let space = to.space.load(Ordering::Relaxed);
     if space != from.space.load(Ordering::Relaxed) {

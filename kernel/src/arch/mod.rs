@@ -95,17 +95,28 @@ pub fn save_flags_disable_irqs() -> usize {
     }
 }
 
-/// Sets the base of `fs` on the calling CPU, which programs for Linux use on `x86_64`. The value is
-/// a user address.
-pub fn set_thread_pointer(base: usize) {
+/// Sets the bases of `fs` and `gs` on the calling CPU, which programs for Linux use on `x86_64`. The
+/// values are user addresses.
+pub fn set_thread_pointers(bases: [usize; 2]) {
     #[cfg(target_arch = "x86_64")]
     {
-        const FS_BASE: u32 = 0xC000_0100;
-        // SAFETY: the kernel does not use `fs`, and the program can only reach its own memory.
-        let _ = unsafe { msr::write(FS_BASE, base as u64) };
+        const FS_AND_GS_BASE: [u32; 2] = [0xC000_0100, 0xC000_0101];
+        for (register, base) in FS_AND_GS_BASE.into_iter().zip(bases) {
+            // SAFETY: the kernel uses neither, and the program can only reach its own memory.
+            let _ = unsafe { msr::write(register, base as u64) };
+        }
     }
     #[cfg(not(target_arch = "x86_64"))]
-    let _ = base;
+    let _ = bases;
+}
+
+/// Makes the calling CPU forget what it knows of the page tables of programs.
+pub fn flush_tlb() {
+    // SAFETY: the same tables are loaded again.
+    unsafe {
+        core::arch::asm!("mov {root}, cr3", "mov cr3, {root}", root = out(reg) _,
+            options(nostack, preserves_flags));
+    }
 }
 
 /// Whether interrupts were on when [`save_flags_disable_irqs`] returned `saved`.

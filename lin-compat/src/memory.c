@@ -3,6 +3,7 @@
 #include "linux.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -42,53 +43,91 @@ long linux_msync(uintptr_t at, size_t length) {
 }
 
 void save_mappings(void) {
-    linux_msync(0, USER_END);
+    linux_msync(0, WIDE_END);
 }
 
-/* The kernel takes no memory away while there are several threads, as their processors may still know
- * it. Until then it is kept here, and used again. */
-#define KEPT 64
-#define LARGEST_KEPT (16ul << 20)
-static struct kept {
-    uintptr_t at;
-    size_t length;
-} kept[KEPT];
+/* Free parts of the wide addresses below `next_room`, never side by side. Reserved memory that nobody
+ * may use yet (PROT_NONE) has no pages, so only this knows that its addresses are taken. */
+#define ROOMS 512
+static struct room {
+    uintptr_t at, end;
+} rooms[ROOMS];
+static uintptr_t next_room = WIDE_START;
+
+/* `from..to` is free from now on, whatever of it was free before. */
+static void free_room(uintptr_t from, uintptr_t to) {
+    struct room *place = 0;
+    if (to > next_room) to = next_room;
+    if (from < WIDE_START || from >= to) return;
+    for (struct room *r = rooms; r < rooms + ROOMS; r++) {
+        if (r->at && r->at <= to && r->end >= from) {
+            if (r->at < from) from = r->at;
+            if (r->end > to) to = r->end;
+            r->at = 0;
+        }
+        if (!r->at) place = r;
+    }
+    if (to == next_room) next_room = from;
+    /* Without a place for it, the addresses are lost. There are enough. */
+    else if (place) *place = (struct room){from, to};
+}
+
+/* `from..to` is taken. */
+static void use_room(uintptr_t from, uintptr_t to) {
+    if (from < WIDE_START || from >= to) return;
+    if (to > next_room) {
+        uintptr_t gap = next_room;
+        next_room = to;
+        if (gap < from) free_room(gap, from);
+    }
+    for (struct room *r = rooms; r < rooms + ROOMS; r++) {
+        if (!r->at || r->at >= to || r->end <= from) continue;
+        struct room old = *r;
+        r->at = 0;
+        if (old.at < from) free_room(old.at, from);
+        if (old.end > to) free_room(to, old.end);
+        /* The parts may lie at any place now. */
+        r = rooms - 1;
+    }
+}
+
+/* Addresses for `length` bytes, or 0: the smallest free part that is large enough, else new ones. */
+static uintptr_t find_room(size_t length) {
+    struct room *best = 0;
+    for (struct room *r = rooms; r < rooms + ROOMS; r++)
+        if (r->at && r->end - r->at >= length && (!best || r->end - r->at < best->end - best->at))
+            best = r;
+    uintptr_t at = best ? best->at : next_room;
+    if (!best && length > WIDE_END - next_room) return 0;
+    use_room(at, at + length);
+    return at;
+}
+
+/* Parts with the contents of files, as far as there is room for all. */
+#define FILES 1024
+static struct room files[FILES];
+static int more_files;
+
+static void add_file(uintptr_t at, uintptr_t end) {
+    for (int i = 0; i < FILES; i++) {
+        if (files[i].at) continue;
+        files[i] = (struct room){at, end};
+        return;
+    }
+    more_files = 1;
+}
 
 static long give_back(uintptr_t at, size_t length) {
     long error = delta_call(FOREIGN, FOREIGN_UNMAP, at, length / PAGE, 0);
-    if (error != -EBUSY) return error;
-    for (int i = 0; i < KEPT; i++)
-        if (!kept[i].length) {
-            kept[i] = (struct kept){at, length};
-            break;
-        }
-    return 0;
-}
-
-void unmap_kept(void) {
-    for (int i = 0; i < KEPT; i++) {
-        if (kept[i].length)
-            delta_call(FOREIGN, FOREIGN_UNMAP, kept[i].at, kept[i].length / PAGE, 0);
-        kept[i].length = 0;
-    }
-}
-
-/* Zeroed memory that was given back, or 0. */
-static uintptr_t use_kept(size_t length) {
-    for (int i = 0; i < KEPT; i++) {
-        if (kept[i].length < length || kept[i].length > LARGEST_KEPT) continue;
-        uintptr_t at = kept[i].at;
-        if (delta_call(VM_PROTECT, at, length / PAGE, PROT_READ | PROT_WRITE, 0) < 0) continue;
-        kept[i].at += length;
-        kept[i].length -= length;
-        memset((void *)at, 0, length);
-        return at;
-    }
+    if (error) return error;
+    for (int i = 0; i < FILES; i++)
+        if (files[i].at >= at && files[i].end <= at + length) files[i].at = 0;
+    free_room(at, at + length);
     return 0;
 }
 
 /* Maps of `memfd_create`, which our C library really shares. */
-#define MEMORIES 64
+#define MEMORIES 512
 static struct {
     uintptr_t at;
     size_t length;
@@ -99,7 +138,7 @@ long linux_memfd(const char *name, unsigned flags) {
     return result(memfd_create(name, flags & (CLOSE | SEALING)));
 }
 
-static int is_memory(int fd) {
+int is_memory(int fd) {
     return fcntl(fd, F_GET_SEALS, 0) >= 0;
 }
 
@@ -126,7 +165,7 @@ static long map_memory(size_t length, int protection, int fd, long offset) {
 long linux_mincore(uintptr_t at, size_t length, unsigned char *out) {
     if (at % PAGE) return -EINVAL;
     size_t pages = PAGE_UP(length) / PAGE;
-    if (!at || at >= USER_END || at + length > USER_END) return -ENOMEM;
+    if (!at || at >= WIDE_END || at + length > WIDE_END) return -ENOMEM;
     /* The kernel refuses to wait at an address that is not there. */
     for (size_t i = 0; i < pages; i++)
         if (delta_call(FOREIGN, FOREIGN_WAIT, at + i * PAGE, 0, 0) == -EFAULT) return -ENOMEM;
@@ -136,25 +175,51 @@ long linux_mincore(uintptr_t at, size_t length, unsigned char *out) {
 
 /* Zeroed memory at `at`, whatever was there before. */
 static long map_over(uintptr_t at, size_t length) {
-    if (!threads_used) {
-        long error = linux_munmap(at, length);
-        return error < 0 ? error : delta_call(FOREIGN, FOREIGN_MAP, at, length / PAGE, 0);
+    long error = linux_munmap(at, length);
+    if (error < 0) return error;
+    use_room(at, at + length);
+    return delta_call(FOREIGN, FOREIGN_MAP, at, length / PAGE, 0);
+}
+
+/* The next memory from `from` on. */
+static int next_area(uintptr_t from, uint64_t area[3]) {
+    return delta_call(FOREIGN, FOREIGN_AREA, from, (long)area, 0) == 1;
+}
+
+/* Changes the rights where some of the pages are missing. `fill`: makes those. */
+static long protect_parts(uintptr_t at, uintptr_t end, long wanted, int fill) {
+    uint64_t area[3];
+    for (uintptr_t from = at; from < end; from = area[1]) {
+        if (!next_area(from, area) || area[0] >= end) area[0] = area[1] = end;
+        if (area[1] > end) area[1] = end;
+        long error = 0;
+        if (fill && area[0] > from)
+            error = delta_call(FOREIGN, FOREIGN_MAP, from, (area[0] - from) / PAGE, 0);
+        if (!error && !fill && area[1] > area[0])
+            error = delta_call(VM_PROTECT, area[0], (area[1] - area[0]) / PAGE, wanted, 0);
+        if (error) return error;
     }
-    if (at % PAGE || (at < OWN_END && at + length > OWN_START)) return -EINVAL;
-    /* It is not free any more. */
-    for (int i = 0; i < KEPT; i++)
-        if (at < kept[i].at + kept[i].length && at + length > kept[i].at) kept[i].length = 0;
-    if (!delta_call(FOREIGN, FOREIGN_MAP, at, length / PAGE, 0)) return 0;
-    for (uintptr_t page = at; page < at + length; page += PAGE) {
-        if (!delta_call(FOREIGN, FOREIGN_MAP, page, 1, 0)) continue;
-        long error = delta_call(VM_PROTECT, page, 1, PROT_READ | PROT_WRITE, 0);
-        if (error < 0) return error;
-        memset((void *)page, 0, PAGE);
-    }
-    return 0;
+    return fill ? delta_call(VM_PROTECT, at, (end - at) / PAGE, wanted, 0) : 0;
 }
 
 static uintptr_t break_start, break_end;
+uintptr_t first_stack;
+
+/* C libraries look for the ends of their first stack here. The kernel does not know which file
+ * something came from. */
+void write_maps(int fd) {
+    uint64_t area[3];
+    uintptr_t from = 0;
+    while (next_area(from, area)) {
+        const char *name = area[0] <= first_stack && first_stack < area[1]  ? "[stack]"
+                           : break_start <= area[0] && area[0] < break_end ? "[heap]"
+                                                                           : "";
+        dprintf(fd, "%08lx-%08lx r%c%cp 00000000 00:00 0 %*s%s\n", area[0], area[1],
+                area[2] & PROT_WRITE ? 'w' : '-', area[2] & PROT_EXEC ? 'x' : '-', *name ? 26 : 0, "",
+                name);
+        from = area[1];
+    }
+}
 
 void set_break(uintptr_t end) {
     break_start = break_end = PAGE_UP(end);
@@ -171,9 +236,9 @@ long linux_brk(uintptr_t end) {
     return end;
 }
 
-/* Rights of `mprotect` as the kernel knows them. Never both writing and executing. */
+/* Rights of `mprotect` as the kernel knows them: all can be read. Pages that may be written and
+ * executed turn from one to the other in the kernel and are never both. */
 static long rights(int protection) {
-    if ((protection & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC)) return -EACCES;
     return PROT_READ | protection;
 }
 
@@ -181,11 +246,29 @@ long linux_mprotect(uintptr_t at, size_t length, int protection) {
     if (at % PAGE) return -EINVAL;
     if (!length) return 0;
     long wanted = rights(protection);
-    if (wanted < 0) return wanted;
     /* Shared memory can always be read and written. */
     if (memory_at(at) >= 0) return protection & PROT_EXEC ? -EACCES : 0;
-    long error = delta_call(VM_PROTECT, at, PAGE_UP(length) / PAGE, wanted, 0);
+    length = PAGE_UP(length);
+    long error = delta_call(VM_PROTECT, at, length / PAGE, wanted, 0);
+    /* Reserved memory gets its pages when it may be used. */
+    if (error == -EFAULT && at >= WIDE_START)
+        error = protect_parts(at, at + length, wanted, protection != PROT_NONE);
     return error == -EFAULT ? -ENOMEM : error < 0 ? error : 0;
+}
+
+long linux_madvise(uintptr_t at, size_t length, int advice) {
+    enum { DO_NOT_NEED = 4 };
+    if (at % PAGE) return -EINVAL;
+    /* All other advice may be left alone. After this one private memory must be zeroed. */
+    if (advice != DO_NOT_NEED || !length || more_files) return 0;
+    uintptr_t end = at + PAGE_UP(length);
+    for (int i = 0; i < MEMORIES; i++)
+        if (memories[i].length && memories[i].at < end && memories[i].at + memories[i].length > at) return 0;
+    /* It would have to be read again. */
+    for (int i = 0; i < FILES; i++)
+        if (files[i].at && files[i].at < end && files[i].end > at) return 0;
+    long error = delta_call(FOREIGN, FOREIGN_UNMAP, at, (end - at) / PAGE, 1);
+    return error < 0 ? -EINVAL : 0;
 }
 
 long linux_munmap(uintptr_t at, size_t length) {
@@ -219,7 +302,7 @@ int memory_keeps(int fd) {
  * but `save` writes them to the file. */
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset) {
     int anonymous = flags & MAP_ANONYMOUS;
-    if (!length || length > USER_END || offset % PAGE) return -EINVAL;
+    if (!length || length > WIDE_END || offset % PAGE) return -EINVAL;
     if ((flags & MAP_SHARED) && !anonymous && !(flags & MAP_FIXED) && is_memory(fd))
         return map_memory(length, protection, fd, offset);
     if ((flags & MAP_SHARED) && anonymous && !(flags & MAP_FIXED)) {
@@ -234,18 +317,26 @@ long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, 
         if (!file) return -ENOMEM;
     }
     long wanted = rights(protection);
-    if (wanted < 0) return wanted;
     size_t pages = PAGE_UP(length) / PAGE;
+    /* Only reserved so far. */
+    int empty = anonymous && protection == PROT_NONE;
     if (flags & MAP_FIXED) {
+        if (at >= WIDE_START && empty) {
+            long error = linux_munmap(at, length);
+            if (!error) use_room(at, at + pages * PAGE);
+            return error ? error : (long)at;
+        }
         long error = map_over(at, pages * PAGE);
         if (error < 0) return error;
     } else {
-        long start = threads_used ? use_kept(pages * PAGE) : 0;
-        if (!start) start = delta_call(VM_ALLOCATE, pages, 0, 0, 0);
-        if (start < 0) return start;
-        at = start;
+        at = find_room(pages * PAGE);
+        if (!at) return -ENOMEM;
+        long error = empty ? 0 : delta_call(FOREIGN, FOREIGN_MAP, at, pages, 0);
+        if (error) free_room(at, at + pages * PAGE);
+        if (error || empty) return error ? error : (long)at;
     }
     if (!anonymous) {
+        add_file(at, at + pages * PAGE);
         size_t done = 0;
         while (done < length) {
             ssize_t n = pread(fd, (char *)at + done, length - done, offset + done);
@@ -284,10 +375,20 @@ long linux_mremap(uintptr_t at, size_t old, size_t length, int flags) {
         long error = linux_munmap(at + after, before - after);
         return error < 0 ? error : (long)at;
     }
-    if (!delta_call(FOREIGN, FOREIGN_MAP, at + before, (after - before) / PAGE, 0)) return at;
+    /* What lies behind it may be reserved, but not at the end of all. */
+    if (at + before == next_room &&
+        !delta_call(FOREIGN, FOREIGN_MAP, at + before, (after - before) / PAGE, 0)) {
+        next_room = at + after;
+        return at;
+    }
     if (!(flags & MAY_MOVE)) return -ENOMEM;
-    long new = delta_call(VM_ALLOCATE, after / PAGE, 0, 0, 0);
-    if (new < 0) return new;
+    uintptr_t new = find_room(after);
+    if (!new) return -ENOMEM;
+    long error = delta_call(FOREIGN, FOREIGN_MAP, new, after / PAGE, 0);
+    if (error) {
+        free_room(new, new + after);
+        return error;
+    }
     memcpy((void *)new, (void *)at, before);
     linux_munmap(at, before);
     return new;

@@ -380,6 +380,93 @@ static void test_terminal(void) {
     check(call(OPEN, (long)name, 2, 0, 0, 0, 0) == -2, "a closed terminal is gone");
 }
 
+/* Code that a program makes while it runs, in pages that may be written and executed. The system turns
+ * them from one to the other. */
+static void test_code(void) {
+    enum { MMAP = 9, MUNMAP = 11 };
+    unsigned char *code = (unsigned char *)call(MMAP, 0, 4096, 7, 0x22, -1, 0);
+    check((word)code < 1ul << 47, "memory for code");
+    int (*run)(void) = (int (*)(void))code;
+    for (int i = 1; i < 100; i++) {
+        /* mov $i, %eax; ret */
+        code[0] = 0xB8, code[1] = i, code[2] = code[3] = code[4] = 0, code[5] = 0xC3;
+        __asm__ volatile("" ::: "memory");
+        check(run() == i && code[1] == i, "new code");
+    }
+    check(!call(MUNMAP, (long)code, 4096, 0, 0, 0, 0), "munmap of code");
+}
+
+/* Much more addresses than memory, as JavaScript reserves them. */
+static void test_address_space(void) {
+    enum { READ = 0, OPEN = 2, CLOSE = 3, MMAP = 9, MPROTECT = 10, MUNMAP = 11, MADVISE = 28 };
+    word size = 16ul << 30;
+    char *room = (char *)call(MMAP, 0, size, 0, 0x4022, -1, 0);
+    check((word)room < 1ul << 47, "16 GiB of addresses");
+    char *part = room + (9ul << 30);
+    check(!call(MPROTECT, (long)part, 1 << 20, 3, 0, 0, 0), "a part of them gets memory");
+    part[5000] = 1;
+    check(!call(MADVISE, (long)part, 1 << 20, 4, 0, 0, 0) && !part[5000], "MADV_DONTNEED");
+    part[5000] = 2;
+    char line[13] = {0};
+    long maps = call(OPEN, (long)"/proc/self/maps", 0, 0, 0, 0, 0);
+    check(maps >= 0 && call(READ, maps, (long)line, 12, 0, 0, 0) == 12, "/proc/self/maps");
+    call(CLOSE, maps, 0, 0, 0, 0, 0);
+    check(!call(MUNMAP, (long)room, size, 0, 0, 0, 0), "munmap of the addresses");
+}
+
+/* A child that is looked at first and waited for later. */
+static void test_children(void) {
+    enum { FORK = 57, WAIT = 61, WAITID = 247, ENDED = 4, NOW = 1, KEEP = 0x1000000 };
+    long child = call(FORK, 0, 0, 0, 0, 0, 0);
+    if (!child) leave(3);
+    int info[32] = {0}, status = 0;
+    check(!call(WAITID, 1, child, (long)info, ENDED | KEEP, 0, 0), "waitid with WNOWAIT");
+    check(info[0] == 17 && info[4] == child && info[6] == 3, "how it has ended");
+    check(!call(WAITID, 1, child, (long)info, ENDED | KEEP | NOW, 0, 0), "a second look");
+    check(call(WAIT, child, (long)&status, 0, 0, 0, 0) == child && status == 3 << 8, "wait4 after it");
+    check(call(WAIT, child, (long)&status, 0, 0, 0, 0) == -10, "but only once");
+}
+
+struct message {
+    void *name;
+    unsigned name_length;
+    word *parts;
+    word count;
+    void *control;
+    word control_length;
+    int flags;
+};
+
+/* Messages that keep their borders and carry descriptors, as parts of a browser talk to each other. */
+static void test_packets(void) {
+    enum { READ = 0, WRITE = 1, OPEN = 2, CLOSE = 3, SEND = 46, RECEIVE = 47, PAIR = 53, MEMFD = 319 };
+    int ends[2], got = -1;
+    check(!call(PAIR, 1, 5, 0, (long)ends, 0, 0), "socketpair of packets");
+    call(WRITE, ends[0], (long)"one", 3, 0, 0, 0);
+    long file = call(MEMFD, (long)"passed", 0, 0, 0, 0, 0);
+    check(call(WRITE, file, (long)"inside", 6, 0, 0, 0) == 6, "a file to pass on");
+    char text[8] = "two";
+    word parts[2] = {(word)text, 3};
+    /* The length, SOL_SOCKET and SCM_RIGHTS, and the descriptor. */
+    struct { word length; int level, kind, fd, rest; } control = {20, 1, 1, file, 0};
+    struct message message = {0, 0, parts, 1, &control, sizeof control, 0};
+    check(call(SEND, ends[0], (long)&message, 0, 0, 0, 0) == 3, "sendmsg with a descriptor");
+    check(call(READ, ends[1], (long)text, 8, 0, 0, 0) == 3 && text[0] == 'o', "the first packet alone");
+    parts[1] = 8, control.fd = -1;
+    message.control_length = sizeof control;
+    check(call(RECEIVE, ends[1], (long)&message, 0, 0, 0, 0) == 3 && text[0] == 't', "recvmsg");
+    got = control.fd;
+    check(got > 2 && got != file, "the descriptor in it");
+    /* It has the same file, which can be opened once more. */
+    char name[] = "/proc/self/fd/00";
+    name[14] += got / 10, name[15] += got % 10;
+    if (got < 10) name[14] = '0' + got, name[15] = 0;
+    long again = call(OPEN, (long)name, 0, 0, 0, 0, 0);
+    check(again >= 0 && call(READ, again, (long)text, 8, 0, 0, 0) == 6 && text[0] == 'i', "/proc/self/fd");
+    int all[] = {ends[0], ends[1], file, got, again};
+    for (int i = 0; i < 5; i++) check(!call(CLOSE, all[i], 0, 0, 0, 0, 0), "close");
+}
+
 __attribute__((used)) static void start(word *stack) {
     enum { MMAP = 9, MPROTECT = 10, MUNMAP = 11, BRK = 12, FORK = 57, WAIT = 61, PRCTL = 158 };
     word *memory, value;
@@ -393,11 +480,10 @@ __attribute__((used)) static void start(word *stack) {
     if (!child) leave(7);
     check(call(WAIT, child, (long)&status, 0, 0, 0, 0) == child && status == 7 << 8, "wait4");
     memory = (word *)call(MMAP, 0, 1 << 20, 3, 0x22, -1, 0);
-    check((word)memory < 1ul << 31, "mmap");
+    check((word)memory < 1ul << 47, "mmap");
     memory[1000] = 5;
     check(!memory[0] && memory[1000] == 5, "zeroed memory");
     check(!call(MPROTECT, (long)memory, 4096, 1, 0, 0, 0), "mprotect");
-    check(call(MPROTECT, (long)memory, 4096, 7, 0, 0, 0) == -13, "never writable and executable");
     check(!call(MUNMAP, (long)memory, 1 << 20, 0, 0, 0, 0), "munmap");
     word end = call(BRK, 0, 0, 0, 0, 0, 0);
     check(call(BRK, end + 100000, 0, 0, 0, 0, 0) == (long)(end + 100000), "brk");
@@ -413,6 +499,10 @@ __attribute__((used)) static void start(word *stack) {
     test_shared_memory();
     test_semaphores();
     test_messages();
+    test_code();
+    test_address_space();
+    test_children();
+    test_packets();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

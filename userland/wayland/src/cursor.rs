@@ -77,6 +77,7 @@ impl Server {
         let Some(window) = self.pointer.filter(|place| place.client == client) else {
             return;
         };
+        let window = self.window_of(window);
         let from_x11 = self.is_x11(client);
         let Some(cursor) = self.clients[client].as_ref().and_then(|c| c.cursor) else {
             return;

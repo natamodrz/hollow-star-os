@@ -2,7 +2,8 @@
 
 use libdelta::delta_abi::{DesktopPacket, KeyCode};
 
-const LENGTH: usize = 32;
+/// Enough for a program that is busy for a while and somebody who types on.
+const LENGTH: usize = 128;
 
 #[derive(Clone, Copy)]
 pub struct Event {

@@ -4,6 +4,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::layers::{Layer, Picture, Reach, join};
 use crate::popup::Rule;
 use crate::screen::{Style, Window};
 use crate::sys::Map;
@@ -49,6 +50,15 @@ impl Area {
         Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
     }
 
+    pub fn moved(self, (x, y): (i32, i32)) -> Self {
+        Self::new(
+            self.x.saturating_add(x),
+            self.y.saturating_add(y),
+            self.w,
+            self.h,
+        )
+    }
+
     pub fn is_empty(self) -> bool {
         self.w <= 0 || self.h <= 0
     }
@@ -61,11 +71,17 @@ pub struct Buffer {
     pub width: i32,
     pub height: i32,
     pub stride: usize,
+    /// `xrgb8888`: what lies behind does not matter.
+    pub opaque: bool,
 }
 
 impl Buffer {
     /// `None` if the picture does not lie in the memory.
-    pub fn new(map: &Rc<Map>, [offset, width, height, stride]: [i32; 4]) -> Option<Self> {
+    pub fn new(
+        map: &Rc<Map>,
+        [offset, width, height, stride]: [i32; 4],
+        opaque: bool,
+    ) -> Option<Self> {
         const MOST: i32 = 16_384;
         if offset < 0 || !(1..=MOST).contains(&width) || !(1..=MOST).contains(&height) {
             return None;
@@ -80,7 +96,12 @@ impl Buffer {
             width,
             height,
             stride: stride as usize,
+            opaque,
         })
+    }
+
+    pub fn area(&self) -> Area {
+        Area::new(0, 0, self.width, self.height)
     }
 }
 
@@ -96,6 +117,8 @@ pub struct Pending {
     pub geometry: Option<Area>,
     /// How far the picture has moved, which only matters for the pointer.
     pub offset: (i32, i32),
+    /// Only for surfaces in others.
+    pub reach: Option<Reach>,
 }
 
 /// What a surface is for.
@@ -113,6 +136,8 @@ pub enum Role {
     Menu(u32),
     /// A picture of the pointer, which clicks at this place.
     Cursor(i32, i32),
+    /// It lies in another surface (`layers.rs`).
+    Layer,
 }
 
 /// Where a menu belongs: the surface of a window and the place in it.
@@ -153,6 +178,16 @@ pub struct Surface {
     /// Size before the window has filled the screen.
     pub before: Option<(i32, i32)>,
     pub window: Option<Window>,
+    /// Where it lies in another one, and where it gets the pointer there.
+    pub layer: Option<Layer>,
+    pub reach: Reach,
+    /// Surfaces that lie in it, with the lowest one first. Its own number stands for itself. Empty
+    /// if there were none yet; only with some it has a `picture`, whose `changed` part is new.
+    pub layers: Vec<u32>,
+    /// Their order from the next `commit` on.
+    pub new_layers: Option<Vec<u32>>,
+    pub picture: Option<Picture>,
+    pub changed: Option<Area>,
     /// The last picture of Xwayland while nobody knows yet what the surface is for.
     pub held: Attached,
     /// `wl_callback`s that wait until the picture is on the screen.
@@ -195,15 +230,20 @@ impl Surface {
     }
 
     /// Where the window lies in the picture: programs may draw a shadow around it.
-    pub fn frame_of(&self, buffer: &Buffer) -> Area {
-        let all = Area::new(0, 0, buffer.width, buffer.height);
+    pub fn frame_of(&self, all: Area) -> Area {
         let part = self.geometry.map_or(all, |area| area.within(all));
         if part.is_empty() { all } else { part }
     }
 
     /// Copies the changed part of the picture to the window and shows it.
     pub fn paint(&mut self, buffer: &Buffer, damage: Area) {
-        let frame = self.frame_of(buffer);
+        if self.is_layered() {
+            // `Server::commit` puts them together.
+            let new = Picture::update(&mut self.picture, buffer, Some(damage));
+            self.changed = join(self.changed, new);
+            return;
+        }
+        let frame = self.frame_of(buffer.area());
         let Some(window) = &mut self.window else {
             return;
         };

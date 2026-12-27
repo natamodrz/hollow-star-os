@@ -9,6 +9,7 @@ use core::ffi::c_int;
 
 use crate::clipboard::Kind;
 use crate::cursor::Cursor;
+use crate::layers::Region;
 use crate::popup::Rule;
 use crate::surface::{Buffer, Surface};
 use crate::sys::{self, Io, Map, Owned};
@@ -29,7 +30,8 @@ pub enum Object {
     Display,
     Registry,
     Compositor,
-    Region,
+    Region(Region),
+    Subcompositor,
     Shm,
     /// The memory that new buffers use, and its descriptor for more.
     Pool(Owned, Rc<Map>),
@@ -48,8 +50,11 @@ pub enum Object {
     XdgSurface(u32),
     Toplevel(u32),
     Popup(u32),
+    Layer(u32),
     Decorations,
     Decoration(u32),
+    OldDecorations,
+    OldDecoration,
     /// Of the clipboard, or of the selected text (`clipboard.rs`).
     DataManager(Kind),
     DataDevice(Kind),

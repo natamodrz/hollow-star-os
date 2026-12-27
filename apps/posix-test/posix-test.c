@@ -1660,6 +1660,35 @@ int main(int argc, char **argv) {
     check(twin > 0 && !strcmp(heard, "from the copy") && WEXITSTATUS(status) == 5 && copied == 1,
           "fork with a pipe");
 
+    /* Both use the same pages until one of them writes, or the system does it for them. */
+    size_t many = 300, page = 4096;
+    char *shared_pages = malloc(many * page);
+    memset(shared_pages, 'a', many * page);
+    int back[2], forth[2];
+    pipe(back), pipe(forth);
+    pid_t other = fork();
+    if (other == 0) {
+        char go;
+        read(forth[0], &go, 1);
+        int same = shared_pages[7 * page] == 'a' && shared_pages[9 * page] == 'a';
+        for (size_t i = 0; i < many; i += 2) shared_pages[i * page] = 'c';
+        pid_t third = fork();
+        if (third == 0) _exit(shared_pages[2 * page] == 'c' && shared_pages[3 * page] == 'a' ? 0 : 1);
+        int result = 1;
+        waitpid(third, &result, 0);
+        _exit(same && !result ? 6 : 1);
+    }
+    shared_pages[7 * page] = 'p';
+    write(back[1], "kernel", 6);
+    read(back[0], shared_pages + 9 * page, 6);
+    write(forth[1], "g", 1);
+    waitpid(other, &status, 0);
+    int good = shared_pages[7 * page] == 'p' && !memcmp(shared_pages + 9 * page, "kernel", 6);
+    for (size_t i = 0; i < many; i += 2) good &= shared_pages[i * page] == 'a';
+    check(other > 0 && WEXITSTATUS(status) == 6 && good, "pages after fork");
+    for (int i = 0; i < 2; i++) close(back[i]), close(forth[i]);
+    free(shared_pages);
+
     /* exec: the copy becomes another program with the same process id. */
     pid_t again = fork();
     if (again == 0) {

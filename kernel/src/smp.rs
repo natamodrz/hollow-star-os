@@ -1,4 +1,4 @@
-//! Secondary CPU start-up and cross-CPU rescheduling.
+//! Secondary CPU start-up, cross-CPU rescheduling and page table changes that all CPUs must see.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
@@ -6,6 +6,7 @@ use hal_core::{CpuTopology, LocalIrq, MAX_CPUS};
 use sched_core::Scheduler;
 
 use crate::arch::ap_boot;
+use crate::arch::paging::Space;
 use crate::{arch, board, irq, sched};
 
 /// Ticks to wait for a CPU to come up before giving up on it.
@@ -134,6 +135,57 @@ pub fn kick(sched: &Scheduler, cpu: Option<usize>) {
     }
     if let Some(local) = board::local_irq() {
         local.send_ipi(HW_IDS[cpu].load(Ordering::Relaxed), irq::VECTOR_RESCHEDULE);
+    }
+}
+
+/// How often a CPU was asked to forget what it knows of page tables, and up to which request it has.
+struct Flush {
+    wanted: AtomicU32,
+    done: AtomicU32,
+}
+
+static FLUSH: [Flush; MAX_CPUS] = [const {
+    Flush {
+        wanted: AtomicU32::new(0),
+        done: AtomicU32::new(0),
+    }
+}; MAX_CPUS];
+
+/// Has all other CPUs that run a thread in `space` forget their old page table entries, and waits
+/// until they have. A CPU that comes to the space later has none of them.
+///
+/// No lock may be held: the others could be waiting for it with interrupts off.
+pub fn flush_others(space: Space) {
+    let Some(local) = board::local_irq().filter(|_| online() > 1) else {
+        return;
+    };
+    let mut waits: [Option<u32>; MAX_CPUS] = [None; MAX_CPUS];
+    sched::for_other_cpus_in(space, |cpu| {
+        waits[cpu] = Some(
+            FLUSH[cpu]
+                .wanted
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1),
+        );
+        local.send_ipi(HW_IDS[cpu].load(Ordering::Relaxed), irq::VECTOR_RESCHEDULE);
+    });
+    for (flush, wait) in FLUSH.iter().zip(waits) {
+        let Some(request) = wait else { continue };
+        while (flush.done.load(Ordering::SeqCst).wrapping_sub(request) as i32) < 0 {
+            // The other one may be waiting for this CPU, with interrupts off in both.
+            with_irqs_off(answer_flush);
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Does what [`flush_others`] asks of the calling CPU. Interrupts are off.
+pub fn answer_flush() {
+    let flush = &FLUSH[arch::cpu_index()];
+    let wanted = flush.wanted.load(Ordering::SeqCst);
+    if flush.done.load(Ordering::Relaxed) != wanted {
+        arch::flush_tlb();
+        flush.done.store(wanted, Ordering::SeqCst);
     }
 }
 

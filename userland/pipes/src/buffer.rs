@@ -112,10 +112,16 @@ impl Buffer {
 
     /// Copies the first bytes and leaves them here.
     pub fn copy(&self, out: &mut [u8]) {
+        self.copy_from(0, out);
+    }
+
+    /// As [`Self::copy`], without the first `skip` bytes.
+    pub fn copy_from(&self, skip: usize, out: &mut [u8]) {
         let bytes = self.bytes();
-        let count = out.len().min(bytes.len() - self.start);
+        let start = (self.start + skip) % bytes.len();
+        let count = out.len().min(bytes.len() - start);
         let (first, rest) = out.split_at_mut(count);
-        first.copy_from_slice(&bytes[self.start..self.start + count]);
+        first.copy_from_slice(&bytes[start..start + count]);
         rest.copy_from_slice(&bytes[..rest.len()]);
     }
 

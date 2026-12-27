@@ -10,8 +10,8 @@ use libdelta::delta_abi::{
     IPC_MAX_DATA, IpcMessage, MSG_PIPE_ACCEPT, MSG_PIPE_BIND, MSG_PIPE_CLOSE, MSG_PIPE_CONNECT,
     MSG_PIPE_CREATE, MSG_PIPE_END, MSG_PIPE_GIVE, MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL,
     MSG_PIPE_READ, MSG_PIPE_RECEIVE, MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, PIPE_INLINE,
-    PIPE_KEPT, PIPE_NOW, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_REPLACE, PIPE_SIZE,
-    PIPE_WHOLE, PipeBlock, SVC_PIPE, errno,
+    PIPE_KEPT, PIPE_NOW, PIPE_PACKETS, PIPE_PART, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY,
+    PIPE_REPLACE, PIPE_SIZE, PIPE_WHOLE, PipeBlock, SVC_PIPE, errno,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
 
@@ -58,6 +58,11 @@ pub fn call(tag: u64, id: u32, data: &[u8]) -> Result<IpcMessage> {
 
 pub fn create() -> Result<u32> {
     call(MSG_PIPE_CREATE, 0, &[]).map(|reply| reply.flags)
+}
+
+/// As [`create`], but every message that is written stays apart from the others.
+pub fn create_packets() -> Result<u32> {
+    call(MSG_PIPE_CREATE, 0, &[PIPE_PACKETS]).map(|reply| reply.flags)
 }
 
 pub fn share(id: u32, write: bool) {
@@ -282,6 +287,11 @@ pub fn end(id: u32) -> Result<()> {
     call(MSG_PIPE_END, id, &[]).map(drop)
 }
 
+/// Whether every message in a pipe stays apart from the others.
+pub fn keeps_messages(id: u32) -> bool {
+    call(MSG_PIPE_PEER, id, &[]).is_ok_and(|reply| reply.data[8] == PIPE_PACKETS)
+}
+
 /// Process and user that write to a pipe.
 pub fn peer(id: u32) -> Result<(u32, u32)> {
     let reply = call(MSG_PIPE_PEER, id, &[])?;
@@ -293,7 +303,8 @@ pub fn send(id: u32, data: &[u8], about: &[u8], now: bool) -> Result<usize> {
     let mode = u32::from(now) * PIPE_NOW;
     let few = |data: &[u8]| {
         let few = &data[..data.len().min(PIPE_INLINE)];
-        let reply = call_inline(MSG_PIPE_SEND, id, few, few.len(), mode)?;
+        let part = u32::from(few.len() < data.len()) * PIPE_PART;
+        let reply = call_inline(MSG_PIPE_SEND, id, few, few.len(), mode | part)?;
         Ok(reply.flags as usize)
     };
     if data.len() <= PIPE_INLINE && about.is_empty() {
@@ -375,7 +386,8 @@ pub fn receive(id: u32, out: &mut [u8], now: bool, peek: bool) -> Result<Receive
         // There is no shared memory left.
         Err(errno::ENOMEM) if !peek => {
             let few = most.min(PIPE_INLINE);
-            let reply = call_inline(MSG_PIPE_RECEIVE, id, &[], few, mode)?;
+            let part = u32::from(few < most) * PIPE_PART;
+            let reply = call_inline(MSG_PIPE_RECEIVE, id, &[], few, mode | part)?;
             received.len = (reply.flags as usize).min(few);
             out[..received.len].copy_from_slice(&reply.data[4..4 + received.len]);
         }

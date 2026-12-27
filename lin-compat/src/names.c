@@ -141,7 +141,7 @@ static void drop_last(char *seen) {
 
 long find_file(int folder, const char *path, int follow, char real[PATH_LENGTH]) {
     char seen[PATH_LENGTH], target[PATH_LENGTH], rest[2 * PATH_LENGTH], next[2 * PATH_LENGTH];
-    if ((uintptr_t)path < PAGE || (uintptr_t)path >= USER_END) return -EFAULT;
+    if ((uintptr_t)path < PAGE || (uintptr_t)path >= WIDE_END) return -EFAULT;
     if (!*path) return -ENOENT;
     if (strlen(path) >= PATH_LENGTH) return -ENAMETOOLONG;
     strcpy(rest, path);
@@ -301,6 +301,8 @@ long linux_link(int from_folder, const char *from, int folder, const char *path,
 
 long linux_unlink(int folder, const char *path, int remove_folder) {
     char real[PATH_LENGTH];
+    int shared = unlink_shared(path);
+    if (shared <= 0) return result(shared);
     long kind = find_file(folder, path, 0, real);
     if (kind < 0) return kind;
     if (kind == MISSING) return -ENOENT;

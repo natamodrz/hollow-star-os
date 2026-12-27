@@ -7,7 +7,7 @@
 //! calls [`Stack::poll`] often with the time in milliseconds, and sends what
 //! [`Stack::transmit`] returns. Nothing waits inside: calls that cannot finish yet return
 //! `EAGAIN`, and the server asks again later. Everything is in fixed arrays, so a `Stack` can be a
-//! `static` (about 1.2 MiB, all zero at the start).
+//! `static` (32 KiB for each socket, all zero at the start).
 //!
 //! Not done: IP fragments, IPv6, TCP window scaling, selective acknowledgements and congestion
 //! control (the window of the other side is respected, lost segments are sent again).
@@ -26,6 +26,7 @@ pub use delta_abi::errno;
 pub use ring::Ring;
 
 use dhcp::Dhcp;
+use slots::Slots;
 use wire::{be16, checksum, ip_at, pseudo, put16, sum};
 
 pub type Ip = [u8; 4];
@@ -37,7 +38,14 @@ pub const EVERYONE: Ip = [255; 4];
 pub const LOOPBACK: Ip = [127, 0, 0, 1];
 
 /// Sockets at the same time, for all programs.
-pub const SOCKETS: usize = 32;
+pub const SOCKETS: usize = if cfg!(test) {
+    32
+} else if cfg!(target_pointer_width = "64") {
+    // A browser alone may have more than a hundred. Those that nobody uses need no memory.
+    512
+} else {
+    64
+};
 /// Bytes each socket keeps for receiving, and TCP sockets also for sending.
 pub const BUFFER: usize = 16 * 1024;
 /// Largest Ethernet frame without its checksum.
@@ -253,7 +261,7 @@ pub struct Stack {
     pub mask: Ip,
     pub gateway: Ip,
     pub dns: Ip,
-    sockets: [Socket; SOCKETS],
+    sockets: Slots<Socket, SOCKETS>,
     neighbours: [Neighbour; 16],
     next_neighbour: usize,
     waiting: [Waiting; 4],
@@ -280,7 +288,7 @@ impl Stack {
             mask: NO_ADDRESS,
             gateway: NO_ADDRESS,
             dns: NO_ADDRESS,
-            sockets: [const { Socket::EMPTY }; SOCKETS],
+            sockets: Slots::new([const { Socket::EMPTY }; SOCKETS]),
             neighbours: [Neighbour {
                 ip: NO_ADDRESS,
                 mac: [0; 6],
@@ -381,6 +389,7 @@ impl Stack {
     /// Runs timers and delivers packets that this computer sent to itself.
     pub fn poll(&mut self, now: u64) {
         self.now = now;
+        self.sockets.tidy(|socket| socket.kind == Kind::Free);
         let mut packet = [0; FRAME];
         for _ in 0..64 {
             let Some(len) = self.looped.pop(&mut packet) else {
@@ -396,7 +405,7 @@ impl Stack {
                 waiting.len = 0;
             }
         }
-        for s in 0..SOCKETS {
+        for s in 0..self.sockets.len() {
             let socket = &self.sockets[s];
             if socket.kind == Kind::Tcp && socket.timer != 0 && now >= socket.timer {
                 self.tcp_timeout(s);
@@ -729,8 +738,7 @@ impl Stack {
     pub fn socket(&mut self, kind: Kind) -> Result<usize> {
         let s = self
             .sockets
-            .iter()
-            .position(|s| s.kind == Kind::Free)
+            .find_free(|s| s.kind == Kind::Free)
             .ok_or(errno::ENOBUFS)?;
         self.sockets[s].reset();
         self.sockets[s].kind = kind;
@@ -1016,7 +1024,7 @@ impl Stack {
         socket.released = true;
         match socket.state {
             State::Listen => {
-                for c in 0..SOCKETS {
+                for c in 0..self.sockets.len() {
                     if self.sockets[c].parent == s + 1 {
                         self.tcp_abort(c);
                     }

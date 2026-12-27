@@ -42,6 +42,8 @@ unsafe impl Plain for u32 {}
 // SAFETY: an array of integers has no padding, and every bit pattern is valid.
 unsafe impl Plain for [u64; 8] {}
 // SAFETY: an array of integers has no padding, and every bit pattern is valid.
+unsafe impl Plain for [u64; 3] {}
+// SAFETY: an array of integers has no padding, and every bit pattern is valid.
 unsafe impl Plain for [u32; 2] {}
 // SAFETY: an array of integers has no padding, and every bit pattern is valid.
 unsafe impl Plain for [u8; 2] {}

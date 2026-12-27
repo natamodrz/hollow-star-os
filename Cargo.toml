@@ -27,6 +27,7 @@ members = [
     "userland/delta-abi",
     "userland/libdelta",
     "userland/netstack",
+    "userland/slots",
     "userland/init",
     "userland/shell",
     "userland/selftest",
@@ -102,7 +103,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.189"
+version = "0.7.190"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

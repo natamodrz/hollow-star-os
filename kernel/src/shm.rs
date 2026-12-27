@@ -9,11 +9,13 @@ use crate::proc::{Current, SHM_AREA};
 use crate::swap;
 use crate::sync::IrqSpinLock;
 
-const MAX_REGIONS: usize = 224;
+/// Large programs for Linux run on 64-bit computers only.
+const WIDE: bool = cfg!(target_pointer_width = "64");
+const MAX_REGIONS: usize = if WIDE { 2048 } else { 224 };
 /// Processes per region.
-const MAX_PEERS: usize = 8;
+const MAX_PEERS: usize = if WIDE { 24 } else { 8 };
 /// Mappings per region. A process has more than one after the region has grown.
-const MAX_MAPPINGS: usize = 12;
+const MAX_MAPPINGS: usize = if WIDE { 32 } else { 12 };
 /// 128 MiB, enough to unpack photos of 24 million points.
 const MAX_PAGES: usize = 32_768;
 const FRAMES_PER_LIST_PAGE: usize = PAGE_SIZE / size_of::<u32>();

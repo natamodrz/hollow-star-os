@@ -12,7 +12,12 @@ mod priority;
 use hal_core::MAX_CPUS;
 pub use priority::Priority;
 
-pub const MAX_THREADS: usize = 128;
+/// Big programs made for Linux have hundreds. 32-bit computers with little memory have none of those.
+pub const MAX_THREADS: usize = if cfg!(target_pointer_width = "64") {
+    512
+} else {
+    128
+};
 
 /// Thread handle. The generation makes handles of finished threads harmless.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +102,8 @@ pub struct Finished {
 
 pub struct Scheduler {
     threads: [Thread; MAX_THREADS],
+    /// All slots from here on are unused, so that nobody looks through the whole table.
+    end: usize,
     cpus: [Cpu; MAX_CPUS],
     next_generation: u32,
     next_seq: u64,
@@ -113,6 +120,7 @@ impl Scheduler {
     pub const fn new() -> Self {
         Self {
             threads: [Thread::UNUSED; MAX_THREADS],
+            end: 0,
             cpus: [Cpu {
                 current: None,
                 idle: None,
@@ -232,6 +240,9 @@ impl Scheduler {
         if prev.state == State::Exited {
             let free_stack = prev.stack;
             *prev = Thread::UNUSED;
+            while self.end > 0 && self.threads[self.end - 1].state == State::Unused {
+                self.end -= 1;
+            }
             return Finished {
                 free_stack,
                 kick: None,
@@ -303,7 +314,7 @@ impl Scheduler {
     /// How many threads run or wait for a processor only, without the idle ones.
     pub fn active(&self) -> usize {
         let active = |t: &&Thread| matches!(t.state, State::Ready | State::Running) && !t.idle;
-        self.threads.iter().filter(active).count()
+        self.threads[..self.end].iter().filter(active).count()
     }
 
     /// Ends a priority boost.
@@ -333,6 +344,7 @@ impl Scheduler {
             stack,
             ..Thread::UNUSED
         };
+        self.end = self.end.max(slot + 1);
         self.next_generation = self.next_generation.wrapping_add(1);
         self.make_ready(slot);
         Some(self.id(slot))
@@ -367,7 +379,7 @@ impl Scheduler {
     }
 
     fn best_ready(&self, cpu: usize) -> Option<usize> {
-        (0..MAX_THREADS)
+        (0..self.end)
             .filter(|&s| self.can_start(s))
             .filter(|&s| self.threads[s].affinity.is_none_or(|a| a == cpu))
             .max_by_key(|&s| {

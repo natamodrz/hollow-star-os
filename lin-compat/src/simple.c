@@ -64,17 +64,45 @@ struct linux_child {
 };
 _Static_assert(sizeof(struct linux_child) == 128, "siginfo_t");
 
+/* Children that somebody has looked at with WNOWAIT, so that they are still to be waited for: the number
+ * in the upper half, 0 for a free place, and what `waitpid` gave. */
+#define SEEN 32
+static uint64_t seen[SEEN];
+
+/* `waitpid`, also for those in `seen`. With `keep` it can be waited for again. */
+long linux_wait(int target, int *status, int options, int keep) {
+    for (int i = 0; i < SEEN; i++) {
+        uint64_t one = __atomic_load_n(&seen[i], __ATOMIC_SEQ_CST);
+        int child = one >> 32;
+        if (!child || (target > 0 && target != child)) continue;
+        if (!keep && !__atomic_compare_exchange_n(&seen[i], &one, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            continue;
+        *status = (int)one;
+        return child;
+    }
+    long child = result(waitpid(target, status, options));
+    for (int i = 0; keep && child > 0 && i < SEEN; i++) {
+        uint64_t none = 0, one = (uint64_t)child << 32 | (uint32_t)*status;
+        if (__atomic_compare_exchange_n(&seen[i], &none, one, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) break;
+    }
+    return child;
+}
+
+void forget_seen(void) {
+    for (int i = 0; i < SEEN; i++) seen[i] = 0;
+}
+
 long linux_waitid(int kind, int id, void *out, int options) {
     enum { ALL, ONE, GROUP };
-    enum { NOW = 1, STOPPED = 2, ENDED = 4, CONTINUED = 8, CHILD = 17 };
+    enum { NOW = 1, STOPPED = 2, ENDED = 4, CONTINUED = 8, CHILD = 17, KEEP = 0x1000000 };
     enum { EXITED = 1, KILLED, DUMPED, HALTED = 5 };
-    /* A child that ended is always reported, and only once. */
-    if (!(options & ENDED) || options & ~(NOW | STOPPED | ENDED | CONTINUED)) return -EINVAL;
+    /* A child that ended is always reported. */
+    if (!(options & ENDED) || options & ~(NOW | STOPPED | ENDED | CONTINUED | KEEP)) return -EINVAL;
     if (kind < ALL || kind > GROUP || (kind == ONE && id <= 0)) return -EINVAL;
     int status = 0;
     int target = kind == ALL ? -1 : kind == ONE ? id : -id;
-    long child = result(waitpid(target, &status,
-                                (options & NOW ? WNOHANG : 0) | (options & STOPPED ? WUNTRACED : 0)));
+    int ours = (options & NOW ? WNOHANG : 0) | (options & STOPPED ? WUNTRACED : 0);
+    long child = linux_wait(target, &status, ours, options & KEEP);
     if (child < 0) return child;
     struct linux_child info = {0};
     if (child) {

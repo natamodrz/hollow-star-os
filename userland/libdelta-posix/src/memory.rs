@@ -264,7 +264,11 @@ const PROT_EXEC: c_int = 4;
 const MAP_SHARED: c_int = 0x01;
 const MAP_ANONYMOUS: c_int = 0x20;
 pub const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
-const MAX_MAPS: usize = 64;
+const MAX_MAPS: usize = if cfg!(target_pointer_width = "64") {
+    512
+} else {
+    64
+};
 
 #[derive(Clone, Copy)]
 struct Map {
@@ -429,10 +433,7 @@ fn with_maps<T>(what: impl FnOnce(&mut [Option<Map>; MAX_MAPS]) -> T) -> T {
 
 /// The memory that the copy of this program maps too.
 fn shared_maps() -> impl Iterator<Item = u32> {
-    let maps = with_maps(|maps| *maps);
-    maps.into_iter()
-        .flatten()
-        .filter_map(|map| Some(map.memory?.id))
+    (0..MAX_MAPS).filter_map(|place| with_maps(|maps| Some(maps[place]?.memory?.id)))
 }
 
 /// Keeps shared memory for the copy, even if this program ends first.

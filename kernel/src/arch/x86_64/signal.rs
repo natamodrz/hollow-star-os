@@ -5,7 +5,7 @@
 use delta_abi::signal::{Frame, SEGV, SIGNALED};
 
 use super::idt::TrapFrame64;
-use crate::arch::paging::USER_END;
+use crate::arch::paging::SPACE_END;
 use crate::proc::{self, user};
 
 /// Bytes below the stack pointer that the program may use without moving it.
@@ -141,7 +141,7 @@ pub fn restore(frame: &mut TrapFrame64) {
         proc::exit(SIGNALED | SEGV as usize);
     };
     let mut restored = from_words(saved.registers);
-    if restored.rip >= USER_END as u64 || restored.rsp > USER_END as u64 {
+    if restored.rip >= SPACE_END as u64 || restored.rsp > SPACE_END as u64 {
         proc::exit(SIGNALED | SEGV as usize);
     }
     restored.cs = frame.cs;

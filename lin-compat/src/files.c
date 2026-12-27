@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
@@ -132,11 +133,65 @@ static int open_filled(const char *seen, const char *real, int flags) {
     return copy;
 }
 
+/* /proc/self/maps, also with the number of this program: only this layer knows what is where. */
+static int is_maps(const char *path) {
+    char own[32];
+    snprintf(own, sizeof own, "/proc/%d/maps", (int)getpid());
+    return !strcmp(path, "/proc/self/maps") || !strcmp(path, own);
+}
+
+static long open_maps(int flags) {
+    if ((flags & O_ACCMODE) != O_RDONLY) return -EACCES;
+    int fd = memfd_create("maps", flags & O_CLOEXEC ? MFD_CLOEXEC : 0);
+    if (fd < 0) return result(-1);
+    write_maps(fd);
+    lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
+/* The descriptor that has a name in /proc or /dev, or -1. */
+int named_descriptor(const char *path) {
+    if ((uintptr_t)path < PAGE || (uintptr_t)path >= WIDE_END || *path != '/') return -1;
+    char own[32];
+    int length = snprintf(own, sizeof own, "/proc/%d/fd/", (int)getpid());
+    const char *number = !strncmp(path, own, length)             ? path + length
+                         : !strncmp(path, "/proc/self/fd/", 14) ? path + 14
+                         : !strncmp(path, "/dev/fd/", 8)        ? path + 8
+                                                                : "";
+    if (!*number || strspn(number, "0123456789") != strlen(number)) return -1;
+    return atoi(number);
+}
+
+/* Shared memory with a name, which has no file here. */
+static const char *shared_name(const char *path) {
+    int valid = (uintptr_t)path >= PAGE && (uintptr_t)path < WIDE_END;
+    return valid && !strncmp(path, "/dev/shm/", 9) && path[9] ? path + 8 : 0;
+}
+
+int unlink_shared(const char *path) {
+    const char *name = shared_name(path);
+    return name ? shm_unlink(name) : 1;
+}
+
 long linux_open(int folder, const char *path, int flags, int mode) {
+    int named = named_descriptor(path);
+    if (named >= 0) {
+        int fd = fcntl(named, flags & O_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
+        if (fd < 0) return -ENOENT;
+        if (is_memory(fd)) lseek(fd, 0, SEEK_SET);
+        return fd;
+    }
+    const char *shared = shared_name(path);
+    if (shared) {
+        int fd = shm_open(shared, flags, mode);
+        if (fd >= 0 && !(flags & O_CLOEXEC)) fcntl(fd, F_SETFD, 0);
+        return result(fd);
+    }
     enum { ONLY_PATH = 0x200000 };
     char real[PATH_LENGTH];
-    if ((uintptr_t)path >= PAGE && (uintptr_t)path < USER_END && !strncmp(path, "/dev/pt", 7))
+    if ((uintptr_t)path >= PAGE && (uintptr_t)path < WIDE_END && !strncmp(path, "/dev/pt", 7))
         return open_pty(path, flags);
+    if ((uintptr_t)path >= PAGE && (uintptr_t)path < WIDE_END && is_maps(path)) return open_maps(flags);
     long kind = find_file(folder, path, !(flags & O_NOFOLLOW), real);
     if (kind < 0) return kind;
     if (kind == LINK && !(flags & ONLY_PATH)) return -ELOOP;
@@ -211,6 +266,8 @@ long linux_stat(int folder, const char *path, void *out, int flags) {
     struct stat info;
     char real[PATH_LENGTH];
     if ((flags & EMPTY_PATH) && (!path || !*path)) return linux_fstat(folder, out);
+    int named = named_descriptor(path);
+    if (named >= 0 && !(flags & AT_SYMLINK_NOFOLLOW)) return linux_fstat(named, out);
     long kind = find_file(folder, path, !(flags & AT_SYMLINK_NOFOLLOW), real);
     if (kind < 0) return kind;
     int failed = stat(real, &info);

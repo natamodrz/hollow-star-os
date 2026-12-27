@@ -326,6 +326,8 @@ static void prepare_system(void) {
     if (has("/usr/share/debconf/confmodule") && !has("/usr/bin/whiptail") && !has("/usr/bin/dialog"))
         setenv("DEBIAN_FRONTEND", "teletype", 0);
     /* Settings for our Bash, which would set the old PATH again. */
+    /* Firefox asks no server who draws the title bar. The desktop does. */
+    setenv("MOZ_GTK_TITLEBAR_DECORATION", "none", 0);
     unsetenv("BASH_ENV");
     unsetenv("ENV");
 }
@@ -491,6 +493,7 @@ int main(int count, char **arguments) {
     }
     long stack = delta_call(VM_ALLOCATE, STACK_SIZE / PAGE, 0, 0, 0);
     if (stack < 0) return fail(program_path, stack);
+    first_stack = stack;
     uintptr_t top = fill_stack(stack + STACK_SIZE, count, arguments, &program, linker.base);
     __asm__ volatile("mov %0, %%rsp\n"
                      "xor %%edx, %%edx\n"

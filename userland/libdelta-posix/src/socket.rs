@@ -7,7 +7,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr::{null, null_mut};
 use core::slice;
 
-use libdelta::delta_abi::{NET_NONBLOCK, NET_PEEK, errno as code};
+use libdelta::delta_abi::{NET_NONBLOCK, NET_PEEK, PIPE_SIZE, errno as code};
 use libdelta::net::{self, Ip};
 use libdelta::{sleep, uptime_ms};
 
@@ -18,6 +18,7 @@ use crate::{Global, events, fail, local};
 const AF_INET: c_int = 2;
 const SOCK_STREAM: c_int = 1;
 const SOCK_DGRAM: c_int = 2;
+const SOCK_SEQPACKET: c_int = 5;
 const SOCK_RAW: c_int = 3;
 const SOCK_NONBLOCK: c_int = 0o4000;
 const SOCK_CLOEXEC: c_int = 0o2000000;
@@ -29,6 +30,8 @@ const SO_PEERCRED: c_int = 17;
 const SO_DOMAIN: c_int = 39;
 const SO_TYPE: c_int = 3;
 const SO_ERROR: c_int = 4;
+const SO_SNDBUF: c_int = 7;
+const SO_RCVBUF: c_int = 8;
 const MSG_PEEK: c_int = 2;
 const MSG_DONTWAIT: c_int = 0x40;
 const MSG_NOSIGNAL: c_int = 0x4000;
@@ -634,7 +637,7 @@ pub unsafe extern "C" fn setsockopt(
     done(socket_of(fd).map(drop))
 }
 
-/// `SO_ERROR` (taken) and `SO_TYPE`; other options read as 0.
+/// `SO_ERROR` (taken), `SO_TYPE` and the sizes of the buffers; other options read as 0.
 ///
 /// # Safety
 /// `value` has `*length` writable bytes.
@@ -658,7 +661,9 @@ pub unsafe extern "C" fn getsockopt(
                 Ok((pid, user)) => (words, count) = ([pid, user, user], 3),
                 Err(error) => return fail(error),
             },
+            (SOL_SOCKET, SO_TYPE) if local::keeps_messages(fd) => words[0] = SOCK_SEQPACKET as u32,
             (SOL_SOCKET, SO_TYPE) => words[0] = SOCK_STREAM as u32,
+            (SOL_SOCKET, SO_SNDBUF | SO_RCVBUF) => words[0] = PIPE_SIZE as u32,
             (SOL_SOCKET, SO_DOMAIN) => words[0] = local::AF_UNIX as u32,
             _ => {}
         }
@@ -686,6 +691,7 @@ pub unsafe extern "C" fn getsockopt(
             Ok(_) => SOCK_STREAM,
             Err(error) => return fail(error),
         },
+        (SOL_SOCKET, SO_SNDBUF | SO_RCVBUF) => PIPE_SIZE as c_int,
         _ => 0,
     };
     // SAFETY: the caller passes `*length` bytes.
@@ -763,13 +769,15 @@ pub unsafe extern "C" fn socketpair(
         return fail(code::EOPNOTSUPP);
     }
     let base_kind = kind & !(SOCK_CLOEXEC | SOCK_NONBLOCK);
-    if base_kind != SOCK_STREAM && base_kind != SOCK_DGRAM {
-        return fail(code::EOPNOTSUPP);
-    }
-    let Ok(p0) = crate::pipe::create() else {
+    let new = match base_kind {
+        SOCK_STREAM => crate::pipe::create,
+        SOCK_DGRAM | SOCK_SEQPACKET => crate::pipe::create_packets,
+        _ => return fail(code::EOPNOTSUPP),
+    };
+    let Ok(p0) = new() else {
         return fail(code::ENOMEM);
     };
-    let Ok(p1) = crate::pipe::create() else {
+    let Ok(p1) = new() else {
         crate::pipe::close(p0, false);
         crate::pipe::close(p0, true);
         return fail(code::ENOMEM);

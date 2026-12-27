@@ -453,6 +453,8 @@ impl<'a> GuardianRequest<'a> {
 pub const SVC_PIPE: &str = "svc.pipe";
 /// New pipe with one reader and one writer. Reply: `flags` = its number, or a negative error.
 /// Requests below name the pipe in `flags`; replies give a count or a negative error in `flags`.
+/// With `data[0]` = [`PIPE_PACKETS`] everything written at once is one message, which is also read
+/// alone; what the reader has no room for is lost (`EMSGSIZE` if it is longer than the pipe).
 pub const MSG_PIPE_CREATE: u64 = 0x7A0;
 /// Writes the `len` bytes of `data`. Waits while the pipe is full; `-32` (EPIPE) without readers.
 pub const MSG_PIPE_WRITE: u64 = 0x7A1;
@@ -498,7 +500,7 @@ pub const MSG_PIPE_POLL: u64 = 0x7AB;
 /// Ends the pipe `flags` for all its users: the rest can be read, and nothing more written.
 pub const MSG_PIPE_END: u64 = 0x7AC;
 /// Who writes to the pipe `flags`: `data` = process and user number (`u32` each) from the time
-/// when it was connected.
+/// when it was connected, and [`PIPE_PACKETS`] in one byte if it keeps messages apart.
 pub const MSG_PIPE_PEER: u64 = 0x7AD;
 /// Most bytes in [`MSG_PIPE_SEND`] and [`MSG_PIPE_RECEIVE`] without shared memory.
 pub const PIPE_INLINE: usize = IPC_MAX_DATA - PipeBlock::SIZE;
@@ -521,6 +523,11 @@ pub const PIPE_NOW: u32 = 1;
 pub const PIPE_PEEK: u32 = 2;
 /// `mode` of [`MSG_PIPE_BIND`]: another socket with this name loses it.
 pub const PIPE_REPLACE: u32 = 4;
+/// The sender or reader had no memory for the whole message, so it wants none of one with borders
+/// (`ENOMEM`).
+pub const PIPE_PART: u32 = 8;
+/// For [`MSG_PIPE_CREATE`]: `SOCK_SEQPACKET` and `SOCK_DGRAM`.
+pub const PIPE_PACKETS: u8 = 1;
 
 /// Memory that programs share (`memfd_create`, `shm_open`): numbers with this bit.
 /// `MSG_PIPE_SHARE`, `MSG_PIPE_CLOSE`, `MSG_PIPE_SEND` and `MSG_PIPE_RECEIVE` work on it too, the
@@ -1270,15 +1277,20 @@ pub enum SyscallId {
     /// `arg0` = [`FOREIGN_HANDLER`]: system calls from outside the addresses `arg2..arg3` start the
     /// code at `arg1` (inside them, `0` = none), with the address of a [`signal::Frame`] as the first
     /// argument (`edx` on `x86`). `SignalReturn` goes back to the foreign code with the registers in
-    /// it. [`FOREIGN_THREAD_POINTER`]: base of `fs` of the calling thread (`x86_64`).
+    /// it. [`FOREIGN_THREAD_POINTER`]: base of `fs`, or of `gs` with `arg2` = `1`, of the calling thread
+    /// (`x86_64`).
     /// [`FOREIGN_MAP`]: zeroed, writable memory at address `arg1`, `arg2` pages, where nothing is.
-    /// [`FOREIGN_UNMAP`]: gives such memory back, also that of `VmAllocate`; not with several threads.
+    /// On `x86_64` that may also be from 4 GiB to the end of the user half, for as many pages as wished.
+    /// [`FOREIGN_UNMAP`]: gives such memory back, also that of `VmAllocate`.
+    /// With `arg3` = `1` only what is in it: the pages are zeroed and keep their rights.
     /// [`FOREIGN_WAIT`]: sleeps if the `u32` at `arg1` is `arg2`, until a thread of the process wakes
     /// it or for `arg3` milliseconds (`usize::MAX` = no limit). `EAGAIN` for another value, `ETIMEDOUT`.
     /// [`FOREIGN_WAKE`]: wakes at most `arg2` threads that wait at `arg1` and returns how many.
     /// [`FOREIGN_SWITCH`]: `arg1` = `1` allows [`FOREIGN_HANDLER`], which is `EPERM` when the computer
     /// starts, `0` forbids it (`EBUSY` while a program uses it). Only the system may do that, but any
     /// program may ask with another number. Returns `1` if it is allowed.
+    /// [`FOREIGN_AREA`]: the next memory of the program from address `arg1` on: writes its start, its
+    /// end and its rights ([`vm_prot`]) as three `u64` to `arg2`. Returns `0` if there is none.
     Foreign = 127,
     /// Starts a program with the rights of the system as a child of another process (Standard
     /// edition): `arg0` points to a [`SpawnRequest`], `arg1` = the parent. Only for the process that
@@ -1391,6 +1403,7 @@ pub const FOREIGN_UNMAP: usize = 3;
 pub const FOREIGN_WAIT: usize = 4;
 pub const FOREIGN_WAKE: usize = 5;
 pub const FOREIGN_SWITCH: usize = 6;
+pub const FOREIGN_AREA: usize = 7;
 
 /// Page protection bitflags for [`SyscallId::VmProtect`] (W^X enforced: WRITE | EXEC is invalid).
 pub mod vm_prot {
@@ -1400,6 +1413,9 @@ pub mod vm_prot {
     pub const RO: usize = READ;
     pub const RW: usize = READ | WRITE;
     pub const RX: usize = READ | EXEC;
+    /// Only for foreign programs ([`super::SyscallId::Foreign`]): the pages are writable until they are
+    /// executed, and executable until they are written, but never both at the same time.
+    pub const RWX: usize = RW | EXEC;
 }
 
 /// Negative POSIX-aligned error codes returned by syscalls.

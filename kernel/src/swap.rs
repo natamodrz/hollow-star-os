@@ -10,7 +10,7 @@ use swap_core::Places;
 use delta_abi::{SWAP_PAGES, SWAP_READ, SWAP_WRITE, errno};
 use hal_core::{PAGE_SIZE, PhysAddr};
 
-use crate::arch::paging::Space;
+use crate::arch::paging::{Space, Written};
 use crate::mem::{phys_to_virt, pmm};
 use crate::proc::{self, Current, user};
 use crate::sched::{self, MAX_THREADS, Priority, ThreadId};
@@ -153,8 +153,8 @@ pub fn make_room(frames: usize) {
     }
 }
 
-/// A zeroed frame for a page of a program. Waits for the pager when there is little memory.
-fn user_frame() -> Option<PhysAddr> {
+/// Whether a program can have one more frame. Waits for the pager when there is little memory.
+fn has_room() -> bool {
     let free = pmm::stats().free_frames;
     if free < LOW {
         ask_for(0);
@@ -162,10 +162,10 @@ fn user_frame() -> Option<PhysAddr> {
     if free <= RESERVE {
         make_room(1);
         if !proc::is_system(proc::current()) && !end_programs() {
-            return None;
+            return false;
         }
     }
-    pmm::alloc_zeroed_frame()
+    true
 }
 
 /// Ends the largest programs until there is memory again. Returns `false` if the calling one has
@@ -216,13 +216,17 @@ pub fn bring(space: Space, va: usize, write: bool) -> Result<(), Failure> {
         // Maybe another thread was faster.
         return match space.translate(va, write) {
             Some(_) => Ok(()),
+            None if write => make_writable(space, va),
             None => Err(Failure::Forbidden),
         };
     };
     if !missing.permits(write) {
         return Err(Failure::Forbidden);
     }
-    let frame = user_frame().ok_or(Failure::NoMemory)?;
+    if !has_room() {
+        return Err(Failure::NoMemory);
+    }
+    let frame = pmm::alloc_zeroed_frame().ok_or(Failure::NoMemory)?;
     let ready = missing.place().is_none_or(|place| read(place, frame));
     if ready && space.fill(va, missing, frame).is_some() {
         if let Some(place) = missing.place() {
@@ -238,6 +242,26 @@ pub fn bring(space: Space, va: usize, write: bool) -> Result<(), Failure> {
     } else {
         Err(Failure::Lost)
     }
+}
+
+/// The page is in memory, but the program cannot write to it yet.
+fn make_writable(space: Space, va: usize) -> Result<(), Failure> {
+    let mut spare = None;
+    let result = loop {
+        match space.make_writable(va, &mut spare) {
+            Written::Done => break Ok(()),
+            Written::Forbidden => break Err(Failure::Forbidden),
+            Written::NeedsFrame if !has_room() => break Err(Failure::NoMemory),
+            Written::NeedsFrame => match pmm::alloc_frame() {
+                Some(frame) => spare = Some(frame),
+                None => break Err(Failure::NoMemory),
+            },
+        }
+    };
+    if let Some(frame) = spare {
+        pmm::free_frame(frame).expect("frame was just allocated");
+    }
+    result
 }
 
 /// Has the pager read a page of the swap file into `frame`.
@@ -394,7 +418,7 @@ fn empty() -> Result<Option<(PhysAddr, usize)>, isize> {
         let mut moved = false;
         for process in 0..proc::MAX_PROCESSES {
             let mut va = 0;
-            while va < crate::arch::paging::USER_END {
+            while va < crate::arch::paging::SPACE_END {
                 if sched::doomed() {
                     return Err(errno::EINTR);
                 }
@@ -611,7 +635,7 @@ fn take_pages(first: usize, out: &mut [PhysAddr]) -> usize {
             unsafe { space.take_unused(&mut va, LOOKS, keep, first + taken, out) }
         });
         match found {
-            Some(found) if va < crate::arch::paging::USER_END => taken += found,
+            Some(found) if va < crate::arch::paging::SPACE_END => taken += found,
             found => {
                 taken += found.unwrap_or(0);
                 va = 0;

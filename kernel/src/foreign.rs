@@ -14,11 +14,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_arch = "x86_64")]
 use delta_abi::signal::Frame;
 use delta_abi::{
-    FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_SWITCH, FOREIGN_THREAD_POINTER, FOREIGN_UNMAP,
-    FOREIGN_WAIT, FOREIGN_WAKE, errno,
+    FOREIGN_AREA, FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_SWITCH, FOREIGN_THREAD_POINTER,
+    FOREIGN_UNMAP, FOREIGN_WAIT, FOREIGN_WAKE, errno, vm_prot,
 };
 
-use crate::arch::paging::USER_END;
+use crate::arch::paging::{Access, SPACE_END, USER_END};
 use crate::irq;
 use crate::proc::{self, Current, user};
 use crate::sched::{self, MAX_THREADS, ThreadId};
@@ -31,15 +31,15 @@ pub struct Settings {
     handler: usize,
     /// Code that uses the system calls of the kernel.
     own: (usize, usize),
-    /// Base of `fs` on `x86_64`, with which C libraries find the variables of a thread.
-    pub thread_pointer: usize,
+    /// Bases of `fs` and `gs` on `x86_64`. C libraries find the variables of a thread with the first.
+    pub thread_pointers: [usize; 2],
 }
 
 impl Settings {
     pub const NONE: Self = Self {
         handler: 0,
         own: (0, 0),
-        thread_pointer: 0,
+        thread_pointers: [0; 2],
     };
 
     pub fn is_used(&self) -> bool {
@@ -99,15 +99,32 @@ pub fn control(me: Current, [what, a, b, c]: [usize; 4]) -> Result<usize, isize>
             }
         }
         FOREIGN_THREAD_POINTER => {
-            if a >= USER_END {
+            if a >= SPACE_END {
                 return Err(errno::EINVAL);
             }
-            settings.thread_pointer = a;
+            *settings.thread_pointers.get_mut(b).ok_or(errno::EINVAL)? = a;
             sched::set_foreign(settings);
         }
         FOREIGN_MAP => proc::vm_map_at(me, a, b)?,
-        FOREIGN_UNMAP => proc::vm_unmap(me, a, b)?,
+        FOREIGN_UNMAP => proc::vm_unmap(me, a, b, c != 0)?,
         FOREIGN_WAIT => wait(me, a, b as u32, c)?,
+        FOREIGN_AREA => {
+            let Some((area, access)) = me.space.next_area(a) else {
+                return Ok(0);
+            };
+            let rights = match access {
+                Access::Execute => vm_prot::RX,
+                Access::Turning => vm_prot::RWX,
+                Access::ReadOnly => vm_prot::RO,
+                _ => vm_prot::RW,
+            };
+            user::write_value(
+                me.space,
+                b,
+                &[area.start, area.end, rights].map(|n| n as u64),
+            )?;
+            return Ok(1);
+        }
         FOREIGN_WAKE => return Ok(wake(me.pid, a, b)),
         _ => return Err(errno::EINVAL),
     }

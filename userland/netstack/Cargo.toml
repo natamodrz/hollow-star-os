@@ -10,3 +10,4 @@ bench = false
 
 [dependencies]
 delta-abi = { path = "../delta-abi" }
+slots = { path = "../slots" }

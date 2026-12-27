@@ -37,7 +37,11 @@ use crate::card::{Card, FRAME};
 use crate::firewall::Firewall;
 
 /// Requests that wait for data, room or a connection.
-const WAITING: usize = 32;
+const WAITING: usize = if cfg!(target_pointer_width = "64") {
+    256
+} else {
+    32
+};
 /// Programs that may use one socket (after `fork`).
 const OWNERS: usize = 4;
 const CLEANUP_MS: u64 = 2000;
@@ -84,13 +88,23 @@ impl Settings {
     }
 }
 
-struct StackCell(UnsafeCell<Stack>);
+struct Shared<T>(UnsafeCell<T>);
 
 // SAFETY: the server has one thread.
-unsafe impl Sync for StackCell {}
+unsafe impl<T> Sync for Shared<T> {}
 
-/// About 1.2 MiB, so it lives here and not on the stack.
-static STACK: StackCell = StackCell(UnsafeCell::new(Stack::new()));
+/// Too large for the stack of the thread, like [`USERS`]. All zero at the start, so it takes no room in
+/// the file; nothing that is not may join it.
+static STACK: Shared<Stack> = Shared(UnsafeCell::new(Stack::new()));
+
+static USERS: Shared<(Users, [Option<Waiting>; WAITING])> = Shared(UnsafeCell::new((
+    Users {
+        firewall: Firewall::new(),
+        refs: [0; SOCKETS],
+        owners: [[0; OWNERS]; SOCKETS],
+    },
+    [None; WAITING],
+)));
 
 #[derive(Clone, Copy)]
 struct Waiting {
@@ -135,18 +149,14 @@ fn serve() -> Result<()> {
 fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
     // SAFETY: the only reference, for the whole life of the server, which has one thread.
     let stack = unsafe { &mut *STACK.0.get() };
+    // SAFETY: as above.
+    let (users, waiting) = unsafe { &mut *USERS.0.get() };
     let mac = card.mac();
     stack.set_mac(mac);
     let [a, b, c, d, e, f] = mac;
     println!("[net]    Card {kind}, address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
     let port = port_create(16)?;
     service_register(SVC_NET, port)?;
-    let mut users = Users {
-        firewall: Firewall::new(),
-        refs: [0; SOCKETS],
-        owners: [[0; OWNERS]; SOCKETS],
-    };
-    let mut waiting: [Option<Waiting>; WAITING] = [None; WAITING];
     let mut frame = [0; FRAME];
     let (mut shown, mut cleanup) = (NO_ADDRESS, 0);
     let mut settings = Settings {
@@ -181,9 +191,9 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
             settings.dhcp_started = true;
         }
         stack.poll(now);
-        for slot in &mut waiting {
+        for slot in waiting.iter_mut() {
             let Some(wait) = slot else { continue };
-            let reply = match handle(stack, &mut users, &wait.msg, true) {
+            let reply = match handle(stack, users, &wait.msg, true) {
                 Some(reply) => reply,
                 None if now >= wait.deadline => expired(&wait.msg),
                 None => continue,
@@ -214,7 +224,7 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
         }
         if now >= cleanup {
             cleanup = now + CLEANUP_MS;
-            forget_ended(stack, &mut users, &mut waiting);
+            forget_ended(stack, users, waiting);
         }
         let pause = if busy || stack.busy() || waiting.iter().any(Option::is_some) {
             1
@@ -267,7 +277,7 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
                 reply.flags = errno::ENOSYS.unsigned_abs() as u32;
                 reply
             }
-            _ => match handle(stack, &mut users, &msg, false) {
+            _ => match handle(stack, users, &msg, false) {
                 Some(reply) => reply,
                 None => {
                     let request: NetRequest = unpack_msg(&msg).unwrap_or_default();

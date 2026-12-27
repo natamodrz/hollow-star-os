@@ -15,7 +15,7 @@ volatile int threads_used;
 
 #ifdef __x86_64__
 
-#define MOST 64
+#define MOST 400
 #define NO_LIMIT (-1l)
 
 static struct thread {
@@ -76,7 +76,6 @@ int clean_threads(void) {
     if (left) return 1;
     unlock_calls();
     threads_used = 0;
-    unmap_kept();
     return 0;
 }
 

@@ -101,6 +101,7 @@ static long new_process(struct frame *frame, unsigned long flags, uintptr_t stac
     }
     forget_threads();
     events_forked();
+    forget_seen();
     if (stack) frame->rsp = stack;
     if (flags & CHILD) *child_id = getpid();
     if (flags & SET_POINTER) delta_call(FOREIGN, FOREIGN_THREAD_POINTER, thread_pointer, 0, 0);
@@ -153,7 +154,7 @@ static long make_folder(int folder, const char *path, int mode) {
     return kind != MISSING ? -EEXIST : result(mkdir(real, mode));
 }
 
-/* `struct msghdr` with the sizes of Linux. Descriptors and other additions are not passed yet. */
+/* `struct msghdr` with the sizes of Linux. */
 struct linux_message {
     void *name;
     uint32_t name_length;
@@ -164,16 +165,73 @@ struct linux_message {
     int flags;
 };
 
+/* What a message has besides its bytes. Only descriptors are passed; `size` counts the head too. */
+struct linux_addition {
+    size_t size;
+    int level, kind;
+    int values[];
+};
+
+/* Most descriptors in one message of our C library. */
+enum { PASS = 28 };
+
+/* Collects the descriptors of all additions and returns how many there are. */
+static long find_descriptors(const struct linux_message *theirs, int out[PASS]) {
+    size_t at = 0, count = 0, head = sizeof(struct linux_addition);
+    while (theirs->control && at + head <= theirs->control_length) {
+        const struct linux_addition *one = (void *)((uintptr_t)theirs->control + at);
+        if (one->size < head || one->size > theirs->control_length - at) return -EINVAL;
+        size_t values = (one->size - head) / sizeof(int);
+        if (one->level == SOL_SOCKET && one->kind == SCM_RIGHTS) {
+            if (values > PASS - count) return -EINVAL;
+            memcpy(out + count, one->values, values * sizeof(int));
+            count += values;
+        }
+        at += (one->size + 7) & ~7ul;
+    }
+    return count;
+}
+
 static long message(int fd, struct linux_message *theirs, int flags, int send) {
+    _Alignas(8) char control[CMSG_SPACE(PASS * sizeof(int))];
+    struct cmsghdr *first = (struct cmsghdr *)control;
     struct msghdr ours = {.msg_name = theirs->name,
                           .msg_namelen = theirs->name_length,
                           .msg_iov = theirs->parts,
                           .msg_iovlen = theirs->count};
-    if (send) return result(sendmsg(fd, &ours, flags));
+    if (send) {
+        int list[PASS];
+        long count = find_descriptors(theirs, list);
+        if (count < 0) return count;
+        if (count) {
+            *first = (struct cmsghdr){CMSG_LEN(count * sizeof(int)), SOL_SOCKET, SCM_RIGHTS};
+            memcpy(CMSG_DATA(first), list, count * sizeof(int));
+            ours.msg_control = control;
+            ours.msg_controllen = CMSG_SPACE(count * sizeof(int));
+        }
+        return result(sendmsg(fd, &ours, flags));
+    }
+    size_t head = sizeof(struct linux_addition), room = 0;
+    if (theirs->control && theirs->control_length > head)
+        room = (theirs->control_length - head) / sizeof(int);
+    if (room > PASS) room = PASS;
+    if (room) {
+        ours.msg_control = control;
+        ours.msg_controllen = CMSG_LEN(room * sizeof(int));
+    }
     long length = result(recvmsg(fd, &ours, flags));
     if (length < 0) return length;
     theirs->name_length = ours.msg_namelen;
+    size_t space = theirs->control_length;
     theirs->control_length = 0;
+    if (room && ours.msg_controllen > CMSG_LEN(0)) {
+        size_t size = first->cmsg_len - CMSG_LEN(0);
+        struct linux_addition *one = theirs->control;
+        *one = (struct linux_addition){head + size, SOL_SOCKET, SCM_RIGHTS};
+        memcpy(one->values, CMSG_DATA(first), size);
+        size_t whole = (one->size + 7) & ~7ul;
+        theirs->control_length = whole < space ? whole : space;
+    }
     theirs->flags = ours.msg_flags;
     return length;
 }
@@ -276,7 +334,7 @@ static long call(struct frame *f) {
     case 25: return linux_mremap(a, b, c, d);
     case 26: return linux_msync(a, b);
     case 27: return linux_mincore(a, b, P(c));
-    case 28: return 0; /* madvise: only advice */
+    case 28: return linux_madvise(a, b, c);
     case 29: return result(shmget(a, b, c));
     case 30: return result((long)shmat(a, P(b), c));
     case 31: return result(shmctl(a, b, P(c)));
@@ -331,7 +389,9 @@ static long call(struct frame *f) {
     case 60: end_thread(); /* fall through */
     case 231: save_mappings(); _exit(a);
     case 61: { /* wait4. What programs have used is not counted yet. */
-        long child = result(waitpid(a, P(b), c));
+        int status = 0;
+        long child = linux_wait(a, &status, c, 0);
+        if (b && child > 0) *(int *)P(b) = status;
         if (d) memset(P(d), 0, RUSAGE_BYTES);
         return child;
     }
@@ -340,7 +400,7 @@ static long call(struct frame *f) {
     case 72: {
         if (b == F_GETLK) {
             /* Nobody has a lock. TODO(TBA-15): real ones, two programs may change one file. */
-            if ((uintptr_t)c < PAGE || (uintptr_t)c >= USER_END) return -EFAULT;
+            if ((uintptr_t)c < PAGE || (uintptr_t)c >= WIDE_END) return -EFAULT;
             *(short *)P(c) = 2; /* F_UNLCK */
             return 0;
         }
@@ -508,8 +568,9 @@ static long call(struct frame *f) {
     case 304: return -ESTALE; /* open_by_handle_at: so nobody can have one */
     case 308: return fcntl(a, F_GETFD) < 0 ? -EBADF : -EINVAL; /* setns */
     case 158: { /* arch_prctl */
-        enum { SET_FS = 0x1002 };
-        return a == SET_FS ? delta_call(FOREIGN, FOREIGN_THREAD_POINTER, b, 0, 0) : -EINVAL;
+        enum { SET_GS = 0x1001, SET_FS };
+        if (a != SET_FS && a != SET_GS) return -EINVAL;
+        return delta_call(FOREIGN, FOREIGN_THREAD_POINTER, b, a == SET_GS, 0);
     }
     case 162: sync(); return 0;
     case 186: return delta_call(GET_TID, 0, 0, 0, 0);
@@ -633,7 +694,9 @@ void linux_call(struct frame *frame) {
     frame->rax = call(frame);
     const char *trace = getenv("LINUX_TRACE");
     if (trace && *trace == '2')
-        dprintf(2, "linux: %ld(%lx, %lx, %lx) = %ld\n", number, (long)frame->rdi, (long)frame->rsi,
-                (long)frame->rdx, (long)frame->rax);
+        dprintf(2, "linux %d.%ld: %ld(%lx, %lx, %lx, %lx) = %ld %s\n", (int)getpid(),
+                delta_call(GET_TID, 0, 0, 0, 0), number, (long)frame->rdi, (long)frame->rsi,
+                (long)frame->rdx, (long)frame->r10, (long)frame->rax,
+                number == 257 && frame->rsi ? (const char *)frame->rsi : "");
     if (locked && threads_used) unlock_calls();
 }

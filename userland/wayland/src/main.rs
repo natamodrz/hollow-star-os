@@ -6,7 +6,7 @@
 //! nobody has used it for a while. Files:
 //! - `wire.rs`: messages; `sys.rs`: sockets and memory of `libdelta-posix`
 //! - `client.rs`: a connected program and its objects; `requests.rs`: what it asks for
-//! - `surface.rs`: pictures; `screen.rs`: windows on the desktop
+//! - `surface.rs`: pictures; `layers.rs`: pictures in others; `screen.rs`: windows on the desktop
 //! - `input.rs`: keyboard and pointer; `keys.rs`, `keymap.xkb`: keys
 //! - `popup.rs`: menus; `cursor.rs`: pointers of programs; `clipboard.rs`: the clipboard
 //! - `x11.rs`: programs of X11 through Xwayland, and their window manager
@@ -34,6 +34,7 @@ mod clipboard;
 mod cursor;
 mod input;
 mod keys;
+mod layers;
 mod popup;
 mod requests;
 mod screen;

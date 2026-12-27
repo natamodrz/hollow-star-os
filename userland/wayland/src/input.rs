@@ -39,8 +39,8 @@ impl Server {
         };
         match input.kind {
             KeyCode::Presented => {
-                if let Some(surface) = self.surface(place) {
-                    surface.shown = true;
+                if let Some(client) = &mut self.clients[place.client] {
+                    client.set_shown(place.surface, true);
                 }
             }
             KeyCode::Focus if input.ch != 0 => self.activate(place),
@@ -65,7 +65,13 @@ impl Server {
                 self.move_to(place, input.x, input.y);
                 self.scroll(i32::from(input.ch as i8));
             }
-            KeyCode::PointerLeave if self.pointer == Some(place) => self.leave_pointer(),
+            KeyCode::PointerLeave => {
+                if let Some(pointer) = self.pointer
+                    && self.window_of(pointer) == place
+                {
+                    self.leave_pointer();
+                }
+            }
             KeyCode::Resize => {
                 if let Some(surface) = self.surface(place) {
                     // The user has chosen another size.
@@ -230,10 +236,11 @@ impl Server {
         // The window may begin somewhere inside the picture.
         let start = self.surface(place).and_then(|surface| surface.geometry);
         let (x, y) = start.map_or((x, y), |area| (x + area.x, y + area.y));
+        let (under, (x, y)) = self.surface_under(place, (x, y));
         let old = core::mem::replace(&mut self.at, (x, y));
-        if self.pointer != Some(place) {
+        if self.pointer != Some(under) {
             self.leave_pointer();
-            self.pointer = Some(place);
+            self.pointer = Some(under);
             self.tell_place(place);
             if let (Some(window), Some(x)) = (self.x_any(place), &mut self.x11) {
                 x.raise(window);

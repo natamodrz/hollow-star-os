@@ -18,8 +18,9 @@ use libdelta::delta_abi::{
     MSG_PIPE_LISTEN, MSG_PIPE_PEER, MSG_PIPE_POLL, MSG_PIPE_PTY, MSG_PIPE_READ, MSG_PIPE_RECEIVE,
     MSG_PIPE_SEND, MSG_PIPE_SHARE, MSG_PIPE_WRITE, MSG_SYSV_CANCEL, MSG_SYSV_GET, MSG_SYSV_RECEIVE,
     MSG_SYSV_SEND, PIPE_COUNTER, PIPE_INLINE, PIPE_LISTENER, PIPE_MEMORY, PIPE_NOTIFY, PIPE_NOW,
-    PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST, PIPE_POLL_MS, PIPE_REPLACE,
-    PIPE_WHOLE, PTY_GROUP, PTY_NEW, PTY_SIZE, PipeBlock, SVC_PIPE, errno,
+    PIPE_PACKETS, PIPE_PART, PIPE_PASS_MAX, PIPE_PEEK, PIPE_POLL_ENTRY, PIPE_POLL_MOST,
+    PIPE_POLL_MS, PIPE_REPLACE, PIPE_SIZE, PIPE_WHOLE, PTY_GROUP, PTY_NEW, PTY_SIZE, PipeBlock,
+    SVC_PIPE, errno,
 };
 use libdelta::{
     net, port_create, port_recv_timeout, port_reply, println, process_user, service_register,
@@ -30,6 +31,7 @@ use buffer::{Buffer, Spare};
 use counter::Counter;
 use kept::Kept;
 use memory::Memory;
+use slots::Slots;
 use sysv::SystemV;
 use uses::Uses;
 
@@ -40,17 +42,19 @@ mod memory;
 mod sysv;
 mod uses;
 
-const MOST: usize = 64;
+/// Whether there may be large programs for Linux, which want hundreds of everything.
+const WIDE: bool = cfg!(target_pointer_width = "64");
+const MOST: usize = if WIDE { 1024 } else { 64 };
 const WAITING: usize = 8;
 const LISTENERS: usize = 16;
 const BACKLOG: usize = 8;
-const POLLS: usize = 24;
+const POLLS: usize = if WIDE { 512 } else { 24 };
 /// Messages with descriptors that nobody has read yet.
-const PASSED: usize = 32;
+const PASSED: usize = if WIDE { 512 } else { 32 };
 /// Longest name of a socket.
 const NAME: usize = 256;
-const MEMORIES: usize = 64;
-const COUNTERS: usize = 64;
+const MEMORIES: usize = if WIDE { 1024 } else { 64 };
+const COUNTERS: usize = if WIDE { 1024 } else { 64 };
 /// How often ended programs are looked for.
 const SWEEP_MS: u64 = 1000;
 const EMFILE: isize = -24;
@@ -63,6 +67,8 @@ const POLLERR: u8 = 0x08;
 const POLLHUP: u8 = 0x10;
 const POLLNVAL: u8 = 0x20;
 const NONE: u32 = 0xFFFF;
+/// The length in front of a message in a pipe that keeps them apart.
+const HEAD: usize = 4;
 
 struct Pipe {
     buffer: Buffer,
@@ -73,6 +79,8 @@ struct Pipe {
     writers: u32,
     /// `shutdown`: nothing more is written.
     ended: bool,
+    /// Every message is kept apart, with its length ([`HEAD`] bytes) in front.
+    packets: bool,
     /// Process and user that write.
     peer: (u32, u32),
     waiting: [Option<IpcMessage>; WAITING],
@@ -87,6 +95,7 @@ impl Pipe {
         readers: 0,
         writers: 0,
         ended: false,
+        packets: false,
         peer: (0, 0),
         waiting: [None; WAITING],
         pty: None,
@@ -103,6 +112,39 @@ impl Pipe {
 
     fn broken(&self) -> bool {
         self.readers == 0 || self.ended
+    }
+
+    /// Room for how many of `len` bytes there is now. Of a message it is all or nothing.
+    fn prepare(&mut self, len: usize, spare: &mut Spare) -> usize {
+        if !self.packets {
+            return self.buffer.prepare(len, spare);
+        }
+        if self.buffer.room() < HEAD + len {
+            return 0;
+        }
+        let fits = self.buffer.prepare(HEAD + len, spare) == HEAD + len;
+        if fits { len } else { 0 }
+    }
+
+    /// Adds what [`Self::prepare`] has made room for, and returns how much longer the pipe is now.
+    fn put(&mut self, data: &[u8]) -> usize {
+        if !self.packets {
+            self.buffer.put(data);
+            return data.len();
+        }
+        self.buffer.put(&(data.len() as u32).to_le_bytes());
+        self.buffer.put(data);
+        HEAD + data.len()
+    }
+
+    /// The length of the first message, if they are kept apart and there is one.
+    fn first(&self) -> Option<usize> {
+        if !self.packets || self.buffer.len() < HEAD {
+            return None;
+        }
+        let mut head = [0; HEAD];
+        self.buffer.copy(&mut head);
+        Some(u32::from_le_bytes(head) as usize)
     }
 }
 
@@ -162,14 +204,14 @@ struct Poll {
 }
 
 struct State {
-    pipes: [Pipe; MOST],
+    pipes: Slots<Pipe, MOST>,
     spare: Spare,
     kept: Kept,
     listeners: [Listener; LISTENERS],
-    passed: [Option<Passed>; PASSED],
-    polls: [Option<Poll>; POLLS],
-    memories: [Memory; MEMORIES],
-    counters: [Counter; COUNTERS],
+    passed: Slots<Option<Passed>, PASSED>,
+    polls: Slots<Option<Poll>, POLLS>,
+    memories: Slots<Memory, MEMORIES>,
+    counters: Slots<Counter, COUNTERS>,
     sysv: SystemV,
     uses: Uses,
     /// When to look for what ended programs had.
@@ -183,14 +225,14 @@ struct Shared(UnsafeCell<State>);
 unsafe impl Sync for Shared {}
 
 static STATE: Shared = Shared(UnsafeCell::new(State {
-    pipes: [const { Pipe::EMPTY }; MOST],
+    pipes: Slots::new([const { Pipe::EMPTY }; MOST]),
     spare: Spare::EMPTY,
     kept: Kept::EMPTY,
     listeners: [const { Listener::EMPTY }; LISTENERS],
-    passed: [const { None }; PASSED],
-    polls: [const { None }; POLLS],
-    memories: [const { Memory::EMPTY }; MEMORIES],
-    counters: [const { Counter::EMPTY }; COUNTERS],
+    passed: Slots::new([const { None }; PASSED]),
+    polls: Slots::new([const { None }; POLLS]),
+    memories: Slots::new([const { Memory::EMPTY }; MEMORIES]),
+    counters: Slots::new([const { Counter::EMPTY }; COUNTERS]),
     sysv: SystemV::EMPTY,
     uses: Uses::EMPTY,
     sweep: 0,
@@ -262,6 +304,7 @@ fn delta_main() -> usize {
     // SAFETY: this program has one thread, and this is the only reference.
     let state = unsafe { &mut *STATE.0.get() };
     loop {
+        state.tidy();
         let next = state.next_time();
         let wait = next.map_or(0, |until| until.saturating_sub(uptime_ms()).max(1));
         if let Ok(request) = port_recv_timeout(port, wait as usize)
@@ -296,6 +339,8 @@ impl State {
                 let Some(id) = self.create(peer) else {
                     return done(EMFILE);
                 };
+                self.pipes[id as usize].packets =
+                    request.len > 0 && request.data[0] == PIPE_PACKETS;
                 self.uses.change(peer.0, (id, false), 1);
                 self.uses.change(peer.0, (id, true), 1);
                 done(id as isize)
@@ -353,7 +398,10 @@ impl State {
                 let Some(pipe) = self.pipe(id) else {
                     return done(errno::EBADF);
                 };
-                Some(ends(request, pipe.peer))
+                let mut reply = ends(request, pipe.peer);
+                reply.data[8] = u8::from(pipe.packets) * PIPE_PACKETS;
+                reply.len = 9;
+                Some(reply)
             }
             MSG_PIPE_PTY => {
                 let Some(pipe) = self.pipe(id) else {
@@ -400,7 +448,7 @@ impl State {
     }
 
     fn create(&mut self, peer: (u32, u32)) -> Option<u32> {
-        let id = self.pipes.iter().position(|p| !p.used())?;
+        let id = self.pipes.find_free(|p| !p.used())?;
         self.uses.forget(id as u32);
         self.pipes[id].buffer.release(&mut self.spare);
         self.pipes[id] = Pipe {
@@ -448,17 +496,20 @@ impl State {
             return Some(status(request, errno::EPIPE));
         }
         let data = &request.data[..(request.len as usize).min(IPC_MAX_DATA)];
-        if pipe.buffer.prepare(data.len(), &mut self.spare) < data.len() {
+        if pipe.prepare(data.len(), &mut self.spare) < data.len() {
             return None;
         }
-        pipe.buffer.put(data);
-        *added = data.len();
+        *added = pipe.put(data);
         Some(status(request, data.len() as isize))
     }
 
-    /// How many bytes a reader may have at once: a message with descriptors is read alone.
-    fn readable(&self, id: u32, most: usize) -> usize {
+    /// How many bytes a reader may have at once: a message with descriptors is read alone. Also where
+    /// they begin, and how many leave the pipe then.
+    fn readable(&self, id: u32, most: usize) -> (usize, usize, usize) {
         let pipe = &self.pipes[id as usize];
+        if let Some(len) = pipe.first() {
+            return (len.min(most), HEAD, HEAD + len);
+        }
         let mut count = pipe.buffer.len().min(most);
         for passed in self.passed.iter().flatten().filter(|p| p.pipe == id) {
             let end = match passed.at.checked_sub(pipe.taken) {
@@ -468,7 +519,7 @@ impl State {
             };
             count = count.min(end);
         }
-        count
+        (count, 0, count)
     }
 
     fn read(&mut self, id: u32, request: &IpcMessage, taken: &mut usize) -> Option<IpcMessage> {
@@ -477,15 +528,15 @@ impl State {
             0 => IPC_MAX_DATA,
             _ => usize::from(request.data[0]).clamp(1, IPC_MAX_DATA),
         };
-        let count = self.readable(id, most);
+        let (count, start, whole) = self.readable(id, most);
         let pipe = &self.pipes[id as usize];
-        if count == 0 && !pipe.at_end() {
+        if whole == 0 && !pipe.at_end() {
             return None;
         }
         let mut reply = status(request, count as isize);
-        pipe.buffer.copy(&mut reply.data[..count]);
+        pipe.buffer.copy_from(start, &mut reply.data[..count]);
         reply.len = count as u32;
-        *taken = count;
+        *taken = whole;
         Some(reply)
     }
 
@@ -499,7 +550,13 @@ impl State {
         if len == 0 || extra > PIPE_PASS_MAX {
             return Some(status(request, errno::EINVAL));
         }
-        let count = pipe.buffer.prepare(len, &mut self.spare);
+        if pipe.packets && block.mode & PIPE_PART != 0 {
+            return Some(status(request, errno::ENOMEM));
+        }
+        if pipe.packets && len > PIPE_SIZE - HEAD {
+            return Some(status(request, errno::EMSGSIZE));
+        }
+        let count = pipe.prepare(len, &mut self.spare);
         if count == 0 {
             return (block.mode & PIPE_NOW != 0).then(|| status(request, errno::EAGAIN));
         }
@@ -511,8 +568,7 @@ impl State {
             if extra > 0 {
                 return Some(status(request, errno::EINVAL));
             }
-            pipe.buffer.put(data);
-            *added = count;
+            *added = pipe.put(data);
             return Some(status(request, count as isize));
         }
         // A sender that no longer waits may have taken its memory away.
@@ -523,12 +579,12 @@ impl State {
             return Some(status(request, errno::EINVAL));
         };
         if extra > 0 {
-            let Some(free) = self.passed.iter_mut().find(|p| p.is_none()) else {
+            let Some(free) = self.passed.find_free(Option::is_none) else {
                 return Some(status(request, errno::ENOBUFS));
             };
             let mut text = [0; PIPE_PASS_MAX];
             text[..extra].copy_from_slice(about);
-            *free = Some(Passed {
+            self.passed[free] = Some(Passed {
                 pipe: id,
                 at: pipe.taken + pipe.buffer.len() as u64,
                 size: count,
@@ -540,19 +596,23 @@ impl State {
             for end in passed_ends(text) {
                 self.uses.change(request.sender_pid as u32, end, -1);
             }
-        } else {
-            *added = count;
         }
-        pipe.buffer.put(data);
+        let longer = pipe.put(data);
+        if extra == 0 {
+            *added = longer;
+        }
         Some(status(request, count as isize))
     }
 
     fn receive(&mut self, id: u32, request: &IpcMessage, taken: &mut usize) -> Option<IpcMessage> {
         let block = PipeBlock::read(&request.data);
-        let count = self.readable(id, block.len as usize);
+        let (count, start, whole) = self.readable(id, block.len as usize);
         let pipe = &self.pipes[id as usize];
-        if count == 0 && !pipe.at_end() {
+        if whole == 0 && !pipe.at_end() {
             return (block.mode & PIPE_NOW != 0).then(|| status(request, errno::EAGAIN));
+        }
+        if pipe.first().is_some_and(|len| len > count) && block.mode & PIPE_PART != 0 {
+            return Some(status(request, errno::ENOMEM));
         }
         if block.shm == 0 {
             let mut passed = self.passed.iter().flatten();
@@ -560,21 +620,21 @@ impl State {
                 return Some(status(request, errno::EMSGSIZE));
             }
             let mut reply = status(request, count as isize);
-            pipe.buffer.copy(&mut reply.data[4..4 + count]);
+            pipe.buffer.copy_from(start, &mut reply.data[4..4 + count]);
             reply.len = 4 + count as u32;
             if block.mode & PIPE_PEEK == 0 {
-                *taken = count;
+                *taken = whole;
             }
             return Some(reply);
         }
         let Ok(mut shm) = self.kept.open(block.shm, request.sender_pid) else {
             return Some(status(request, errno::EINVAL));
         };
-        let start = block.len as usize;
-        if shm.len() < start.saturating_add(block.extra as usize) {
+        let behind = block.len as usize;
+        if shm.len() < behind.saturating_add(block.extra as usize) {
             return Some(status(request, errno::EINVAL));
         }
-        pipe.buffer.copy(&mut shm[..count]);
+        pipe.buffer.copy_from(start, &mut shm[..count]);
         let mut reply = status(request, count as isize);
         reply.len = 4;
         if block.mode & PIPE_PEEK != 0 {
@@ -583,12 +643,12 @@ impl State {
         let mut passed = self.passed.iter().flatten();
         if let Some(passed) = passed.find(|p| p.pipe == id && p.at == pipe.taken)
             && passed.len <= block.extra as usize
-            && count > 0
+            && whole > 0
         {
-            shm[start..start + passed.len].copy_from_slice(&passed.text[..passed.len]);
+            shm[behind..behind + passed.len].copy_from_slice(&passed.text[..passed.len]);
             reply.data[..4].copy_from_slice(&(passed.len as u32).to_le_bytes());
         }
-        *taken = count;
+        *taken = whole;
         Some(reply)
     }
 
@@ -611,7 +671,7 @@ impl State {
         pipe.buffer.drop_first(count);
         pipe.taken += count as u64;
         let now = pipe.taken;
-        for place in 0..PASSED {
+        for place in 0..self.passed.len() {
             let gone = |p: &Passed| p.pipe == id && p.at < now;
             if self.passed[place].as_ref().is_some_and(gone)
                 && let Some(passed) = self.passed[place].take()
@@ -709,7 +769,7 @@ impl State {
                     let _ = port_reply(&request, &status(&request, errno::EPIPE));
                 }
             }
-            for place in 0..PASSED {
+            for place in 0..self.passed.len() {
                 if self.passed[place].as_ref().is_some_and(|p| p.pipe == id)
                     && let Some(passed) = self.passed[place].take()
                 {
@@ -934,7 +994,7 @@ impl State {
                     }
                     None if word & MEMORY_CREATE == 0 => return Err(errno::ENOENT),
                     None => {
-                        let place = self.memories.iter().position(|m| !m.used());
+                        let place = self.memories.find_free(|m| !m.used());
                         let place = place.ok_or(EMFILE)?;
                         let sealable = word & MEMORY_SEALABLE != 0;
                         self.memories[place] = Memory::new(name, user, sealable);
@@ -1024,7 +1084,7 @@ impl State {
         let done = |code| Some(status(request, code));
         let data = &request.data;
         if request.tag == MSG_COUNTER_NEW {
-            let Some(place) = self.counters.iter().position(|c| c.users == 0) else {
+            let Some(place) = self.counters.find_free(|c| c.users == 0) else {
                 return done(EMFILE);
             };
             self.counters[place] = Counter::new(u32::from(data[0]), long(data, 4));
@@ -1085,6 +1145,14 @@ impl State {
         }
     }
 
+    fn tidy(&mut self) {
+        self.pipes.tidy(|pipe| !pipe.used());
+        self.passed.tidy(Option::is_none);
+        self.polls.tidy(Option::is_none);
+        self.memories.tidy(|memory| !memory.used());
+        self.counters.tidy(|counter| counter.users == 0);
+    }
+
     /// When there is something to do without a request.
     fn next_time(&self) -> Option<u64> {
         let polls = self.polls.iter().flatten().map(|poll| poll.until);
@@ -1119,12 +1187,13 @@ impl State {
             request.data[2],
             request.data[3],
         ]);
-        let free = self.polls.iter_mut().find(|poll| poll.is_none());
-        match free {
-            _ if ms == 0 => Some(status(request, 0)),
+        if ms == 0 {
+            return Some(status(request, 0));
+        }
+        match self.polls.find_free(Option::is_none) {
             None => Some(status(request, errno::EAGAIN)),
             Some(free) => {
-                *free = Some(Poll {
+                self.polls[free] = Some(Poll {
                     request: *request,
                     until: uptime_ms() + u64::from(ms.min(PIPE_POLL_MS)),
                 });
@@ -1135,7 +1204,7 @@ impl State {
 
     fn check_polls(&mut self) {
         let now = uptime_ms();
-        for place in 0..POLLS {
+        for place in 0..self.polls.len() {
             let Some(poll) = &self.polls[place] else {
                 continue;
             };

@@ -4,11 +4,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal_core::{InterruptController, LocalIrq, Timer};
 
-use crate::{arch, board, ipc, power, sched};
+use crate::{arch, board, ipc, power, sched, smp};
 
 /// Timer of secondary CPUs. The boot CPU is driven by the board timer (IRQ 0).
 pub const VECTOR_LOCAL_TIMER: u8 = 240;
-/// Sent by another CPU that made a thread ready.
+/// Sent by another CPU that made a thread ready or changed page tables.
 pub const VECTOR_RESCHEDULE: u8 = 241;
 
 pub const TIMER_HZ: u32 = 100;
@@ -26,6 +26,7 @@ pub fn handle_vector(vector: u8) {
         }
         VECTOR_RESCHEDULE => {
             acknowledge_local();
+            smp::answer_flush();
             sched::preempt();
         }
         _ => handle_irq(vector.wrapping_sub(32)),

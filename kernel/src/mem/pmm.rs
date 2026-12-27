@@ -1,6 +1,8 @@
 //! Bitmap-based 4 KiB physical frame allocator (PMM): up to 4 GiB of RAM on `x86`, 64 GiB on
 //! `x86_64`.
 
+use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize, Ordering};
+
 use hal_core::mem::{align_down, align_up};
 use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr};
 
@@ -217,6 +219,49 @@ static PMM: IrqSpinLock<BitmapAllocator> = IrqSpinLock::new(BitmapAllocator::new
 /// `ramdisk` is the start and the size of memory that stays reserved.
 pub fn init(regions: &[MemoryRegion], layout: &KernelLayout, ramdisk: Option<(u64, u64)>) {
     PMM.lock().init(regions, layout, ramdisk);
+    let ram = regions.iter().filter(|r| r.kind == MemoryKind::UsableRam);
+    let end = ram.map(MemoryRegion::end).max().unwrap_or(0);
+    init_owners((end.min(MAX_PHYS_BYTES) / PAGE_SIZE as u64) as usize);
+}
+
+/// How many address spaces besides the first one use a frame: one byte for each frame of the memory.
+/// Without room for this list nothing is shared.
+static OWNERS: AtomicPtr<AtomicU8> = AtomicPtr::new(core::ptr::null_mut());
+static OWNERS_LEN: AtomicUsize = AtomicUsize::new(0);
+
+fn init_owners(frames: usize) {
+    let bytes = frames.next_multiple_of(PAGE_SIZE);
+    let Some(start) = alloc_contiguous(bytes / PAGE_SIZE) else {
+        return;
+    };
+    let list = phys_to_virt(start.as_usize()) as *mut AtomicU8;
+    // SAFETY: the frames were just allocated and stay so for ever; zeroes are valid numbers.
+    unsafe { core::ptr::write_bytes(list, 0, bytes) };
+    OWNERS.store(list, Ordering::Relaxed);
+    OWNERS_LEN.store(frames, Ordering::Release);
+}
+
+fn others(phys: PhysAddr) -> Option<&'static AtomicU8> {
+    let frame = phys.frame_index();
+    (frame < OWNERS_LEN.load(Ordering::Acquire)).then(|| {
+        // SAFETY: the list has that many numbers and is never freed.
+        unsafe { &*OWNERS.load(Ordering::Relaxed).add(frame) }
+    })
+}
+
+/// One more address space uses a frame that the caller has, and each of them calls [`free_frame`]
+/// later. Fails if there are too many; then a copy is needed.
+pub fn share_frame(phys: PhysAddr) -> bool {
+    others(phys).is_some_and(|count| {
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .is_ok()
+    })
+}
+
+/// Whether other address spaces use a frame that the caller has.
+pub fn is_shared(phys: PhysAddr) -> bool {
+    others(phys).is_some_and(|count| count.load(Ordering::Acquire) != 0)
 }
 
 /// Zero-initialized frame that the kernel can reach with `phys_to_virt`.
@@ -269,7 +314,16 @@ pub fn check_highest() -> Option<PhysAddr> {
     good.then_some(frame)
 }
 
+/// The frame is free when nobody else uses it ([`share_frame`]).
 pub fn free_frame(phys: PhysAddr) -> Result<(), PmmError> {
+    let shared = others(phys).is_some_and(|count| {
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .is_ok()
+    });
+    if shared {
+        return Ok(());
+    }
     PMM.lock().free_frame(phys)
 }
 

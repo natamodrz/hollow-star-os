@@ -1,0 +1,10 @@
+[package]
+name = "slots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Large tables of which mostly the first places are used"
+
+[lib]
+bench = false
+doctest = false

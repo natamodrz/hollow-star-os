@@ -1,8 +1,8 @@
 //! Creates a disk image on the development computer:
-//! `mkdisk [--add | --live | --usb <GRUB folder> | --install <GRUB folder>] <image>
+//! `mkdisk [--add | --get | --live | --usb <GRUB folder> | --install <GRUB folder>] <image>
 //! [<file>=</system/path>]...`
 //!
-//! `--add` puts files on a disk that exists.
+//! `--add` puts files on a disk that exists, and `--get` copies them from there.
 //! `--install` installs the system in the free space of a disk that exists, like the installer.
 //! `--live` makes a small disk that fits into memory, for a system started from a USB stick.
 //! `--usb` makes the USB stick, which starts on PCs with BIOS or UEFI.
@@ -62,6 +62,7 @@ impl Disk for Image {
 fn main() {
     let mut arguments = std::env::args().skip(1).peekable();
     let add = arguments.next_if_eq("--add").is_some();
+    let get = arguments.next_if_eq("--get").is_some();
     let live = arguments.next_if_eq("--live").is_some();
     let usb = arguments.next_if_eq("--usb").is_some();
     let installs = arguments.next_if_eq("--install").is_some();
@@ -106,14 +107,17 @@ fn main() {
         .read(true)
         .write(true)
         .create(true)
-        .truncate(!add && !installs)
+        .truncate(!add && !installs && !get)
         .open(&path);
     let file = file.expect("the image can be created");
-    if add || installs {
+    if add || installs || get {
         let sectors = file.metadata().expect("the image exists").len() / SECTOR as u64;
         let mut image = Image { file, sectors };
         if let Some(folder) = grub.filter(|_| installs) {
             return install_here(&mut image, &folder, arguments);
+        }
+        if get {
+            return get_files(image, arguments);
         }
         return add_files(image, arguments);
     }
@@ -164,6 +168,23 @@ fn add_files(image: Image, arguments: impl Iterator<Item = String>) {
         }
         let data = fs::read(source).expect("the file is readable");
         files.write(target, &data).expect("the file fits");
+    }
+}
+
+fn get_files(image: Image, arguments: impl Iterator<Item = String>) {
+    let mut files = Vfs::mount([Some(image), None, None, None]);
+    for argument in arguments {
+        let (target, source) = argument.split_once('=').expect("<file>=<path>");
+        let size = files.stat(source).expect("the file is on the disk").size;
+        let mut data = vec![0; size as usize];
+        let mut done = 0;
+        while done < data.len() {
+            match files.read(source, done as u64, &mut data[done..]) {
+                Ok(count) if count > 0 => done += count,
+                result => panic!("{source}: {result:?} at {done}"),
+            }
+        }
+        fs::write(target, data).expect("the file is writable");
     }
 }
 

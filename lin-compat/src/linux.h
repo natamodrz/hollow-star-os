@@ -14,6 +14,9 @@
 #define OWN_START 0x1F000000ul
 #define OWN_END 0x20000000ul
 #define USER_END 0x80000000ul
+/* Addresses above those that our system gives programs: this layer chooses them for `mmap`. */
+#define WIDE_START 0x100000000ul
+#define WIDE_END 0x7FFFFFFFF000ul
 
 /* The registers of the program, as the kernel saves them (`delta_abi::signal::Frame`). */
 struct frame {
@@ -33,7 +36,8 @@ enum {
     FOREIGN_UNMAP,
     FOREIGN_WAIT,
     FOREIGN_WAKE,
-    FOREIGN_SWITCH
+    FOREIGN_SWITCH,
+    FOREIGN_AREA
 };
 
 /* memory.c */
@@ -45,13 +49,21 @@ long linux_brk(uintptr_t end);
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset);
 long linux_munmap(uintptr_t at, size_t length);
 long linux_mprotect(uintptr_t at, size_t length, int protection);
+int is_memory(int fd);
+/* The descriptor that `path` names (/proc/self/fd/1), or -1. */
+int named_descriptor(const char *path);
+/* Takes the name of shared memory away. 1: `path` is not in /dev/shm. */
+int unlink_shared(const char *path);
+long linux_madvise(uintptr_t at, size_t length, int advice);
 /* Writes changed files of shared mappings. */
 long linux_msync(uintptr_t at, size_t length);
 void save_mappings(void);
 long linux_mremap(uintptr_t at, size_t old, size_t length, int flags);
 
-/* Really gives back what was kept while there were several threads. */
-void unmap_kept(void);
+/* The stack of the first thread, for /proc/self/maps. */
+extern uintptr_t first_stack;
+/* Writes what is in /proc/self/maps to a file. */
+void write_maps(int fd);
 
 /* threads.c */
 /* Whether there are other threads. Then `linux_call` holds a lock. */
@@ -128,6 +140,8 @@ int events_keep(int fd);
 void close_events(int fd);
 void events_forked(void);
 long linux_statx(int folder, const char *path, int flags, unsigned mask, void *out);
+long linux_wait(int target, int *status, int options, int keep);
+void forget_seen(void);
 long linux_waitid(int kind, int id, void *out, int options);
 struct iovec;
 long linux_parts(int fd, const struct iovec *parts, int count, long place, int flags, int writes);

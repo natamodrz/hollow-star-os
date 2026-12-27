@@ -104,6 +104,41 @@ static void test_file_ids(void) {
     check(call(SET_GROUP, group, 0, 0, 0, 0, 0) == others, "setfsgid back");
 }
 
+struct event {
+    unsigned events;
+    word data;
+} __attribute__((packed));
+
+/* Numbers and timers to read and to wait for, as programs with a loop of events use them. */
+static void test_events(void) {
+    enum { READ = 0, WRITE = 1, CLOSE = 3, WAIT = 232, CONTROL = 233, PWAIT = 281, TIMER = 283 };
+    enum { SET = 286, GET = 287, EVENT = 290, CREATE = 291, PWAIT2 = 441, NOW = 04000 };
+    word value = 5, mask = 0, times[4] = {0, 0, 0, 20000000}, limit[2] = {0, 1000000};
+    struct event one = {1, 0x123456789ABCDEF0}, got[2];
+    long list = call(CREATE, 02000000, 0, 0, 0, 0, 0), number = call(EVENT, 2, NOW, 0, 0, 0, 0);
+    check(list >= 0 && number >= 0, "epoll_create1 and eventfd2");
+    check(call(CREATE, NOW, 0, 0, 0, 0, 0) == -22 && call(EVENT, 0, 2, 0, 0, 0, 0) == -22, "wrong flags");
+    check(call(WRITE, number, (long)&value, 8, 0, 0, 0) == 8, "write to an eventfd");
+    check(!call(CONTROL, list, 1, number, (long)&one, 0, 0), "epoll_ctl");
+    check(call(CONTROL, list, 1, number, (long)&one, 0, 0) == -17, "epoll_ctl twice");
+    check(call(WAIT, list, (long)got, 2, -1, 0, 0) == 1 && got[0].data == one.data, "epoll_wait");
+    check(call(READ, number, (long)&value, 8, 0, 0, 0) == 8 && value == 7, "read of an eventfd");
+    check(call(READ, number, (long)&value, 8, 0, 0, 0) == -11, "an empty eventfd");
+    check(!call(PWAIT, list, (long)got, 2, 0, (long)&mask, 8), "epoll_pwait");
+    check(!call(PWAIT2, list, (long)got, 2, (long)limit, 0, 8), "epoll_pwait2");
+    long timer = call(TIMER, 1, NOW, 0, 0, 0, 0);
+    one.data = 3;
+    check(timer >= 0 && !call(CONTROL, list, 1, timer, (long)&one, 0, 0), "timerfd_create");
+    check(!call(SET, timer, 0, (long)times, 0, 0, 0), "timerfd_settime");
+    check(!call(GET, timer, (long)times, 0, 0, 0, 0) && times[3] > 0, "timerfd_gettime");
+    check(call(WAIT, list, (long)got, 2, 3000, 0, 0) == 1 && got[0].data == 3, "a timer in epoll");
+    check(call(READ, timer, (long)&value, 8, 0, 0, 0) == 8 && value == 1, "read of a timer");
+    call(CLOSE, timer, 0, 0, 0, 0, 0);
+    call(CLOSE, number, 0, 0, 0, 0, 0);
+    check(!call(WAIT, list, (long)got, 2, 0, 0, 0), "closed ones are gone");
+    check(!call(CLOSE, list, 0, 0, 0, 0, 0), "close of a list");
+}
+
 /* A pseudoterminal opened by name, as `apt` does. */
 static void test_terminal(void) {
     enum { READ = 0, WRITE = 1, OPEN = 2, CLOSE = 3, IOCTL = 16 };
@@ -149,6 +184,7 @@ __attribute__((used)) static void start(word *stack) {
     test_close_range();
     test_lock();
     test_file_ids();
+    test_events();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

@@ -519,6 +519,40 @@ fn wait(slot: usize, out: &mut [Event], end: Option<u64>) -> Result<usize, isize
     }
 }
 
+/// For programs whose threads share a list (`lin-compat`): waits at most `ms` milliseconds (without
+/// a limit if negative) until something may be new, and takes nothing. It may return too early, so
+/// the caller looks with [`epoll_wait`], with a lock around it.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_epoll_look(epoll: c_int, ms: c_int) -> c_int {
+    let Some(Fd::Epoll(slot)) = files::get(epoll) else {
+        return fail(EBADF);
+    };
+    let left = u64::try_from(ms).unwrap_or(SLICE_MS).min(SLICE_MS);
+    let mut question = Question::of(slot);
+    let mut slice = left;
+    if lists()[slot].entries().iter().any(|entry| entry.seen != 0) {
+        if let Err(error) = question.ask(Some(0)) {
+            return fail(error);
+        }
+        let entries = lists()[slot].entries();
+        for (place, entry) in entries.iter().enumerate().take(question.count) {
+            if question.fds[place].revents == 0 {
+                continue;
+            }
+            if question.news(place, entry) != 0 {
+                return 0;
+            }
+            // `poll` would return at once for what the program knows, as in `wait`.
+            question.fds[place].fd = -1;
+            slice = left.min(10);
+        }
+    }
+    match question.ask(Some(uptime_ms() + slice)) {
+        Ok(_) => 0,
+        Err(error) => fail(error),
+    }
+}
+
 /// # Safety
 /// `events` has room for `most` events.
 #[unsafe(no_mangle)]

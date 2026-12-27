@@ -114,6 +114,13 @@ void close_pty(int fd);
 /* Whether we keep `fd` for ourselves. */
 int pty_keeps(int fd);
 int memory_keeps(int fd);
+int events_keep(int fd);
+void close_events(int fd);
+void events_forked(void);
+struct epoll_event;
+long linux_epoll_ctl(int fd, int what, int of, struct epoll_event *event);
+/* `mask` is one of Linux, or null. */
+long linux_epoll_wait(int fd, void *events, int most, long ms, const unsigned long *mask);
 void pty_forked(void);
 /* Sets `known` to whether the request was one for a pseudoterminal. */
 long pty_ioctl(int fd, unsigned long request, void *argument, int *known);

@@ -281,7 +281,7 @@ Dodatkowe zasady:
      - **Opcje:** `linux --help` i `lin-compat set`: czyj OpenGL, jakie pliki widać, użytkownik `root`, zgłaszanie brakujących wywołań, folder startowy, inny system.
      - **Pełny Debian:** `linux -f` albo przycisk w programie Linux dodaje podręczniki, języki i zwykłe programy (`man`, `nano`, `python3`, `perl`, `ssh`, `curl`…). Sprawdzone na próbnym repozytorium. ⬜ Próba na serwerach Debiana. Bez systemd i jądra, bo komputer uruchamia Hollow Star OS.
      - ⬜ Próba z Ubuntu i Alpine (sprawdzony jest Debian).
-  3. **Wątki (`clone`, `futex`) i zapisywalne mapowania plików. Gotowe w 0.7.159.** Wywołania systemowe jednego programu wykonują się po kolei, a program widzi jeden procesor. `/dev/ptmx` i `memfd_create` działają od 0.7.166. Zostaje `epoll` i przekazywanie deskryptorów.
+  3. **Wątki (`clone`, `futex`) i zapisywalne mapowania plików. Gotowe w 0.7.159.** Wywołania systemowe jednego programu wykonują się po kolei, a program widzi jeden procesor. `/dev/ptmx` i `memfd_create` działają od 0.7.166. `epoll`, `eventfd` i `timerfd` od 0.7.181. Zostaje przekazywanie deskryptorów.
   4. Okna: Wayland i X11 przez serwer z TBA-7, dźwięk, pozycje w menu Start. **Okna X11 działają od 0.7.164** (`es2gears_x11` z Ubuntu bez zmian); Wayland czeka na przekazywanie deskryptorów. **Folder Linux w Start, znaczek z pingwinem i program Linux (miejsce systemu, kopia, aktualizacja, terminal). Gotowe w 0.7.165.** Zostają ikony z plików `.desktop`.
   6. **Grafika i obliczenia** (prośba użytkownika z 25 grudnia 2026). Programy z Linuksa korzystają z naszych bibliotek, więc w Hollow Star VM liczy i rysuje Mac:
      - **OpenCL 1.2, OpenGL ES 2.0 i EGL. Gotowe w 0.7.164.**

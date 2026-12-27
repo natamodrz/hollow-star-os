@@ -9,12 +9,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/random.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/time.h>
+#include <sys/timerfd.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -80,6 +83,7 @@ static long new_process(struct frame *frame, unsigned long flags, uintptr_t stac
         return child;
     }
     forget_threads();
+    events_forked();
     if (stack) frame->rsp = stack;
     if (flags & CHILD) *child_id = getpid();
     if (flags & SET_POINTER) delta_call(FOREIGN, FOREIGN_THREAD_POINTER, thread_pointer, 0, 0);
@@ -190,6 +194,11 @@ static long change_file_id(int *now, int own, int wanted) {
     return before;
 }
 
+/* Flags that a new descriptor cannot have. */
+static int unknown_flags(long flags) {
+    return (flags & ~(long)(O_NONBLOCK | O_CLOEXEC)) != 0;
+}
+
 /* User 0 has all the rights that Linux knows, others none. */
 static long linux_capget(uint32_t *version, uint32_t *sets) {
     enum { FIRST = 0x19980330, SECOND = 0x20071026, THIRD = 0x20080522 };
@@ -259,6 +268,7 @@ static long call(struct frame *f) {
     case 33:
     case 292: { /* dup2, dup3 */
         long copy = result(dup2(a, b));
+        if (copy >= 0 && a != b) close_events(b);
         if (copy >= 0) folder_copied(a, copy);
         if (copy >= 0 && f->rax == 292 && (c & O_CLOEXEC)) fcntl(copy, F_SETFD, FD_CLOEXEC);
         return copy;
@@ -433,6 +443,7 @@ static long call(struct frame *f) {
     case 217: return linux_getdents(a, P(b), c);
     case 218: set_clear_address(P(a)); return delta_call(GET_TID, 0, 0, 0, 0);
     case 221: return 0;        /* fadvise64 */
+    case 213: return result(epoll_create(a));
     case 228: return result(clock_gettime(a, P(b)));
     case 229: { /* clock_getres */
         struct timespec *out = P(b);
@@ -478,6 +489,20 @@ static long call(struct frame *f) {
     case 299: return messages(a, P(b), c, d, 0);
     case 307: return messages(a, P(b), c, d, 1);
     case 273: return 0; /* set_robust_list */
+    case 232: return linux_epoll_wait(a, P(b), c, (int)d, 0);
+    case 233: return linux_epoll_ctl(a, b, c, P(d));
+    case 281: return linux_epoll_wait(a, P(b), c, (int)d, P(e));
+    case 441: { /* epoll_pwait2 */
+        const struct timespec *limit = P(d);
+        long ms = limit ? limit->tv_sec * 1000 + (limit->tv_nsec + 999999) / 1000000 : -1;
+        return linux_epoll_wait(a, P(b), c, ms, P(e));
+    }
+    case 291: return a & ~(long)O_CLOEXEC ? -EINVAL : result(epoll_create1(a));
+    case 283: return unknown_flags(b) ? -EINVAL : result(timerfd_create(a, b));
+    case 286: return result(timerfd_settime(a, b, P(c), P(d)));
+    case 287: return result(timerfd_gettime(a, P(b)));
+    case 284: return result(eventfd(a, 0));
+    case 290: return unknown_flags(b & ~EFD_SEMAPHORE) ? -EINVAL : result(eventfd(a, b));
     case 293: return result(pipe2(P(a), b));
     case 316: return linux_rename(a, P(b), c, P(d), e);
     case 319: return linux_memfd(P(a), b);
@@ -498,7 +523,7 @@ static long call(struct frame *f) {
 static int runs_alone(long number) {
     /* The libraries have locks of their own, and one thread may wait there for another. */
     if (number == GRAPHICS_CALL) return 1;
-    static const short list[] = {7, 23, 24, 35, 60, 61, 130, 202, 230, 270, 271};
+    static const short list[] = {7, 23, 24, 35, 60, 61, 130, 202, 230, 232, 270, 271, 281, 441};
     for (size_t i = 0; i < sizeof list / sizeof *list; i++)
         if (list[i] == number) return 1;
     return 0;

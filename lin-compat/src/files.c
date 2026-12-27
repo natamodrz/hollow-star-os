@@ -158,13 +158,14 @@ long linux_open(int folder, const char *path, int flags, int mode) {
 
 long linux_close(int fd) {
     /* Not a descriptor of the program, which may close all numbers there are. */
-    if (memory_keeps(fd) || pty_keeps(fd)) return -EBADF;
+    if (memory_keeps(fd) || pty_keeps(fd) || events_keep(fd)) return -EBADF;
     struct folder *folder = folder_of(fd);
     if (folder) {
         if (folder->list) closedir(folder->list);
         folder->used = 0;
     }
     close_pty(fd);
+    close_events(fd);
     int error = close(fd);
     if (!error) close_filled(fd);
     return result(error);

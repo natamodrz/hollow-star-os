@@ -154,6 +154,8 @@ static void test_simple(void) {
     call(CLOSE, fd, 0, 0, 0, 0, 0);
     check(!call(STATX, -100, (long)first, 0, 0x7FF, (long)info, 0) && info[5] == 11, "statx");
     check((info[3] >> 32 & 0170000) == 0100000 && (unsigned)info[2] == 1, "statx of a file");
+    /* seccomp, also the older way with prctl. */
+    check(call(317, 1, 0, 0, 0, 0, 0) == -22 && call(157, 22, 2, 0, 0, 0, 0) == -22, "no filters");
     fd = call(OPEN, (long)first, 0, 0, 0, 0, 0);
     word into[4] = {(word)text, 5, (word)more, 10};
     check(call(READV, fd, (long)into, 2, 1, 0, 0) == 10 && text[0] == 'e' && more[4] == 'd', "preadv2");

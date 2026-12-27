@@ -477,7 +477,13 @@ static long call(struct frame *f) {
         int folder = !folder_path(a, real);
         return result(folder ? statfs(real, P(b)) : fstatfs(a, P(b)));
     }
-    case 157: return 0; /* prctl */
+    case 157: { /* prctl */
+        enum { GET_SECCOMP = 21, SET_SECCOMP = 22 };
+        return a == GET_SECCOMP || a == SET_SECCOMP ? -EINVAL : 0;
+    }
+    /* seccomp: as Linux built without filters. A program must not believe that it has locked itself
+     * in; libseccomp, and with it man-db, goes on without a filter. */
+    case 317: return -EINVAL;
     case 158: { /* arch_prctl */
         enum { SET_FS = 0x1002 };
         return a == SET_FS ? delta_call(FOREIGN, FOREIGN_THREAD_POINTER, b, 0, 0) : -EINVAL;

@@ -182,6 +182,22 @@ static long give_ids(int id, int *real, int *effective, int *saved) {
     return 0;
 }
 
+/* User 0 has all the rights that Linux knows, others none. */
+static long linux_capget(uint32_t *version, uint32_t *sets) {
+    enum { FIRST = 0x19980330, SECOND = 0x20071026, THIRD = 0x20080522 };
+    if (*version != FIRST && *version != SECOND && *version != THIRD) {
+        *version = THIRD;
+        return sets ? -EINVAL : 0;
+    }
+    if (!sets) return -EFAULT;
+    uint32_t words[2] = {0xFFFFFFFF, 0x1FF};
+    for (int i = 0; i < (*version == FIRST ? 1 : 2); i++) {
+        sets[3 * i] = sets[3 * i + 1] = user(getuid()) ? 0 : words[i];
+        sets[3 * i + 2] = 0;
+    }
+    return 0;
+}
+
 static unsigned long free_memory(void) {
     char text[1024];
     int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
@@ -364,6 +380,8 @@ static long call(struct frame *f) {
     case 115: return 0; /* getgroups: none */
     case 121: return result(getpgid(a));
     case 124: return getpgrp();
+    case 125: return linux_capget(P(a), P(b));
+    case 126: return user(getuid()) ? -EPERM : 0; /* capset */
     case 130: return result(sigsuspend(&(sigset_t){*(unsigned long *)P(a) << 1}));
     case 131: return 0; /* sigaltstack */
     case 140: return 20; /* getpriority: 20 - 0 */
@@ -449,6 +467,7 @@ static long call(struct frame *f) {
     case 319: return linux_memfd(P(a), b);
     case 334:
     case 435: return -ENOSYS; /* rseq and clone3: the C library has another way */
+    case 436: return linux_close_range(a, b, c);
     case 318: return result(getrandom(P(a), b, c));
 #ifdef __x86_64__
     case GRAPHICS_CALL: return graphics_call(a, P(b));

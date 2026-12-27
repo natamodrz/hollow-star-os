@@ -209,6 +209,12 @@ long linux_munmap(uintptr_t at, size_t length) {
     return give_back(at, PAGE_UP(length));
 }
 
+int memory_keeps(int fd) {
+    for (int i = 0; i < SHARED; i++)
+        if (shared[i].length && shared[i].fd == fd) return 1;
+    return 0;
+}
+
 /* Files are read into memory. Two programs do not see the changes of each other in a shared mapping,
  * but `save` writes them to the file. */
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset) {

@@ -76,6 +76,12 @@ void close_pty(int fd) {
         if (pairs[i].used && pairs[i].opened == fd) pairs[i].opened = -1;
 }
 
+int pty_keeps(int fd) {
+    for (int i = 0; i < PAIRS; i++)
+        if (pairs[i].used && pairs[i].hidden == fd) return fd >= 0;
+    return 0;
+}
+
 /* After `fork`, in the program itself: the child has the other side now. As long as it stays open
  * here too, the program would not notice the end of the child. */
 void pty_forked(void) {

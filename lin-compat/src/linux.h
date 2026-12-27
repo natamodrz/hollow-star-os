@@ -86,6 +86,8 @@ int is_listed(const char *folder, const char *name);
 /* Length of the target of the link in the file `real`, or 0. */
 int read_target(const char *real, char target[PATH_LENGTH]);
 void forget_names(void);
+/* Whether this program has just made a second name for the file, and the number of both. */
+int has_two_names(const char *real, uint64_t *number);
 long linux_readlink(int folder, const char *path, char *out, size_t size);
 long linux_symlink(const char *target, int folder, const char *path);
 long linux_link(int from_folder, const char *from, int folder, const char *path, int follow);
@@ -97,6 +99,7 @@ long linux_rename(int from_folder, const char *from, int folder, const char *pat
 long folder_path(int fd, char out[PATH_LENGTH]);
 long linux_open(int folder, const char *path, int flags, int mode);
 long linux_close(int fd);
+long linux_close_range(unsigned first, unsigned last, unsigned flags);
 long linux_stat(int folder, const char *path, void *out, int flags);
 long linux_fstat(int fd, void *out);
 long linux_getdents(int fd, void *out, size_t size);
@@ -108,6 +111,9 @@ void folder_copied(int fd, int copy);
 /* Opens `/dev/ptmx` or `/dev/pts/<number>`. */
 long open_pty(const char *path, int flags);
 void close_pty(int fd);
+/* Whether we keep `fd` for ourselves. */
+int pty_keeps(int fd);
+int memory_keeps(int fd);
 void pty_forked(void);
 /* Sets `known` to whether the request was one for a pseudoterminal. */
 long pty_ioctl(int fd, unsigned long request, void *argument, int *known);

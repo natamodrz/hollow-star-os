@@ -74,9 +74,30 @@ long folder_path(int fd, char out[PATH_LENGTH]) {
 
 /* Files that programs expect in every Linux system and that differ here from computer to computer:
  * a copy for this program with a line more. */
+static struct filled {
+    int fd, process;
+    char name[64];
+} filled[8];
+
+/* The copy goes with the last descriptor that this program has for it. */
+static void close_filled(int fd) {
+    for (struct filled *f = filled; f < filled + 8; f++) {
+        if (!f->process || f->fd != fd) continue;
+        int needed = f->process != getpid();
+        f->process = 0;
+        for (struct filled *other = filled; other < filled + 8; other++)
+            if (other->process && !strcmp(other->name, f->name)) needed = 1;
+        if (!needed) unlink(f->name);
+    }
+}
+
 static int open_filled(const char *seen, const char *real, int flags) {
-    char name[64], line[256] = "";
+    struct filled *new = 0;
+    char line[256] = "";
     if ((flags & O_ACCMODE) != O_RDONLY) return -1;
+    for (struct filled *f = filled; f < filled + 8; f++)
+        if (!f->process) new = f;
+    if (!new) return -1;
     if (!strcmp(seen, "/etc/resolv.conf")) {
         extern uint32_t linux_name_server(void);
         uint32_t server = linux_name_server();
@@ -94,8 +115,10 @@ static int open_filled(const char *seen, const char *real, int flags) {
                  (int)getuid(), (int)getgid(), home ? home : "/");
     }
     if (!*line) return -1;
-    snprintf(name, sizeof name, "/tmp/.linux-%d", (int)getpid());
-    int copy = open(name, O_RDWR | O_CREAT | O_TRUNC, 0600), old = open(real, O_RDONLY | O_CLOEXEC);
+    const char *last = strrchr(seen, '/') + 1;
+    snprintf(new->name, sizeof new->name, "/tmp/.linux-%d-%s", (int)getpid(), last);
+    int copy = open(new->name, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    int old = open(real, O_RDONLY | O_CLOEXEC);
     char part[1024];
     ssize_t n;
     while (old >= 0 && copy >= 0 && (n = read(old, part, sizeof part)) > 0) write(copy, part, n);
@@ -104,6 +127,8 @@ static int open_filled(const char *seen, const char *real, int flags) {
     write(copy, line, strlen(line));
     lseek(copy, 0, SEEK_SET);
     if (flags & O_CLOEXEC) fcntl(copy, F_SETFD, FD_CLOEXEC);
+    new->fd = copy;
+    new->process = getpid();
     return copy;
 }
 
@@ -132,13 +157,30 @@ long linux_open(int folder, const char *path, int flags, int mode) {
 }
 
 long linux_close(int fd) {
+    /* Not a descriptor of the program, which may close all numbers there are. */
+    if (memory_keeps(fd) || pty_keeps(fd)) return -EBADF;
     struct folder *folder = folder_of(fd);
     if (folder) {
         if (folder->list) closedir(folder->list);
         folder->used = 0;
     }
     close_pty(fd);
-    return result(close(fd));
+    int error = close(fd);
+    if (!error) close_filled(fd);
+    return result(error);
+}
+
+/* Programs close with it all that a new program should not get. */
+long linux_close_range(unsigned first, unsigned last, unsigned flags) {
+    enum { UNSHARE = 2, ON_EXEC = 4, NUMBERS = 1024 };
+    if (first > last || flags & ~(UNSHARE | ON_EXEC)) return -EINVAL;
+    for (unsigned fd = first; fd <= last && fd < NUMBERS; fd++) {
+        if (flags & ON_EXEC)
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+        else
+            linux_close(fd);
+    }
+    return 0;
 }
 
 struct linux_stat {
@@ -183,6 +225,11 @@ long linux_stat(int folder, const char *path, void *out, int flags) {
         char target[PATH_LENGTH];
         info.st_mode = S_IFLNK | 0777;
         info.st_size = read_target(real, target);
+    }
+    uint64_t number;
+    if (!failed && has_two_names(real, &number)) {
+        info.st_nlink = 2;
+        info.st_ino = number;
     }
     return give_stat(failed, &info, out);
 }

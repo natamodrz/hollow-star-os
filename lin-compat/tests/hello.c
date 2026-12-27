@@ -58,6 +58,38 @@ static void test_shared(void) {
     check(!call(MUNMAP, (long)memory, 8192, 0, 0, 0, 0), "munmap of shared memory");
 }
 
+/* All descriptors but the first ones, as Python closes them before it starts a program. */
+static void test_close_range(void) {
+    enum { FCNTL = 72, DUP = 32, RANGE = 436, GET = 1, ON_EXEC = 4, BAD = -9 };
+    long first = call(DUP, 1, 0, 0, 0, 0, 0), second = call(DUP, 1, 0, 0, 0, 0, 0);
+    check(first > 2 && second > first, "dup");
+    check(!call(RANGE, first, first, ON_EXEC, 0, 0, 0), "close_range at exec");
+    check(call(FCNTL, first, GET, 0, 0, 0, 0) == 1 && !call(FCNTL, second, GET, 0, 0, 0, 0), "flags");
+    check(call(RANGE, second, first, 0, 0, 0, 0) == -22, "close_range the wrong way round");
+    check(!call(RANGE, first, 0xFFFFFFFF, 0, 0, 0, 0), "close_range");
+    check(call(FCNTL, first, GET, 0, 0, 0, 0) == BAD && call(FCNTL, second, GET, 0, 0, 0, 0) == BAD,
+          "both are closed");
+}
+
+/* A lock as `groupadd` makes it: a second name, and then the file has two. */
+static void test_lock(void) {
+    enum { STAT = 4, OPEN = 2, CLOSE = 3, LINK = 86, UNLINK = 87, CAPGET = 125 };
+    const char *first = "/tmp/linux-test.1", *second = "/tmp/linux-test.lock";
+    word one[18], two[18];
+    call(UNLINK, (long)second, 0, 0, 0, 0, 0);
+    call(CLOSE, call(OPEN, (long)first, 0x41, 0600, 0, 0, 0), 0, 0, 0, 0, 0);
+    check(!call(LINK, (long)first, (long)second, 0, 0, 0, 0), "link");
+    check(!call(STAT, (long)first, (long)one, 0, 0, 0, 0) && one[2] == 2, "two names");
+    check(!call(STAT, (long)second, (long)two, 0, 0, 0, 0) && two[1] == one[1], "of one file");
+    check(call(LINK, (long)first, (long)second, 0, 0, 0, 0) == -17, "the lock is taken");
+    check(!call(UNLINK, (long)first, 0, 0, 0, 0, 0), "unlink");
+    check(!call(STAT, (long)second, (long)two, 0, 0, 0, 0) && two[2] == 1, "one name");
+    check(!call(UNLINK, (long)second, 0, 0, 0, 0, 0), "unlink of the lock");
+    unsigned version[2] = {1, 0}, sets[6];
+    check(call(CAPGET, (long)version, (long)sets, 0, 0, 0, 0) == -22, "capget with a wrong version");
+    check(!call(CAPGET, (long)version, (long)sets, 0, 0, 0, 0), "capget");
+}
+
 /* A pseudoterminal opened by name, as `apt` does. */
 static void test_terminal(void) {
     enum { READ = 0, WRITE = 1, OPEN = 2, CLOSE = 3, IOCTL = 16 };
@@ -100,6 +132,8 @@ __attribute__((used)) static void start(word *stack) {
     ((char *)end)[99999] = 1;
     test_shared();
     test_terminal();
+    test_close_range();
+    test_lock();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

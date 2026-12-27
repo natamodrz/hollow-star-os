@@ -996,6 +996,9 @@ static void for_commands(void) {
     check(!fstat(same, &info) && !stat("/system/bin/bash", &other) && info.st_ino == other.st_ino &&
               !stat("/system/bin/busybox", &other) && info.st_ino != other.st_ino, "numbers of files");
     close(same);
+    same = open("/dev/null", O_RDONLY);
+    check(!fstat(same, &info) && !stat("/dev/null", &other) && info.st_ino == other.st_ino, "number of a device");
+    close(same);
     pid_t me = getpid(), child = fork();
     if (child == 0) _exit(getppid() == me ? 7 : 8);
     check(waitpid(child, &status, 0) == child && WEXITSTATUS(status) == 7, "getppid");

@@ -246,6 +246,27 @@ long linux_symlink(const char *target, int folder, const char *path) {
     return done < 0 ? done : 0;
 }
 
+/* The last file that got a second name, and its number. `groupadd` and others make a lock this way:
+ * they have it when their file has two names afterwards. */
+static struct {
+    int process;
+    uint64_t number;
+    char names[2][PATH_LENGTH];
+} linked;
+
+/* One of the names is another file from now on, or none. */
+static void forget_link(const char *real) {
+    if (linked.process && (!strcmp(real, linked.names[0]) || !strcmp(real, linked.names[1])))
+        linked.process = 0;
+}
+
+int has_two_names(const char *real, uint64_t *number) {
+    if (linked.process != getpid()) return 0;
+    if (strcmp(real, linked.names[0]) && strcmp(real, linked.names[1])) return 0;
+    *number = linked.number;
+    return 1;
+}
+
 /* Files have one name here, so another one is a copy. */
 long linux_link(int from_folder, const char *from, int folder, const char *path, int follow) {
     char source[PATH_LENGTH], real[PATH_LENGTH], part[16384];
@@ -268,6 +289,13 @@ long linux_link(int from_folder, const char *from, int folder, const char *path,
     close(in);
     if (out >= 0 && close(out) && !done) done = result(-1);
     if (done && out >= 0) unlink(real);
+    struct stat info;
+    if (!done && !stat(source, &info)) {
+        linked.process = getpid();
+        linked.number = info.st_ino;
+        strcpy(linked.names[0], source);
+        strcpy(linked.names[1], real);
+    }
     return done;
 }
 
@@ -279,6 +307,7 @@ long linux_unlink(int folder, const char *path, int remove_folder) {
     if (remove_folder && kind != FOLDER) return -ENOTDIR;
     if (!remove_folder && kind == FOLDER) return -EISDIR;
     forget_names();
+    forget_link(real);
     return result(remove_folder ? rmdir(real) : unlink(real));
 }
 
@@ -293,5 +322,7 @@ long linux_rename(int from_folder, const char *from, int folder, const char *pat
     if (kind < 0) return kind;
     if (kind != MISSING && (flags & KEEP_OLD)) return -EEXIST;
     forget_names();
+    forget_link(source);
+    forget_link(real);
     return result(rename(source, real));
 }

@@ -115,7 +115,11 @@ pub unsafe extern "C" fn fstat(fd: c_int, out: *mut Stat) -> c_int {
     // Things without a name have the number of their descriptor.
     let other = i64::from(fd) + 2;
     match files::get(fd) {
-        Some(Fd::Terminal | Fd::Random | Fd::Null | Fd::Zero) => fill(out, S_IFCHR, 0, other, 0),
+        Some(Fd::Terminal) => fill(out, S_IFCHR, 0, other, 0),
+        // As `stat` gives them: `install` and `cp` look whether a file was replaced meanwhile.
+        Some(Fd::Null) => fill(out, S_IFCHR, 0, number("/dev/null"), 0),
+        Some(Fd::Zero) => fill(out, S_IFCHR, 0, number("/dev/zero"), 0),
+        Some(Fd::Random) => fill(out, S_IFCHR, 0, number("/dev/urandom"), 0),
         Some(Fd::Pipe { .. }) => fill(out, S_IFIFO, 0, other, 0),
         Some(Fd::Socket { .. } | Fd::Pair { .. } | Fd::Local { .. } | Fd::Listener { .. }) => {
             fill(out, S_IFSOCK, 0, other, 0)

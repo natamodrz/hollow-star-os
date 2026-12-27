@@ -8,6 +8,7 @@
 //! click, one with two fingers a click with the right button. A tap and another touch drag.
 
 mod alps;
+mod alps7;
 mod elantech;
 mod line;
 mod synaptics;
@@ -17,6 +18,7 @@ use core::fmt::{self, Display, Formatter};
 pub use line::{Line, reset};
 
 use alps::Alps;
+use alps7::Clickpad;
 use elantech::Elantech;
 
 pub const LEFT: u8 = 1;
@@ -26,6 +28,8 @@ pub const RIGHT: u8 = 2;
 const LENGTH: usize = 6;
 /// A touchpad that sends so many wrong bytes in a row is no touchpad.
 const MOST_WRONG: u32 = 200;
+/// The rest of a packet comes sooner.
+const PAUSE_MS: u64 = 100;
 /// How exact the places in a [`Frame`] are: about so many units for a millimeter.
 const UNITS: i32 = 88;
 /// Units for one step of a wheel.
@@ -104,6 +108,7 @@ enum Maker {
     Synaptics,
     Elantech(Elantech),
     Alps(Alps),
+    Clickpad(Clickpad),
 }
 
 /// A touchpad that tells where fingers are.
@@ -112,6 +117,8 @@ pub struct Touchpad {
     maker: Maker,
     packet: [u8; LENGTH],
     received: usize,
+    /// When the last byte came.
+    heard: u64,
     wrong: u32,
     hand: Hand,
 }
@@ -126,6 +133,7 @@ impl Display for Touchpad {
                 pad.version, pad.firmware
             ),
             Maker::Alps(pad) => write!(f, "ALPS touchpad (model {:04x})", pad.model),
+            Maker::Clickpad(_) => write!(f, "ALPS touchpad (version 7)"),
         }
     }
 }
@@ -137,7 +145,16 @@ impl Touchpad {
             Ok(()) => Maker::Synaptics,
             Err(Fault::Absent) => match Elantech::start(line) {
                 Ok(pad) => Maker::Elantech(pad),
-                Err(Fault::Absent) => Maker::Alps(Alps::start(line)?),
+                Err(Fault::Absent) => match Alps::start(line) {
+                    Ok(pad) => Maker::Alps(pad),
+                    // Maybe a newer one.
+                    Err(fault @ Fault::Unknown(..)) => match Clickpad::start(line) {
+                        Ok(pad) => Maker::Clickpad(pad),
+                        Err(Fault::Absent) => return Err(fault),
+                        Err(fault) => return Err(fault),
+                    },
+                    Err(fault) => return Err(fault),
+                },
                 Err(fault) => return Err(fault),
             },
             Err(fault) => return Err(fault),
@@ -151,10 +168,12 @@ impl Touchpad {
                 Maker::Synaptics => synaptics::EDGE,
                 Maker::Elantech(pad) => pad.edge(),
                 Maker::Alps(_) => alps::EDGE,
+                Maker::Clickpad(pad) => pad.edge(),
             }),
             maker,
             packet: [0; LENGTH],
             received: 0,
+            heard: 0,
             wrong: 0,
         }
     }
@@ -176,10 +195,16 @@ impl Touchpad {
 
     /// Takes the next byte.
     pub fn byte(&mut self, byte: u8, now: u64, out: &mut dyn FnMut(Report)) {
+        // These packets have almost nothing that shows where one starts, except the time.
+        let is_late = now.saturating_sub(core::mem::replace(&mut self.heard, now)) > PAUSE_MS;
+        if is_late && matches!(self.maker, Maker::Clickpad(_)) {
+            self.received = 0;
+        }
         let fits = match &self.maker {
             Maker::Synaptics => synaptics::fits(byte, self.received),
             Maker::Elantech(pad) => pad.fits(&self.packet, self.received, byte),
             Maker::Alps(pad) => pad.fits(&self.packet, self.received, byte),
+            Maker::Clickpad(pad) => pad.fits(self.received, byte),
         };
         // Out of step: wait for the start of a packet.
         if !fits {
@@ -190,7 +215,7 @@ impl Touchpad {
         self.packet[self.received] = byte;
         self.received += 1;
         let length = match &self.maker {
-            Maker::Synaptics => LENGTH,
+            Maker::Synaptics | Maker::Clickpad(_) => LENGTH,
             Maker::Elantech(pad) => pad.length(),
             Maker::Alps(pad) => pad.length(&self.packet),
         };
@@ -201,6 +226,7 @@ impl Touchpad {
         let event = match &mut self.maker {
             Maker::Synaptics => synaptics::packet(&self.packet),
             Maker::Elantech(pad) => pad.packet(&self.packet),
+            Maker::Clickpad(pad) => pad.packet(&self.packet),
             Maker::Alps(pad) => {
                 if pad.is_split(&self.packet) {
                     self.received = 3;

@@ -12,6 +12,48 @@ pub enum Kind {
     Elantech(u32, [[u8; 3]; 4]),
     /// With its answer to "double, double, double".
     Alps([u8; 3]),
+    /// The same with version 7 of the protocol.
+    Clickpad([u8; 3]),
+}
+
+/// Registers of version 7. Commands stand for numbers from 0 to 15: four of them choose a register,
+/// and two more change it.
+#[derive(Default)]
+pub struct Wide {
+    is_awake: bool,
+    numbers: Vec<u16>,
+    pub registers: BTreeMap<u16, u8>,
+}
+
+impl Wide {
+    fn number(&mut self, command: u8, value: u8) {
+        let number = match (command, value) {
+            (LISTEN, _) => 0,
+            (DEFAULTS, _) => 1,
+            (DOUBLE, _) => 2,
+            (SET_RATE, 10) => 3,
+            (SET_RATE, 20) => 4,
+            (SET_RATE, 40) => 5,
+            (SET_RATE, 60) => 6,
+            (SET_RATE, 80) => 7,
+            (SET_RATE, 100) => 8,
+            (SET_RATE, 200) => 9,
+            (GET_ID, _) => 10,
+            (SET_RESOLUTION, value @ 0..=3) => 11 + u16::from(value),
+            (SINGLE, _) => 15,
+            other => panic!("{other:x?}"),
+        };
+        self.numbers.push(number);
+        if let [_, _, _, _, high, low] = self.numbers[..] {
+            self.registers
+                .insert(self.chosen(), (high << 4 | low) as u8);
+            self.numbers.truncate(4);
+        }
+    }
+
+    fn chosen(&self) -> u16 {
+        self.numbers[..4].iter().fold(0, |all, n| all << 4 | n)
+    }
 }
 
 pub struct Device {
@@ -21,6 +63,7 @@ pub struct Device {
     answers: VecDeque<u8>,
     needs_value: bool,
     pub registers: BTreeMap<u8, u8>,
+    pub wide: Wide,
     pub enabled: bool,
     /// Commands that it does not accept any more.
     pub refuses: Option<u8>,
@@ -35,6 +78,7 @@ impl Device {
             answers: VecDeque::new(),
             needs_value: false,
             registers: BTreeMap::new(),
+            wide: Wide::default(),
             enabled: false,
             refuses: None,
             resets: 0,
@@ -135,7 +179,13 @@ impl Device {
                     .last()
                     .map_or(mouse, |number| question(&list, firmware, *number)),
             },
-            Kind::Alps(code) => match self.log[..] {
+            Kind::Clickpad(_) if self.log.ends_with(&[WAKE; 3]) => [0x88, 0xB6, 0x03],
+            Kind::Clickpad(_) if self.wide.is_awake => {
+                let register = self.wide.chosen();
+                let [high, low] = register.to_be_bytes();
+                [high, low, self.wide.registers[&register]]
+            }
+            Kind::Alps(code) | Kind::Clickpad(code) => match self.log[..] {
                 [.., SET_RESOLUTION, 0, SINGLE, SINGLE, SINGLE] => [0, 0, 10],
                 [.., SET_RESOLUTION, 0, DOUBLE, DOUBLE, DOUBLE] => code,
                 _ => mouse,
@@ -150,23 +200,44 @@ impl Line for Device {
             return false;
         }
         let is_value = core::mem::take(&mut self.needs_value);
+        if self.wide.is_awake {
+            match (byte, self.log.last()) {
+                (value, Some(command)) if is_value => self.wide.number(*command, value),
+                (SET_RATE | SET_RESOLUTION, _) => self.needs_value = true,
+                (GET_STATUS, _) => {}
+                (WAKE, _) => self.wide.numbers.clear(),
+                (STREAM, _) => self.wide.is_awake = false,
+                (command, _) => {
+                    self.wide.number(command, 0);
+                    if command == GET_ID {
+                        self.answers.extend([0; 3]);
+                    }
+                }
+            }
+            if byte != GET_STATUS || is_value {
+                self.log.push(byte);
+                return true;
+            }
+        }
         if !is_value {
             match byte {
                 SINGLE => self.write(),
                 GET_STATUS => {
                     let status = self.status();
+                    self.wide.is_awake |= status[0] == 0x88;
                     self.answers.extend(status);
                 }
                 RESET => {
                     self.resets += 1;
                     self.registers.clear();
+                    self.wide = Wide::default();
                     self.answers.extend([0xAA, 0]);
                 }
                 SET_RATE | SET_RESOLUTION => self.needs_value = true,
                 0xF8 if matches!(self.kind, Kind::Elantech(..)) => self.needs_value = true,
                 ENABLE => self.enabled = true,
                 DISABLE => self.enabled = false,
-                DOUBLE => {}
+                DOUBLE | WAKE | STREAM | DEFAULTS => {}
                 // Mice refuse what they do not know.
                 _ => return false,
             }

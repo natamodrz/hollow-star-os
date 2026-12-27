@@ -1,5 +1,6 @@
 //! Touchpads of ALPS with the older protocol: GlidePoint, and DualPoint with a stick between the
-//! keys. They report one finger only. Newer ones (from about 2010) stay mice.
+//! keys. They report one finger only. Newer ones are in `alps7.rs`, and those of the time between
+//! (from about 2010) stay mice.
 //!
 //! The commands and what is in the packets are known from the driver `pms` of OpenBSD, which has the
 //! notice in `elantech.rs`.

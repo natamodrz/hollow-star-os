@@ -2,6 +2,7 @@
 
 use super::devices::{Device, Kind};
 use super::*;
+use crate::line::STREAM;
 
 const NONE: [u8; 3] = [0; 3];
 /// 2048 wide and 1024 high.
@@ -354,11 +355,151 @@ fn alps_lets_the_stick_through() {
     assert!(pad.hand.contact.is_some());
 }
 
+/// A clickpad of 80 x 48 mm, whose registers answer.
+fn clickpad() -> (Touchpad, Device) {
+    let mut device = Device::new(Kind::Clickpad([0x73, 0x03, 0x0A]));
+    // 17 columns 5 mm apart, and 13 rows 4 mm apart.
+    device.wide.registers = [
+        (0xC2D9, 0),
+        (0xC397, 0x02),
+        (0xC398, 0x00),
+        (0xC2C9, 0),
+        (0xC2C4, 0x81),
+    ]
+    .into();
+    let pad = Touchpad::start(&mut device).expect("a clickpad");
+    assert!(device.enabled && device.resets == 0);
+    (pad, device)
+}
+
+/// Nothing is at the left end of the top.
+const NOWHERE: (i32, i32) = (0, 0x7FF);
+
+/// Two places of version 7.
+fn seventh(a: (i32, i32), b: (i32, i32), pressed: bool) -> [u8; 6] {
+    [
+        0x48 | (a.1 & 7) as u8 | u8::from(pressed) << 7,
+        (a.1 >> 3) as u8,
+        0x40 | (a.0 >> 4 & 0x80 | a.0 >> 5 & 0x3F) as u8,
+        0x48 | (b.0 >> 4 & 0x80 | a.0 << 1 & 0x30 | a.0 & 7) as u8,
+        0x40 | (b.0 >> 3 & 0x80 | b.0 >> 4 & 0x3F) as u8,
+        (b.1 >> 3 & 0x80 | b.1 >> 4 & 0x3F) as u8,
+    ]
+}
+
+#[test]
+fn alps_7() {
+    let (mut pad, device) = clickpad();
+    assert_eq!(device.wide.registers[&0xC2C4], 0x83);
+    assert_eq!(device.wide.registers[&0xC2C9], 0x64);
+    assert_eq!(pad.to_string(), "ALPS touchpad (version 7)");
+    let packet = |n, (x, y): (i32, i32)| {
+        vec![match n {
+            0 => seventh(NOWHERE, NOWHERE, false),
+            1 => seventh((x, y), NOWHERE, false),
+            _ => seventh((x - 300, y), (x + 300, y), false),
+        }]
+    };
+    check(&mut pad, packet, 4096);
+
+    // 10 mm to the right are about as far as with the others.
+    let start = feed(&mut pad, 20_000, &packet(1, (1000, 1000)));
+    assert_eq!(start, []);
+    let place = pad.hand.contact.expect("a finger").last;
+    assert_eq!(
+        place,
+        (1000 * 800 * 88 / 10 / 4096, 1000 * 480 * 88 / 10 / 2048)
+    );
+    // The finger is gone, and packets that say so with zeros or nothing at all.
+    let quiet = [
+        [0x48, 0, 0x40, 0x48, 0, 0],
+        [0x58, 9, 0x40, 0x48, 0, 0],
+        [0x48, 9, 0x40, 0x48, 0, 0],
+    ];
+    feed(&mut pad, 20_500, &quiet);
+    assert!(pad.hand.contact.is_none());
+}
+
+#[test]
+fn alps_7_with_other_fingers() {
+    let (mut pad, _) = clickpad();
+    // Only the second place is used.
+    feed(&mut pad, 0, &[seventh(NOWHERE, (1600, 800), false)]);
+    let contact = pad.hand.contact.expect("a finger");
+    assert_eq!((contact.now, contact.last.0), (1, 1600 * 7040 / 4096));
+    // Four fingers.
+    let mut four = seventh((1000, 1000), (0, 0), false);
+    (four[4], four[5]) = (0x01, 0x01);
+    feed(&mut pad, 20, &[four]);
+    assert_eq!(pad.hand.contact.expect("fingers").now, 4);
+}
+
+#[test]
+fn alps_7_has_a_right_corner() {
+    let (mut pad, _) = clickpad();
+    let mut time = 0;
+    for (place, button) in [
+        ((3500, 100), RIGHT),
+        ((500, 100), LEFT),
+        ((3500, 900), LEFT),
+    ] {
+        time += 1000;
+        let far = (1000, 1000);
+        let packets = [
+            seventh(place, NOWHERE, true),
+            // The button stays when the finger moves.
+            seventh(far, NOWHERE, true),
+        ];
+        let reports = feed(&mut pad, time, &packets);
+        assert!(reports.iter().all(|r| r.buttons == button), "{place:?}");
+        let end = feed(&mut pad, time + 500, &[seventh(NOWHERE, NOWHERE, false)]);
+        assert_eq!(end.last(), Some(&Report::default()));
+    }
+}
+
+#[test]
+fn alps_7_with_a_stick() {
+    let (mut pad, _) = clickpad();
+    // 5 to the left and 9 up, with the right button.
+    let (x, y) = (-5i8 as u8, 9u8);
+    let packet = [
+        0x48,
+        RIGHT,
+        0x40 | x & 0xBF,
+        0x48 | (x & 0x40) >> 2 | (y & 0x40) >> 1 | y & 7,
+        y & 0xB8 | 0x06,
+        0,
+    ];
+    let mut packet = packet;
+    packet[2] = x & 0xBF;
+    let reports = feed(&mut pad, 0, &[packet]);
+    let moved = Report {
+        x: -5,
+        y: -9,
+        wheel: 0,
+        buttons: RIGHT,
+    };
+    assert_eq!(reports, [moved]);
+}
+
+#[test]
+fn alps_7_finds_packets_after_a_pause() {
+    let (mut pad, _) = clickpad();
+    let packet = seventh((1000, 1000), NOWHERE, false);
+    packet[..4]
+        .iter()
+        .for_each(|b| pad.byte(*b, 10, &mut |_| {}));
+    feed(&mut pad, 500, &[packet]);
+    assert_eq!((pad.received, pad.packet), (0, packet));
+}
+
 #[test]
 fn unknown_touchpads_say_what_they_are() {
     let mut new = Device::new(Kind::Alps([0x73, 0x03, 0x50]));
     let fault = Fault::Unknown("ALPS", 0x73_0350);
     assert_eq!(Touchpad::start(&mut new).err(), Some(fault));
+    // It is not in the mode for registers any more.
+    assert_eq!(new.log.last(), Some(&STREAM));
     let mut odd = Device::new(Kind::Elantech(0x03_0000, [NONE; 4]));
     let fault = Fault::Unknown("Elantech", 0x03_0000);
     assert_eq!(Touchpad::start(&mut odd).err(), Some(fault));

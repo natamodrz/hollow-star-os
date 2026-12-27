@@ -1,6 +1,14 @@
 //! Talks to a device on the PS/2 port.
 
 pub const RESET: u8 = 0xFF;
+pub const DEFAULTS: u8 = 0xF6;
+pub const GET_ID: u8 = 0xF2;
+/// Reports only when asked.
+pub const LISTEN: u8 = 0xF0;
+/// Ends a mode for tests, which a mouse is not in.
+pub const WAKE: u8 = 0xEC;
+/// Reports on its own.
+pub const STREAM: u8 = 0xEA;
 pub const DISABLE: u8 = 0xF5;
 pub const ENABLE: u8 = 0xF4;
 pub const SET_RATE: u8 = 0xF3;

@@ -6,6 +6,19 @@
 
 /// Marks keys that have two codes on PS/2 keyboards (the `0xE0` prefix).
 pub const E: u8 = 1 << 7;
+// Multimedia keys. Laptops and PS/2 keyboards send the same codes, except the last two.
+pub const MUTE: u8 = 0x20 | E;
+pub const QUIETER: u8 = 0x2E | E;
+pub const LOUDER: u8 = 0x30 | E;
+pub const PLAY: u8 = 0x22 | E;
+pub const STOP: u8 = 0x24 | E;
+pub const NEXT: u8 = 0x19 | E;
+pub const PREVIOUS: u8 = 0x10 | E;
+/// Codes of our own for the brightness keys of USB keyboards. Laptops tell about theirs in another
+/// way (ACPI).
+pub const DARKER: u8 = 0x6F | E;
+pub const BRIGHTER: u8 = 0x70 | E;
+
 /// PS/2 codes of the keys, from USB code 4.
 pub const CODES: [u8; 126] = [
     0x1E,

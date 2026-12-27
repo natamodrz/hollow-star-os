@@ -10,7 +10,10 @@ mod view;
 mod visual;
 
 use core::fmt::Write;
-use libdelta::delta_abi::{KeyCode, LAUNCH_COPY, NOTIFY_INFO, NOTIFY_WARN};
+use libdelta::delta_abi::{
+    KeyCode, LAUNCH_COPY, MEDIA_NEXT, MEDIA_PLAY, MEDIA_PREVIOUS, MEDIA_STOP, NOTIFY_INFO,
+    NOTIFY_WARN,
+};
 use libdelta::{Result, fs, println, uptime_ms};
 use libdelta_ui::Text;
 use libdelta_ui::client::{self, Event, MenuBar, Pointer, Window};
@@ -389,6 +392,19 @@ impl Player {
 
     /// Returns whether the program goes on.
     fn key(&mut self, key: KeyCode, character: char) -> bool {
+        if key == KeyCode::Media {
+            match character as u32 as u8 {
+                MEDIA_PLAY => self.toggle(),
+                MEDIA_STOP => {
+                    self.track.pause();
+                    self.track.seek(0);
+                }
+                MEDIA_NEXT => self.skip(1),
+                MEDIA_PREVIOUS => self.skip(-1),
+                _ => {}
+            }
+            return true;
+        }
         if self.naming.is_some() {
             self.type_name(key, character);
             return true;
@@ -514,6 +530,7 @@ fn run() -> Result<()> {
     let (width, height) = pair(view::SIZE);
     let mut window = Window::growable("Player", width, height)?;
     window.set_menus(menus);
+    window.media_keys = true;
     let mut player = Player::new(&path)?;
     let mut mini = false;
     // Size without the mini player.

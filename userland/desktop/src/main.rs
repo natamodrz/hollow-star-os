@@ -22,12 +22,12 @@ use libdelta::delta_abi::{
     APP_NAME, AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
     DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_GUARDIAN, DESKTOP_HIDDEN,
     DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, DESKTOP_LINUX, DESKTOP_ON_TOP,
-    DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_RAW,
-    DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE,
-    DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR,
-    LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE,
-    LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING,
-    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_MEDIA,
+    DESKTOP_POLL_RAW, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_POPUP, DESKTOP_PRESENT_LATER,
+    DESKTOP_RESIZABLE, DesktopPacket, IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode,
+    LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE,
+    LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER,
+    LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
     MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE,
     MSG_DESKTOP_GRAPHICS, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY,
     MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT,
@@ -814,6 +814,7 @@ impl Desktop {
                         window.hovers = msg.flags & DESKTOP_POLL_HOVER != 0;
                         window.pointer_locked = msg.flags & DESKTOP_POLL_LOCK != 0;
                         window.raw_keys = msg.flags & DESKTOP_POLL_RAW != 0;
+                        window.media_keys = msg.flags & DESKTOP_POLL_MEDIA != 0;
                         window.pointer = Shape::Program(match msg.flags {
                             flags if flags & DESKTOP_POLL_TEXT != 0 => Pointer::Text,
                             flags => Pointer::hand(flags & DESKTOP_POLL_HAND != 0),
@@ -3193,6 +3194,17 @@ impl Desktop {
             return self
                 .tray
                 .broadcast(Some(self.user()), KeyCode::Volume, u32::from(ch), 0);
+        }
+        if key == KeyCode::Media {
+            // The player that was used last, wherever it is.
+            let windows = self.windows.iter_mut().flatten();
+            let player = windows
+                .filter(|w| w.media_keys && !w.away && !w.gone)
+                .max_by_key(|w| w.used);
+            if let Some(player) = player {
+                player.send(Event::key(key, ch));
+            }
+            return;
         }
         if key == KeyCode::Brightness {
             // Its driver tells the new brightness later.

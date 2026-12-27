@@ -2,15 +2,10 @@
 //! descriptor. Many wireless mice send a report number first and 12- or 16-bit movements, even
 //! when they are asked for the simple boot reports. Tablets, also the one of QEMU, send positions.
 
-use libdelta::delta_abi::POINTER_ABS_MAX;
+use delta_abi::POINTER_ABS_MAX;
 
-/// Bits of one value in a report, after the report number.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Field {
-    pub at: u16,
-    /// Bits of the value, or the number of buttons. `0` = missing.
-    pub size: u8,
-}
+use crate::descriptor::{self, Part};
+use crate::{Field, after_number};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
@@ -47,104 +42,46 @@ pub const BOOT: Layout = Layout {
 
 /// Usage of mice, and of tablets that act as a mouse.
 const MOUSE: u32 = 0x1_0002;
-
-const MAX_USAGES: usize = 16;
+/// Mice have fewer values of one kind.
+const MOST_VALUES: u32 = 64;
 
 /// Reads a report descriptor. `None` if it has no movement to the side and down.
 pub fn layout(descriptor: &[u8]) -> Option<Layout> {
     let mut layout = Layout::default();
-    let mut largest = 0;
     let mut mouse = false;
-    let (mut page, mut size, mut count, mut id) = (0u32, 0u32, 0u32, 0u8);
-    let mut usages = [0u32; MAX_USAGES];
-    let mut used = 0;
-    let (mut minimum, mut maximum) = (None, None);
-    let mut offset = 0u32;
-    let mut rest = descriptor;
-    while let [prefix, after @ ..] = rest {
-        if *prefix == 0xFE {
-            // Long item: its size, its tag, then the data.
-            let length = usize::from(*after.first()?);
-            rest = after.get(2 + length..)?;
-            continue;
-        }
-        let length = [0, 1, 2, 4][usize::from(prefix & 3)];
-        let data = after.get(..length)?;
-        rest = &after[length..];
-        let value = data
-            .iter()
-            .rev()
-            .fold(0u32, |all, byte| all << 8 | u32::from(*byte));
-        // With 4 bytes, a usage names its page itself.
-        let usage = if length == 4 {
-            value
-        } else {
-            page << 16 | value
+    descriptor::read(descriptor, |part| {
+        let input = match part {
+            Part::Input(input) if !input.is_constant() => input,
+            Part::Input(_) => return,
+            Part::Group(usages) => {
+                mouse |= usages.contains(MOUSE);
+                return;
+            }
         };
-        match (prefix >> 2 & 3, prefix >> 4) {
-            // Main items: input, output, feature. Only inputs take room in our reports.
-            (0, 8) => {
-                for i in 0..count {
-                    let usage = match (used, minimum) {
-                        (0, Some(first)) if maximum.is_none_or(|last| first + i <= last) => {
-                            first + i
-                        }
-                        (0, _) => 0,
-                        _ => usages[(i as usize).min(used - 1)],
+        for i in 0..input.count.min(MOST_VALUES) {
+            let Some(field) = input.field(i) else { return };
+            let is_ours = layout.x.size == 0 || layout.id == input.id;
+            if !is_ours {
+                return;
+            }
+            match input.usages.get(i) {
+                0x9_0001..=0x9_00FF if input.size == 1 && layout.buttons.size == 0 => {
+                    layout.buttons = Field {
+                        at: field.at,
+                        size: input.count.min(8) as u8,
                     };
-                    let constant = value & 1 != 0;
-                    let field = Field {
-                        at: (offset + i * size).try_into().ok()?,
-                        size: size.try_into().ok()?,
-                    };
-                    let is_ours = layout.x.size == 0 || layout.id == id;
-                    if constant || !is_ours {
-                        continue;
-                    }
-                    match usage {
-                        0x9_0001..=0x9_00FF if size == 1 && layout.buttons.size == 0 => {
-                            layout.buttons = Field {
-                                at: field.at,
-                                size: count.min(8) as u8,
-                            };
-                        }
-                        0x1_0030 if layout.x.size == 0 => {
-                            layout.x = field;
-                            layout.id = id;
-                            const RELATIVE: u32 = 1 << 2;
-                            layout.most = if value & RELATIVE == 0 { largest } else { 0 };
-                        }
-                        0x1_0031 if layout.y.size == 0 => layout.y = field,
-                        0x1_0038 if layout.wheel.size == 0 => layout.wheel = field,
-                        _ => {}
-                    }
                 }
-                offset += size * count;
-                (used, minimum, maximum) = (0, None, None);
+                0x1_0030 if layout.x.size == 0 => {
+                    layout.x = field;
+                    layout.id = input.id;
+                    layout.most = if input.is_relative() { 0 } else { input.most };
+                }
+                0x1_0031 if layout.y.size == 0 => layout.y = field,
+                0x1_0038 if layout.wheel.size == 0 => layout.wheel = field,
+                _ => {}
             }
-            (0, _) => {
-                mouse |= usages[..used].contains(&MOUSE);
-                (used, minimum, maximum) = (0, None, None);
-            }
-            // Global items.
-            (1, 0) => page = value,
-            (1, 2) => largest = value,
-            (1, 7) => size = value,
-            (1, 8) => {
-                id = value as u8;
-                offset = 0;
-            }
-            (1, 9) => count = value,
-            // Local items.
-            (2, 0) if used < MAX_USAGES => {
-                usages[used] = usage;
-                used += 1;
-            }
-            (2, 1) => minimum = Some(usage),
-            (2, 2) => maximum = Some(usage),
-            _ => {}
         }
-    }
+    })?;
     // Sticks of game controllers also have positions.
     let usable = layout.most == 0 || mouse;
     (usable && layout.x.size > 0 && layout.y.size > 0).then_some(layout)
@@ -153,17 +90,8 @@ pub fn layout(descriptor: &[u8]) -> Option<Layout> {
 impl Layout {
     /// `None` for other reports.
     pub fn read(&self, report: &[u8]) -> Option<Moved> {
-        let report = match self.id {
-            0 => report,
-            id => report.strip_prefix(&[id])?,
-        };
-        let bits = |field: Field| -> u32 {
-            (0..u16::from(field.size.min(32))).fold(0, |all, bit| {
-                let at = field.at + bit;
-                let byte = report.get(usize::from(at / 8)).copied().unwrap_or(0);
-                all | u32::from(byte >> (at % 8) & 1) << bit
-            })
-        };
+        let report = after_number(report, self.id)?;
+        let bits = |field: Field| field.read(report);
         let signed = |field: Field| -> i32 {
             match field.size {
                 0 => 0,
@@ -191,11 +119,11 @@ impl Layout {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A 2.4 GHz mouse: report 1, 5 buttons, 16-bit x and y, wheel.
-    const WIRELESS: [u8; 52] = [
+    pub const WIRELESS: [u8; 52] = [
         0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19,
         0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01,
         0x75, 0x03, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x75, 0x10, 0x95, 0x02, 0x81,

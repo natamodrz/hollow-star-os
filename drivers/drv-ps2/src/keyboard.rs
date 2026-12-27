@@ -1,7 +1,10 @@
 //! Translates scan codes (set 1) to key events, for the US layout with Polish letters.
 
 use libdelta::delta_abi::{
-    ARROW_SHIFT, KbdPacket, KeyCode, VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, encode_key_char, scancode,
+    ARROW_SHIFT, KbdPacket, KeyCode, MEDIA_NEXT, MEDIA_PLAY, MEDIA_PREVIOUS, MEDIA_STOP,
+    VOLUME_DOWN, VOLUME_MUTE, VOLUME_UP, encode_key_char,
+    power::{BRIGHTNESS_DOWN, BRIGHTNESS_UP},
+    scancode,
 };
 
 use crate::Queue;
@@ -162,7 +165,29 @@ impl Keyboard {
         }
     }
 
+    /// Keys that mean the same in all programs.
+    fn media(&mut self, code: u8) -> bool {
+        let (kind, what) = match code | scancode::E {
+            // Volume keys of laptops (F1 to F3 of a ThinkPad) and multimedia keyboards.
+            scancode::MUTE => (KeyCode::Volume, VOLUME_MUTE),
+            scancode::QUIETER => (KeyCode::Volume, VOLUME_DOWN),
+            scancode::LOUDER => (KeyCode::Volume, VOLUME_UP),
+            scancode::PLAY => (KeyCode::Media, MEDIA_PLAY),
+            scancode::STOP => (KeyCode::Media, MEDIA_STOP),
+            scancode::NEXT => (KeyCode::Media, MEDIA_NEXT),
+            scancode::PREVIOUS => (KeyCode::Media, MEDIA_PREVIOUS),
+            scancode::DARKER => (KeyCode::Brightness, BRIGHTNESS_DOWN),
+            scancode::BRIGHTER => (KeyCode::Brightness, BRIGHTNESS_UP),
+            _ => return false,
+        };
+        self.send(kind, what);
+        true
+    }
+
     fn press(&mut self, code: u8, extended: bool) {
+        if extended && self.media(code) {
+            return;
+        }
         let key = match (code, extended) {
             // Also with the Del of the number pad.
             (0x53, _) if self.ctrl && (self.alt || self.right_alt) => KeyCode::CtrlAltDel,
@@ -179,10 +204,6 @@ impl Keyboard {
             // F3 to F10, F11 and F12.
             (0x3D..=0x44, false) => return self.send(KeyCode::Function, code - 0x3D + 3),
             (0x57 | 0x58, false) => return self.send(KeyCode::Function, code - 0x57 + 11),
-            // Volume keys of laptops (F1 to F3 of a ThinkPad) and multimedia keyboards.
-            (0x20, true) => return self.send(KeyCode::Volume, VOLUME_MUTE),
-            (0x2E, true) => return self.send(KeyCode::Volume, VOLUME_DOWN),
-            (0x30, true) => return self.send(KeyCode::Volume, VOLUME_UP),
             (0x48, true) if self.right_alt => return self.send_char('↑'),
             (0x50, true) if self.right_alt => return self.send_char('↓'),
             (0x4B, true) if self.right_alt => return self.send_char('←'),

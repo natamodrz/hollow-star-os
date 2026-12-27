@@ -41,6 +41,7 @@ members = [
     "userland/libcrypto",
     "userland/libvulkan",
     "userland/libtouch",
+    "userland/libhid",
     "userland/libunpack",
     "compat-arm64",
     "compat-arm64/runner",
@@ -105,7 +106,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.193"
+version = "0.7.194"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

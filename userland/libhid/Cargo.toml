@@ -1,0 +1,9 @@
+[package]
+name = "libhid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Understands the reports of USB mice, tablets and multimedia keys"
+
+[dependencies]
+delta-abi = { path = "../delta-abi" }

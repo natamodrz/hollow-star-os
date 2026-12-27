@@ -11,5 +11,6 @@ test = false
 bench = false
 
 [dependencies]
+libhid = { path = "../../userland/libhid" }
 libdelta-ui = { path = "../../userland/libdelta-ui" }
 libdelta = { path = "../../userland/libdelta" }

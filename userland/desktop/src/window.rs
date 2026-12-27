@@ -201,6 +201,8 @@ pub struct Window {
     pub pointer_locked: bool,
     /// Also gets [`KeyCode::KeyDown`] and [`KeyCode::KeyUp`] (games, SDL).
     pub raw_keys: bool,
+    /// Plays music, and wants the keys for it.
+    pub media_keys: bool,
     /// Automatically activates Game Mode while this window is visible.
     pub game_mode: bool,
     /// What the program wants the pointer to look like.
@@ -256,6 +258,7 @@ impl Window {
             hovers: request.key_ch > 0,
             pointer_locked: false,
             raw_keys: request.key_ch > 0,
+            media_keys: false,
             game_mode: false,
             pointer: Shape::Program(Pointer::Arrow),
             parent: None,

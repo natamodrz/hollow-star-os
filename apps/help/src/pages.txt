@@ -9,6 +9,7 @@ Esc = Close a menu|Zamknij menu
 Volume keys|Klawisze głośności = Quieter, louder, mute|Ciszej, głośniej, wycisz
 Brightness keys, ☀ in the top bar|Klawisze jasności, ☀ na górnym pasku = Darker, brighter (laptops)|Ciemniej, jaśniej (laptopy)
 Right click|Prawy przycisk = Menu of a file or the desktop|Menu pliku lub pulpitu
+Media keys|Klawisze multimedialne = Play or pause, stop, other song, also when the Player is in the background|Graj lub pauza, stop, inny utwór, także gdy Odtwarzacz jest w tle
 [Windows|Okna]
 icon = windows
 Alt + Tab = Next window|Następne okno

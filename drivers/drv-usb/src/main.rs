@@ -6,7 +6,6 @@
 
 mod bus;
 mod ehci;
-mod hid;
 mod host;
 mod input;
 mod ohci;

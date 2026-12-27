@@ -33,7 +33,7 @@ hollow-star-os/
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
 │   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net with the firewall (firewall.rs)
 │   ├── drv-sd/               # Ring-3 driver for memory card readers (SD standard, Realtek RTS5227)
-│   ├── drv-usb/              # Ring-3 driver for USB keyboards, mice, disks and hubs
+│   ├── drv-usb/              # Ring-3 driver for USB keyboards (also multimedia keys), mice, disks and hubs
 │   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files, memory for its graphics processor (desktop and 3D)
 │   ├── drv-power/            # Ring-3 server for the battery and the brightness of the screen (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
@@ -78,6 +78,7 @@ hollow-star-os/
 │   ├── libgl/                # OpenGL ES 1.0 drawn by the processor, or by the Mac of a virtual machine (remote.rs)
 │   ├── libcrypto/            # SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, Ed25519 (only checking), Argon2id (argon2.rs, blake2.rs), RSA, ECDSA P-256/P-384, X.509, TLS 1.3 client
 │   ├── libvulkan/            # Software subset of Vulkan 1.0 over libgl (TBA-23)
+│   ├── libhid/               # Reports of USB mice, tablets and multimedia keys
 │   ├── libtouch/             # Fingers on touchpads of Synaptics, Elantech and ALPS
 │   ├── libunpack/            # Unpacks tar, gzip and xz (tests/make.py makes its samples)
 │   ├── libvector/            # Smooth shapes and icons in any size

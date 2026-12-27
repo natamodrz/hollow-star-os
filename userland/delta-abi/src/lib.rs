@@ -959,6 +959,9 @@ pub const DESKTOP_POLL_RAW: u32 = 32;
 /// `height` is a window whose picture from [`DESKTOP_PRESENT_LATER`] is on the screen now; it may come
 /// with an event, or alone ([`KeyCode::None`]).
 pub const DESKTOP_POLL_ALL: u32 = 64;
+/// `flags` value for [`MSG_DESKTOP_POLL_KEY`]: deliver [`KeyCode::Media`], also in the background
+/// (Standard edition).
+pub const DESKTOP_POLL_MEDIA: u32 = 128;
 /// `flags` value for [`MSG_DESKTOP_PRESENT`]: answer at once. [`DESKTOP_POLL_ALL`] tells when the
 /// picture is on the screen (Standard edition).
 pub const DESKTOP_PRESENT_LATER: u32 = 1;
@@ -1986,6 +1989,10 @@ pub enum KeyCode {
     /// [`power::BRIGHTNESS_DOWN`] or [`power::BRIGHTNESS_UP`]. Programs in the system tray get it
     /// after every change, with the new brightness in percent. Standard edition.
     Brightness = 85,
+    /// A key to control music (`ch` = [`MEDIA_PLAY`], [`MEDIA_STOP`], [`MEDIA_NEXT`] or
+    /// [`MEDIA_PREVIOUS`]). Only for a window that polls with [`DESKTOP_POLL_MEDIA`], also if
+    /// another one has the keyboard. Standard edition.
+    Media = 86,
 }
 
 /// `ch` of [`KeyCode::Volume`]. Standard edition.
@@ -1994,6 +2001,15 @@ pub const VOLUME_MUTE: u8 = 0;
 pub const VOLUME_DOWN: u8 = 1;
 /// `ch` of [`KeyCode::Volume`]. Standard edition.
 pub const VOLUME_UP: u8 = 2;
+
+/// `ch` of [`KeyCode::Media`]: plays or pauses. Standard edition.
+pub const MEDIA_PLAY: u8 = 0;
+/// `ch` of [`KeyCode::Media`]. Standard edition.
+pub const MEDIA_STOP: u8 = 1;
+/// `ch` of [`KeyCode::Media`]. Standard edition.
+pub const MEDIA_NEXT: u8 = 2;
+/// `ch` of [`KeyCode::Media`]. Standard edition.
+pub const MEDIA_PREVIOUS: u8 = 3;
 
 /// [`DesktopPacket::arg`] in the answer to `MSG_DESKTOP_PRESENT` if a window hides the changed part
 /// of the desktop. Standard edition.
@@ -2054,6 +2070,7 @@ impl KeyCode {
             83 => Self::Presented,
             84 => Self::CtrlAltDel,
             85 => Self::Brightness,
+            86 => Self::Media,
             _ => Self::None,
         }
     }
@@ -3085,10 +3102,10 @@ mod tests {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
         assert_eq!(KeyCode::from_u8(28), KeyCode::None);
-        for raw in 64..=85 {
+        for raw in 64..=86 {
             assert_eq!(KeyCode::from_u8(raw) as u8, raw);
         }
-        assert_eq!(KeyCode::from_u8(86), KeyCode::None);
+        assert_eq!(KeyCode::from_u8(87), KeyCode::None);
     }
 
     #[test]

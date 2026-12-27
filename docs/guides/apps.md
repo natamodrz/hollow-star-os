@@ -58,6 +58,9 @@ Good habits, which the desktop's own programs follow:
 - `Esc` closes dialogs; `F1` belongs to the program.
 - A program that would lose something opens its window with `Window::asking`: the × then sends
   `Event::Key(KeyCode::CloseWindow, _)`, and the program asks before it ends (see `apps/terminal/src/ask.rs`).
+- A program that plays something sets `window.media_keys = true` and gets
+  `Event::Key(KeyCode::Media, code)` for play, stop, next and previous, also in the background
+  (see `apps/player`).
 - Show the keys at the bottom: `[Up, Down] Choose`.
 
 ### 3. Make your own

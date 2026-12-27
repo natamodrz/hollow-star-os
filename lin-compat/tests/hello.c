@@ -156,6 +156,16 @@ static void test_simple(void) {
     check((info[3] >> 32 & 0170000) == 0100000 && (unsigned)info[2] == 1, "statx of a file");
     /* seccomp, also the older way with prctl. */
     check(call(317, 1, 0, 0, 0, 0, 0) == -22 && call(157, 22, 2, 0, 0, 0, 0) == -22, "no filters");
+    /* Namespaces: clone, unshare and setns. */
+    check(call(56, 0x10000011, 0, 0, 0, 0, 0) == -22 && call(272, 0x10000000, 0, 0, 0, 0, 0) == -22
+              && !call(272, 0x400, 0, 0, 0, 0, 0) && call(308, 1, 0, 0, 0, 0, 0) == -22
+              && call(308, 999, 0, 0, 0, 0, 0) == -9,
+          "no namespaces");
+    /* name_to_handle_at and open_by_handle_at. */
+    check(call(303, -100, (long)first, (long)info, (long)&place, 0, 0) == -95
+              && call(303, -100, (long)second, (long)info, (long)&place, 0, 0) == -2
+              && call(304, -100, (long)info, 0, 0, 0, 0) == -116,
+          "no handles of files");
     fd = call(OPEN, (long)first, 0, 0, 0, 0, 0);
     word into[4] = {(word)text, 5, (word)more, 10};
     check(call(READV, fd, (long)into, 2, 1, 0, 0) == 10 && text[0] == 'e' && more[4] == 'd', "preadv2");

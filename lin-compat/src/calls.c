@@ -73,10 +73,23 @@ static long change_mask(struct frame *frame, int how, const unsigned long *new,
     return 0;
 }
 
+/* Flags of `clone`, `unshare` and `setns` for new namespaces: mounts, control groups, names, IPC,
+ * users, processes and networks. There are none, as in a Linux built without them. */
+#define NAMESPACES 0x7E020000ul
+
+/* `unshare`. One process with one thread shares its folder, files and semaphores with nobody. */
+static long unshare_parts(unsigned long flags) {
+    enum { FOLDER = 0x200, FILES = 0x400, SEMAPHORES = 0x40000 };
+    if (flags & ~(unsigned long)(FOLDER | FILES | SEMAPHORES)) return -EINVAL;
+    return flags && threads_used ? -EINVAL : 0;
+}
+
 /* `fork`, `vfork` and `clone`. */
 static long new_process(struct frame *frame, unsigned long flags, uintptr_t stack,
                         int *parent_id, int *child_id, uintptr_t thread_pointer) {
     enum { VM = 0x100, VFORK = 0x4000, THREAD = 0x10000, SET_POINTER = 0x80000, PARENT = 0x100000, CHILD = 0x1000000 };
+    /* A program must not believe that its child is locked in. */
+    if (flags & NAMESPACES) return -EINVAL;
     if (flags & THREAD) return new_thread(frame, flags, stack, parent_id, child_id, thread_pointer);
     if ((flags & VM) && !(flags & VFORK)) return -ENOSYS;
     int child = fork();
@@ -484,6 +497,16 @@ static long call(struct frame *f) {
     /* seccomp: as Linux built without filters. A program must not believe that it has locked itself
      * in; libseccomp, and with it man-db, goes on without a filter. */
     case 317: return -EINVAL;
+    case 272: return unshare_parts(a);
+    case 303: { /* name_to_handle_at: our disks have no lasting names for files. */
+        enum { NO_FOLLOW = 0x100, FOLLOW = 0x400, EMPTY = 0x1000 };
+        struct linux_stat info;
+        if (e & ~(unsigned long)(FOLLOW | EMPTY)) return -EINVAL;
+        long error = linux_stat(a, P(b), &info, (e & EMPTY) | (e & FOLLOW ? 0 : NO_FOLLOW));
+        return error ? error : -EOPNOTSUPP;
+    }
+    case 304: return -ESTALE; /* open_by_handle_at: so nobody can have one */
+    case 308: return fcntl(a, F_GETFD) < 0 ? -EBADF : -EINVAL; /* setns */
     case 158: { /* arch_prctl */
         enum { SET_FS = 0x1002 };
         return a == SET_FS ? delta_call(FOREIGN, FOREIGN_THREAD_POINTER, b, 0, 0) : -EINVAL;

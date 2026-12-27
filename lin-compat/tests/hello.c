@@ -90,6 +90,20 @@ static void test_lock(void) {
     check(!call(CAPGET, (long)version, (long)sets, 0, 0, 0, 0), "capget");
 }
 
+/* The user and the group for files: each call gives the one before. */
+static void test_file_ids(void) {
+    enum { GETUID = 102, GETGID = 104, SET_USER = 122, SET_GROUP = 123 };
+    long user = call(GETUID, 0, 0, 0, 0, 0, 0), group = call(GETGID, 0, 0, 0, 0, 0, 0);
+    /* Only user 0 may take another one. */
+    long other = user ? user : 5, others = user ? group : group + 6;
+    check(call(SET_USER, user + 5, 0, 0, 0, 0, 0) == user, "setfsuid");
+    check(call(SET_USER, -1, 0, 0, 0, 0, 0) == other, "setfsuid is remembered");
+    check(call(SET_USER, user, 0, 0, 0, 0, 0) == other, "setfsuid back");
+    check(call(SET_GROUP, group + 6, 0, 0, 0, 0, 0) == group, "setfsgid");
+    check(call(SET_GROUP, -1, 0, 0, 0, 0, 0) == others, "setfsgid is remembered");
+    check(call(SET_GROUP, group, 0, 0, 0, 0, 0) == others, "setfsgid back");
+}
+
 /* A pseudoterminal opened by name, as `apt` does. */
 static void test_terminal(void) {
     enum { READ = 0, WRITE = 1, OPEN = 2, CLOSE = 3, IOCTL = 16 };
@@ -134,6 +148,7 @@ __attribute__((used)) static void start(word *stack) {
     test_terminal();
     test_close_range();
     test_lock();
+    test_file_ids();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

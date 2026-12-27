@@ -182,6 +182,14 @@ static long give_ids(int id, int *real, int *effective, int *saved) {
     return 0;
 }
 
+/* `setfsuid` and `setfsgid` give the number before and no errors, so programs ask twice whether it
+ * was changed. Rights are checked by the system at every file, as for `setuid`. */
+static long change_file_id(int *now, int own, int wanted) {
+    int before = *now < 0 ? own : *now;
+    if (wanted >= 0 && (!user(getuid()) || wanted == own)) *now = wanted;
+    return before;
+}
+
 /* User 0 has all the rights that Linux knows, others none. */
 static long linux_capget(uint32_t *version, uint32_t *sets) {
     enum { FIRST = 0x19980330, SECOND = 0x20071026, THIRD = 0x20080522 };
@@ -379,6 +387,14 @@ static long call(struct frame *f) {
     case 112: return result(setsid());
     case 115: return 0; /* getgroups: none */
     case 121: return result(getpgid(a));
+    case 122: {
+        static int file_user = -1;
+        return change_file_id(&file_user, user(getuid()), a);
+    }
+    case 123: {
+        static int file_group = -1;
+        return change_file_id(&file_group, user(getgid()), a);
+    }
     case 124: return getpgrp();
     case 125: return linux_capget(P(a), P(b));
     case 126: return user(getuid()) ? -EPERM : 0; /* capset */

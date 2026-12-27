@@ -1,8 +1,9 @@
 //! Secondary CPU start-up and cross-CPU rescheduling.
 
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use hal_core::{CpuTopology, LocalIrq, MAX_CPUS};
+use sched_core::Scheduler;
 
 use crate::arch::ap_boot;
 use crate::{arch, board, irq, sched};
@@ -10,11 +11,32 @@ use crate::{arch, board, irq, sched};
 /// Ticks to wait for a CPU to come up before giving up on it.
 const START_TIMEOUT_TICKS: u64 = 20;
 const CALIBRATION_TICKS: u64 = 5;
+/// How long a CPU without work looks for some before it sleeps: 50 to 100 microseconds. Most
+/// answers of the servers take less.
+const LOOK_CYCLES: u64 = 150_000;
 
 /// Hardware IDs by CPU number, for interrupts between CPUs.
 static HW_IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static ONLINE: AtomicUsize = AtomicUsize::new(1);
 static TIMER_PERIOD: AtomicU32 = AtomicU32::new(0);
+
+/// How an idle CPU hears of work.
+struct Idle {
+    /// It had work since it looked for some without success. Else it sleeps at once, so that a quiet
+    /// system uses no power for looking.
+    was_busy: AtomicBool,
+    /// It looks at `called`, as long as it runs its idle thread.
+    looks: AtomicBool,
+    called: AtomicBool,
+}
+
+static IDLE: [Idle; MAX_CPUS] = [const {
+    Idle {
+        was_busy: AtomicBool::new(false),
+        looks: AtomicBool::new(false),
+        called: AtomicBool::new(false),
+    }
+}; MAX_CPUS];
 
 /// Number of running CPUs. Their numbers are `0..online()`.
 pub fn online() -> usize {
@@ -91,14 +113,53 @@ pub extern "C" fn ap_main(cpu: usize) -> ! {
     sched::idle_loop()
 }
 
-/// Makes `cpu` reschedule as soon as it accepts interrupts. Call with interrupts disabled.
-/// Without a per-CPU interrupt controller, the next timer tick does it.
-pub fn kick(cpu: Option<usize>) {
-    if let Some(cpu) = cpu
-        && let Some(local) = board::local_irq()
-    {
+/// Makes `cpu` reschedule as soon as it accepts interrupts. Call with interrupts disabled and the
+/// scheduler locked. Without a per-CPU interrupt controller, the next timer tick does it.
+///
+/// Two programs that wait for each other on two CPUs, such as one that uses files and the file
+/// server, would need two interrupts for each request. In virtual machines each takes longer than
+/// the request itself, so a CPU that looks for work just finds a mark.
+pub fn kick(sched: &Scheduler, cpu: Option<usize>) {
+    let Some(cpu) = cpu else {
+        return;
+    };
+    if sched.is_idle(cpu) {
+        let idle = &IDLE[cpu];
+        // The CPU does the opposite: it stops looking, then checks for a call. In this order one
+        // of the two always sees the other.
+        idle.called.store(true, Ordering::SeqCst);
+        if idle.looks.load(Ordering::SeqCst) {
+            return;
+        }
+    }
+    if let Some(local) = board::local_irq() {
         local.send_ipi(HW_IDS[cpu].load(Ordering::Relaxed), irq::VECTOR_RESCHEDULE);
     }
+}
+
+/// Another thread begins to run on this CPU.
+pub fn switched(cpu: usize) {
+    IDLE[cpu].was_busy.store(true, Ordering::Relaxed);
+}
+
+/// For the idle thread: looks for work for a short time. Returns whether there may be some; if not,
+/// an interrupt tells.
+pub fn look_for_work() -> bool {
+    let idle = &IDLE[arch::cpu_index()];
+    // Without other CPUs only interrupts bring work.
+    if online() > 1 && idle.was_busy.load(Ordering::Relaxed) {
+        idle.looks.store(true, Ordering::SeqCst);
+        let start = arch::cycles();
+        while !idle.called.load(Ordering::Relaxed) {
+            if arch::cycles().wrapping_sub(start) > LOOK_CYCLES {
+                idle.was_busy.store(false, Ordering::Relaxed);
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        idle.looks.store(false, Ordering::SeqCst);
+    }
+    idle.called.swap(false, Ordering::SeqCst)
 }
 
 /// Stops all other CPUs for good, whatever they do. They come to the panic handler, which lets

@@ -408,29 +408,5 @@ fn settle(root: &str) -> Result<()> {
         let _ = writeln!(name);
         batch.write(&joined(root, "etc/debian_chroot")?, name.as_bytes())?;
     }
-    ask_in_plain_text(root, &mut batch)?;
     batch.finish()
-}
-
-/// Nothing that shows windows in a terminal is in a small Debian, and debconf would say so each time.
-fn ask_in_plain_text(root: &str, batch: &mut Batch) -> Result<()> {
-    const OLD: &str = "\nValue: Dialog\n";
-    const NEW: &str = "\nValue: Teletype\n";
-    let path = joined(root, "var/cache/debconf/config.dat")?;
-    let Ok(old) = fs::read(&path) else {
-        return Ok(());
-    };
-    let Ok(text) = core::str::from_utf8(&old) else {
-        return Ok(());
-    };
-    let more = text.matches(OLD).count() * (NEW.len() - OLD.len());
-    let mut new = Shm::new(text.len() + more)?;
-    let mut len = 0;
-    for (number, part) in text.split(OLD).enumerate() {
-        for piece in [if number > 0 { NEW } else { "" }, part] {
-            new[len..len + piece.len()].copy_from_slice(piece.as_bytes());
-            len += piece.len();
-        }
-    }
-    batch.write(&path, &new[..len])
 }

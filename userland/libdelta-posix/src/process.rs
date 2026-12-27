@@ -13,7 +13,7 @@ use libdelta::{Shm, fs, net, spawn_elf_with, uptime_ms};
 use crate::files::{self, Fd, MOST};
 use crate::info::{self, Timespec};
 use crate::path::Path;
-use crate::{Global, fail, pipe};
+use crate::{Global, fail, memory, pipe};
 
 /// The start information of a new program, as the kernel takes it.
 struct Info {
@@ -31,9 +31,104 @@ impl Write for Info {
     }
 }
 
-impl Info {
-    fn zero(&mut self) -> fmt::Result {
-        self.write_str("\0")
+/// Counts the bytes that would be written.
+struct Count(usize);
+
+impl Write for Count {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+/// Writes to memory of the right size.
+struct Room<'a>(&'a mut [u8]);
+
+impl Write for Room<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = core::mem::take(&mut self.0);
+        let (place, rest) = room.split_at_mut_checked(text.len()).ok_or(fmt::Error)?;
+        place.copy_from_slice(text.as_bytes());
+        self.0 = rest;
+        Ok(())
+    }
+}
+
+const E2BIG: isize = -7;
+const ENOEXEC: isize = -8;
+/// Most bytes of arguments and variables together, as `sysconf(_SC_ARG_MAX)` says.
+const LONGEST: usize = 2 << 20;
+/// Which arguments are empty, as numbers with `,` behind them: an empty text ends the list.
+pub const EMPTY: &str = "DELTA_EMPTY=";
+/// The shared memory with everything, if it is more than the kernel hands over.
+pub const MORE: &str = "DELTA_MORE=";
+
+/// What a new program finds when it starts.
+struct Texts<'a> {
+    argv: *const *const c_char,
+    envp: *const *const c_char,
+    /// Descriptors that it opens itself.
+    opened: &'a str,
+    plan: &'a [Option<Fd>; MOST],
+}
+
+impl Texts<'_> {
+    /// Writes arguments, a zero, variables and a zero. If all of it is in the memory `more`, only
+    /// what the program needs to find that, and its name.
+    ///
+    /// # Safety
+    /// `argv` and `envp` are C arrays of strings.
+    unsafe fn write(&self, out: &mut impl Write, more: Option<u32>) -> fmt::Result {
+        // SAFETY: the caller's promise.
+        let arguments = || unsafe { strings(self.argv) }.map(CStr::to_str);
+        let shown = if more.is_some() { 1 } else { usize::MAX };
+        for argument in arguments().take(shown) {
+            let argument = argument.map_err(|_| fmt::Error)?;
+            if !argument.is_empty() {
+                write!(out, "{argument}\0")?;
+            }
+        }
+        out.write_char('\0')?;
+        if let Some(id) = more {
+            return write!(out, "{MORE}{id}\0\0");
+        }
+        // SAFETY: the caller's promise.
+        for variable in unsafe { strings(self.envp) } {
+            let variable = variable.to_str().map_err(|_| fmt::Error)?;
+            let own = ["DELTA_FDS=", "PWD=", EMPTY, MORE];
+            if !variable.is_empty() && !own.iter().any(|name| variable.starts_with(name)) {
+                write!(out, "{variable}\0")?;
+            }
+        }
+        if arguments().any(|argument| argument == Ok("")) {
+            out.write_str(EMPTY)?;
+            for (number, argument) in arguments().enumerate() {
+                if argument == Ok("") {
+                    write!(out, "{number},")?;
+                }
+            }
+            out.write_char('\0')?;
+        }
+        write!(out, "PWD={}\0DELTA_FDS=", info::current().as_str())?;
+        files::describe(self.plan, out);
+        write!(out, "{}\0\0", self.opened)
+    }
+
+    /// Writes everything to new shared memory.
+    ///
+    /// # Safety
+    /// As [`Self::write`].
+    unsafe fn in_memory(&self) -> Result<u32, isize> {
+        let mut count = Count(0);
+        // SAFETY: the caller's promise.
+        unsafe { self.write(&mut count, None) }.map_err(|_| code::EINVAL)?;
+        if count.0 > LONGEST {
+            return Err(E2BIG);
+        }
+        memory::filled(count.0, |room| {
+            // SAFETY: the caller's promise. The size is right.
+            let _ = unsafe { self.write(&mut Room(room), None) };
+        })
     }
 }
 
@@ -82,6 +177,9 @@ unsafe fn strings<'a>(list: *const *const c_char) -> impl Iterator<Item = &'a CS
 struct Start {
     program: Shm,
     info: Info,
+    /// The memory with its arguments and variables, if they are long. This program has a use of it
+    /// too, until [`Self::share_pipes`].
+    more: Option<u32>,
     plan: [Option<Fd>; MOST],
     file: Path,
 }
@@ -89,7 +187,15 @@ struct Start {
 impl Start {
     /// The ends of pipes that the program gets.
     fn pipes(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
-        files::ends_of(self.plan)
+        files::ends_of(self.plan).chain(self.more.map(|id| (id, false)))
+    }
+
+    /// Makes the uses of pipes for the program.
+    fn share_pipes(&self) {
+        self.pipes().for_each(|(id, write)| pipe::share(id, write));
+        if let Some(id) = self.more {
+            pipe::close(id, false);
+        }
     }
 
     /// The sockets that the program gets.
@@ -127,6 +233,10 @@ unsafe fn prepare(
         file = path.join("exec").ok_or(code::EINVAL)?;
     }
     let program = fs::read(file.as_str())?;
+    // Shells then read it themselves, as a script.
+    if !program.starts_with(b"\x7fELF") {
+        return Err(ENOEXEC);
+    }
     // What each descriptor of the new program is.
     let (mut plan, mut private) = files::current_plan();
     let mut opened = Info {
@@ -178,40 +288,35 @@ unsafe fn prepare(
     if stays {
         files::share_files(&plan);
     }
+    let texts = Texts {
+        argv,
+        envp,
+        opened: core::str::from_utf8(&opened.bytes[..opened.len]).map_err(|_| code::EINVAL)?,
+        plan: &plan,
+    };
     let mut info = Info {
         bytes: [0; START_INFO_MAX],
         len: 0,
     };
-    let written = (|| -> fmt::Result {
-        // SAFETY: the caller passes C arrays of strings.
-        for argument in unsafe { strings(argv) } {
-            info.write_str(argument.to_str().map_err(|_| fmt::Error)?)?;
-            info.zero()?;
-        }
-        info.zero()?;
-        // SAFETY: as above.
-        for variable in unsafe { strings(envp) } {
-            let variable = variable.to_str().map_err(|_| fmt::Error)?;
-            if !variable.starts_with("DELTA_FDS=") && !variable.starts_with("PWD=") {
-                info.write_str(variable)?;
-                info.zero()?;
+    // SAFETY: the caller passes C arrays of strings.
+    let more = match unsafe { texts.write(&mut info, None) } {
+        Ok(()) => None,
+        Err(_) => {
+            // SAFETY: as above.
+            let id = unsafe { texts.in_memory() }?;
+            info.len = 0;
+            // SAFETY: as above.
+            if unsafe { texts.write(&mut info, Some(id)) }.is_err() {
+                pipe::close(id, false);
+                return Err(E2BIG);
             }
+            Some(id)
         }
-        write!(info, "PWD={}", info::current().as_str())?;
-        info.zero()?;
-        info.write_str("DELTA_FDS=")?;
-        files::describe(&plan, &mut info);
-        let opened = core::str::from_utf8(&opened.bytes[..opened.len]).map_err(|_| fmt::Error)?;
-        info.write_str(opened)?;
-        info.zero()?;
-        info.zero()
-    })();
-    if written.is_err() {
-        return Err(-7);
-    }
+    };
     Ok(Start {
         program,
         info,
+        more,
         plan,
         file,
     })
@@ -236,7 +341,7 @@ pub unsafe extern "C" fn __delta_spawn(
         Err(error) => return error as c_int,
     };
     // The new program gets its own ends of the pipes, and its own uses of the sockets.
-    start.pipes().for_each(|(id, write)| pipe::share(id, write));
+    start.share_pipes();
     start.sockets().for_each(|id| {
         let _ = net::share(id);
     });
@@ -394,7 +499,7 @@ pub unsafe extern "C" fn execve(
     };
     files::flush_out();
     // The new program gets its own ends of the pipes, and this one lets go of its own.
-    start.pipes().for_each(|(id, write)| pipe::share(id, write));
+    start.share_pipes();
     files::pipe_ends().for_each(|(id, write)| pipe::close(id, write));
     start.sockets().for_each(|id| {
         let _ = net::share(id);
@@ -415,12 +520,12 @@ pub unsafe extern "C" fn execve(
     fail(error)
 }
 
-/// Seconds since 1970 from the clock of the PC, or since the start without one.
-/// Milliseconds since 1970. The clock chip only has whole seconds, so its time is tied to the
-/// uptime clock: the time moves on smoothly inside a second and never goes back, which waits
-/// with a deadline (`pthread_cond_timedwait`, `sem_timedwait`) need. The clock chip is read
-/// again every second, and a change of the clock (settings, NTP) is followed when the two differ
-/// by more than a second.
+/// Milliseconds since 1970, or since the start without a clock. The clock chip only has whole
+/// seconds, so `svc.clock` finds out where they begin, and this ties the time to the uptime clock:
+/// it moves on smoothly and never goes back, also from one program to the next, which waits with a
+/// deadline (`pthread_cond_timedwait`, `sem_timedwait`) and the times of files need. It is compared
+/// again every second, and a change of the clock (settings, NTP) is followed when the two differ by
+/// more than a second.
 pub fn realtime_ms() -> i64 {
     const UNSET: i64 = i64::MIN;
     static OFFSET: AtomicI64 = AtomicI64::new(UNSET);
@@ -429,37 +534,22 @@ pub fn realtime_ms() -> i64 {
     let mut offset = OFFSET.load(Ordering::Relaxed);
     if offset == UNSET || up.saturating_sub(CHECKED.load(Ordering::Relaxed)) >= 1000 {
         CHECKED.store(up, Ordering::Relaxed);
-        let chip = now().saturating_mul(1000);
-        let guess = offset.wrapping_add(up as i64);
-        // The chip shows the second that began; the time may be up to a second further.
-        if offset == UNSET || guess < chip - 1000 || guess > chip + 2000 {
-            offset = chip - up as i64;
+        let told = libdelta::exact_clock().map_or(0, |(clock, ms)| {
+            // Since the driver has answered, time went on.
+            libdelta::unix_time(&clock) * 1000 + i64::from(ms) - uptime_ms() as i64
+        });
+        // It learns the start of a second better and better, so a little more is no change back.
+        if offset == UNSET || told > offset || told < offset - 1000 {
+            offset = told;
             OFFSET.store(offset, Ordering::Relaxed);
         }
     }
     offset + up as i64
 }
 
+/// Seconds since 1970, or since the start without a clock.
 pub fn now() -> i64 {
-    let Some(clock) = libdelta::clock() else {
-        return (uptime_ms() / 1000) as i64;
-    };
-    let (year, month, day) = (
-        i64::from(clock.year),
-        i64::from(clock.month),
-        i64::from(clock.day),
-    );
-    // Days since 1970 of the civil date (proleptic Gregorian).
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let of_era = y - era * 400;
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let of_era_days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    let days = era * 146_097 + of_era_days - 719_468;
-    days * 86400
-        + i64::from(clock.hour) * 3600
-        + i64::from(clock.minute) * 60
-        + i64::from(clock.second)
+    realtime_ms().div_euclid(1000)
 }
 
 /// # Safety

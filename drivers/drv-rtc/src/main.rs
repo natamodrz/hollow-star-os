@@ -10,7 +10,9 @@ use libdelta::delta_abi::{
     ClockPacket, IpcMessage, MSG_CLOCK_ACK, MSG_CLOCK_SET, MSG_CLOCK_SYNC_INFO, SVC_CLOCK,
     pack_msg, unpack_msg,
 };
-use libdelta::{Result, port_create, port_recv, port_reply, service_register};
+use libdelta::{
+    Result, port_create, port_recv, port_reply, service_register, unix_time, uptime_ms,
+};
 
 const INDEX: u16 = 0x70;
 const DATA: u16 = 0x71;
@@ -35,6 +37,7 @@ fn serve() -> Result<()> {
     let port = port_create(8)?;
     service_register(SVC_CLOCK, port)?;
     let mut last_ntp_sync: Option<ClockPacket> = None;
+    let mut seconds = Seconds::default();
     loop {
         let msg = port_recv(port)?;
         let reply = match msg.tag {
@@ -54,11 +57,39 @@ fn serve() -> Result<()> {
                 None => IpcMessage::new(MSG_CLOCK_ACK),
             },
             _ => match time() {
-                Some(time) => pack_msg(MSG_CLOCK_ACK, &time),
+                Some(time) => {
+                    let mut reply = pack_msg(MSG_CLOCK_ACK, &time);
+                    reply.flags = seconds.part(unix_time(&time) * 1000, uptime_ms() as i64);
+                    reply
+                }
                 None => IpcMessage::new(MSG_CLOCK_ACK),
             },
         };
         let _ = port_reply(&msg, &reply);
+    }
+}
+
+/// When the seconds of the clock begin. The chip does not say it, but every look at it gives two
+/// limits for the difference between its time and the uptime, which come closer to each other.
+#[derive(Default)]
+struct Seconds {
+    /// The time of day minus the uptime is at least this, and what programs get. It only grows, so
+    /// that the time never goes back.
+    least: i64,
+    most: i64,
+}
+
+impl Seconds {
+    /// The milliseconds since the second `chip` (in ms) began, at the uptime `up`.
+    fn part(&mut self, chip: i64, up: i64) -> u32 {
+        let (least, most) = (chip - up, chip + 999 - up);
+        (self.least, self.most) = (self.least.max(least), self.most.min(most));
+        if self.least > self.most {
+            // The first look, a clock that was set, or one that goes slower than the uptime.
+            let near = self.least - most < 500 && self.least >= most;
+            (self.least, self.most) = if near { (most, most) } else { (least, most) };
+        }
+        (self.least - least).clamp(0, 999) as u32
     }
 }
 

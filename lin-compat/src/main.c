@@ -157,8 +157,9 @@ static uintptr_t push_text(uintptr_t *top, const char *text) {
  * Returns the stack pointer. */
 static uintptr_t fill_stack(uintptr_t top, int count, char **arguments, const struct loaded *program,
                             uintptr_t linker) {
-    /* A note of our C library for its own programs. */
+    /* Notes of our C library for its own programs. */
     unsetenv("DELTA_FDS");
+    unsetenv("DELTA_EMPTY");
     size_t variables = 0;
     while (environ[variables]) variables++;
     size_t words = 1 + count + 1 + variables + 1 + 2 * 16 + 2;
@@ -216,9 +217,7 @@ int is_linux_program(const char *path) {
 
 /* Another program in the same process. One for Linux needs this one again. */
 long linux_execve(const char *path, char **arguments, char **variables) {
-    enum { MOST = 256 };
     char real[PATH_LENGTH], line[PATH_LENGTH] = {0};
-    static char *all[MOST + 8];
     long kind = find_file(AT_FDCWD, path, 1, real);
     if (kind < 0) return kind;
     if (kind == MISSING) return -ENOENT;
@@ -231,7 +230,10 @@ long linux_execve(const char *path, char **arguments, char **variables) {
         close(fd);
         if (n < 2 || line[0] != '#' || line[1] != '!') return result(execve(real, arguments, variables));
     }
-    int n = 0;
+    size_t count = 0, n = 0;
+    while (arguments && arguments[count]) count++;
+    char **all = malloc((count + 8) * sizeof *all);
+    if (!all) return -ENOMEM;
     all[n++] = "linux";
     if (line[0]) {
         /* A script: its interpreter, at most one argument, then the script. */
@@ -247,17 +249,16 @@ long linux_execve(const char *path, char **arguments, char **variables) {
         all[n++] = arguments && arguments[0] ? arguments[0] : (char *)path;
         all[n++] = real;
     }
-    for (int i = 1; arguments && arguments[0] && arguments[i]; i++) {
-        if (n >= MOST) return -E2BIG;
-        all[n++] = arguments[i];
-    }
+    for (size_t i = 1; i < count; i++) all[n++] = arguments[i];
     all[n] = 0;
     /* This program: where a package puts it, or where it was started from. */
-    static const char *places[] = {"/system/bin/linux", "/user/bin/linux"};
-    for (int i = 0; i < 2; i++)
-        if (!access(places[i], F_OK)) return result(execve(places[i], all, variables));
     extern const char *delta_program_path(void);
-    return result(execve(delta_program_path(), all, variables));
+    const char *places[] = {"/system/bin/linux", "/user/bin/linux", delta_program_path()};
+    int place = 0;
+    while (place < 2 && access(places[place], F_OK)) place++;
+    long error = result(execve(places[place], all, variables));
+    free(all);
+    return error;
 }
 
 static int fail(const char *path, long error) {
@@ -320,6 +321,10 @@ static void prepare_system(void) {
     int mesa = wish && !strcmp(wish, "mesa");
     if (!getenv("LD_LIBRARY_PATH"))
         setenv("LD_LIBRARY_PATH", mesa ? OWN_FILES "/glx" : OWN_FILES "/glx:" OWN_FILES, 1);
+    /* The questions of Debian's packages: without `whiptail` and `dialog` debconf complains in each of
+     * them that it cannot show windows, so it shall ask in plain text at once. */
+    if (has("/usr/share/debconf/confmodule") && !has("/usr/bin/whiptail") && !has("/usr/bin/dialog"))
+        setenv("DEBIAN_FRONTEND", "teletype", 0);
     /* Settings for our Bash, which would set the old PATH again. */
     unsetenv("BASH_ENV");
     unsetenv("ENV");
@@ -381,15 +386,17 @@ int main(int count, char **arguments) {
     static char *full[] = {"linux", "/bin/sh", OWN_FILES "/debian-full", 0};
     /* The first package manager that the system has. */
 #define HAS "has() { command -v $1 > /dev/null; }\n"
+/* First what an update left behind that did not come to its end, else apt refuses to do more. */
+#define APT "if has apt-get; then dpkg --configure -a; apt-get update && apt-get -f install && apt-get "
 #define NONE "else echo 'linux: no known package manager is in this system' >&2; exit 1; fi\n"
-    static char update[] = HAS "if has apt-get; then apt-get update && apt-get dist-upgrade\n"
+    static char update[] = HAS APT "dist-upgrade\n"
                                "elif has apk; then apk upgrade -U\n"
                                "elif has dnf; then dnf upgrade\n"
                                "elif has pacman; then pacman -Syu\n"
                                "elif has zypper; then zypper dup\n"
                                "elif has xbps-install; then xbps-install -Su\n" NONE;
     static char mesa[] =
-        HAS "if has apt-get; then apt-get update && apt-get install libgl1 libgl1-mesa-dri libglx-mesa0"
+        HAS APT "install libgl1 libgl1-mesa-dri libglx-mesa0"
             " libegl1 libegl-mesa0 libgles2 libvulkan1 mesa-vulkan-drivers\n"
             "elif has apk; then apk add -U mesa-gl mesa-egl mesa-gles mesa-dri-gallium vulkan-loader"
             " mesa-vulkan-swrast\n"

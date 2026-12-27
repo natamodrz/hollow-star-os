@@ -145,6 +145,17 @@ pub fn flush_caches() {
     unsafe { core::arch::asm!("wbinvd", options(nostack, preserves_flags)) };
 }
 
+/// The time stamp counter, for short waits. Every supported processor has it.
+#[inline]
+pub fn cycles() -> u64 {
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::_rdtsc;
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::_rdtsc;
+    // SAFETY: reading the counter has no effect on memory, and the kernel never forbids it.
+    unsafe { _rdtsc() }
+}
+
 #[inline]
 pub fn wait_for_interrupt() {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

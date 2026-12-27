@@ -355,8 +355,34 @@ pub fn try_wait_pid(pid: usize) -> Result<usize> {
 
 /// Date and time. `None` if the PC has no working clock.
 pub fn clock() -> Option<ClockPacket> {
+    exact_clock().map(|(time, _)| time)
+}
+
+/// Like [`clock`], with the milliseconds since that second began.
+pub fn exact_clock() -> Option<(ClockPacket, u32)> {
     let port = service_lookup(SVC_CLOCK).ok()?;
-    unpack_msg(&port_call(port, &IpcMessage::new(MSG_CLOCK_READ)).ok()?)
+    let reply = port_call(port, &IpcMessage::new(MSG_CLOCK_READ)).ok()?;
+    Some((unpack_msg(&reply)?, reply.flags.min(999)))
+}
+
+/// Seconds since 1970 (UTC).
+pub fn unix_time(clock: &ClockPacket) -> i64 {
+    let (year, month, day) = (
+        i64::from(clock.year),
+        i64::from(clock.month),
+        i64::from(clock.day),
+    );
+    // Days since 1970 of the civil date (proleptic Gregorian).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let of_era = y - era * 400;
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let of_era_days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    let days = era * 146_097 + of_era_days - 719_468;
+    days * 86400
+        + i64::from(clock.hour) * 3600
+        + i64::from(clock.minute) * 60
+        + i64::from(clock.second)
 }
 
 /// Sets the hardware clock (UTC). When `from_ntp` is true, `svc.clock` also records the time of

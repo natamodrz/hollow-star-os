@@ -4,6 +4,7 @@
 
 use core::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use core::ptr::{self, null_mut};
+use core::slice;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use libdelta::delta_abi::{
@@ -330,6 +331,43 @@ fn open_memory(name: &[u8], flags: u32) -> Result<u32, isize> {
         .ok_or(code::EINVAL)?
         .copy_from_slice(name);
     pipe::call(MSG_MEMORY_OPEN, 0, &data[..len]).map(|reply| reply.flags)
+}
+
+/// New shared memory with `len` bytes, which `fill` writes.
+pub fn filled(len: usize, fill: impl FnOnce(&mut [u8])) -> Result<u32, isize> {
+    let id = open_memory(&[], MEMORY_CREATE)?;
+    match size(id, Some(len as u64)).and_then(|_| Mapped::new(id, null_mut())) {
+        Ok((mapped, _)) => {
+            // SAFETY: the memory has `len` bytes and only this program knows it; the mapping ends
+            // after the last use.
+            unsafe {
+                fill(slice::from_raw_parts_mut(mapped.start, len));
+                mapped.end();
+            }
+            Ok(id)
+        }
+        Err(error) => {
+            pipe::close(id, false);
+            Err(error)
+        }
+    }
+}
+
+/// A copy of what is in shared memory, which this program then no longer uses.
+pub fn taken(id: u32) -> Option<&'static [u8]> {
+    let (mapped, len) = Mapped::new(id, null_mut()).ok()?;
+    let copy = malloc(len.max(1)).cast::<u8>();
+    // SAFETY: the memory and the copy have `len` bytes, and the mapping ends after the last use.
+    // The copy is never freed.
+    let copy = unsafe {
+        if !copy.is_null() {
+            copy.copy_from_nonoverlapping(mapped.start, len);
+        }
+        mapped.end();
+        (!copy.is_null()).then(|| slice::from_raw_parts(copy, len))
+    };
+    pipe::close(id, false);
+    copy
 }
 
 /// The size of shared memory, after changing it to `new` if given.

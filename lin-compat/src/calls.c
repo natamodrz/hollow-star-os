@@ -272,6 +272,12 @@ static long call(struct frame *f) {
     case 62: return result(kill(a, b));
     case 63: return name_system(P(a));
     case 72: {
+        if (b == F_GETLK) {
+            /* Nobody has a lock. TODO(TBA-15): real ones, two programs may change one file. */
+            if ((uintptr_t)c < PAGE || (uintptr_t)c >= USER_END) return -EFAULT;
+            *(short *)P(c) = 2; /* F_UNLCK */
+            return 0;
+        }
         long value = result(fcntl(a, b, c));
         if (value >= 0 && (b == F_DUPFD || b == F_DUPFD_CLOEXEC)) folder_copied(a, value);
         return value;

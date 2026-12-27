@@ -90,58 +90,69 @@ fn start_info() -> &'static [u8] {
     }
 }
 
-/// A null-terminated array of the zero-terminated strings in `text` before an empty one, and
-/// what follows them.
-fn array(text: &'static [u8]) -> Option<(*mut *mut c_char, usize, &'static [u8])> {
-    let mut count = 0;
-    let mut place = 0;
-    while let Some(len) = text
-        .get(place..)
-        .and_then(|rest| rest.iter().position(|b| *b == 0))
-    {
-        if len == 0 {
-            break;
-        }
-        count += 1;
-        place += len + 1;
-    }
+/// The zero-terminated strings in `text` before an empty one, and what follows that.
+fn split(text: &'static [u8]) -> (&'static [u8], &'static [u8]) {
+    let ends = |place: &usize| text[*place] == 0 && (*place == 0 || text[*place - 1] == 0);
+    let end = (0..text.len()).find(ends).unwrap_or(text.len());
+    (&text[..end], text.get(end + 1..).unwrap_or(&[]))
+}
+
+/// A null-terminated array of the zero-terminated strings in `text`, with empty ones at the places
+/// in `empty`, which are in order, and their number.
+fn array(text: &'static [u8], empty: &str) -> Option<(*mut *mut c_char, usize)> {
+    let mut empty = empty.split(',').map_while(|place| place.parse().ok());
+    let count = text.iter().filter(|b| **b == 0).count() + empty.clone().count();
     let list = memory::malloc((count + 1) * size_of::<*mut c_char>()).cast::<*mut c_char>();
     if list.is_null() {
         return None;
     }
-    let mut start = 0;
+    let mut texts = text.split_inclusive(|b| *b == 0);
+    let mut next = empty.next();
     for i in 0..count {
-        let len = text[start..].iter().position(|b| *b == 0).unwrap_or(0);
-        // SAFETY: `list` has room for `count + 1` pointers; the string lies in the start page.
-        unsafe {
-            list.add(i)
-                .write(text.as_ptr().add(start).cast_mut().cast())
+        let item = if next == Some(i) {
+            next = empty.next();
+            c"".as_ptr()
+        } else {
+            texts
+                .next()
+                .map_or(c"".as_ptr(), |text| text.as_ptr().cast())
         };
-        start += len + 1;
+        // SAFETY: `list` has room for `count + 1` pointers.
+        unsafe { list.add(i).write(item.cast_mut()) };
     }
     // SAFETY: as above.
     unsafe { list.add(count).write(null_mut()) };
-    Some((list, count, text.get(place + 1..).unwrap_or(&[])))
+    Some((list, count))
+}
+
+/// The value of the variable that starts with `key`, which ends with `=`.
+fn variable(variables: &'static [u8], key: &str) -> Option<&'static str> {
+    let mut all = variables.split(|b| *b == 0);
+    let value = all.find_map(|text| text.strip_prefix(key.as_bytes()))?;
+    core::str::from_utf8(value).ok()
 }
 
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
-    let info = start_info();
-    let (mut argv, mut argc, rest) = array(info).unwrap_or((null_mut(), 0, &[]));
+    let (mut arguments, mut variables) = split(start_info());
+    // Long ones are in shared memory.
+    let more = variable(variables, process::MORE).and_then(|id| id.parse().ok());
+    if let Some(all) = more.and_then(memory::taken) {
+        (arguments, variables) = split(all);
+    }
+    let (variables, _) = split(variables);
+    let empty = variable(variables, process::EMPTY).unwrap_or("");
+    let (mut argv, mut argc) = array(arguments, empty).unwrap_or((null_mut(), 0));
     let mut name = [NAME.as_ptr().cast_mut().cast::<c_char>(), null_mut()];
     if argc == 0 {
         (argv, argc) = (name.as_mut_ptr(), 1);
     }
     // SAFETY: set once, before the program runs; `argv[0]` lives until the program ends.
     unsafe { *PROGRAM.get() = *argv };
-    let (envp, _, _) = array(rest).unwrap_or((null_mut(), 0, &[]));
+    let (envp, _) = array(variables, "").unwrap_or((null_mut(), 0));
     // SAFETY: set once, before the program runs.
     unsafe { environ = envp };
-    let variable = |key: &str| {
-        let text = core::str::from_utf8(rest).ok()?;
-        text.split('\0').find_map(|v| v.strip_prefix(key))
-    };
     // Where programs look for the Wayland server and for X11.
     for (name, value) in [
         (c"XDG_RUNTIME_DIR", c"/run/user"),
@@ -151,10 +162,10 @@ fn delta_main() -> usize {
         // SAFETY: both are C strings; this program has one thread now.
         unsafe { setenv(name.as_ptr(), value.as_ptr(), 0) };
     }
-    if let Some(fds) = variable("DELTA_FDS=") {
+    if let Some(fds) = variable(variables, "DELTA_FDS=") {
         files::take_inherited(fds);
     }
-    if let Some(folder) = variable("PWD=").and_then(|p| path::Path::ROOT.join(p)) {
+    if let Some(folder) = variable(variables, "PWD=").and_then(|p| path::Path::ROOT.join(p)) {
         path::set_current(folder);
     }
     // SAFETY: runs static constructors from `.init_array` before `main`.

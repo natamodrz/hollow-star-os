@@ -615,6 +615,80 @@ static int holds(const char *name, const char *wanted) {
     return 0;
 }
 
+enum { MANY = 3000 };
+
+/* The other half of `arguments`. */
+static int arguments_came(int argc, char **argv) {
+    const char *variable = getenv("POSIX_TEST");
+    if (argc == 6) return argv[2][0] || strcmp(argv[3], "a b") || argv[4][0] || argv[5][0] || argv[6];
+    if (argc != MANY + 2 || argv[argc] || !variable || strcmp(variable, "yes") || argv[3][0]) return 2;
+    for (int i = 4; i < argc; i++)
+        if (atoi(argv[i]) != i || strlen(argv[i]) != 12) return 3;
+    return 0;
+}
+
+/* Empty arguments, and more of them than fit into a page. */
+static void arguments(void) {
+    static char text[MANY + 2][16], *all[MANY + 3] = {"PosixTest", "arguments"};
+    char *few[] = {"PosixTest", "arguments", "", "a b", "", "", NULL};
+    pid_t pid = fork();
+    if (pid == 0) _exit(execv(SELF, few));
+    check(ended_well(pid), "empty arguments");
+    for (int i = 2; i < MANY + 2; i++) snprintf(all[i] = text[i], sizeof *text, "%012d", i);
+    all[3] = "";
+    setenv("POSIX_TEST", "yes", 1);
+    if ((pid = fork()) == 0) _exit(execv(SELF, all));
+    check(ended_well(pid), "36 KB of arguments with execv");
+    int error = posix_spawn(&pid, SELF, NULL, NULL, all, environ);
+    check(!error && ended_well(pid), "36 KB of arguments with posix_spawn");
+    static char *too_many[300], much[10000];
+    memset(much, 'x', sizeof much - 1);
+    for (int i = 0; i < 299; i++) too_many[i] = much;
+    check(execv(SELF, too_many) == -1 && errno == E2BIG, "too many arguments");
+    unsetenv("POSIX_TEST");
+    /* Package managers start empty and short scripts without a first line for the shell. */
+    const char *script = "/user/posix-script";
+    char *words[] = {(char *)script, "7", NULL};
+    FILE *file = fopen(script, "w");
+    if (file) fputs("exit $1\n", file), fclose(file);
+    check(file && execv(script, words) == -1 && errno == ENOEXEC, "a text is no program for execv");
+    int status = 0;
+    if ((pid = fork()) == 0) _exit(execvp(script, words));
+    check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7,
+          "execvp gives a text to the shell");
+    unlink(script);
+}
+
+/* The time goes on evenly, also from one program to the next. */
+static void clocks(void) {
+    struct timespec last = {0}, now;
+    int back = 0, parts = 0;
+    for (int i = 0; i < 40; i++) {
+        clock_gettime(CLOCK_REALTIME, &now);
+        back += now.tv_sec < last.tv_sec || (now.tv_sec == last.tv_sec && now.tv_nsec < last.tv_nsec);
+        parts += now.tv_nsec / 100000000 != last.tv_nsec / 100000000;
+        last = now;
+        usleep(30000);
+    }
+    check(!back && parts > 5, "the clock never goes back");
+    int ends[2];
+    long times[2] = {0};
+    if (pipe(ends)) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *self[] = {"PosixTest", "time", NULL};
+        dup2(ends[1], 1);
+        _exit(execv(SELF, self));
+    }
+    clock_gettime(CLOCK_REALTIME, &now);
+    times[0] = now.tv_sec * 1000L + now.tv_nsec / 1000000;
+    check(read(ends[0], &times[1], sizeof *times) == sizeof *times && ended_well(pid) &&
+              times[1] - times[0] >= -20 && times[1] - times[0] < 900,
+          "another program has the same time");
+    close(ends[0]);
+    close(ends[1]);
+}
+
 #define NEW (O_WRONLY | O_CREAT | O_TRUNC)
 
 /* Files that a shell opens for the programs it starts. */
@@ -1358,12 +1432,21 @@ int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
     if (argc > 2 && !strcmp(argv[1], "say")) return say(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "copy")) return copy();
+    if (argc > 2 && !strcmp(argv[1], "arguments")) return arguments_came(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "time")) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        long time = now.tv_sec * 1000L + now.tv_nsec / 1000000;
+        return write(1, &time, sizeof time) != sizeof time;
+    }
     if (argc > 1 && !strcmp(argv[1], "files")) {
         large_files();
         return failures != 0;
     }
     if (argc > 1 && !strcmp(argv[1], "streams")) {
         streams();
+        arguments();
+        clocks();
         printf(failures ? "STREAMS FAILED (%d)\n" : "STREAMS OK\n", failures);
         return failures != 0;
     }
@@ -1668,6 +1751,7 @@ int main(int argc, char **argv) {
     pseudoterminals();
     for_commands();
     streams();
+    arguments();
     processes();
     for_x11();
 

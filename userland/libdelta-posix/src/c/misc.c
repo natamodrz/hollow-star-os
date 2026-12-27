@@ -37,7 +37,7 @@ long sysconf(int name) {
     case _SC_PAGESIZE: return 4096;
     case _SC_OPEN_MAX: return 256;
     case _SC_CLK_TCK: return 100;
-    case _SC_ARG_MAX: return 4088;
+    case _SC_ARG_MAX: return 2 << 20;
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN: return __delta_cpu_count();
     case _SC_PHYS_PAGES: return __delta_memory_pages();

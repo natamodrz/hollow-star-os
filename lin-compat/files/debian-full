@@ -15,7 +15,10 @@ if ! grep -qs "^ID=debian" /etc/os-release; then
   exit 1
 fi
 [ "$(id -u)" = 0 ] || exec sudo sh "$0"
+# An installation that did not come to its end, as when the computer was switched off.
+dpkg --configure -a
 apt-get update || exit
+apt-get -f install || exit
 new=$(apt-cache pkgnames | grep -xF "$(printf '%s\n' $usual)")
 # `apt-get update` ends well without a network too. The small Debian knows only its own packages.
 case "$new" in

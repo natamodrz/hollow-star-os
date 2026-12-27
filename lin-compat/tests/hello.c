@@ -37,10 +37,13 @@ static word own[4];
 
 /* Memory that a file of `memfd_create` shares with another process, as Vulkan programs use it. */
 static void test_shared(void) {
-    enum { MMAP = 9, MUNMAP = 11, MINCORE = 27, FORK = 57, WAIT = 61, TRUNCATE = 77, MEMFD = 319 };
+    enum { MMAP = 9, MUNMAP = 11, MINCORE = 27, FORK = 57, WAIT = 61, FCNTL = 72, TRUNCATE = 77 };
+    enum { MEMFD = 319 };
     int status = 0;
     long fd = call(MEMFD, (long)"test", 1, 0, 0, 0, 0);
     check(fd >= 0 && !call(TRUNCATE, fd, 8192, 0, 0, 0, 0), "memfd_create");
+    short lock[16] = {1};
+    check(!call(FCNTL, fd, 5, (long)lock, 0, 0, 0) && lock[0] == 2, "a file that nobody has locked");
     volatile word *memory = (word *)call(MMAP, 0, 8192, 3, 1, fd, 0);
     check((word)memory < 1ul << 31, "shared mmap");
     unsigned char pages[2] = {0};

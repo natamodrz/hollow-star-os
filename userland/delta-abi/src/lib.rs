@@ -934,7 +934,9 @@ pub const MSG_SOUND_PLAY: u64 = 0xB01;
 /// The settings of [`SVC_SOUNDS`] have changed. No reply.
 pub const MSG_SOUND_SETTINGS: u64 = 0xB02;
 
-/// Any request to [`SVC_CLOCK`]. The reply is a [`ClockPacket`], or empty without a clock.
+/// Any request to [`SVC_CLOCK`]. The reply is a [`ClockPacket`], or empty without a clock. Its
+/// `flags` are the milliseconds since that second began, as far as they are known, else 0 (Standard
+/// edition): the time in all programs then moves on evenly.
 pub const MSG_CLOCK_READ: u64 = 0xA01;
 /// Sets the clock to the [`ClockPacket`] in the message (Standard edition). If bit 0 of `flags` is
 /// set, the time comes from NTP and the driver remembers when it was synchronized.

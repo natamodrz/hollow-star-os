@@ -174,7 +174,7 @@ fn spawn_thread(
         return None;
     };
     prepare(id, stack, user, entry, arg);
-    smp::kick(sched.kick_for(id));
+    smp::kick(&sched, sched.kick_for(id));
     Some(id)
 }
 
@@ -359,7 +359,8 @@ fn ring_signals(now: u64) {
 /// Wakes a thread. A wakeup sent before the thread blocks is not lost.
 pub fn wake(id: ThreadId) {
     let mut sched = SCHED.lock();
-    smp::kick(sched.wake(id));
+    let cpu = sched.wake(id);
+    smp::kick(&sched, cpu);
 }
 
 /// Lets other threads of the same or higher priority run.
@@ -374,7 +375,8 @@ pub fn priority(id: ThreadId) -> Priority {
 /// Priority inheritance: raises `id` to at least `to` until [`restore_priority`].
 pub fn boost_priority(id: ThreadId, to: Priority) {
     let mut sched = SCHED.lock();
-    smp::kick(sched.boost(id, to));
+    let cpu = sched.boost(id, to);
+    smp::kick(&sched, cpu);
 }
 
 pub fn restore_priority(id: ThreadId) {
@@ -466,7 +468,11 @@ pub fn switches() -> u64 {
 
 pub fn idle_loop() -> ! {
     loop {
-        arch::wait_for_interrupt();
+        if smp::look_for_work() {
+            preempt();
+        } else {
+            arch::wait_for_interrupt();
+        }
     }
 }
 
@@ -497,6 +503,7 @@ fn reschedule(update: impl FnOnce(&mut Scheduler, usize) -> bool, yielding: bool
 /// Loads the address space, kernel stack and I/O ports of the next thread. Interrupts are off.
 fn activate(switch: Switch) {
     let [from, to] = [switch.from, switch.to].map(|slot| &EXTRA[slot]);
+    smp::switched(arch::cpu_index());
     let mut ports = NO_PORTS;
     for (range, packed) in ports.iter_mut().zip(&to.ports) {
         let packed = packed.load(Ordering::Relaxed);
@@ -533,7 +540,7 @@ fn finish_switch() {
     let finished = {
         let mut sched = SCHED.lock();
         let finished = sched.finish_switch(arch::cpu_index());
-        smp::kick(finished.kick);
+        smp::kick(&sched, finished.kick);
         finished
     };
     if let Some(stack) = finished.free_stack {

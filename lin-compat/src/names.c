@@ -74,7 +74,7 @@ static enum kind kind_of(const char *real, char target[PATH_LENGTH]) {
     if (stat(real, &info)) return MISSING;
     if (S_ISDIR(info.st_mode)) return FOLDER;
     if (!S_ISREG(info.st_mode) || info.st_size <= (long)MARK ||
-        info.st_size >= (long)(MARK + PATH_LENGTH) || is_in(real, "/proc"))
+        info.st_size >= (long)(MARK + PATH_LENGTH) || is_in(real, "/proc") || is_in(real, "/dev"))
         return OTHER;
     return read_target(real, target) ? LINK : OTHER;
 }

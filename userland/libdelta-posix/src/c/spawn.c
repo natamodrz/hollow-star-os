@@ -126,7 +126,20 @@ int execvpe(const char *name, char *const argv[], char *const envp[]) {
         errno = result;
         return -1;
     }
-    return execve(path, argv, envp);
+    execve(path, argv, envp);
+    if (errno != ENOEXEC) return -1;
+    /* A file with text is a script for the shell (POSIX). */
+    size_t count = 0;
+    while (argv[count]) count++;
+    char **all = malloc((count + 3) * sizeof *all);
+    if (!all) return -1;
+    all[0] = "sh";
+    all[1] = path;
+    for (size_t i = 1; i <= count; i++) all[i + 1] = argv[i];
+    if (!count) all[2] = NULL;
+    execve("/bin/sh", all, envp);
+    free(all);
+    return -1;
 }
 
 int execvp(const char *name, char *const argv[]) { return execvpe(name, argv, environ); }

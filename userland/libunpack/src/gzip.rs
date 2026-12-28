@@ -93,6 +93,17 @@ impl Bits {
     /// Tries to have at least 56 bits. At the end of the file there are less.
     #[inline]
     fn fill<S: Source>(&mut self, input: &mut Input<S>) -> Result<()> {
+        if self.count < 56
+            && let Some(more) = input.eight()
+        {
+            // What does not fit is put in again next time, to the same place.
+            self.bits |= more << self.count;
+            let bytes = (63 - self.count) / 8;
+            input.skip(bytes as usize);
+            self.count += 8 * bytes;
+            self.bits &= (1 << self.count) - 1;
+            return Ok(());
+        }
         while self.count < 56 {
             let Some(byte) = input.next()? else { break };
             self.bits |= u64::from(byte) << self.count;

@@ -133,7 +133,7 @@ pub fn copy_file(from: &str, to: &str, batch: &mut Batch) -> Result<()> {
     fs::create(to, size as u64)?;
     for at in (0..size).step_by(fs::PART) {
         let part = fs::read_part(from, at as u64, fs::PART.min(size - at))?;
-        fs::write_part(to, at as u64, &part)?;
+        batch.write_part(to, at as u64, &part)?;
     }
     Ok(())
 }

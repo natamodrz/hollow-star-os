@@ -339,7 +339,7 @@ fn unpack(path: &str, root: &str, watch: Watch) -> Done<()> {
                     if filled == 0 {
                         break;
                     }
-                    fs::write_part(&target, place, &buffer[..filled])?;
+                    batch.write_part(&target, place, &buffer[..filled])?;
                     place += filled as u64;
                 }
             }

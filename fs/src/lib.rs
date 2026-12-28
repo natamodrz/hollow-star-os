@@ -18,6 +18,7 @@ pub mod package;
 pub mod proc;
 pub mod releases;
 pub mod sha256;
+mod soon;
 pub mod table;
 pub mod watch;
 

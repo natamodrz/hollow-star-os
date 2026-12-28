@@ -210,6 +210,62 @@ fn fat32_writes_in_parts() {
     written_in_parts(&mut fs, &mut disk);
 }
 
+#[test]
+fn checksums_are_those_of_zip() {
+    assert_eq!(!crc32(!0, b"123456789"), 0xCBF4_3926);
+    let data = pattern(1000, 3);
+    let whole = crc32(!0, &data);
+    for i in 0..40 {
+        assert_eq!(crc32(crc32(!0, &data[..i]), &data[i..]), whole);
+    }
+    let slow = data.iter().fold(!0u32, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            crc >> 1 ^ (crc & 1) * 0xEDB8_8320
+        })
+    });
+    assert_eq!(slow, whole);
+}
+
+/// Small files one behind the other go to the disk together.
+#[test]
+fn deltafs_joins_small_writes() {
+    struct Counting(Ram, usize);
+    impl Disk for Counting {
+        fn sectors(&self) -> u64 {
+            self.0.sectors()
+        }
+        fn read(&mut self, lba: u64, data: &mut [u8]) -> Result<()> {
+            self.0.read(lba, data)
+        }
+        fn write(&mut self, lba: u64, data: &[u8]) -> Result<()> {
+            self.1 += 1;
+            self.0.write(lba, data)
+        }
+        fn flush(&mut self) -> Result<()> {
+            self.0.flush()
+        }
+    }
+    let mut disk = Counting(Ram::new(32), 0);
+    DeltaFs::format(&mut disk, ROLE_USER, "USER").unwrap();
+    let mut fs = grouped(&mut disk);
+    disk.1 = 0;
+    for i in 0..1000 {
+        fs.write(&mut disk, &format!("{i}"), &pattern(3000, i))
+            .unwrap();
+        let near = i.saturating_sub(5);
+        let last = content(&mut fs, &mut disk, &format!("{near}")).unwrap();
+        assert!(last == pattern(3000, near));
+    }
+    fs.sync(&mut disk).unwrap();
+    assert!(!fs.is_waiting());
+    assert!(disk.1 < 300, "{} writes", disk.1);
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    for i in 0..1000 {
+        let data = content(&mut fs, &mut disk, &format!("{i}")).unwrap();
+        assert!(data == pattern(3000, i), "{i}");
+    }
+}
+
 /// A folder with a whole music collection.
 #[test]
 fn deltafs_folder_holds_thousands_of_files() {
@@ -804,18 +860,22 @@ fn survives_power_failure(seed: usize) {
     let free = fs.free_bytes(&mut disk).unwrap();
     let (mut random, mut model) = (Random(seed), Tree::new());
     let mut lost = 0;
-    for round in 0..40 {
+    for round in 0..120 {
         let mut broken = Forgetful {
             now: disk.clone(),
             disk,
             pending: Vec::new(),
-            left: random.below(300),
+            left: random.below(120),
         };
         let mut fs = grouped(&mut broken);
         let mut states = vec![model.clone()];
         loop {
-            if random.below(60) == 0 && fs.sync(&mut broken).is_ok() {
-                states.drain(..states.len() - 1);
+            if random.below(60) == 0 {
+                match fs.sync(&mut broken) {
+                    Ok(()) => drop(states.drain(..states.len() - 1)),
+                    // What waited may be lost.
+                    Err(_) => break,
+                }
             }
             let mut next = states.last().unwrap().clone();
             match random_step(&mut fs, &mut broken, &mut next, &mut random) {
@@ -840,7 +900,7 @@ fn survives_power_failure(seed: usize) {
         lost += usize::from(states.last() != Some(&model));
     }
     // Otherwise this test has shown nothing.
-    assert!(lost > 20, "{lost}");
+    assert!(lost > 30, "{lost}");
 }
 
 /// Many small files need few entries of the journal.

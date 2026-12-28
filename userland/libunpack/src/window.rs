@@ -22,11 +22,9 @@ pub struct Window<M> {
     history: usize,
     /// Where the next byte goes.
     next: usize,
-    /// Bytes put in since the start, and since [`Self::forget`].
+    /// Bytes put in since the start, and those of them before the last [`Self::forget`].
     made: u64,
-    known: usize,
-    /// The same without a limit, from 0 again after the largest number.
-    place: u32,
+    forgotten: u64,
     /// Bytes that were taken, and those that [`Self::fresh`] has shown.
     taken: u64,
     shown: u64,
@@ -39,8 +37,7 @@ impl<M: Deref<Target = [u8]>> Window<M> {
             history,
             next: 0,
             made: 0,
-            known: 0,
-            place: 0,
+            forgotten: 0,
             taken: 0,
             shown: 0,
         }
@@ -60,19 +57,24 @@ impl<M: Deref<Target = [u8]>> Window<M> {
 
     /// Bytes since [`Self::forget`], of which formats look at the lowest bits.
     pub fn place(&self) -> u32 {
-        self.place
+        (self.made - self.forgotten) as u32
+    }
+
+    /// Whether there is a byte `distance` + 1 before the next one.
+    #[inline]
+    fn knows(&self, distance: usize) -> bool {
+        (distance as u64) < self.made - self.forgotten && distance < self.history
     }
 
     /// The next part refers to nothing in front of it.
     pub fn forget(&mut self) {
-        self.known = 0;
-        self.place = 0;
+        self.forgotten = self.made;
     }
 
     /// The byte `distance` + 1 before the next one, or 0 if there is none.
     #[inline]
     pub fn back(&self, distance: usize) -> u8 {
-        if distance >= self.known || distance >= self.history {
+        if !self.knows(distance) {
             return 0;
         }
         self.ring[self.index(distance + 1)]
@@ -116,30 +118,33 @@ impl<M: DerefMut<Target = [u8]>> Window<M> {
             self.next = 0;
         }
         self.made += 1;
-        self.known = self.known.saturating_add(1);
-        self.place = self.place.wrapping_add(1);
     }
 
     /// Repeats `len` bytes that begin `distance` + 1 before the next one.
     #[inline]
     pub fn repeat(&mut self, distance: usize, len: usize) -> Result<()> {
-        if distance >= self.known || distance >= self.history {
+        if !self.knows(distance) {
             return Err(Error::Damaged);
         }
         let from = self.index(distance + 1);
         let end = self.ring.len();
-        if distance >= len && from + len <= end && self.next + len < end {
-            self.ring.copy_within(from..from + len, self.next);
-            self.next += len;
-            self.made += len as u64;
-            self.known = self.known.saturating_add(len);
-            self.place = self.place.wrapping_add(len as u32);
+        if from + len > end || self.next + len >= end {
+            for _ in 0..len {
+                self.put(self.back(distance));
+            }
             return Ok(());
         }
-        // The piece may be longer than the distance: then it repeats itself.
-        for _ in 0..len {
-            self.put(self.back(distance));
+        if distance >= len {
+            self.ring.copy_within(from..from + len, self.next);
+        } else {
+            // The piece is longer than the distance, so it repeats itself.
+            let ring = &mut self.ring[from..self.next + len];
+            for i in 0..len {
+                ring[distance + 1 + i] = ring[i];
+            }
         }
+        self.next += len;
+        self.made += len as u64;
         Ok(())
     }
 }

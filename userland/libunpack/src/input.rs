@@ -63,6 +63,19 @@ impl<S: Source> Input<S> {
         Ok(Some(byte))
     }
 
+    /// The next eight bytes, if they are in memory. They are not taken: see [`Self::skip`].
+    #[inline]
+    pub fn eight(&self) -> Option<u64> {
+        let bytes = self.part[..self.end].get(self.next..)?.first_chunk()?;
+        Some(u64::from_le_bytes(*bytes))
+    }
+
+    /// Takes bytes that [`Self::eight`] has shown.
+    #[inline]
+    pub fn skip(&mut self, count: usize) {
+        self.next += count;
+    }
+
     #[inline]
     pub fn byte(&mut self) -> Result<u8> {
         self.next()?.ok_or(Error::Damaged)

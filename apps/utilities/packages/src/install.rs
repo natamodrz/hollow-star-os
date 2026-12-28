@@ -197,7 +197,8 @@ pub fn install(source: &str, package: &Package, progress: Progress) -> Result<()
             break;
         }
     }
-    if let Err(code) = result.and_then(|()| batch.finish()) {
+    let finished = batch.finish();
+    if let Err(code) = result.and(finished) {
         for entry in package.files().flatten().take(written) {
             if !owned(entry.path) {
                 batch.remove(entry.path)?;
@@ -290,7 +291,7 @@ fn write_file(
     let good = each_part(source, file, |offset, data| {
         progress(data.len());
         if large {
-            fs::write_part(entry.path, offset as u64, data)
+            batch.write_part(entry.path, offset as u64, data)
         } else {
             batch.write(entry.path, data)
         }

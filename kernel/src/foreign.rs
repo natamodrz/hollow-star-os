@@ -14,8 +14,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_arch = "x86_64")]
 use delta_abi::signal::Frame;
 use delta_abi::{
-    FOREIGN_AREA, FOREIGN_CLOCK, FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_SWITCH,
-    FOREIGN_THREAD_POINTER, FOREIGN_UNMAP, FOREIGN_WAIT, FOREIGN_WAKE, errno, vm_prot,
+    FOREIGN_AREA, FOREIGN_CLOCK, FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_NAME, FOREIGN_PREFIX,
+    FOREIGN_SWITCH, FOREIGN_THREAD_POINTER, FOREIGN_UNMAP, FOREIGN_WAIT, FOREIGN_WAKE,
+    PROCESS_NAME, errno, vm_prot,
 };
 
 use crate::arch;
@@ -132,6 +133,19 @@ pub fn control(me: Current, [what, a, b, c]: [usize; 4]) -> Result<usize, isize>
             user::write_value(me.space, a, &halves)?;
         }
         FOREIGN_WAKE => return Ok(wake(me.pid, a, b)),
+        FOREIGN_NAME if !settings.is_used() => return Err(errno::EPERM),
+        FOREIGN_NAME => {
+            let mut name = [0; PROCESS_NAME];
+            let (prefix, rest) = name.split_at_mut(FOREIGN_PREFIX.len());
+            prefix.copy_from_slice(FOREIGN_PREFIX.as_bytes());
+            let rest = &mut rest[..b.min(PROCESS_NAME - FOREIGN_PREFIX.len())];
+            user::read(me.space, a, rest)?;
+            // It is shown in terminals, where other signs could be commands.
+            for byte in rest.iter_mut().filter(|b| !matches!(b, b' '..=b'~')) {
+                *byte = b'?';
+            }
+            proc::rename(me, name);
+        }
         _ => return Err(errno::EINVAL),
     }
     Ok(0)

@@ -2,7 +2,7 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{KeyCode, ProcessInfo};
+use libdelta::delta_abi::{FOREIGN_PREFIX, KeyCode, ProcessInfo};
 use libdelta::process_status;
 use libdelta_ui::client::Event;
 use libdelta_ui::i18n::tr;
@@ -86,12 +86,13 @@ impl Running {
 pub fn name_of(program: &ProcessInfo) -> Text<24> {
     let name = &program.name[..usize::from(program.name_len).min(program.name.len())];
     let name = core::str::from_utf8(name).unwrap_or("?");
+    // `linux` itself, until the program has said its name.
+    let linux = name == "linux" || name.starts_with(FOREIGN_PREFIX);
     let mut start = [0; 256];
-    let len = match name {
-        "busybox" | "nettools" | "systools" | "linux" => {
-            process_status(program.pid as usize, &mut start).map_or(0, |(_, len)| len)
-        }
-        _ => 0,
+    let len = if linux || matches!(name, "busybox" | "nettools" | "systools") {
+        process_status(program.pid as usize, &mut start).map_or(0, |(_, len)| len)
+    } else {
+        0
     };
     // Only the first ones matter, so a letter that is cut in two at the end does not.
     let text = match core::str::from_utf8(&start[..len]) {
@@ -107,9 +108,10 @@ pub fn name_of(program: &ProcessInfo) -> Text<24> {
                 .trim_start_matches('-'),
         )
     };
-    if name == "linux" {
-        // `linux -0 <name> <file> ...`, which it starts itself with.
-        let word = words.nth(1).filter(|word| *word == "-0").and(words.next());
+    if linux {
+        // `linux -0 <name> <file> ...`, which it starts itself with, or `linux -n <script> ...`.
+        let word = words.nth(1).filter(|word| matches!(*word, "-0" | "-n"));
+        let word = word.and(words.next());
         return match word.map(command) {
             Some(word) if !matches!(&*word, "" | "sh" | "bash") => word,
             _ => Text::from("Linux"),

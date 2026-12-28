@@ -711,7 +711,7 @@ impl Desktop {
                 if self.game {
                     flags |= 1 | 4;
                 }
-                let title = game_win.map_or("", Window::title);
+                let title = game_win.map_or("", Window::program_name);
                 let mut reply = DesktopPacket::with_text(title.as_bytes());
                 reply.arg = flags;
                 Ok(reply)
@@ -2351,8 +2351,9 @@ impl Desktop {
                 if packet.shm_id != 0 {
                     self.pictures.take_window(window.number, packet)?;
                 }
-                window.program = Text::from(packet.text_str());
+                window.set_program(packet.text_str());
                 window.look = None;
+                self.screen.change(shell::topbar_area(self.screen.area));
             }
             _ => return Err(errno::EINVAL),
         }
@@ -2408,21 +2409,27 @@ impl Desktop {
     fn slot_name(&self, slot: usize) -> Text<64> {
         Text::from(match (self.slot_window(slot), self.slot_app(slot)) {
             _ if slot == 0 => "Start",
-            (Some(window), _) => window.title(),
+            (Some(window), _) => window.program_name(),
             (_, app) => app.map_or("", |app| APPS[app].label()),
         })
     }
 
     /// Name of the program whose window is active, for the menu under it.
-    fn app_title(&self) -> Text<40> {
+    fn app_title(&self) -> Text<64> {
         let window = self.focus().and_then(|i| self.windows[i].as_ref());
-        Text::from(window.map_or("", Window::title))
+        Text::from(window.map_or("", Window::program_name))
     }
 
     /// Does what an entry of the menu under the name of the program says.
     fn choose_app(&mut self, item: usize) {
         let Some(index) = self.focus() else { return };
-        let name = Text::<64>::from(self.windows[index].as_ref().map_or("", Window::name));
+        let name = |window: &Window| {
+            Text::<64>::from(match window.program.is_empty() {
+                true => window.name(),
+                false => window.program_name(),
+            })
+        };
+        let name = self.windows[index].as_ref().map_or(Text::default(), name);
         let mut with = |program: &str| {
             if let Err(code) = self.launch(program, &name) {
                 println!("[screen] {program} did not start: error {code}");
@@ -2520,7 +2527,7 @@ impl Desktop {
 
     fn tab(&self, index: usize) -> Rect {
         let title = self.focus().and_then(|i| self.windows[i].as_ref());
-        shell::tab_area(title.map_or("", Window::title), &self.tabs(), index)
+        shell::tab_area(title.map_or("", Window::program_name), &self.tabs(), index)
     }
 
     /// What a menu in the top bar belongs to: a menu of the program, or 0 for Window and 1 for Help.
@@ -4602,7 +4609,7 @@ impl Desktop {
         }
         if !locked && !shell::topbar_area(screen).intersect(area).is_empty() {
             let title = focus.and_then(|i| self.windows[i].as_ref());
-            let title = title.map_or("", Window::title);
+            let title = title.map_or("", Window::program_name);
             let open = match self.menu {
                 Menu::Bar(bar, _) => shell::Open::Tab(bar),
                 Menu::Tray(tray, _) => shell::Open::Tray(tray),

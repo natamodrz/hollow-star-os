@@ -2507,6 +2507,21 @@ fn special_characters_in_filenames() {
 /// Two programs: `init` of the system, and `bash` of a user with arguments.
 struct MadeUp;
 
+/// Programs made for Linux, one of them a script.
+const FOREIGN: [(u32, &str, &[u8]); 3] = [
+    (
+        50,
+        "linux-firefox-esr",
+        b"linux\0-0\0/usr/bin/firefox-esr\0/user/linux/usr/bin/firefox-esr\0--new\0\0A=1\0\0",
+    ),
+    (
+        51,
+        "linux-a-script-with-a-na",
+        b"linux\0-n\0/bin/a-script-with-a-name\0/bin/sh\0/bin/a-script-with-a-name\0x\0\0\0",
+    ),
+    (52, "linux-bash", b"linux\0-c\0ls\0\0\0"),
+];
+
 const START: &[u8] = b"bash\0-c\0ls -l\0\0HOME=/user/ola\0TERM=xterm\0\0";
 
 impl proc::Kernel for MadeUp {
@@ -2538,7 +2553,14 @@ impl proc::Kernel for MadeUp {
                 start[..len].copy_from_slice(&START[..len]);
                 Some((status, len))
             }
-            _ => None,
+            _ => {
+                let (_, name, text) = FOREIGN.iter().find(|(number, ..)| *number == pid)?;
+                status.name[..name.len()].copy_from_slice(name.as_bytes());
+                status.name_len = name.len() as u8;
+                let len = text.len().min(start.len());
+                start[..len].copy_from_slice(&text[..len]);
+                Some((status, len))
+            }
         }
     }
 
@@ -2682,6 +2704,44 @@ fn proc_looks_as_on_linux() {
     assert_eq!(read(&mut vfs, "/proc/40/task/1/comm"), Err(Error::NotFound));
     assert_eq!(vfs.list("/proc/41/task", &mut out), Err(Error::NotFound));
     assert_eq!(vfs.list("/proc/uptime", &mut out), Err(Error::NotDir));
+}
+
+#[test]
+fn proc_names_programs_for_linux() {
+    let mut vfs = Vfs::mount([const { None::<Ram> }; 4]);
+    vfs.set_kernel(&MadeUp);
+    let mut read = |reader: u32, path: &str| {
+        vfs.set_reader(proc::Reader {
+            pid: reader,
+            user: 1000,
+        });
+        let mut out = [0; 4096];
+        let len = vfs.read(path, 0, &mut out).unwrap();
+        String::from_utf8(out[..len].to_vec()).unwrap()
+    };
+    // Our programs see at once that they are for Linux, and those for Linux the names from there.
+    assert_eq!(read(40, "/proc/50/comm"), "linux-firefox-esr\n");
+    assert_eq!(read(52, "/proc/50/comm"), "firefox-esr\n");
+    assert_eq!(read(51, "/proc/self/comm"), "a-script-with-a\n");
+    assert!(read(40, "/proc/50/stat").starts_with("50 (linux-firefox-esr) S "));
+    assert!(read(52, "/proc/50/stat").starts_with("50 (firefox-esr) S "));
+    assert_eq!(read(52, "/proc/40/comm"), "bash\n");
+    // Nobody sees how `lin-compat` starts them.
+    let lines = [
+        (40, 50, "linux-firefox-esr\0--new\0"),
+        (52, 50, "/usr/bin/firefox-esr\0--new\0"),
+        (
+            40,
+            51,
+            "linux-a-script-with-a-na\0/bin/a-script-with-a-name\0x\0",
+        ),
+        (52, 51, "/bin/sh\0/bin/a-script-with-a-name\0x\0"),
+        (40, 52, "linux-bash\0-c\0ls\0"),
+        (52, 52, "bash\0-c\0ls\0"),
+    ];
+    for (reader, pid, line) in lines {
+        assert_eq!(read(reader, &format!("/proc/{pid}/cmdline")), line);
+    }
 }
 
 /// Compares a file that changes bit by bit with the same changes in memory.

@@ -6,6 +6,8 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
 use core::ptr::null_mut;
 
+use libdelta::delta_abi::FOREIGN_PREFIX;
+
 // The library with the functions below.
 extern crate libdelta_posix;
 
@@ -246,7 +248,11 @@ pub fn peer(fd: &Owned) -> Option<u32> {
 /// Whether `lin-compat` (`/system/bin/linux`) runs in this process, so a program made for Linux.
 pub fn is_linux(process: u32) -> bool {
     let status = libdelta::process_status(process as usize, &mut []);
-    status.is_ok_and(|(status, _)| status.name.get(..status.name_len.into()) == Some(b"linux"))
+    status.is_ok_and(|(status, _)| {
+        // An older `linux` does not tell what it runs.
+        let name = status.name.get(..status.name_len.into()).unwrap_or(&[]);
+        name == b"linux" || name.starts_with(FOREIGN_PREFIX.as_bytes())
+    })
 }
 
 /// Waits until one of `fds` is ready.

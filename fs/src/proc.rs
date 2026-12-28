@@ -3,7 +3,7 @@
 
 use core::fmt::Write;
 
-use delta_abi::{LOAD_ONE, ProcessStatus, START_INFO_MAX};
+use delta_abi::{FOREIGN_PREFIX, LOAD_ONE, ProcessStatus, START_INFO_MAX};
 
 use crate::Text;
 use crate::accounts;
@@ -124,6 +124,52 @@ pub struct Reader {
     pub pid: u32,
     /// Its user number, 0 = the system.
     pub user: u32,
+}
+
+fn name_of(status: &ProcessStatus) -> &str {
+    let len = usize::from(status.name_len).min(status.name.len());
+    str::from_utf8(&status.name[..len]).unwrap_or("?")
+}
+
+/// The name of a program as `reader` sees it. Programs made for Linux know each other by the names
+/// they have there, of at most 15 bytes.
+fn name_for<'a>(kernel: &dyn Kernel, status: &'a ProcessStatus, reader: Reader) -> &'a str {
+    let name = name_of(status);
+    let Some(short) = name.strip_prefix(FOREIGN_PREFIX) else {
+        return name;
+    };
+    let same = |(reader, _): (ProcessStatus, usize)| name_of(&reader).starts_with(FOREIGN_PREFIX);
+    match kernel.program(reader.pid, &mut []).is_some_and(same) {
+        true => short.get(..15).unwrap_or(short),
+        false => name,
+    }
+}
+
+/// The arguments of a program made for Linux, without those of `lin-compat`: it is started as
+/// `linux -0 <first argument> <file> ...`, or as `linux -n <script> <interpreter> ...`. Our programs
+/// find its name in front, those for Linux what it calls itself.
+fn foreign_arguments(name: &str, arguments: &[u8], text: &mut Text) {
+    let mut words = arguments.split_inclusive(|byte| *byte == 0);
+    words.next();
+    let mut after = words.clone();
+    let kind = after.next();
+    let (one, two) = (after.next(), after.next());
+    let first = match kind {
+        Some(b"-0\0") => one,
+        Some(b"-n\0") => two,
+        _ => None,
+    };
+    if first.is_some() {
+        words = after;
+    }
+    let first = first.filter(|_| !name.starts_with(FOREIGN_PREFIX));
+    match first {
+        Some(first) => text.bytes(first),
+        None => {
+            let _ = write!(text, "{name}\0");
+        }
+    }
+    words.for_each(|word| text.bytes(word));
 }
 
 /// The program that `folder` stands for.
@@ -375,8 +421,7 @@ fn program_file(
     if pid == reader.pid {
         status.state = b'R';
     }
-    let name_len = usize::from(status.name_len).min(status.name.len());
-    let name = str::from_utf8(&status.name[..name_len]).unwrap_or("?");
+    let name = name_for(kernel, &status, reader);
     // Arguments, an empty one, variables, an empty one.
     let start = &start[..len];
     let split = match start.first() {
@@ -402,6 +447,9 @@ fn program_file(
         // Programs of the system get no arguments, but have a name too.
         "cmdline" if arguments.is_empty() => {
             let _ = write!(text, "{name}\0");
+        }
+        "cmdline" if name_of(&status).starts_with(FOREIGN_PREFIX) => {
+            foreign_arguments(name, arguments, text);
         }
         "cmdline" => text.bytes(arguments),
         // May hold secrets.

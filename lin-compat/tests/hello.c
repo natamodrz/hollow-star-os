@@ -511,6 +511,20 @@ static void test_disk_wishes(void) {
     check(call(SET, 9, 0, 0, 0, 0, 0) == -22, "ioprio_set for nobody");
 }
 
+/* The name of a program in lists of processes. */
+static void test_name(void) {
+    enum { READ = 0, OPEN = 2, CLOSE = 3, PRCTL = 157, SET = 15, GET = 16 };
+    char name[16] = {0}, line[16] = {0};
+    check(!call(PRCTL, GET, (long)name, 0, 0, 0, 0) && name[0], "PR_GET_NAME");
+    check(!call(PRCTL, SET, (long)"A longer name than fits", 0, 0, 0, 0), "PR_SET_NAME");
+    check(!call(PRCTL, GET, (long)line, 0, 0, 0, 0) && line[14] == 't' && !line[15], "15 letters of it");
+    long file = call(OPEN, (long)"/proc/self/comm", 0, 0, 0, 0, 0);
+    check(file >= 0 && call(READ, file, (long)line, 16, 0, 0, 0) == 16, "/proc/self/comm");
+    check(line[0] == 'A' && line[14] == 't' && line[15] == '\n', "the name without ours in front");
+    call(CLOSE, file, 0, 0, 0, 0, 0);
+    call(PRCTL, SET, (long)name, 0, 0, 0, 0);
+}
+
 __attribute__((used)) static void start(word *stack) {
     enum { MMAP = 9, MPROTECT = 10, MUNMAP = 11, BRK = 12, FORK = 57, WAIT = 61, PRCTL = 158 };
     word *memory, value;
@@ -549,6 +563,7 @@ __attribute__((used)) static void start(word *stack) {
     test_packets();
     test_many_files();
     test_disk_wishes();
+    test_name();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

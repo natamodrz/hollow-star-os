@@ -1704,6 +1704,13 @@ pub fn end_largest() -> Option<u64> {
     Some(pid)
 }
 
+/// Gives the calling process another name, with zeros behind it.
+pub fn rename(me: Current, name: [u8; PROCESS_NAME]) {
+    if let Some(process) = TABLE.lock().get(me.pid) {
+        process.name = name;
+    }
+}
+
 /// Counts a page that the calling process got, maybe back from the swap file.
 pub fn count_page(swapped: bool) {
     let me = current();

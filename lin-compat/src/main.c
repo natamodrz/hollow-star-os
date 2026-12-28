@@ -225,6 +225,8 @@ static long replace(const char *path, char **arguments, char **variables) {
         char *program = line + 2 + strspn(line + 2, " \t");
         char *rest = program + strcspn(program, " \t");
         if (*rest) *rest++ = 0, rest += strspn(rest, " \t");
+        all[n++] = "-n";
+        all[n++] = (char *)path;
         all[n++] = program;
         if (*rest) all[n++] = rest;
         all[n++] = (char *)path;
@@ -280,6 +282,29 @@ long linux_execve(const char *path, char **arguments, char **variables) {
     /* It comes back only after an error. */
     free(stack);
     return all.error;
+}
+
+/* The name of this program as Linux keeps it, in its last folder and with at most 15 letters. */
+static char program_name[16];
+
+static void name_program(const char *name) {
+    const char *last = strrchr(name, '/');
+    if (last && last[1]) name = last + 1;
+    size_t length = strlen(name);
+    /* The lists of our system have room for a few letters more. */
+    delta_call(FOREIGN, FOREIGN_NAME, (long)name, length, 0);
+    snprintf(program_name, sizeof program_name, "%s", name);
+}
+
+/* `prctl` with PR_SET_NAME and PR_GET_NAME. The list of processes shows the first thread; the others
+ * have the same name here. */
+long own_name(char *name, int set) {
+    char new[sizeof program_name] = {0};
+    if (!set) return memcpy(name, program_name, sizeof program_name), 0;
+    strncpy(new, name, sizeof new - 1);
+    if (delta_call(GET_TID, 0, 0, 0, 0) != getpid()) return 0;
+    memcpy(program_name, new, sizeof new);
+    return delta_call(FOREIGN, FOREIGN_NAME, (long)new, strlen(new), 0);
 }
 
 static int fail(const char *path, long error) {
@@ -427,7 +452,7 @@ int main(int count, char **arguments) {
             " mesa-vulkan-drivers\n"
             "elif has pacman; then pacman -S --needed mesa vulkan-swrast\n" NONE;
     struct loaded program, linker = {0};
-    char *shown = 0, *start = 0;
+    char *shown = 0, *start = 0, *script = 0;
     if (count > 3 && !strcmp(arguments[1], "-0")) {
         shown = arguments[2];
         arguments += 2, count -= 2;
@@ -437,7 +462,7 @@ int main(int count, char **arguments) {
         if (!option || (arguments[1][2] && option != '-')) return complain("one option at a time");
         arguments++, count--;
         if (option == '-' && !arguments[0][2]) break;
-        if (strchr("dwgc", option)) {
+        if (strchr("dwgcn", option)) {
             if (!value) return complain("an option needs a value");
             arguments++, count--;
         }
@@ -448,6 +473,7 @@ int main(int count, char **arguments) {
             setenv("LINUX_ROOT", value, 1);
             break;
         case 'w': start = value; break;
+        case 'n': script = value; break; /* from `replace` */
         case 'g':
             if (strcmp(value, "own") && strcmp(value, "mesa")) return complain("-g own or -g mesa");
             setenv("LINUX_GL", value, 1);
@@ -503,6 +529,7 @@ int main(int count, char **arguments) {
     error = delta_call(FOREIGN, FOREIGN_HANDLER, (long)linux_entry, OWN_START, OWN_END);
     if (!error) error = load(program_path, ANYWHERE, &program);
     if (error) return fail(program_path, error);
+    name_program(script ? script : arguments[0][0] == '-' ? arguments[0] + 1 : arguments[0]);
     set_break(program.end);
     uintptr_t entry = program.entry;
     if (program.interpreter[0]) {

@@ -560,7 +560,8 @@ static long call(struct frame *f) {
         return result(folder ? statfs(real, P(b)) : fstatfs(a, P(b)));
     }
     case 157: { /* prctl */
-        enum { GET_SECCOMP = 21, SET_SECCOMP = 22 };
+        enum { SET_NAME = 15, GET_NAME, GET_SECCOMP = 21, SET_SECCOMP };
+        if (a == SET_NAME || a == GET_NAME) return own_name(P(b), a == SET_NAME);
         return a == GET_SECCOMP || a == SET_SECCOMP ? -EINVAL : 0;
     }
     /* seccomp: as Linux built without filters. A program must not believe that it has locked itself

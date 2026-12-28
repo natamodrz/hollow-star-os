@@ -57,7 +57,8 @@ enum {
     FOREIGN_WAKE,
     FOREIGN_SWITCH,
     FOREIGN_AREA,
-    FOREIGN_CLOCK
+    FOREIGN_CLOCK,
+    FOREIGN_NAME
 };
 
 /* vdso.c */
@@ -190,6 +191,7 @@ long pty_ioctl(int fd, unsigned long request, void *argument, int *known);
 extern char program_path[PATH_LENGTH];
 void linux_entry(void);
 int is_linux_program(const char *path);
+long own_name(char *name, int set);
 long linux_execve(const char *path, char **arguments, char **variables);
 
 /* graphics.c */

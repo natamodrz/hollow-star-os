@@ -449,7 +449,9 @@ fn draw(canvas: &mut Canvas, tasks: &Tasks) {
         let mut write = |column: Column, shift: i32, text: &str, color: u32| {
             canvas.text(&font::TEXT, column.x(w) + shift, y + 3, text, color);
         };
-        write(Column::Name, 0, process.name(), color);
+        let room = Column::Pid.x(w) - Column::Name.x(w) - 8;
+        let name = font::TEXT.shorten(process.name(), room);
+        write(Column::Name, 0, &name, color);
         let mut number: Text<16> = Text::default();
         let _ = write!(number, "{}", process.pid);
         write(Column::Pid, 0, &number, MUTED);

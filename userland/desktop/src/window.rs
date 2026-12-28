@@ -10,7 +10,7 @@ use libdelta_ui::client::{Pointer, pixels};
 use libdelta_ui::flight::Pose;
 use libdelta_ui::shadow::Shadow;
 use libdelta_ui::{
-    Canvas, PANEL, Rect, TEXT, Text, ease_in_out_quad, ease_out_cubic, font, glass, theme,
+    Canvas, PANEL, Rect, TEXT, Text, ease_in_out_quad, ease_out_cubic, font, glass, linux, theme,
 };
 
 use crate::pictures::Look;
@@ -212,6 +212,10 @@ pub struct Window {
     /// [`ICON_OF_WINDOW`]: libdelta::delta_abi::ICON_OF_WINDOW
     pub program: Text<64>,
     pub look: Option<Look>,
+    /// What the program is called, for all places but its title bar: as its title says, and from the
+    /// list of programs. Both are empty for programs of our system.
+    said: Text<40>,
+    listed: Text<40>,
     /// What the program wants the pointer to look like.
     pub pointer: Shape,
     /// The window that this menu belongs to.
@@ -269,6 +273,8 @@ impl Window {
             game_mode: false,
             program: Text::default(),
             look: None,
+            said: Text::default(),
+            listed: Text::default(),
             pointer: Shape::Program(Pointer::Arrow),
             parent: None,
             resizable: false,
@@ -295,6 +301,27 @@ impl Window {
     pub fn set_title(&mut self, request: &DesktopPacket) {
         self.title = request.text;
         self.title_len = usize::from(request.text_len).min(request.text.len());
+        self.find_said();
+    }
+
+    /// Which program this window belongs to, as [`Self::program`] says.
+    pub fn set_program(&mut self, program: &str) {
+        if *self.program == *program {
+            return;
+        }
+        self.program = Text::from(program);
+        self.said = Text::default();
+        self.listed = linux::name_in_menu(program)
+            .unwrap_or_else(|| linux::name_of_class(program.lines().next().unwrap_or("")));
+        self.find_said();
+    }
+
+    /// The first name stays: later titles may be too long to have it at their end.
+    fn find_said(&mut self) {
+        if self.said.is_empty() {
+            let name = linux::name_in_title(self.name(), &self.program);
+            self.said = Text::from(name.unwrap_or(""));
+        }
     }
 
     /// Changes the menus as Deck does: removes all, starts one, or adds an item.
@@ -326,6 +353,13 @@ impl Window {
             Ok(title) if !title.is_empty() => crate::shell::translated(title),
             _ => "Program",
         }
+    }
+
+    /// The name of its program, which is shorter than the title of a page or file.
+    pub fn program_name(&self) -> &str {
+        let names = [&*self.said, &*self.listed];
+        let name = names.into_iter().find(|name| !name.is_empty());
+        name.unwrap_or_else(|| self.title())
     }
 
     pub fn open(&self) -> bool {

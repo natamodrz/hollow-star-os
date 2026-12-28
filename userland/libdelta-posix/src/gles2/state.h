@@ -10,6 +10,7 @@
 
 #define LEVELS 14
 #define MOST_SIDE 8192
+#define IS_FLAT 0x8000u
 
 /* Pixels, row 0 is the lowest one for OpenGL. Only the picture of a window is the other way round. */
 typedef struct {
@@ -73,7 +74,8 @@ typedef struct {
     struct { int uniform, cube; } samplers[MOST_SAMPLERS];
     int sampler_count;
     uint8_t slots[MOST_ATTRIBS * 4];        /* location * 4 + number, for each input */
-    uint16_t varyings[MOST_VARYINGS];       /* temporaries of the vertex shader */
+    /* Temporaries of the vertex shader. With `IS_FLAT`, all of a shape has what its first corner has. */
+    uint16_t varyings[MOST_VARYINGS];
     int varying_count;
     uint32_t host;
 } Program;
@@ -158,6 +160,10 @@ void host_flush(void);
 int host_draw(Program *program, const Target *target, const Drawing *drawing);
 int host_clear(const Target *target, GLbitfield mask);
 int host_mips(Surface *surface);
+/* A part of a picture into another one, which has the same kind of colors: `x, y, w, h` there, and the edges
+ * in the first one, also turned. Returns 0 if the processor must do it. */
+int host_copy(Surface *from, int from_side, int from_level, const float edges[4], Surface *to, int to_side,
+              int to_level, const int area[4], int smooth);
 /* Brings back what the other computer has drawn. */
 void host_fetch(Surface *surface, int face, int level);
 void host_forget_surface(Surface *surface);

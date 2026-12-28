@@ -8,7 +8,8 @@ enum {
     HOST_TARGET = 1, HOST_BUFFER = 6, HOST_BUFFER_DATA, HOST_DELETE_BUFFER,
     HOST_PROGRAM = 12, HOST_DELETE_PROGRAM, HOST_SURFACE, HOST_SURFACE_TEXELS, HOST_SURFACE_MIPS,
     HOST_DELETE_SURFACE, HOST_ATTACH, HOST_CLEAR_MORE, HOST_DRAW_PROGRAM,
-    HOST_SHADERS = 2,           /* of its features */
+    HOST_SURFACE_COPY = 30,
+    HOST_SHADERS = 2, HOST_FLAT = 8,    /* of its features */
     HOST_HALF = 2 << 20, HOST_NAMES = 8192,
     /* Places in a drawing. */
     FACTORS = 11, VIEW = 22, CUT = 28, STENCILS = 32, OFFSET = 46, UNIFORMS = 48, ATTRIBUTES = 52,
@@ -205,6 +206,30 @@ int host_mips(Surface *s) {
     return 1;
 }
 
+static int is_whole(const Surface *s, int level) {
+    const Image *m = &s->image[0][0];
+    int w = m->width, h = m->height;
+    return w && s->image[0][level].width == size_of(w, level) && s->image[0][level].height == size_of(h, level);
+}
+
+int host_copy(Surface *from, int from_side, int from_level, const float edges[4], Surface *to, int to_side,
+              int to_level, const int area[4], int smooth) {
+    if (gl.host != 1 || !(delta_host3d_features() & HOST_FLAT)) return 0;
+    if (from == to && from_side == to_side && from_level == to_level) return 0;
+    if (!is_whole(from, from_level) || !is_whole(to, to_level)) return 0;
+    if (!send_surface(from) || !send_surface(to)) return 0;
+    uint32_t words[15] = {
+        from->host, (uint32_t)from_side, (uint32_t)from_level, to->host, (uint32_t)to_side, (uint32_t)to_level,
+        (uint32_t)area[0], (uint32_t)area[1], (uint32_t)area[2], (uint32_t)area[3],
+        bits(edges[0]), bits(edges[1]), bits(edges[2]), bits(edges[3]),
+        (smooth ? 1u : 0) | (from->has_alpha && !to->has_alpha ? 2u : 0)
+    };
+    if (!send(HOST_SURFACE_COPY, words, 15)) return 0;
+    Image *m = &to->image[to_side][to_level];
+    if (m->pixels) m->there = 1;
+    return 1;
+}
+
 static int take_aim(uint32_t color, uint32_t face, uint32_t level, uint32_t depth) {
     const uint32_t new[4] = { color, face, level, depth };
     if (memcmp(aim, new, sizeof aim) == 0) return 1;
@@ -303,15 +328,18 @@ static int send_program(Program *p) {
     uint32_t *w = p->host ? delta_host3d_command(HOST_PROGRAM, count) : NULL;
     if (!w) return lost();
     for (int i = 0; i < p->sampler_count; i++) if (p->samplers[i].cube) cubes |= 1u << i;
+    int more = (delta_host3d_features() & HOST_FLAT) != 0;
     const uint32_t head[12] = {
         p->host, (uint32_t)p->numbers, (uint32_t)p->sampler_count, cubes, (uint32_t)p->varying_count,
         (uint32_t)v->temps, (uint32_t)v->input_numbers, (uint32_t)v->const_count, (uint32_t)v->count,
-        (uint32_t)f->temps, (uint32_t)f->const_count, (uint32_t)f->count,
+        (uint32_t)f->temps | (more && f->makes_depth ? 1u << 31 : 0), (uint32_t)f->const_count, (uint32_t)f->count,
     };
     memcpy(w, head, sizeof head);
     w += 12;
     for (int i = 0; i < v->input_numbers; i++) *w++ = p->slots[i];
-    for (int i = 0; i < p->varying_count; i++) *w++ = p->varyings[i];
+    for (int i = 0; i < p->varying_count; i++) {
+        *w++ = (p->varyings[i] & ~IS_FLAT) | (more && p->varyings[i] & IS_FLAT ? 1u << 31 : 0);
+    }
     for (int i = 0; i < 2; i++) {
         const Glsl *g = i ? f : v;
         if (g->const_count) memcpy(w, g->consts, (size_t)g->const_count * 4);

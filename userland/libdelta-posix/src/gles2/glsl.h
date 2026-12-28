@@ -34,7 +34,7 @@ enum {
 
 /* Fixed places. A vertex shader leaves its results in temporaries, a fragment shader its color. */
 enum { OUT_POSITION = 0, OUT_POINT_SIZE = 4, OUT_VARYINGS = 5 };
-enum { OUT_COLOR = 0 };
+enum { OUT_COLOR = 0, OUT_DEPTH = 4 };
 enum { FRAG_COORD = 0, FRAG_FRONT = 4, FRAG_POINT = 5, FRAG_VARYINGS = 7 };
 
 #define MOST_TEMPS    4096
@@ -65,6 +65,7 @@ typedef struct {
     float *consts;
     int const_count, temps;
     int kills, derives;
+    int makes_depth;            /* a fragment shader that also leaves the depth, from 0 to 1 */
     GlslVar *uniforms, *attributes, *varyings;
     int uniform_count, attribute_count, varying_count;
     int uniform_numbers, input_numbers, varying_numbers;

@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use libdelta::delta_abi::{
     FB_FLIP_3D, FbPacket, GPU3D_MAGIC, GPU3D_VERTEX_OFFSET, Gpu3dHeader, MSG_FB_GET_INFO,
-    MSG_FB_GPU_3D_DRAW, SVC_FB, pack_msg, unpack_msg,
+    MSG_FB_GPU_3D_DRAW, SVC_FB, SVC_HOST, pack_msg, unpack_msg,
 };
 use libdelta::host3d::Host3d;
 use libdelta::{Shm, port_call, service_lookup};
@@ -153,6 +153,12 @@ static FINISH: Global<Option<extern "C" fn()>> = Global::new(None);
 fn host() -> &'static mut Option<Host3d> {
     // SAFETY: OpenGL belongs to one thread, and nobody keeps the result.
     unsafe { &mut *HOST.get() }
+}
+
+/// Returns 1 if there may be such a computer, without asking it.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_known() -> i32 {
+    service_lookup(SVC_HOST).is_ok().into()
 }
 
 /// Returns 1 if that computer draws pictures of at most `pixels` pixels from now on.

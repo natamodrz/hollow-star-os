@@ -511,6 +511,30 @@ static void test_disk_wishes(void) {
     check(call(SET, 9, 0, 0, 0, 0, 0) == -22, "ioprio_set for nobody");
 }
 
+/* What Mesa says to a server of virgl: a picture of 4 times 4 pixels, which is cleared and read. */
+static void test_drawing(void) {
+    enum { READ = 0, WRITE = 1, CLOSE = 3, SOCKET = 41, CONNECT = 42, HALF = 0x3F000000, ONE = 0x3F800000 };
+    static const struct { short family; char path[108]; } server = {1, "/tmp/.virgl_test"};
+    static const unsigned text[] = {
+        /* A picture (1): flat, blue first, to draw into. */
+        10, 2, 1, 2, 1, 2, 4, 4, 1, 1, 0, 0,
+        /* It becomes the target (2) and is cleared: red, half of green, no blue, opaque. */
+        19, 6, 5 << 16 | 8 << 8 | 1, 2, 1, 1, 0, 0, 3 << 16 | 5, 1, 0, 2,
+        8 << 16 | 7, 4, ONE, HALF, 0, ONE, 0, 0, 0,
+        /* All of it: rows of 16 bytes, 64 bytes. */
+        11, 4, 1, 0, 16, 0, 0, 0, 0, 4, 4, 1, 64,
+    };
+    long link = call(SOCKET, 1, 1, 0, 0, 0, 0);
+    check(link >= 0 && !call(CONNECT, link, (long)&server, sizeof server, 0, 0, 0), "connect to draw");
+    /* In two parts, which do not end with a message. */
+    check(call(WRITE, link, (long)text, 60, 0, 0, 0) == 60, "write a part of what to draw");
+    check(call(WRITE, link, (long)text + 60, sizeof text - 60, 0, 0, 0) == sizeof text - 60, "write the rest");
+    unsigned pixels[16] = {0};
+    check(call(READ, link, (long)pixels, sizeof pixels, 0, 0, 0) == sizeof pixels, "read the picture");
+    for (int i = 0; i < 16; i++) check((pixels[i] | 0x100) == 0xFFFF8100 || pixels[i] == 0xFFFF7F00, "its color");
+    check(!call(CLOSE, link, 0, 0, 0, 0, 0), "close what draws");
+}
+
 /* The name of a program in lists of processes. */
 static void test_name(void) {
     enum { READ = 0, OPEN = 2, CLOSE = 3, PRCTL = 157, SET = 15, GET = 16 };
@@ -623,6 +647,7 @@ __attribute__((used)) static void start(word *stack) {
     test_name();
     test_stack();
     test_sound();
+    test_drawing();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

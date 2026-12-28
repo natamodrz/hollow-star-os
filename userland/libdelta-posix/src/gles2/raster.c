@@ -47,6 +47,7 @@ static struct {
     int plain;                  /* no blending, and all colors are written */
     int tests, writes_depth, writes_color;
     int threads;
+    const float *flat;          /* varyings of the first corner */
     /* The threads that help. Each takes the next band that nobody has; one that still sleeps is not
      * waited for. */
     int made, open, busy;
@@ -338,11 +339,11 @@ static void draw_block(Worker *w, const Shape *s, int left, int low, uint32_t co
     V z = least(most(plane(s->z, x, y), all_of(0)), all_of(1));
     if (job.tests) {
         /* What is hidden already needs no shader. If that cannot discard, this is the whole test. */
-        int final = !code->kills;
-        if (final || !gl.tests_stencil) covered = test(covered, left, low, &z, s->front, final);
+        int final = !code->kills && !code->makes_depth;
+        if (final || (!gl.tests_stencil && !code->makes_depth)) covered = test(covered, left, low, &z, s->front, final);
         if (!covered) return;
     }
-    if (!job.writes_color && !code->kills) return;
+    if (!job.writes_color && !code->kills && !code->makes_depth) return;
     uint32_t active = covered;
     if (code->derives) {
         active = 0;
@@ -361,7 +362,8 @@ static void draw_block(Worker *w, const Shape *s, int left, int low, uint32_t co
     const float *p = job.planes + (size_t)s->more * (size_t)job.varyings * 3;
     for (int i = 0; i < job.varyings; i++, p += 3) in[FRAG_VARYINGS + i] = plane(p, x, y) * far;
     uint32_t alive = shade_run(w->lanes, active, t->turned, sample, w->units) & covered;
-    if (code->kills && job.tests && alive) alive = test(alive, left, low, &z, s->front, 1);
+    if (code->makes_depth) z = least(most(shade_temps(w->lanes)[OUT_DEPTH], all_of(0)), all_of(1));
+    if ((code->kills || code->makes_depth) && job.tests && alive) alive = test(alive, left, low, &z, s->front, 1);
     if (alive && job.writes_color) put_pixels(alive, left, low, shade_temps(w->lanes) + OUT_COLOR);
 }
 
@@ -514,6 +516,8 @@ static void put_triangle(const Corner *a, const Corner *b, const Corner *c, int 
     int64_t x[3], y[3];
     const Corner *v[3] = { a, b, c };
     for (int i = 0; i < 3; i++) {
+        /* Shaders can give anything, also no numbers. */
+        if (!(fabsf(v[i]->x) < 1 << 20 && fabsf(v[i]->y) < 1 << 20)) return;
         x[i] = lrintf(v[i]->x * ONE);
         y[i] = lrintf(v[i]->y * ONE);
     }
@@ -562,6 +566,10 @@ static void put_triangle(const Corner *a, const Corner *b, const Corner *c, int 
     }
     float *to = job.planes + (size_t)s->more * (size_t)job.varyings * 3;
     for (int i = 0; i < job.varyings; i++, to += 3) {
+        if (job.program->varyings[i] & IS_FLAT) {
+            for (int k = 0; k < 3; k++) to[k] = job.flat[i] * s->inverse[k];
+            continue;
+        }
         #define MORE(c) (c)->more[i] * (c)->inverse
         PLANE(to, MORE)
         #undef MORE
@@ -574,6 +582,7 @@ static void put_triangle(const Corner *a, const Corner *b, const Corner *c, int 
 static void put_point(const Corner *c, float size) {
     if (!(size >= 1)) size = 1;
     if (size > 511) size = 511;
+    if (!(fabsf(c->x) < 1 << 20 && fabsf(c->y) < 1 << 20)) return;
     float left = c->x - size / 2, low = c->y - size / 2;
     int x0 = (int)ceilf(left - 0.5f), y0 = (int)ceilf(low - 0.5f);
     Shape *s = new_shape(x0, (int)ceilf(left + size - 0.5f) - 1, y0, (int)ceilf(low + size - 0.5f) - 1);
@@ -620,6 +629,7 @@ static Corner on_picture(const float *v) {
 }
 
 static void triangle(const float *a, const float *b, const float *c, int size) {
+    job.flat = a + 5;
     float room[2][3 + PLANES + 1][NUMBERS];
     const float *v[2][3 + PLANES + 1] = { { a, b, c } };
     int count = 3, now = 0;
@@ -660,6 +670,7 @@ static void triangle(const float *a, const float *b, const float *c, int size) {
 }
 
 static void line(const float *a, const float *b, int size) {
+    job.flat = a + 5;
     float ends[2][NUMBERS];
     float from = 0, to = 1;
     for (int side = 0; side < PLANES; side++) {
@@ -754,7 +765,7 @@ static float *corners(Program *p, Lanes *lanes, int *units, int first, int count
         for (int i = 0; i < n; i++) {
             float *to = room + (size_t)(at + i) * (size_t)size;
             for (int k = 0; k < 5; k++) to[k] = temps[k][i];
-            for (int k = 0; k < p->varying_count; k++) to[5 + k] = temps[p->varyings[k]][i];
+            for (int k = 0; k < p->varying_count; k++) to[5 + k] = temps[p->varyings[k] & ~IS_FLAT][i];
         }
     }
     return room;

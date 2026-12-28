@@ -226,6 +226,7 @@ long linux_close(int fd) {
     close_pty(fd);
     close_events(fd);
     close_sound(fd);
+    close_drawing(fd);
     int error = close(fd);
     if (!error) close_filled(fd);
     return result(error);

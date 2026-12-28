@@ -123,6 +123,31 @@ pub fn compile_library(folder: &str, names: &[&str]) {
     }
 }
 
+/// Compiles sources next to `Cargo.toml` that use the inner headers of `src/<folder>` of
+/// `libdelta-posix`.
+#[allow(dead_code)]
+pub fn compile_with_library(folder: &str, sources: &[&str]) {
+    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "none" {
+        return;
+    }
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let posix = manifest
+        .ancestors()
+        .map(|dir| dir.join("userland/libdelta-posix"))
+        .find(|dir| dir.exists())
+        .expect("userland/libdelta-posix is above the program");
+    let inner = format!("-iquote{}", posix.join("src").join(folder).display());
+    for source in sources.iter().map(|s| manifest.join(s)) {
+        println!(
+            "cargo:rerun-if-changed={}",
+            source.parent().expect("a folder").display()
+        );
+        let stem = source.file_stem().expect("a file").to_string_lossy();
+        let flags = ["-std=gnu11", "-O2", "-Wno-psabi", &inner];
+        compile_object(&source, &stem, &posix.join("include"), &flags);
+    }
+}
+
 #[allow(dead_code)]
 fn compile_object(source: &Path, name: &str, include: &Path, flags: &[&str]) {
     let target = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {

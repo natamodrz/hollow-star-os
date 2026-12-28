@@ -2867,6 +2867,10 @@ pub mod host_3d {
     pub const SHADERS: u32 = 2;
     /// It knows [`COMPUTE_MEMORY`] and all that follow, for OpenCL.
     pub const COMPUTES: u32 = 4;
+    /// It knows the highest bit in [`PROGRAM`]: of the temporary for a varying (all of a shape has the
+    /// value of its first corner), and of the number of temporaries of the fragment shader (it leaves a
+    /// depth in the temporary 4). It also knows [`SURFACE_COPY`].
+    pub const FLAT: u32 = 8;
     /// What kernels did wrong, written by [`COMPUTE_READ`]: 1 one used memory that is not there, 2 one
     /// ran too long, 4 one could not run at all. The bits from 8 on count how often it was written.
     pub const FAULTS: usize = 10;
@@ -2956,6 +2960,11 @@ pub mod host_3d {
     /// Runs a kernel: number, groups in three directions, items of a group in three directions, first
     /// item in three directions, bytes of local memory, uniforms.
     pub const COMPUTE: u32 = 29;
+    /// A part of a surface into another one, but not into the same picture: number, side and smaller
+    /// picture of the first one, the same of the second one, there `x, y, w, h`, and in the first one
+    /// the edges left, first row, right, last row (`f32`), 1 if colors between pixels are mixed, 2 if
+    /// the alpha there stays. Surfaces with depths only in the same size.
+    pub const SURFACE_COPY: u32 = 30;
 
     /// Places of the words of [`DRAW_PROGRAM`]. The first 6 are those of [`draw`].
     pub mod program {

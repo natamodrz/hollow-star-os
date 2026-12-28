@@ -364,7 +364,10 @@ static void prepare_system(void) {
     /* Our OpenCL, OpenGL ES and GLX (`libs`), also when the system has others. LINUX_GL=mesa: of
      * these only GLX, which its own OpenGL needs here. */
     const char *wish = getenv("LINUX_GL");
-    int mesa = wish && !strcmp(wish, "mesa");
+    int mesa = wish && (!strcmp(wish, "mesa") || !strcmp(wish, "mesa-cpu"));
+    /* Mesa draws with the Mac around a virtual machine (drawing.c), or else with the processor. */
+    if (mesa && wish[4]) setenv("GALLIUM_DRIVER", "llvmpipe", 1);
+    else if (mesa && drawing_known()) setenv("GALLIUM_DRIVER", "virpipe", 0);
     if (!getenv("LD_LIBRARY_PATH"))
         setenv("LD_LIBRARY_PATH", mesa ? OWN_FILES "/glx" : OWN_FILES "/glx:" OWN_FILES, 1);
     if (!mesa) {
@@ -422,7 +425,8 @@ static const char usage[] =
     "  -r           show user 0 to the program, which gives it no rights\n"
     "  -d <folder>  use the Linux system in this folder\n"
     "  -w <folder>  start in this folder\n"
-    "  -g own|mesa  OpenGL and Vulkan of Hollow Star OS or of the Linux system\n"
+    "  -g own|mesa  OpenGL and Vulkan of Hollow Star OS or of the Linux system; mesa-cpu\n"
+    "               is slower, but knows newer OpenGL in Hollow Star VM\n"
     "  -i           hide the files of Hollow Star OS but your folder; -a shows them\n"
     "  -t           tell which system calls are missing; -T shows all calls\n"
     "  -c <line>    run a line with the shell\n"
@@ -482,7 +486,8 @@ int main(int count, char **arguments) {
         case 'w': start = value; break;
         case 'n': script = value; break; /* from `replace` */
         case 'g':
-            if (strcmp(value, "own") && strcmp(value, "mesa")) return complain("-g own or -g mesa");
+            if (strcmp(value, "own") && strcmp(value, "mesa") && strcmp(value, "mesa-cpu"))
+                return complain("-g own, -g mesa or -g mesa-cpu");
             setenv("LINUX_GL", value, 1);
             unsetenv("LD_LIBRARY_PATH");
             break;

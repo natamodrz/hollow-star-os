@@ -103,6 +103,7 @@ static long new_process(struct frame *frame, unsigned long flags, uintptr_t stac
     forget_threads();
     events_forked();
     sound_forked();
+    drawing_forked();
     forget_seen();
     if (stack) frame->rsp = stack;
     if (flags & CHILD) *child_id = getpid();
@@ -419,7 +420,10 @@ long call(struct frame *f) {
     case 39: return getpid();
     case 40: return c ? -EINVAL : copy_file(a, b, d); /* sendfile */
     case 41: return result(socket(a, b, c));
-    case 42: return result(connect(a, P(b), c));
+    case 42: {
+        long answer;
+        return drawing_connect(a, P(b), c, &answer) ? answer : result(connect(a, P(b), c));
+    }
     case 43: return result(accept(a, P(b), P(c)));
     case 44: return result(sendto(a, P(b), c, d, P(e), g));
     case 45: return result(recvfrom(a, P(b), c, d, P(e), P(g)));
@@ -789,7 +793,11 @@ static int uses_files(const struct frame *f) {
 }
 
 void linux_call(struct frame *frame) {
-    long number = frame->rax;
+    long number = frame->rax, answer;
+    if (drawing_used && drawing_call(frame, &answer)) {
+        frame->rax = answer;
+        return;
+    }
     int locked = threads_used && !runs_alone(number);
     int about_files = locked && uses_files(frame);
     if (locked) {

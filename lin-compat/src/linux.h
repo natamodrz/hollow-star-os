@@ -231,6 +231,17 @@ long linux_execve(const char *path, char **arguments, char **variables);
 struct call_values;
 long graphics_call(unsigned long number, const struct call_values *values);
 
+/* drawing.c */
+/* Whether a computer around this one can draw. */
+int drawing_known(void);
+/* These return whether they knew the descriptor, or the address. */
+int drawing_connect(int fd, const void *address, size_t length, long *answer);
+int drawing_call(const struct frame *frame, long *answer);
+/* Once a program was connected. */
+extern volatile int drawing_used;
+void close_drawing(int fd);
+void drawing_forked(void);
+
 /* calls.c */
 void linux_call(struct frame *frame);
 

@@ -92,7 +92,8 @@ static V power_of_two(V x) {
 static V log_two(V x) {
     VI tiny = x < every(1.17549435e-38f);
     V y = pick(tiny, x * every(8388608.0f), x);
-    VI bits = (VI)y;
+    /* Without the sign: numbers below 0 have no result anyway. */
+    VI bits = (VI)y & every_int(INT32_MAX);
     VI e = ((bits - every_int(0x3F3504F3)) >> 23);
     V m = (V)(bits - (e << 23)) - every(1.0f);
     V s = m / (every(2.0f) + m), z = s * s;

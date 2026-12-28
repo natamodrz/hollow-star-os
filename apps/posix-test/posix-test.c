@@ -1510,7 +1510,58 @@ static void other_programs(void) {
     rmdir(folder);
 }
 
+/* Shared memory that comes and goes at one address while a thread on another CPU reads there. */
+static struct {
+    volatile int *place;
+    int turn, answered, seen;
+} remap;
+
+static void *remap_reader(void *unused) {
+    (void)unused;
+    for (int turn = 1;; turn++) {
+        /* Without sleeping, so that the thread stays on its CPU. */
+        while (__atomic_load_n(&remap.turn, __ATOMIC_ACQUIRE) < turn) __asm__ volatile("pause");
+        if (!remap.place) return NULL;
+        remap.seen = *remap.place;
+        __atomic_store_n(&remap.answered, turn, __ATOMIC_RELEASE);
+    }
+}
+
+static void remapped(void) {
+    enum { TURNS = 300 };
+    pthread_t reader;
+    int turn = 0, wrong = 0, same = 0;
+    volatile int *before = NULL;
+    check(pthread_create(&reader, NULL, remap_reader, NULL) == 0, "a thread that reads");
+    while (turn < TURNS) {
+        /* It gets its memory while the one before still has some, so that is not the same. */
+        int fd = memfd_create("remap", 0), number = turn + 1;
+        if (fd < 0 || write(fd, &number, sizeof number) != sizeof number) break;
+        if (before) munmap((void *)before, 4096);
+        int *place = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (place == MAP_FAILED) break;
+        same += place == before;
+        before = remap.place = place;
+        __atomic_store_n(&remap.turn, ++turn, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&remap.answered, __ATOMIC_ACQUIRE) < turn) sched_yield();
+        wrong += remap.seen != turn;
+    }
+    remap.place = NULL;
+    __atomic_store_n(&remap.turn, turn + 1, __ATOMIC_RELEASE);
+    pthread_join(reader, NULL);
+    if (before) munmap((void *)before, 4096);
+    if (wrong) printf("%d of %d were old, %d at the same address\n", wrong, TURNS, same);
+    check(turn == TURNS && same > TURNS / 2, "shared memory at the address of the one before");
+    check(wrong == 0, "a thread on another CPU sees the new memory");
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "remap")) {
+        remapped();
+        printf(failures ? "REMAP FAILED (%d)\n" : "REMAP OK\n", failures);
+        return failures != 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "terminal")) return on_terminal();
     if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
     if (argc > 2 && !strcmp(argv[1], "exec")) return replaced(argv);
@@ -1951,6 +2002,7 @@ int main(int argc, char **argv) {
         fpu_smp_ok = fabs(fa - 251.25) < 1e-9 && fabs(fb - 257.5) < 1e-9;
     }
     check(fpu_smp_ok, "SMP concurrent FPU/SSE context save/restore");
+    remapped();
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);
     return failures != 0;

@@ -1,9 +1,10 @@
 //! Address spaces. Every space shares the kernel half; the lower half belongs to one process.
 //!
 //! Threads of one process share a space, and the swap file takes pages from others, so [`TABLES`]
-//! guards every change. Switching to another space flushes the TLB. [`Space::unmap_all`] and
-//! [`Space::protect`] also reach the other CPUs with threads of the process
-//! ([`smp::flush_others`]); [`Space::unmap`] is only for the calling CPU.
+//! guards every change. Switching to another space flushes the TLB. [`Space::unmap_all`],
+//! [`Space::vacate`] and [`Space::protect`] also reach the other CPUs with threads of the process
+//! ([`smp::flush_others`]); [`Space::unmap`] is only for the calling CPU. Until all of them have
+//! forgotten a page, nothing else may get its frame or its address ([`LEAVING`]).
 //!
 //! An entry that is not present but not `0` either is a promise: the page is zeroed memory that
 //! comes with the first access ([`EMPTY`]), or it is in the swap file ([`SWAPPED`]).
@@ -43,6 +44,9 @@ const ACCESSED: Entry = 1 << 5;
 // `ALLOWS`, and the place in the swap file is where the address of the frame would be.
 const EMPTY: Entry = 1 << 10;
 const SWAPPED: Entry = 1 << 11;
+/// Nothing is here any more, but other CPUs may still know the page, so the address is not free yet.
+/// Alone in an entry.
+const LEAVING: Entry = 1 << 9;
 const ALLOWS: Entry = 3 << 3;
 const ALLOWS_WRITE: Entry = 1 << 3;
 const ALLOWS_EXECUTE: Entry = 2 << 3;
@@ -481,6 +485,47 @@ impl Space {
         (old & PRESENT != 0).then_some(frame_of(old))
     }
 
+    /// Removes `pages` mappings of frames that others keep from `start` on. Before one of these frames
+    /// is freed the caller must call [`Self::vacate`], which also makes the addresses free again.
+    pub fn leave(self, start: usize, pages: usize) {
+        self.change(start, pages, |va, entry| {
+            if *entry & PRESENT != 0 {
+                *entry = LEAVING;
+                flush_page(va);
+            }
+        });
+    }
+
+    /// Has all CPUs forget the pages that [`Self::leave`] removed. No lock may be held.
+    pub fn vacate(self, start: usize, pages: usize) {
+        smp::flush_others(self);
+        self.change(start, pages, |_, entry| {
+            if *entry == LEAVING {
+                *entry = 0;
+            }
+        });
+    }
+
+    /// Hands `pages` entries from `start` on to `what`, with their addresses.
+    fn change(self, start: usize, pages: usize, mut what: impl FnMut(usize, &mut Entry)) {
+        let mut done = 0;
+        while done < pages {
+            let start = start + done * PAGE_SIZE;
+            // For each table anew, so that interrupts do not wait long.
+            let _guard = TABLES.lock();
+            // SAFETY: the lock is held.
+            match unsafe { self.entries(start, pages - done) } {
+                Ok(row) => {
+                    done += row.len();
+                    for (page, entry) in row.iter_mut().enumerate() {
+                        what(start + page * PAGE_SIZE, entry);
+                    }
+                }
+                Err(hole) => done += hole,
+            }
+        }
+    }
+
     /// Removes `pages` mappings from `start` on and hands their frames to `free` when no other thread
     /// can reach them any more. Holes are fine. No lock may be held. With `keep` there is zeroed memory
     /// with the same rights afterwards.
@@ -490,6 +535,7 @@ impl Space {
         while done < pages {
             let mut frames = [PhysAddr(0); MOST];
             let mut count = 0;
+            let before = done;
             {
                 let start = start + done * PAGE_SIZE;
                 // For each part anew, so that interrupts do not wait long.
@@ -507,10 +553,12 @@ impl Space {
                         break;
                     }
                     done += 1;
-                    let new = access_of(*entry).filter(|_| keep).map_or(0, |access| {
-                        let Missing(empty) = Missing::empty(access);
-                        empty
-                    });
+                    let new = match access_of(*entry) {
+                        Some(access) if keep => Missing::empty(access).0,
+                        // As in `leave`.
+                        _ if *entry & PRESENT != 0 || *entry == LEAVING => LEAVING,
+                        _ => 0,
+                    };
                     let old = core::mem::replace(entry, new);
                     if old & PRESENT != 0 {
                         flush_page(start + page * PAGE_SIZE);
@@ -522,7 +570,7 @@ impl Space {
                 }
             }
             if count > 0 {
-                smp::flush_others(self);
+                self.vacate(start + before * PAGE_SIZE, done - before);
                 frames[..count].iter().for_each(|frame| free(*frame));
             }
         }

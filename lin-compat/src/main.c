@@ -216,7 +216,7 @@ int is_linux_program(const char *path) {
 }
 
 /* Another program in the same process. One for Linux needs this one again. */
-long linux_execve(const char *path, char **arguments, char **variables) {
+static long replace(const char *path, char **arguments, char **variables) {
     char real[PATH_LENGTH], line[PATH_LENGTH] = {0};
     long kind = find_file(AT_FDCWD, path, 1, real);
     if (kind < 0) return kind;
@@ -259,6 +259,43 @@ long linux_execve(const char *path, char **arguments, char **variables) {
     long error = result(execve(places[place], all, variables));
     free(all);
     return error;
+}
+
+struct replacing {
+    const char *path;
+    char **arguments, **variables;
+    long error;
+};
+
+__attribute__((used)) static void replace_there(struct replacing *all) {
+    all->error = replace(all->path, all->arguments, all->variables);
+}
+
+/* `posix_spawn` and others give the new process a stack that is only large enough for the call in
+ * Linux, where the kernel has its own. Ours needs more, so it brings one along. */
+long linux_execve(const char *path, char **arguments, char **variables) {
+    enum { SIZE = 128 * 1024 };
+    struct replacing all = {path, arguments, variables, 0};
+    char *stack = malloc(SIZE);
+    if (!stack) return -ENOMEM;
+#ifdef __x86_64__
+    struct replacing *what = &all;
+    /* The called function keeps rbx. */
+    __asm__ volatile("mov %%rsp, %%rbx\n"
+                     "mov %1, %%rsp\n"
+                     "call replace_there\n"
+                     "mov %%rbx, %%rsp\n"
+                     : "+D"(what)
+                     : "r"((uintptr_t)(stack + SIZE) & ~15ul)
+                     : "rbx", "rax", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11", "memory", "cc",
+                       "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
+                       "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+#else
+    replace_there(&all);
+#endif
+    /* It comes back only after an error. */
+    free(stack);
+    return all.error;
 }
 
 static int fail(const char *path, long error) {

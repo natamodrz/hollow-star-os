@@ -35,8 +35,8 @@ long delta_call(long number, long a, long b, long c, long d) {
     return value;
 }
 
-/* The kernel starts this instead of a system call of Linux, on the stack of the program, with the
- * saved registers there and in rdi. 105 = SignalReturn. Linux keeps the vector
+/* The kernel starts this instead of a system call of Linux, on the stack from `use_own_stack`, with
+ * the saved registers there and in rdi. 105 = SignalReturn. Linux keeps the vector
  * registers, and C code uses them. */
 __asm__(".global linux_entry\n"
         "linux_entry:\n"
@@ -527,6 +527,8 @@ int main(int count, char **arguments) {
     check_user();
     /* From here on memory at any address can be used. */
     error = delta_call(FOREIGN, FOREIGN_HANDLER, (long)linux_entry, OWN_START, OWN_END);
+    if (!error) use_own_stack();
+    linux_watch_waiting();
     if (!error) error = load(program_path, ANYWHERE, &program);
     if (error) return fail(program_path, error);
     name_program(script ? script : arguments[0][0] == '-' ? arguments[0] + 1 : arguments[0]);

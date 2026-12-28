@@ -292,6 +292,12 @@ long linux_munmap(uintptr_t at, size_t length) {
     return give_back(at, PAGE_UP(length));
 }
 
+int maps_file(uintptr_t at, size_t length) {
+    for (int i = 0; i < SHARED; i++)
+        if (shared[i].length && at < shared[i].at + shared[i].length && at + length > shared[i].at) return 1;
+    return 0;
+}
+
 int memory_keeps(int fd) {
     for (int i = 0; i < SHARED; i++)
         if (shared[i].length && shared[i].fd == fd) return 1;

@@ -929,15 +929,12 @@ pub extern "C" fn open(name: *const c_char, flags: c_int, _mode: c_int) -> c_int
         }
         return new;
     }
-    let Some(fd) = free_fd(0) else {
+    if free_fd(0).is_none() {
         return fail(-24);
-    };
+    }
+    // Another thread may have taken that descriptor in the meantime.
     match open_file(path, flags) {
-        Ok(what) => {
-            install(fd, what);
-            table().private[fd] = flags & O_CLOEXEC != 0;
-            fd as c_int
-        }
+        Ok(what) => add_or_close(what, flags & O_CLOEXEC != 0),
         Err(error) => fail(error),
     }
 }
@@ -1216,6 +1213,12 @@ pub fn size(fd: c_int) -> usize {
         return memory::size(id, None).unwrap_or(0) as usize;
     }
     file(fd).map_or(0, |file| file.size().unwrap_or(0))
+}
+
+/// Whether the descriptor is an open file, so that using it may take as long as the disk needs.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_is_file(fd: c_int) -> c_int {
+    matches!(get(fd), Some(Fd::File(_))).into()
 }
 
 #[unsafe(no_mangle)]
@@ -1861,10 +1864,14 @@ pub extern "C" fn rmdir(name: *const c_char) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mkdir(name: *const c_char, _mode: c_int) -> c_int {
-    match path::from_c(name).map(|p| fs::make_dir(p.as_str())) {
-        Some(Ok(())) => 0,
-        Some(Err(error)) => fail(error),
-        None => fail(code::ENOENT),
+    let Some(path) = path::from_c(name) else {
+        return fail(code::ENOENT);
+    };
+    match fs::make_dir(path.as_str()) {
+        Ok(()) => 0,
+        // `mkdir -p` goes on when a folder is there, also one in which the program may not write.
+        Err(_) if fs::stat(path.as_str()).is_ok() => fail(crate::sysv::EEXIST),
+        Err(error) => fail(error),
     }
 }
 

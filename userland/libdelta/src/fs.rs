@@ -1,6 +1,6 @@
 //! Files, served by `svc.vfs`.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use delta_abi::{
     LOGIN_ALL_OUT, LOGIN_CHECK, LOGIN_LOCK, MSG_NETFS_CONNECT, MSG_VFS_ACCOUNT, MSG_VFS_CONSOLE,
@@ -18,6 +18,19 @@ use crate::{Result, Shm, port_call, service_lookup};
 
 /// See [`take_watched`].
 static WATCHED: AtomicBool = AtomicBool::new(false);
+
+/// What a program with threads does around each request to a file server, which can take long: `before`
+/// may let other threads go on, and `after` gets what it returned. For [`set_waiting`].
+pub struct Waiting {
+    pub before: fn() -> u32,
+    pub after: fn(u32),
+}
+
+static WAITING: AtomicPtr<Waiting> = AtomicPtr::new(core::ptr::null_mut());
+
+pub fn set_waiting(what: &'static Waiting) {
+    WAITING.store((&raw const *what).cast_mut(), Ordering::Release);
+}
 
 /// Longest file that can be read or written at once.
 pub const MAX_FILE: usize = 16 * 1024 * 1024;
@@ -545,8 +558,14 @@ fn request_to(
             packet.size /= size_of::<VfsPartitionStat>() as u32;
         }
     }
-    let reply = port_call(vfs, &pack_msg(tag, &packet))?;
-    let reply: VfsPacket = unpack_msg(&reply).ok_or(errno::EIO)?;
+    // SAFETY: null or from `set_waiting`, which takes only what stays for ever.
+    let waiting = unsafe { WAITING.load(Ordering::Acquire).as_ref() };
+    let token = waiting.map(|waiting| (waiting.before)());
+    let reply = port_call(vfs, &pack_msg(tag, &packet));
+    if let (Some(waiting), Some(token)) = (waiting, token) {
+        (waiting.after)(token);
+    }
+    let reply: VfsPacket = unpack_msg(&reply?).ok_or(errno::EIO)?;
     if reply.flags & VFS_WATCHED != 0 {
         WATCHED.store(true, Ordering::Relaxed);
     }

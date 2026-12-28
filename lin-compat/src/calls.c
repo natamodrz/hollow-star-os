@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/mman.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/random.h>
@@ -101,6 +102,7 @@ static long new_process(struct frame *frame, unsigned long flags, uintptr_t stac
     }
     forget_threads();
     events_forked();
+    sound_forked();
     forget_seen();
     if (stack) frame->rsp = stack;
     if (flags & CHILD) *child_id = getpid();
@@ -316,9 +318,13 @@ static long call(struct frame *f) {
     case 6: return linux_stat(AT_FDCWD, P(a), P(b), AT_SYMLINK_NOFOLLOW);
     case 7: return result(poll(P(a), b, c));
     case 8: return linux_seek(a, b, c);
-    case 9: return linux_mmap(a, b, c, d, e, g);
+    case 9: {
+        int known = 0;
+        long at = d & MAP_ANONYMOUS ? 0 : sound_mmap(e, b, g, &known);
+        return known ? at : linux_mmap(a, b, c, d, e, g);
+    }
     case 10: return linux_mprotect(a, b, c);
-    case 11: return linux_munmap(a, b);
+    case 11: return sound_munmap(a) ? 0 : linux_munmap(a, b);
     case 12: return linux_brk(a);
     case 13: return change_action(a, P(b), P(c));
     case 14: return change_mask(f, a, P(b), P(c));
@@ -327,7 +333,9 @@ static long call(struct frame *f) {
     case 18: return result(pwrite(a, P(b), c, d));
     case 19: return result(readv(a, P(b), c));
     case 20: return result(writev(a, P(b), c));
-    case 21: return WITH_PATH(AT_FDCWD, P(a), access(real, b));
+    case 21:
+        if (is_sound(P(a))) return 0;
+        return WITH_PATH(AT_FDCWD, P(a), access(real, b));
     case 22: return result(pipe(P(a)));
     case 23: return result(select(a, P(b), P(c), P(d), P(e)));
     case 24: return delta_call(1, 0, 0, 0, 0), 0; /* sched_yield */
@@ -643,7 +651,9 @@ static long call(struct frame *f) {
     case 452: /* fchmodat2 */
     case 268: return WITH_PATH(a, P(b), chmod(real, c));
     case 269:
-    case 439: return WITH_PATH(a, P(b), access(real, c));
+    case 439:
+        if (is_sound(P(b))) return 0;
+        return WITH_PATH(a, P(b), access(real, c));
     case 270: { /* pselect6 */
         struct timespec *limit = P(e);
         struct timeval time;
@@ -699,14 +709,51 @@ static int runs_alone(long number) {
     return 0;
 }
 
+/* files.rs of libdelta-posix */
+extern int delta_is_file(int fd);
+
+/* Whether a call may use files, or things that calls about files change while they wait. */
+static int uses_files(const struct frame *f) {
+    enum { GET_PRIVATE = 1, SET_FLAGS = 4 };
+    switch (f->rax) {
+    case 0:
+    case 1:
+    case 3:
+    case 16:
+    case 19:
+    case 20: return delta_is_file(f->rdi);
+    case 72: return (int)f->rsi < GET_PRIVATE || (int)f->rsi > SET_FLAGS || delta_is_file(f->rdi);
+    case 9: return !(f->r10 & MAP_ANONYMOUS);
+    case 11: return maps_file(f->rdi, f->rsi);
+    /* With descriptors, which may be files. */
+    case 46: return ((const struct linux_message *)f->rsi)->control_length != 0;
+    }
+    /* Memory, sockets, events, signals and the time. */
+    static const short others[] = {10, 12, 13,  14,  28,  39,  43,  44,  45,  47,  96,  98,
+                                   131, 186, 213, 228, 233, 283, 286, 287, 288, 290, 291, 299};
+    for (size_t i = 0; i < sizeof others / sizeof *others; i++)
+        if (others[i] == f->rax) return 0;
+    return 1;
+}
+
 void linux_call(struct frame *frame) {
     long number = frame->rax;
     int locked = threads_used && !runs_alone(number);
+    int about_files = locked && uses_files(frame);
     if (locked) {
+        if (about_files) lock_files();
         lock_for(frame);
+        /* Another thread may have changed what the descriptor is. */
+        if (!about_files && uses_files(frame)) {
+            unlock_calls();
+            about_files = 1;
+            lock_files();
+            lock_for(frame);
+        }
         locked = clean_threads();
     }
     frame->rax = call(frame);
+    if (sound_used) tidy_stack(frame, number);
     const char *trace = getenv("LINUX_TRACE");
     if (trace && *trace == '2')
         dprintf(2, "linux %d.%ld: %ld(%lx, %lx, %lx, %lx) = %ld %s\n", (int)getpid(),
@@ -714,4 +761,5 @@ void linux_call(struct frame *frame) {
                 (long)frame->rdx, (long)frame->r10, (long)frame->rax,
                 number == 257 && frame->rsi ? (const char *)frame->rsi : "");
     if (locked && threads_used) unlock_calls();
+    if (about_files && has_files()) unlock_files();
 }

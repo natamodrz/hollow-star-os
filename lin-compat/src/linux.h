@@ -58,7 +58,8 @@ enum {
     FOREIGN_SWITCH,
     FOREIGN_AREA,
     FOREIGN_CLOCK,
-    FOREIGN_NAME
+    FOREIGN_NAME,
+    FOREIGN_STACK
 };
 
 /* vdso.c */
@@ -84,6 +85,8 @@ long linux_madvise(uintptr_t at, size_t length, int advice);
 /* Writes changed files of shared mappings. */
 long linux_msync(uintptr_t at, size_t length);
 void save_mappings(void);
+/* Whether a file is written when these addresses are given back. */
+int maps_file(uintptr_t at, size_t length);
 long linux_mremap(uintptr_t at, size_t old, size_t length, int flags);
 
 /* The stack of the first thread, for /proc/self/maps. */
@@ -96,11 +99,23 @@ void write_maps(int fd);
 extern volatile int threads_used;
 void lock_calls(void);
 void unlock_calls(void);
+/* A second lock, for calls that use files. It is taken before the other one, and a thread that has both
+ * waits for the file server without the other one. So a slow disk stops only calls about files. */
+void lock_files(void);
+void unlock_files(void);
+int has_files(void);
+/* Around each request to the file server. */
+void linux_watch_waiting(void); /* main.rs */
+unsigned before_waiting(void);
+void after_waiting(unsigned token);
 /* Waits without the lock until `call` would not wait, and takes it. */
 void lock_for(const struct frame *frame);
 /* Forgets the threads that have ended. Called with the lock; returns whether it is still held, which
  * it is not when no thread is left. */
 int clean_threads(void);
+/* Gives the first thread a stack for the work of this layer. That of the program may be too small for
+ * it, and there are programs that read what lies below their own stack pointer. */
+void use_own_stack(void);
 /* In the child of `fork`, which has only one thread. */
 void forget_threads(void);
 long new_thread(const struct frame *frame, unsigned long flags, uintptr_t stack, int *parent_id,
@@ -185,6 +200,24 @@ long linux_epoll_wait(int fd, void *events, int most, long ms, const unsigned lo
 void pty_forked(void);
 /* Sets `known` to whether the request was one for a pseudoterminal. */
 long pty_ioctl(int fd, unsigned long request, void *argument, int *known);
+
+/* sound.c */
+struct stat;
+/* Whether `path` is a file of the sound card, which is only there if the system has one. */
+int is_sound(const char *path);
+/* 0 if `path` is none of them. */
+int sound_stat(const char *path, struct stat *info);
+long open_sound(const char *path, int flags);
+/* After a system call, once a card was opened. */
+extern int sound_used;
+void tidy_stack(const struct frame *frame, long number);
+void close_sound(int fd);
+void sound_forked(void);
+/* Sets `known` to whether `fd` belongs to the sound card. */
+long sound_ioctl(int fd, unsigned long request, void *argument, int *known);
+long sound_mmap(int fd, size_t length, long offset, int *known);
+/* Whether `at` is memory of the card, which goes away with it. */
+int sound_munmap(uintptr_t at);
 
 /* main.c */
 /* For /proc/self/exe. */

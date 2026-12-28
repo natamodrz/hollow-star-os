@@ -122,7 +122,7 @@ pub fn start_foreign_call(frame: &mut TrapFrame64) -> bool {
         mask: crate::sched::signal::mask(),
         _pad: 0,
     };
-    let sp = frame.rsp.wrapping_sub(RED_ZONE) as usize;
+    let sp = crate::sched::foreign().stack_for(frame.rsp as usize, RED_ZONE as usize);
     let Some(at) = crate::foreign::save(sp, &saved) else {
         proc::exit(SIGNALED | SEGV as usize);
     };

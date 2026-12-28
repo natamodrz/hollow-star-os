@@ -191,6 +191,7 @@ long linux_open(int folder, const char *path, int flags, int mode) {
     char real[PATH_LENGTH];
     if ((uintptr_t)path >= PAGE && (uintptr_t)path < WIDE_END && !strncmp(path, "/dev/pt", 7))
         return open_pty(path, flags);
+    if (is_sound(path)) return open_sound(path, flags);
     if ((uintptr_t)path >= PAGE && (uintptr_t)path < WIDE_END && is_maps(path)) return open_maps(flags);
     long kind = find_file(folder, path, !(flags & O_NOFOLLOW), real);
     if (kind < 0) return kind;
@@ -221,6 +222,7 @@ long linux_close(int fd) {
     }
     close_pty(fd);
     close_events(fd);
+    close_sound(fd);
     int error = close(fd);
     if (!error) close_filled(fd);
     return result(error);
@@ -268,6 +270,7 @@ long linux_stat(int folder, const char *path, void *out, int flags) {
     if ((flags & EMPTY_PATH) && (!path || !*path)) return linux_fstat(folder, out);
     int named = named_descriptor(path);
     if (named >= 0 && !(flags & AT_SYMLINK_NOFOLLOW)) return linux_fstat(named, out);
+    if (sound_stat(path, &info)) return give_stat(0, &info, out);
     long kind = find_file(folder, path, !(flags & AT_SYMLINK_NOFOLLOW), real);
     if (kind < 0) return kind;
     int failed = stat(real, &info);
@@ -361,6 +364,8 @@ long linux_ioctl(int fd, unsigned long request, void *argument) {
     struct linux_termios *theirs = argument;
     int known;
     long answer = pty_ioctl(fd, request, argument, &known);
+    if (known) return answer;
+    answer = sound_ioctl(fd, request, argument, &known);
     if (known) return answer;
     if (request >= TCSETS && request <= TCSETSF) {
         if (tcgetattr(fd, &settings)) return result(-1);

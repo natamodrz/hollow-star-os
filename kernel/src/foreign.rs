@@ -15,8 +15,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use delta_abi::signal::Frame;
 use delta_abi::{
     FOREIGN_AREA, FOREIGN_CLOCK, FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_NAME, FOREIGN_PREFIX,
-    FOREIGN_SWITCH, FOREIGN_THREAD_POINTER, FOREIGN_UNMAP, FOREIGN_WAIT, FOREIGN_WAKE,
-    PROCESS_NAME, errno, vm_prot,
+    FOREIGN_STACK, FOREIGN_SWITCH, FOREIGN_THREAD_POINTER, FOREIGN_UNMAP, FOREIGN_WAIT,
+    FOREIGN_WAKE, PROCESS_NAME, errno, vm_prot,
 };
 
 use crate::arch;
@@ -33,6 +33,8 @@ pub struct Settings {
     handler: usize,
     /// Code that uses the system calls of the kernel.
     own: (usize, usize),
+    /// The stack of the handler, `0, 0` = that of the foreign code.
+    stack: (usize, usize),
     /// Bases of `fs` and `gs` on `x86_64`. C libraries find the variables of a thread with the first.
     pub thread_pointers: [usize; 2],
 }
@@ -41,6 +43,7 @@ impl Settings {
     pub const NONE: Self = Self {
         handler: 0,
         own: (0, 0),
+        stack: (0, 0),
         thread_pointers: [0; 2],
     };
 
@@ -56,6 +59,18 @@ impl Settings {
             end: self.own.1,
         };
         (self.handler != 0 && !own.contains(&ip)).then_some(self.handler)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    /// Where the stack of the handler starts when foreign code calls with its stack at `sp`. A
+    /// signal handler of the program may run on ours, in the middle of a call.
+    pub fn stack_for(&self, sp: usize, red_zone: usize) -> usize {
+        let (start, end) = self.stack;
+        if end != 0 && !(start < sp && sp <= end) {
+            end
+        } else {
+            sp.wrapping_sub(red_zone)
+        }
     }
 }
 
@@ -133,6 +148,13 @@ pub fn control(me: Current, [what, a, b, c]: [usize; 4]) -> Result<usize, isize>
             user::write_value(me.space, a, &halves)?;
         }
         FOREIGN_WAKE => return Ok(wake(me.pid, a, b)),
+        FOREIGN_STACK => {
+            if a > b || b > SPACE_END {
+                return Err(errno::EINVAL);
+            }
+            settings.stack = (a, b);
+            sched::set_foreign(settings);
+        }
         FOREIGN_NAME if !settings.is_used() => return Err(errno::EPERM),
         FOREIGN_NAME => {
             let mut name = [0; PROCESS_NAME];

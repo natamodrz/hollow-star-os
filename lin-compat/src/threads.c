@@ -24,44 +24,118 @@ static struct thread {
     int *clear;
 } threads[MOST];
 
-/* 0 = free, 1 = held, 2 = held and somebody waits. */
-static volatile uint32_t held;
-static volatile int owner;
-static int depth;
+/* The stacks for the work of this layer, 0 = none yet: first that of the first thread, then by place in
+ * `threads`. They stay for later threads. */
+enum { OWN_STACK = 64 };
+static uintptr_t own_stacks[1 + MOST];
+
+/* Returns the start of a stack. Without one, the stack of the program is used. */
+static uintptr_t own_stack(int which) {
+    if (!own_stacks[which]) {
+        long place = delta_call(VM_ALLOCATE, OWN_STACK, 0, 0, 0);
+        if (place <= 0) return 0;
+        /* A call that needs too much ends the program and does not change other memory. */
+        delta_call(VM_PROTECT, place, 1, 1, 0);
+        own_stacks[which] = place;
+    }
+    return own_stacks[which];
+}
+
+static void set_stack(uintptr_t start) {
+    if (start) delta_call(FOREIGN, FOREIGN_STACK, start, start + OWN_STACK * PAGE, 0);
+}
+
+void use_own_stack(void) {
+    set_stack(own_stack(0));
+}
+
+struct lock {
+    /* 0 = free, 1 = held, 2 = held and somebody waits. */
+    volatile uint32_t held;
+    volatile int owner;
+    int depth;
+};
+static struct lock calls, files;
 
 static int my_id(void) {
     return delta_call(GET_TID, 0, 0, 0, 0);
 }
 
-void lock_calls(void) {
+static void take(struct lock *lock) {
     int me = my_id();
     /* A signal handler of the program can come in the middle of a call. */
-    if (owner == me) {
-        depth++;
+    if (lock->owner == me) {
+        lock->depth++;
         return;
     }
     uint32_t free = 0;
-    if (!__atomic_compare_exchange_n(&held, &free, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-        while (__atomic_exchange_n(&held, 2, __ATOMIC_ACQUIRE))
-            delta_call(FOREIGN, FOREIGN_WAIT, (long)&held, 2, NO_LIMIT);
-    owner = me;
-    depth = 1;
+    if (!__atomic_compare_exchange_n(&lock->held, &free, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        while (__atomic_exchange_n(&lock->held, 2, __ATOMIC_ACQUIRE))
+            delta_call(FOREIGN, FOREIGN_WAIT, (long)&lock->held, 2, NO_LIMIT);
+    lock->owner = me;
+    lock->depth = 1;
+}
+
+static void give(struct lock *lock) {
+    if (--lock->depth) return;
+    lock->owner = 0;
+    if (__atomic_exchange_n(&lock->held, 0, __ATOMIC_RELEASE) == 2)
+        delta_call(FOREIGN, FOREIGN_WAKE, (long)&lock->held, 1, 0);
+}
+
+void lock_calls(void) {
+    take(&calls);
 }
 
 void unlock_calls(void) {
-    if (--depth) return;
-    owner = 0;
-    if (__atomic_exchange_n(&held, 0, __ATOMIC_RELEASE) == 2)
-        delta_call(FOREIGN, FOREIGN_WAKE, (long)&held, 1, 0);
+    give(&calls);
+}
+
+void lock_files(void) {
+    take(&files);
+}
+
+void unlock_files(void) {
+    give(&files);
+}
+
+int has_files(void) {
+    return files.owner == my_id();
+}
+
+unsigned before_waiting(void) {
+    if (!threads_used) return 0;
+    int me = my_id();
+    if (files.owner != me || calls.owner != me) return 0;
+    unsigned depth = calls.depth;
+    calls.depth = 1;
+    give(&calls);
+    return depth;
+}
+
+void after_waiting(unsigned depth) {
+    if (!depth) return;
+    take(&calls);
+    /* More than 1 if this is a signal handler in the middle of another call. */
+    calls.depth = depth;
 }
 
 void forget_threads(void) {
+    /* The thread that called `fork` is the first one now. */
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    for (int i = 1; i <= MOST; i++) {
+        uintptr_t stack = own_stacks[i];
+        if (!stack || here - stack >= OWN_STACK * PAGE) continue;
+        own_stacks[i] = own_stacks[0];
+        own_stacks[0] = stack;
+    }
     memset(threads, 0, sizeof threads);
-    threads_used = held = owner = depth = 0;
+    calls = files = (struct lock){0};
+    threads_used = 0;
 }
 
 int clean_threads(void) {
-    if (depth != 1 || my_id() != getpid()) return 1;
+    if (calls.depth != 1 || my_id() != getpid()) return 1;
     int left = 0;
     for (int i = 0; i < MOST; i++) {
         struct thread *thread = &threads[i];
@@ -82,7 +156,7 @@ int clean_threads(void) {
 /* On the stack of a new thread. */
 struct start {
     struct frame frame;
-    uintptr_t pointer;
+    uintptr_t pointer, own_stack;
     /* 1 when the number of the thread is in its places. */
     volatile uint32_t ready;
 };
@@ -105,6 +179,7 @@ __attribute__((used, noreturn)) void thread_start(struct start *start) {
         delta_call(FOREIGN, FOREIGN_WAIT, (long)&start->ready, 0, NO_LIMIT);
     delta_call(FOREIGN, FOREIGN_HANDLER, (long)linux_entry, OWN_START, OWN_END);
     delta_call(FOREIGN, FOREIGN_THREAD_POINTER, start->pointer, 0, 0);
+    set_stack(start->own_stack);
     go_on(&start->frame);
 }
 
@@ -125,7 +200,8 @@ long new_thread(const struct frame *frame, unsigned long flags, uintptr_t stack,
         *thread = (struct thread){.used = 1, .clear = flags & CLEAR ? child_id : 0};
         struct start *start = (struct start *)((stack - sizeof *start) & ~15ul);
         *start = (struct start){.frame = *frame,
-                                .pointer = thread_pointer};
+                                .pointer = thread_pointer,
+                                .own_stack = own_stack(1 + (int)(thread - threads))};
         start->frame.rax = 0;
         start->frame.rsp = stack;
         id = delta_call(THREAD_CREATE, (long)thread_entry, (long)start, (long)start, 0);
@@ -255,6 +331,11 @@ void lock_for(const struct frame *f) {
 /* TODO(TBA-15): 32-bit programs. */
 void lock_calls(void) {}
 void unlock_calls(void) {}
+void lock_files(void) {}
+void unlock_files(void) {}
+int has_files(void) { return 0; }
+unsigned before_waiting(void) { return 0; }
+void after_waiting(unsigned token) { (void)token; }
 void lock_for(const struct frame *frame) { (void)frame; }
 int clean_threads(void) { return 0; }
 void forget_threads(void) {}

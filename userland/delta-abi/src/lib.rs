@@ -1313,6 +1313,9 @@ pub enum SyscallId {
     /// changes it with every tick, and all programs can read it, on `x86_64` only (else `ENOSYS`).
     /// [`FOREIGN_NAME`]: the name of the process is [`FOREIGN_PREFIX`] and the `arg2` bytes at `arg1`
     /// from now on, as far as they fit. `EPERM` for a thread without a handler.
+    /// [`FOREIGN_STACK`]: the memory `arg1..arg2` is the stack for the handler of the calling thread
+    /// (`0, 0` = the handler uses the stack of the foreign code). A call from code that is on that
+    /// stack already goes on below it.
     Foreign = 127,
     /// Starts a program with the rights of the system as a child of another process (Standard
     /// edition): `arg0` points to a [`SpawnRequest`], `arg1` = the parent. Only for the process that
@@ -1428,6 +1431,7 @@ pub const FOREIGN_SWITCH: usize = 6;
 pub const FOREIGN_AREA: usize = 7;
 pub const FOREIGN_CLOCK: usize = 8;
 pub const FOREIGN_NAME: usize = 9;
+pub const FOREIGN_STACK: usize = 10;
 /// Names of processes with foreign programs begin with it, so they cannot look like ours.
 pub const FOREIGN_PREFIX: &str = "linux-";
 

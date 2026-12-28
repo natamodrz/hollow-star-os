@@ -525,6 +525,63 @@ static void test_name(void) {
     call(PRCTL, SET, (long)name, 0, 0, 0, 0);
 }
 
+/* A short tone on the sound card, with the calls that ALSA's library makes. */
+/* System calls leave alone what lies below the stack. */
+static void test_stack(void) {
+    word changed;
+    __asm__ volatile("lea -8192(%%rsp), %%rdi\n"
+                     "mov $1000, %%ecx\n"
+                     "mov $0x5A5A, %%eax\n"
+                     "rep stosq\n"
+                     "mov $39, %%eax\n"
+                     "syscall\n"
+                     "lea -8192(%%rsp), %%rdi\n"
+                     "mov $1000, %%ecx\n"
+                     "xor %%edx, %%edx\n"
+                     "1: cmpq $0x5A5A, (%%rdi)\n"
+                     "je 2f\n"
+                     "inc %%rdx\n"
+                     "2: add $8, %%rdi\n"
+                     "dec %%ecx\n"
+                     "jnz 1b\n"
+                     : "=d"(changed)
+                     :
+                     : "rax", "rcx", "rdi", "r11", "memory", "cc");
+    check(!changed, "memory below the stack");
+}
+
+static void test_sound(void) {
+    enum { OPEN = 2, CLOSE = 3, POLL = 7, MMAP = 9, MUNMAP = 11, IOCTL = 16, OUT = 4 };
+    enum { REFINE = 0xC2604110, PARAMS, FREE = 0x4112, PREPARE = 0x4140, DRAIN = 0x4144, SEND = 0x40184150 };
+    enum { RATE = 48000, LENGTH = 9600, PERIOD = 3600 };
+    static unsigned params[608 / 4];
+    static short tone[LENGTH * 2];
+    long fd = call(OPEN, (long)"/dev/snd/controlC0", 02, 0, 0, 0, 0);
+    if (fd < 0) return; /* This computer has no sound. */
+    call(CLOSE, fd, 0, 0, 0, 0, 0);
+    fd = call(OPEN, (long)"/dev/snd/pcmC0D0p", 02, 0, 0, 0, 0);
+    check(fd >= 0, "open the sound card");
+    for (int i = 0; i < 24; i++) params[1 + i] = ~0u;
+    for (int i = 0; i < 12; i++) params[65 + i * 3 + 1] = ~0u;
+    check(!call(IOCTL, fd, REFINE, (long)params, 0, 0, 0), "what the card can do");
+    unsigned *rate = &params[65 + 3 * 3], *period = &params[65 + 5 * 3], *size = &params[65 + 9 * 3];
+    check(rate[0] < RATE && rate[1] > RATE && period[0] < PERIOD && period[1] > PERIOD, "its limits");
+    rate[0] = rate[1] = RATE;
+    period[0] = period[1] = PERIOD;
+    size[0] = size[1] = PERIOD * 4;
+    check(!call(IOCTL, fd, PARAMS, (long)params, 0, 0, 0) && size[0] == PERIOD * 4, "choose a buffer");
+    long memory = call(MMAP, 0, PERIOD * 16, 3, 1, fd, 0);
+    check(memory > 0 && !call(MUNMAP, memory, PERIOD * 16, 0, 0, 0, 0), "memory of the card");
+    check(!call(IOCTL, fd, PREPARE, 0, 0, 0, 0), "prepare to play");
+    for (int i = 0; i < LENGTH; i++) tone[i * 2] = tone[i * 2 + 1] = i / 50 % 2 ? 800 : -800;
+    struct { long done; const short *from; word count; } transfer = {0, tone, LENGTH};
+    check(!call(IOCTL, fd, SEND, (long)&transfer, 0, 0, 0) && transfer.done == LENGTH, "play a tone");
+    struct { int fd; short wanted, found; } wait = {fd, OUT, 0};
+    check(call(POLL, (long)&wait, 1, 2000, 0, 0, 0) == 1 && wait.found == OUT, "poll of the card");
+    check(!call(IOCTL, fd, DRAIN, 0, 0, 0, 0), "play to the end");
+    check(!call(IOCTL, fd, FREE, 0, 0, 0, 0) && !call(CLOSE, fd, 0, 0, 0, 0, 0), "close the card");
+}
+
 __attribute__((used)) static void start(word *stack) {
     enum { MMAP = 9, MPROTECT = 10, MUNMAP = 11, BRK = 12, FORK = 57, WAIT = 61, PRCTL = 158 };
     word *memory, value;
@@ -564,6 +621,8 @@ __attribute__((used)) static void start(word *stack) {
     test_many_files();
     test_disk_wishes();
     test_name();
+    test_stack();
+    test_sound();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

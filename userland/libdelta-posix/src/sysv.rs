@@ -15,7 +15,7 @@ use crate::memory::{self, MAP_FAILED};
 use crate::{Global, fail, getuid, pipe, process, random};
 
 const PAGE: usize = 4096;
-const EEXIST: isize = -17;
+pub const EEXIST: isize = -17;
 /// Numbers from here on belong to a key; the others are private.
 const KEYED: u32 = 0x4000_0000;
 /// Keys that have the same number get the next ones.

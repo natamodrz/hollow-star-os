@@ -446,7 +446,7 @@ static long call(struct frame *f) {
     case 97: /* getrlimit */
     case 302: { /* prlimit64 */
         uint64_t *out = f->rax == 97 ? P(b) : P(d);
-        if (out) out[0] = out[1] = a == 3 || b == 3 ? 8ul << 20 : a == 7 || b == 7 ? 256 : ~0ul;
+        if (out) out[0] = out[1] = a == 3 || b == 3 ? 8ul << 20 : a == 7 || b == 7 ? 512 : ~0ul;
         return 0;
     }
     case 98: memset(P(b), 0, RUSAGE_BYTES); return 0; /* getrusage */
@@ -544,6 +544,15 @@ static long call(struct frame *f) {
     case 141:
     case 144: return 0; /* setpriority, sched_setscheduler: only wishes */
     case 145: return 0; /* sched_getscheduler */
+    case 251: /* ioprio_set */
+    case 252: { /* ioprio_get: class in the bits from 13 on, 0 to 3, and level. Only remembered. */
+        static int wished;
+        if (a < 1 || a > 3) return -EINVAL;
+        if (f->rax == 252) return wished;
+        if (c < 0 || c >> 13 > 3 || (c & 0x1FFF) > 7) return -EINVAL;
+        wished = c;
+        return 0;
+    }
     case 137: return WITH_PATH(AT_FDCWD, P(a), statfs(real, P(b)));
     case 138: { /* fstatfs; the structure is the same */
         char real[PATH_LENGTH];

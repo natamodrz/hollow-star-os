@@ -478,6 +478,39 @@ static void test_packets(void) {
     for (int i = 0; i < 5; i++) check(!call(CLOSE, all[i], 0, 0, 0, 0, 0), "close");
 }
 
+/* A browser with some pages has more than a hundred open files, and still gets new ones in messages. */
+static void test_many_files(void) {
+    enum { WRITE = 1, OPEN = 2, CLOSE = 3, SEND = 46, RECEIVE = 47, PAIR = 53, UNLINK = 87, MANY = 300 };
+    int files[MANY], ends[2];
+    char name[] = "/tmp/many-files", text[1] = "m";
+    for (int i = 0; i < MANY; i++) {
+        files[i] = call(OPEN, (long)name, i ? 0 : 0102, 0600, 0, 0, 0);
+        check(files[i] > 2, "many open files");
+        if (!i) check(call(WRITE, files[0], (long)"abc", 3, 0, 0, 0) == 3, "write to the first");
+    }
+    check(!call(PAIR, 1, 1, 0, (long)ends, 0, 0), "socketpair");
+    word parts[2] = {(word)text, 1};
+    struct { word length; int level, kind, fd, rest; } control = {20, 1, 1, files[MANY - 1], 0};
+    struct message message = {0, 0, parts, 1, &control, sizeof control, 0};
+    check(call(SEND, ends[0], (long)&message, 0, 0, 0, 0) == 1, "sendmsg with an open file");
+    control.fd = -1;
+    check(call(RECEIVE, ends[1], (long)&message, 0, 0, 0, 0) == 1, "recvmsg with many open files");
+    check(control.fd > files[MANY - 1] && !message.flags, "one more open file");
+    call(CLOSE, control.fd, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 2; i++) call(CLOSE, ends[i], 0, 0, 0, 0, 0);
+    for (int i = 0; i < MANY; i++) check(!call(CLOSE, files[i], 0, 0, 0, 0, 0), "close many files");
+    check(!call(UNLINK, (long)name, 0, 0, 0, 0, 0), "unlink");
+}
+
+/* Wishes for the order of disk requests are remembered. */
+static void test_disk_wishes(void) {
+    enum { SET = 251, GET = 252 };
+    check(!call(GET, 1, 0, 0, 0, 0, 0), "ioprio_get without a wish");
+    check(!call(SET, 1, 0, 2 << 13 | 5, 0, 0, 0), "ioprio_set");
+    check(call(GET, 1, 0, 0, 0, 0, 0) == (2 << 13 | 5), "ioprio_get");
+    check(call(SET, 9, 0, 0, 0, 0, 0) == -22, "ioprio_set for nobody");
+}
+
 __attribute__((used)) static void start(word *stack) {
     enum { MMAP = 9, MPROTECT = 10, MUNMAP = 11, BRK = 12, FORK = 57, WAIT = 61, PRCTL = 158 };
     word *memory, value;
@@ -514,6 +547,8 @@ __attribute__((used)) static void start(word *stack) {
     test_address_space();
     test_children();
     test_packets();
+    test_many_files();
+    test_disk_wishes();
     check(call(9999, 0, 0, 0, 0, 0, 0) == -38, "unknown system call");
     say("LINUX OK\n");
     leave(0);

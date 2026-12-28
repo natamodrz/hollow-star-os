@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define FD_SETSIZE 256
+#define FD_SETSIZE 1024
 /* One word of a set (BSD). */
 typedef unsigned long fd_mask;
 #define NFDBITS (8 * (int)sizeof(fd_mask))

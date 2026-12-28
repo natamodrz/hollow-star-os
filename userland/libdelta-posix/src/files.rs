@@ -26,8 +26,13 @@ use crate::path::{self, Path};
 use crate::socket::{POLLIN, POLLOUT};
 use crate::{Global, events, fail, memory, notify, pipe, signal, socket};
 
-pub const MOST: usize = 256;
-const FILES: usize = 64;
+pub const MOST: usize = 512;
+/// Open files come in blocks of so many, and there is a place for each descriptor.
+const BLOCK: usize = 32;
+const BLOCKS: usize = MOST / BLOCK;
+
+/// There is no place for another open file.
+const ENFILE: isize = -23;
 
 const O_ACCMODE: c_int = 3;
 const O_RDONLY: c_int = 0;
@@ -443,7 +448,7 @@ fn read_content(name: &str, writable: bool) -> Result<Content, isize> {
 }
 
 fn open_files() -> impl Iterator<Item = &'static mut File> {
-    table().files.iter_mut().flatten()
+    table().files.iter_mut().map(|(_, file)| file)
 }
 
 /// Brings everything that was written to the disk, before another program starts.
@@ -625,7 +630,61 @@ struct Table {
     fds: [Option<Fd>; MOST],
     /// Descriptors that new programs do not get.
     private: [bool; MOST],
-    files: [Option<File>; FILES],
+    files: Files,
+}
+
+/// The open files. Most programs have few, so the memory comes when they need it.
+struct Files([*mut [Option<File>; BLOCK]; BLOCKS]);
+
+impl Files {
+    fn blocks(&mut self) -> impl Iterator<Item = &mut [Option<File>; BLOCK]> {
+        // SAFETY: a block that is not null came from `add` and stays.
+        self.0.iter().map_while(|block| unsafe { block.as_mut() })
+    }
+
+    /// Every open file, with its number.
+    fn iter_mut(&mut self) -> impl Iterator<Item = (usize, &mut File)> {
+        let places = self.blocks().flatten().enumerate();
+        places.filter_map(|(slot, file)| Some((slot, file.as_mut()?)))
+    }
+
+    /// The place of the open file `slot`, which [`Self::add`] gave.
+    fn at(&mut self, slot: usize) -> Option<&mut Option<File>> {
+        self.blocks().nth(slot / BLOCK)?.get_mut(slot % BLOCK)
+    }
+
+    fn get(&mut self, slot: usize) -> Option<&mut File> {
+        self.at(slot)?.as_mut()
+    }
+
+    fn take(&mut self, slot: usize) -> Option<File> {
+        self.at(slot)?.take()
+    }
+
+    fn add(&mut self, file: File) -> Result<usize, isize> {
+        let mut places = self.blocks().flatten().enumerate();
+        if let Some((slot, place)) = places.find(|(_, place)| place.is_none()) {
+            *place = Some(file);
+            return Ok(slot);
+        }
+        drop(places);
+        let next = self.0.iter().position(|block| block.is_null());
+        let next = next.ok_or(ENFILE)?;
+        let block = memory::malloc(size_of::<[Option<File>; BLOCK]>());
+        let block = block.cast::<[Option<File>; BLOCK]>();
+        if block.is_null() {
+            return Err(code::ENOMEM);
+        }
+        // SAFETY: the memory is new and has the size; `malloc` aligns for everything in a `File`.
+        unsafe {
+            for place in 0..BLOCK {
+                block.cast::<Option<File>>().add(place).write(None);
+            }
+            (*block)[0] = Some(file);
+        }
+        self.0[next] = block;
+        Ok(next * BLOCK)
+    }
 }
 
 static TABLE: Global<Table> = Global::new(Table {
@@ -637,7 +696,7 @@ static TABLE: Global<Table> = Global::new(Table {
         fds
     },
     private: [false; MOST],
-    files: [const { None }; FILES],
+    files: Files([null_mut(); BLOCKS]),
 });
 
 /// Waiting for the end of the line.
@@ -839,10 +898,7 @@ fn open_file(path: Path, flags: c_int) -> Result<Fd, isize> {
 }
 
 fn add_file(file: File) -> Result<Fd, isize> {
-    let files = &mut table().files;
-    let slot = files.iter().position(Option::is_none).ok_or(-23isize)?;
-    files[slot] = Some(file);
-    Ok(Fd::File(slot))
+    table().files.add(file).map(Fd::File)
 }
 
 /// Puts `what` at descriptor `fd`, which must be free.
@@ -914,7 +970,7 @@ fn put(content: &mut Content, place: usize, data: &[u8]) -> Option<()> {
 
 fn file(fd: c_int) -> Option<&'static mut File> {
     match get(fd)? {
-        Fd::File(slot) => table().files[slot].as_mut(),
+        Fd::File(slot) => table().files.get(slot),
         _ => None,
     }
 }
@@ -1201,14 +1257,14 @@ pub extern "C" fn close(fd: c_int) -> c_int {
         }
         Fd::File(slot) => {
             let files = &mut table().files;
-            let Some(file) = files[slot].as_mut() else {
+            let Some(file) = files.get(slot) else {
                 return 0;
             };
             file.users -= 1;
             if file.users > 0 {
                 return 0;
             }
-            let Some(file) = files[slot].take() else {
+            let Some(file) = files.take(slot) else {
                 return 0;
             };
             match file.finish() {
@@ -1246,7 +1302,7 @@ fn share(what: Fd) {
             let _ = libdelta::net::share(id);
         }
         Fd::File(slot) => {
-            if let Some(file) = table().files[slot].as_mut() {
+            if let Some(file) = table().files.get(slot) {
                 file.users += 1;
             }
         }
@@ -1462,9 +1518,9 @@ pub fn pipe_ends() -> impl Iterator<Item = (u32, bool)> {
 
 /// The ends of pipes that a program with these descriptors has.
 pub fn ends_of(fds: [Option<Fd>; MOST]) -> impl Iterator<Item = (u32, bool)> {
-    let notes = (0..FILES).filter_map(move |slot| {
+    let notes = table().files.iter_mut().filter_map(move |(slot, file)| {
         let used = fds.contains(&Some(Fd::File(slot)));
-        table().files[slot].as_ref().filter(|_| used)?.note
+        file.note.filter(|_| used)
     });
     fds.into_iter()
         .flat_map(|what| match what {
@@ -1489,10 +1545,8 @@ pub fn sockets() -> impl Iterator<Item = u32> {
 
 /// Makes the notes for the files that a new program gets while this one keeps them.
 pub fn share_files(plan: &[Option<Fd>; MOST]) {
-    for (slot, file) in table().files.iter_mut().enumerate() {
-        if let Some(file) = file
-            && plan.contains(&Some(Fd::File(slot)))
-        {
+    for (slot, file) in table().files.iter_mut() {
+        if plan.contains(&Some(Fd::File(slot))) {
             file.share();
         }
     }
@@ -1581,7 +1635,7 @@ pub fn describe_one(what: Fd, out: &mut impl Write) -> fmt::Result {
             nonblock,
         } => write!(out, "u{read},{write}{}", end(nonblock)),
         Fd::File(slot) => {
-            let Some(file) = &table().files[slot] else {
+            let Some(file) = table().files.get(slot) else {
                 return Ok(());
             };
             write!(out, "f{},{},", file.flags, file.place)?;
@@ -1649,7 +1703,7 @@ pub fn share_with_others(what: Fd) {
     let Fd::File(slot) = what else {
         return share(what);
     };
-    if let Some(file) = table().files[slot].as_mut() {
+    if let Some(file) = table().files.get(slot) {
         file.share();
         if let Some(note) = file.note {
             pipe::share(note, false);
@@ -1662,7 +1716,7 @@ pub fn share_with_others(what: Fd) {
 pub fn drop_taken(what: Fd) {
     match what {
         Fd::File(slot) => {
-            if let Some(file) = table().files[slot].take() {
+            if let Some(file) = table().files.take(slot) {
                 let _ = file.finish();
             }
         }
@@ -1687,7 +1741,7 @@ pub fn let_go(what: Fd) {
             let _ = libdelta::net::close(id);
         }
         Fd::File(slot) => {
-            if let Some(note) = table().files[slot].as_ref().and_then(|file| file.note) {
+            if let Some(note) = table().files.get(slot).and_then(|file| file.note) {
                 pipe::close(note, false);
                 pipe::close(note, true);
             }

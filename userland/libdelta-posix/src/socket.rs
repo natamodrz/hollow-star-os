@@ -976,7 +976,8 @@ fn ask_sockets(fds: &mut [Pollfd], wait: Option<u64>) -> Result<c_int, isize> {
     Ok(ready)
 }
 
-const FD_SETSIZE: usize = 256;
+/// As many as a set of a Linux program has. Programs with smaller sets have smaller numbers.
+const FD_SETSIZE: usize = 1024;
 const WORD: usize = usize::BITS as usize;
 
 #[repr(C)]
@@ -1045,8 +1046,10 @@ pub unsafe extern "C" fn select(
     }
     for set in [read, write, error] {
         if !set.is_null() {
-            // SAFETY: the caller passes a valid set.
-            unsafe { (*set).bits = [0; FD_SETSIZE / WORD] };
+            for word in 0..count.div_ceil(WORD) {
+                // SAFETY: the caller passes a valid set with room for `count` descriptors.
+                unsafe { (*set).bits[word] = 0 };
+            }
         }
     }
     let mut ready = 0;

@@ -368,7 +368,9 @@ pub fn receive(
     message.len = received.len;
     let mut count = 0;
     for text in received.about().split(';').filter(|text| !text.is_empty()) {
+        // There is no place for another open file.
         let Some(what) = files::take_one(text) else {
+            message.flags |= MSG_CTRUNC;
             continue;
         };
         let place = HEADER + count * FD;

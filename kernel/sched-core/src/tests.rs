@@ -18,6 +18,15 @@ fn run(s: &mut Scheduler, cpu: usize, yielding: bool) -> ThreadId {
 }
 
 #[test]
+fn thread_ids_fit_in_one_number() {
+    for (slot, generation) in [(0, 0), (3, 7), (MAX_THREADS - 1, u32::MAX)] {
+        let id = ThreadId { slot, generation };
+        assert_eq!(ThreadId::from_raw(id.as_raw()), id);
+        assert_ne!(id.as_raw(), u64::MAX);
+    }
+}
+
+#[test]
 fn higher_priority_preempts_and_lower_waits() {
     let mut s = idle_system(1);
     let low = s.spawn(Priority::LOW, None, 0).unwrap();

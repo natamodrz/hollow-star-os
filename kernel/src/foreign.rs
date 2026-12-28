@@ -14,10 +14,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_arch = "x86_64")]
 use delta_abi::signal::Frame;
 use delta_abi::{
-    FOREIGN_AREA, FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_SWITCH, FOREIGN_THREAD_POINTER,
-    FOREIGN_UNMAP, FOREIGN_WAIT, FOREIGN_WAKE, errno, vm_prot,
+    FOREIGN_AREA, FOREIGN_CLOCK, FOREIGN_HANDLER, FOREIGN_MAP, FOREIGN_SWITCH,
+    FOREIGN_THREAD_POINTER, FOREIGN_UNMAP, FOREIGN_WAIT, FOREIGN_WAKE, errno, vm_prot,
 };
 
+use crate::arch;
 use crate::arch::paging::{Access, SPACE_END, USER_END};
 use crate::irq;
 use crate::proc::{self, Current, user};
@@ -124,6 +125,11 @@ pub fn control(me: Current, [what, a, b, c]: [usize; 4]) -> Result<usize, isize>
                 &[area.start, area.end, rights].map(|n| n as u64),
             )?;
             return Ok(1);
+        }
+        FOREIGN_CLOCK => {
+            let address = arch::CLOCK_ADDRESS.ok_or(errno::ENOSYS)? as u64;
+            let halves = [address as u32, (address >> 32) as u32];
+            user::write_value(me.space, a, &halves)?;
         }
         FOREIGN_WAKE => return Ok(wake(me.pid, a, b)),
         _ => return Err(errno::EINVAL),

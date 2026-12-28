@@ -527,10 +527,20 @@ pub unsafe extern "C" fn execve(
 /// again every second, and a change of the clock (settings, NTP) is followed when the two differ by
 /// more than a second.
 pub fn realtime_ms() -> i64 {
+    let up = uptime_ms();
+    clock_offset(up) + up as i64
+}
+
+/// What [`realtime_ms`] adds to the uptime now, for programs that read the uptime themselves.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_clock_offset() -> i64 {
+    clock_offset(uptime_ms())
+}
+
+fn clock_offset(up: u64) -> i64 {
     const UNSET: i64 = i64::MIN;
     static OFFSET: AtomicI64 = AtomicI64::new(UNSET);
     static CHECKED: AtomicU64 = AtomicU64::new(0);
-    let up = uptime_ms();
     let mut offset = OFFSET.load(Ordering::Relaxed);
     if offset == UNSET || up.saturating_sub(CHECKED.load(Ordering::Relaxed)) >= 1000 {
         CHECKED.store(up, Ordering::Relaxed);
@@ -544,7 +554,7 @@ pub fn realtime_ms() -> i64 {
             OFFSET.store(offset, Ordering::Relaxed);
         }
     }
-    offset + up as i64
+    offset
 }
 
 /// Seconds since 1970, or since the start without a clock.

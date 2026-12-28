@@ -2,12 +2,12 @@
 //! last 2 GiB.
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use hal_core::{MemoryKind, MemoryRegion, PAGE_SIZE, PhysAddr};
 
 use crate::arch::MmuConfig;
-use crate::arch::paging::{PRESENT, Space, WRITABLE};
+use crate::arch::paging::{PRESENT, Space, USER, WRITABLE};
 use crate::mem::{KernelLayout, phys_to_virt, pmm};
 
 pub type Entry = u64;
@@ -25,6 +25,13 @@ const DIRECT_MAP_4G: u64 = 4 * 1024 * 1024 * 1024;
 
 const IA32_EFER_MSR: u32 = 0xC000_0080;
 const EFER_NXE: u64 = 1 << 11;
+
+/// Top-level entry of the kernel half with nothing but the page of [`CLOCK_ADDRESS`].
+const CLOCK_ENTRY: usize = 510;
+/// Where every program can read the uptime in milliseconds, but not change it.
+pub const CLOCK_ADDRESS: Option<usize> = Some(0xFFFF << 48 | CLOCK_ENTRY << 39);
+/// The same page for the kernel, `0` before [`init`].
+static CLOCK_PAGE: AtomicUsize = AtomicUsize::new(0);
 
 /// `PTE_NX`, or `0` on CPUs without it.
 static NO_EXECUTE: AtomicU64 = AtomicU64::new(0);
@@ -162,10 +169,20 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig
         pages_mapped_4k += 1;
     }
 
+    let (clock, _) = new_table()?;
+    let mut entry = clock.as_u64() | PRESENT | USER | nx;
+    for _ in 1..LEVELS {
+        let (phys, table) = new_table()?;
+        table[0] = entry;
+        entry = phys.as_u64() | PRESENT | USER;
+    }
+    pml4[CLOCK_ENTRY] = entry;
+
     Space::set_kernel(root);
     // SAFETY: the new tables map the running code and stack where the boot tables did.
     unsafe { Space::kernel().activate() };
     crate::mem::set_direct_map_bytes(gigabytes as u64 * PAGE_1G);
+    CLOCK_PAGE.store(phys_to_virt(clock.as_usize()), Ordering::Release);
 
     Some(MmuConfig {
         root_phys: root,
@@ -173,6 +190,16 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig
         blocks_mapped_2m: gigabytes * 512,
         nx_enabled: nx != 0,
     })
+}
+
+/// Called with every tick, for [`CLOCK_ADDRESS`].
+pub fn show_uptime(ms: u64) {
+    let page = CLOCK_PAGE.load(Ordering::Acquire) as *const AtomicU64;
+    // SAFETY: `init` has set it to a zeroed frame in the physmap that is never freed. Programs only
+    // read it.
+    if let Some(uptime) = unsafe { page.as_ref() } {
+        uptime.store(ms, Ordering::Release);
+    }
 }
 
 pub fn no_execute() -> Entry {

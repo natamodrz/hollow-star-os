@@ -127,6 +127,11 @@ pub fn init(regions: &[MemoryRegion], layout: &KernelLayout) -> Option<MmuConfig
     })
 }
 
+/// Programs on 32-bit computers ask the kernel.
+pub const CLOCK_ADDRESS: Option<usize> = None;
+
+pub fn show_uptime(_ms: u64) {}
+
 /// `x86` without PAE has no NX bit.
 pub const fn no_execute() -> Entry {
     0

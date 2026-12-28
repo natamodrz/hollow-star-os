@@ -15,24 +15,6 @@ char program_path[PATH_LENGTH];
 
 #ifdef __x86_64__
 
-struct elf {
-    uint8_t magic[4], class, data, version, system, rest[8];
-    uint16_t type, machine;
-    uint32_t version2;
-    uint64_t entry, segments, sections;
-    uint32_t flags;
-    uint16_t size, segment_size, segment_count, section_size, section_count, names;
-};
-
-struct segment {
-    uint32_t type, flags;
-    uint64_t offset, address, physical, file_size, memory_size, align;
-};
-
-enum { TYPE_FIXED = 2, TYPE_ANYWHERE = 3, MACHINE_X86_64 = 62 };
-enum { LOAD = 1, INTERPRETER = 3, MAX_SEGMENTS = 32 };
-enum { EXECUTE = 1, WRITE = 2, READ = 4 };
-
 /* Programs that can lie anywhere, the area of `mmap` is for the dynamic linker. */
 #define ANYWHERE 0x01000000ul
 #define STACK_SIZE (8ul << 20)
@@ -162,7 +144,7 @@ static uintptr_t fill_stack(uintptr_t top, int count, char **arguments, const st
     unsetenv("DELTA_EMPTY");
     size_t variables = 0;
     while (environ[variables]) variables++;
-    size_t words = 1 + count + 1 + variables + 1 + 2 * 16 + 2;
+    size_t words = 1 + count + 1 + variables + 1 + 2 * 17 + 2;
     uintptr_t platform = push_text(&top, "x86_64");
     uintptr_t name = push_text(&top, program_path);
     top = (top - 16) & ~15ul;
@@ -188,8 +170,10 @@ static uintptr_t fill_stack(uintptr_t top, int count, char **arguments, const st
         {14, getegid()},             {15, platform},
         {16, features},              {23, 0},
         {25, random},                {31, name},
+        /* A C library ignores 0. */
+        {33, make_vdso()},
     };
-    _Static_assert(sizeof notes / sizeof *notes == 16, "`words` counts them");
+    _Static_assert(sizeof notes / sizeof *notes == 17, "`words` counts them");
     memcpy(next, notes, sizeof notes);
     next += 2 * (sizeof notes / sizeof *notes);
     next[0] = next[1] = 0;

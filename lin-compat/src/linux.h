@@ -25,6 +25,25 @@ struct frame {
     uint32_t mask, pad;
 };
 
+/* ELF files. */
+struct elf {
+    uint8_t magic[4], class, data, version, system, rest[8];
+    uint16_t type, machine;
+    uint32_t version2;
+    uint64_t entry, segments, sections;
+    uint32_t flags;
+    uint16_t size, segment_size, segment_count, section_size, section_count, names;
+};
+
+struct segment {
+    uint32_t type, flags;
+    uint64_t offset, address, physical, file_size, memory_size, align;
+};
+
+enum { TYPE_FIXED = 2, TYPE_ANYWHERE = 3, MACHINE_X86_64 = 62 };
+enum { LOAD = 1, INTERPRETER = 3, MAX_SEGMENTS = 32 };
+enum { EXECUTE = 1, WRITE = 2, READ = 4 };
+
 /* System calls of the Delta Kernel. The result is negative on errors, with the numbers of Linux. */
 long delta_call(long number, long a, long b, long c, long d);
 enum { VM_ALLOCATE = 50, VM_PROTECT = 51, FOREIGN = 127 };
@@ -37,8 +56,14 @@ enum {
     FOREIGN_WAIT,
     FOREIGN_WAKE,
     FOREIGN_SWITCH,
-    FOREIGN_AREA
+    FOREIGN_AREA,
+    FOREIGN_CLOCK
 };
+
+/* vdso.c */
+uintptr_t make_vdso(void);
+/* The time was asked with a system call. */
+void new_time(void);
 
 /* memory.c */
 /* A file that is only memory and that programs can share. */

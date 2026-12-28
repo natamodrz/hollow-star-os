@@ -21,7 +21,7 @@ use crate::{smp, swap};
 
 pub const PRESENT: Entry = 1 << 0;
 pub const WRITABLE: Entry = 1 << 1;
-const USER: Entry = 1 << 2;
+pub const USER: Entry = 1 << 2;
 /// Normally write-through. [`init_memory_types`] turns it into write-combining.
 const WRITE_COMBINING: Entry = 1 << 3;
 /// Write-through and cache disable.

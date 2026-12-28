@@ -126,16 +126,17 @@ pub fn init_boot_cpu() {
     let stack = alloc_stack().expect("memory for the idle thread");
     let mut sched = SCHED.lock();
     sched.adopt(0, Priority::IDLE).expect("empty thread table");
+    note_current(&sched, 0);
     let idle = sched.spawn_idle(0, stack).expect("empty thread table");
     prepare(idle, stack, None, |_| idle_loop(), 0);
 }
 
 /// Turns the start-up code of a secondary CPU into its idle thread.
 pub fn init_secondary_cpu(cpu: usize) {
-    SCHED
-        .lock()
-        .adopt_idle(cpu)
-        .expect("thread table has room for idle threads");
+    let mut sched = SCHED.lock();
+    let idle = sched.adopt_idle(cpu);
+    idle.expect("thread table has room for idle threads");
+    note_current(&sched, cpu);
 }
 
 /// Starts a kernel thread, restricted to CPU `affinity` if given. `None` if memory or thread
@@ -178,11 +179,24 @@ fn spawn_thread(
     Some(id)
 }
 
+/// The thread that each CPU runs, as [`ThreadId::as_raw`], or `u64::MAX`. The scheduler knows it as
+/// well, but nearly every system call asks, and all CPUs would wait for one lock.
+static CURRENT: [AtomicU64; hal_core::MAX_CPUS] =
+    [const { AtomicU64::new(u64::MAX) }; hal_core::MAX_CPUS];
+
+/// After every change, by the CPU itself with interrupts off.
+fn note_current(sched: &Scheduler, cpu: usize) {
+    let raw = sched.current(cpu).map_or(u64::MAX, ThreadId::as_raw);
+    CURRENT[cpu].store(raw, Ordering::Relaxed);
+}
+
 pub fn current() -> ThreadId {
-    let sched = SCHED.lock();
-    sched
-        .current(arch::cpu_index())
-        .expect("scheduler runs on this CPU")
+    // The thread must not move to another CPU between the two steps.
+    let flags = arch::save_flags_disable_irqs();
+    let raw = CURRENT[arch::cpu_index()].load(Ordering::Relaxed);
+    arch::restore_flags(flags);
+    assert!(raw != u64::MAX, "scheduler runs on this CPU");
+    ThreadId::from_raw(raw)
 }
 
 /// Timer ticks in which a thread ran.
@@ -512,7 +526,11 @@ fn reschedule(update: impl FnOnce(&mut Scheduler, usize) -> bool, yielding: bool
         let mut sched = SCHED.lock();
         let cpu = arch::cpu_index();
         if update(&mut sched, cpu) {
-            sched.schedule(cpu, yielding)
+            let switch = sched.schedule(cpu, yielding);
+            if switch.is_some() {
+                note_current(&sched, cpu);
+            }
+            switch
         } else {
             None
         }

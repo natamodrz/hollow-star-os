@@ -31,6 +31,18 @@ impl ThreadId {
     pub const fn slot(self) -> usize {
         self.slot
     }
+
+    /// One number for [`Self::from_raw`], never `u64::MAX`.
+    pub const fn as_raw(self) -> u64 {
+        (self.slot as u64) << 32 | self.generation as u64
+    }
+
+    pub const fn from_raw(raw: u64) -> Self {
+        Self {
+            slot: (raw >> 32) as usize,
+            generation: raw as u32,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

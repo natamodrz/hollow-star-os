@@ -43,6 +43,7 @@ fn handle_irq(irq: u8) {
         sched::preempt();
     } else {
         let now = KERNEL_TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+        arch::show_uptime(now * (1000 / u64::from(TIMER_HZ)));
         board::timer_handle().on_irq();
         board::irq_handle().end_of_interrupt(irq);
         power::watch_button(now);

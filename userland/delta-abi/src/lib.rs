@@ -1309,6 +1309,8 @@ pub enum SyscallId {
     /// program may ask with another number. Returns `1` if it is allowed.
     /// [`FOREIGN_AREA`]: the next memory of the program from address `arg1` on: writes its start, its
     /// end and its rights ([`vm_prot`]) as three `u64` to `arg2`. Returns `0` if there is none.
+    /// [`FOREIGN_CLOCK`]: writes the address of the uptime in milliseconds (`u64`) to `arg1`. The kernel
+    /// changes it with every tick, and all programs can read it, on `x86_64` only (else `ENOSYS`).
     Foreign = 127,
     /// Starts a program with the rights of the system as a child of another process (Standard
     /// edition): `arg0` points to a [`SpawnRequest`], `arg1` = the parent. Only for the process that
@@ -1422,6 +1424,7 @@ pub const FOREIGN_WAIT: usize = 4;
 pub const FOREIGN_WAKE: usize = 5;
 pub const FOREIGN_SWITCH: usize = 6;
 pub const FOREIGN_AREA: usize = 7;
+pub const FOREIGN_CLOCK: usize = 8;
 
 /// Page protection bitflags for [`SyscallId::VmProtect`] (W^X enforced: WRITE | EXEC is invalid).
 pub mod vm_prot {

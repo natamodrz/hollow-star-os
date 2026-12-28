@@ -27,7 +27,7 @@ pub use imp::context::{
 };
 pub use imp::gdt::cpu_index;
 pub use imp::init_secondary_tables;
-pub use imp::mmu::{map_device_page, map_screen};
+pub use imp::mmu::{CLOCK_ADDRESS, map_device_page, map_screen, show_uptime};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ArchTableInfo {

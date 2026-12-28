@@ -442,7 +442,7 @@ static long call(struct frame *f) {
     case 94:
     case 260: return 0; /* chown */
     case 95: return umask(a);
-    case 96: return result(gettimeofday(P(a), 0));
+    case 96: new_time(); return result(gettimeofday(P(a), 0));
     case 97: /* getrlimit */
     case 302: { /* prlimit64 */
         uint64_t *out = f->rax == 97 ? P(b) : P(d);
@@ -591,7 +591,12 @@ static long call(struct frame *f) {
     case 218: set_clear_address(P(a)); return delta_call(GET_TID, 0, 0, 0, 0);
     case 221: return 0;        /* fadvise64 */
     case 213: return result(epoll_create(a));
-    case 228: return result(clock_gettime(a, P(b)));
+    case 228:
+        /* 5, 8 and 11 are other names for the time of day; there is no 10 and nothing after 11. */
+        if ((int)a == 10 || (int)a > 11) return -EINVAL;
+        if (a == 5 || a == 8 || a == 11) a = 0;
+        if (a == 0) new_time();
+        return result(clock_gettime(a, P(b)));
     case 229: { /* clock_getres */
         struct timespec *out = P(b);
         if (out) *out = (struct timespec){0, 1000000};

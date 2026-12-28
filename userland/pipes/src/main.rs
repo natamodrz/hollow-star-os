@@ -200,7 +200,14 @@ impl Passed {
 
 struct Poll {
     request: IpcMessage,
+    /// [`mark`] of everything it waits for.
+    marks: u64,
     until: u64,
+}
+
+/// One of 64 bits for a pipe or another thing with a number. Several may share one.
+fn mark(id: u32) -> u64 {
+    1 << ((id & !PIPE_NOTIFY).wrapping_mul(0x9E37_79B1) >> 26)
 }
 
 struct State {
@@ -216,6 +223,19 @@ struct State {
     uses: Uses,
     /// When to look for what ended programs had.
     sweep: u64,
+    /// Uptime when the current request came.
+    now: u64,
+    /// [`mark`] of everything that has changed since [`State::check_polls`]. Large programs wait for
+    /// hundreds of things, and looking at all of them after each request took nearly all the time.
+    changed: u64,
+    /// No poll and no timer ends before these.
+    polls_next: u64,
+    timers_next: u64,
+    /// Whether there may be requests that wait for a pipe or a counter, and mapped memory. Found out
+    /// again with each sweep.
+    reads: bool,
+    counts: bool,
+    mapped: bool,
 }
 
 /// Too large for the stack.
@@ -236,6 +256,13 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     sysv: SystemV::EMPTY,
     uses: Uses::EMPTY,
     sweep: 0,
+    now: 0,
+    changed: 0,
+    polls_next: u64::MAX,
+    timers_next: u64::MAX,
+    reads: false,
+    counts: false,
+    mapped: false,
 }));
 
 /// Answers a request for a counter if that is possible now.
@@ -307,7 +334,11 @@ fn delta_main() -> usize {
         state.tidy();
         let next = state.next_time();
         let wait = next.map_or(0, |until| until.saturating_sub(uptime_ms()).max(1));
-        if let Ok(request) = port_recv_timeout(port, wait as usize)
+        let request = port_recv_timeout(port, wait as usize);
+        state.now = uptime_ms();
+        // Requests see timers as they are now.
+        state.check_timers();
+        if let Ok(request) = request
             && let Some(reply) = state.handle(&request)
         {
             let _ = port_reply(&request, &reply);
@@ -333,6 +364,9 @@ impl State {
     fn handle(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
         let id = request.flags;
         let done = |code| Some(status(request, code));
+        if !matches!(request.tag, MSG_PIPE_POLL | MSG_PIPE_PEER) {
+            self.changed |= mark(id);
+        }
         match request.tag {
             MSG_PIPE_CREATE => {
                 let peer = who(request);
@@ -441,6 +475,7 @@ impl State {
                     Some(free) => *free = Some(*request),
                     None => return done(errno::EAGAIN),
                 }
+                self.reads = true;
                 None
             }
             _ => done(errno::EINVAL),
@@ -449,6 +484,7 @@ impl State {
 
     fn create(&mut self, peer: (u32, u32)) -> Option<u32> {
         let id = self.pipes.find_free(|p| !p.used())?;
+        self.changed |= mark(id as u32);
         self.uses.forget(id as u32);
         self.pipes[id].buffer.release(&mut self.spare);
         self.pipes[id] = Pipe {
@@ -727,6 +763,7 @@ impl State {
     }
 
     fn close(&mut self, id: u32, writing: bool) -> bool {
+        self.changed |= mark(id);
         if let Some(listener) = self.listener(id) {
             listener.users -= 1;
             if listener.users == 0 {
@@ -861,6 +898,7 @@ impl State {
     }
 
     fn try_socket(&mut self, place: usize, request: &IpcMessage) -> bool {
+        self.changed |= mark(place as u32 | PIPE_LISTENER);
         if request.tag == MSG_PIPE_ACCEPT {
             let listener = &mut self.listeners[place];
             if listener.backlog == 0 {
@@ -932,6 +970,7 @@ impl State {
 
     /// Nobody has the listening socket any more.
     fn end_listener(&mut self, place: usize) {
+        self.changed |= mark(place as u32 | PIPE_LISTENER);
         let ended = core::mem::replace(&mut self.listeners[place], Listener::EMPTY);
         for (read, write) in ended.queue.into_iter().flatten() {
             self.close(read, false);
@@ -969,6 +1008,7 @@ impl State {
     }
 
     fn about_memory(&mut self, request: &IpcMessage) -> Result<IpcMessage, isize> {
+        self.mapped = true;
         let (pid, user) = who(request);
         let data = &request.data;
         let len = (request.len as usize).min(IPC_MAX_DATA);
@@ -1053,7 +1093,7 @@ impl State {
 
     /// Programs that were killed do not say that they no longer use something.
     fn check_lost(&mut self) {
-        let now = uptime_ms();
+        let now = self.now;
         self.sysv.check(now >= self.sweep);
         if now < self.sweep {
             return;
@@ -1066,6 +1106,10 @@ impl State {
                 self.close(id, writing);
             }
         }
+        let waits = |all: &[Option<IpcMessage>]| all.iter().any(Option::is_some);
+        self.reads = self.pipes.iter().any(|p| waits(&p.waiting));
+        self.counts = self.counters.iter().any(|c| waits(&c.waiting));
+        self.mapped = self.memories.iter().any(Memory::mapped);
     }
 
     // Counters.
@@ -1075,9 +1119,7 @@ impl State {
         let found = self.counters.get_mut(place).filter(|c| c.users > 0);
         let notifies = id & PIPE_NOTIFY != 0;
         let found = found.filter(|c| (c.kind == COUNTER_NOTIFY) == notifies);
-        let counter = found.filter(|_| id & PIPE_COUNTER != 0)?;
-        counter.look(uptime_ms());
-        Some(counter)
+        found.filter(|_| id & PIPE_COUNTER != 0)
     }
 
     fn about_counter(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
@@ -1116,6 +1158,7 @@ impl State {
             reply.data[8..16].copy_from_slice(&every.to_le_bytes());
             reply.data[16] = counter.clock;
             reply.len = 17;
+            self.timers_next = 0;
             return Some(reply);
         }
         let now = match request.tag {
@@ -1130,18 +1173,29 @@ impl State {
         match counter.waiting.iter_mut().find(|w| w.is_none()) {
             Some(free) if u32::from(now) & PIPE_NOW == 0 => {
                 *free = Some(*request);
+                self.counts = true;
                 None
             }
             _ => done(errno::EAGAIN),
         }
     }
 
-    /// Answers those that wait for a timer.
+    /// Counts the ends of timers and answers those that wait for them.
     fn check_timers(&mut self) {
-        let now = uptime_ms();
-        for counter in self.counters.iter_mut().filter(|c| c.next().is_some()) {
-            counter.look(now);
-            serve_counter(counter);
+        if self.now < self.timers_next {
+            return;
+        }
+        self.timers_next = u64::MAX;
+        for (place, counter) in self.counters.iter_mut().enumerate() {
+            let Some(next) = counter.next() else {
+                continue;
+            };
+            if next <= self.now {
+                counter.look(self.now);
+                serve_counter(counter);
+                self.changed |= mark(place as u32 | PIPE_COUNTER);
+            }
+            self.timers_next = self.timers_next.min(counter.next().unwrap_or(u64::MAX));
         }
     }
 
@@ -1155,24 +1209,19 @@ impl State {
 
     /// When there is something to do without a request.
     fn next_time(&self) -> Option<u64> {
-        let polls = self.polls.iter().flatten().map(|poll| poll.until);
+        // `tidy` was there just now.
+        let polls = !self.polls.is_empty();
         // Nobody waits: the ends are counted when somebody asks.
-        let waits = self.polls.iter().any(Option::is_some);
-        let timers = self
-            .counters
-            .iter()
-            .filter(move |counter| waits || counter.waiting.iter().any(Option::is_some));
+        let timers = (polls || self.counts) && self.timers_next != u64::MAX;
         // Somebody may wait for a program that is gone.
-        let reads = self
-            .pipes
-            .iter()
-            .any(|p| p.waiting.iter().any(Option::is_some));
-        let mapped = self.memories.iter().any(Memory::mapped) || !self.kept.is_empty();
-        polls
-            .chain(timers.filter_map(Counter::next))
-            .chain((mapped || waits || reads).then_some(self.sweep))
-            .chain(self.sysv.next_time())
-            .min()
+        let sweeps = polls || self.reads || self.counts || self.mapped || !self.kept.is_empty();
+        let times = [
+            polls.then_some(self.polls_next),
+            timers.then_some(self.timers_next),
+            sweeps.then_some(self.sweep),
+            self.sysv.next_time(),
+        ];
+        times.into_iter().flatten().min()
     }
 
     // Waiting for several.
@@ -1193,40 +1242,51 @@ impl State {
         match self.polls.find_free(Option::is_none) {
             None => Some(status(request, errno::EAGAIN)),
             Some(free) => {
+                let until = self.now + u64::from(ms.min(PIPE_POLL_MS));
+                self.polls_next = self.polls_next.min(until);
+                let ids = poll_entries(request).flat_map(|(read, write, _)| [read, write]);
+                let ids = ids.filter(|id| *id != NONE);
                 self.polls[free] = Some(Poll {
                     request: *request,
-                    until: uptime_ms() + u64::from(ms.min(PIPE_POLL_MS)),
+                    marks: ids.map(mark).fold(0, |all, one| all | one),
+                    until,
                 });
                 None
             }
         }
     }
 
+    /// Answers those that wait for something that has changed, or have waited long enough.
     fn check_polls(&mut self) {
-        let now = uptime_ms();
+        let (now, changed) = (self.now, core::mem::take(&mut self.changed));
+        if changed == 0 && now < self.polls_next {
+            return;
+        }
+        self.polls_next = u64::MAX;
         for place in 0..self.polls.len() {
             let Some(poll) = &self.polls[place] else {
                 continue;
             };
-            let (request, over) = (poll.request, now >= poll.until);
-            let reply = self.look(&request);
-            if let Some(reply) = reply.or_else(|| over.then(|| status(&request, 0))) {
-                let _ = port_reply(&request, &reply);
-                self.polls[place] = None;
+            let (until, over) = (poll.until, now >= poll.until);
+            if over || poll.marks & changed != 0 {
+                let request = poll.request;
+                let reply = self.look(&request);
+                if let Some(reply) = reply.or_else(|| over.then(|| status(&request, 0))) {
+                    let _ = port_reply(&request, &reply);
+                    self.polls[place] = None;
+                    continue;
+                }
             }
+            self.polls_next = self.polls_next.min(until);
         }
     }
 
     /// The answer to `poll`, if something is ready.
     fn look(&mut self, request: &IpcMessage) -> Option<IpcMessage> {
         let mut reply = status(request, 0);
-        let len = (request.len as usize).clamp(4, IPC_MAX_DATA);
-        let entries = request.data[4..len].as_chunks::<PIPE_POLL_ENTRY>().0;
         let mut ready = 0;
-        for (i, entry) in entries.iter().take(PIPE_POLL_MOST).enumerate() {
-            let read = u32::from(u16::from_le_bytes([entry[0], entry[1]]));
-            let write = u32::from(u16::from_le_bytes([entry[2], entry[3]]));
-            let events = self.events(read, write) & (entry[4] | POLLERR | POLLHUP | POLLNVAL);
+        for (i, (read, write, wanted)) in poll_entries(request).enumerate() {
+            let events = self.events(read, write) & (wanted | POLLERR | POLLHUP | POLLNVAL);
             let at = i * PIPE_POLL_ENTRY;
             reply.data[at] = events;
             reply.data[at + 1..at + 5].copy_from_slice(&self.changes(read).to_le_bytes());
@@ -1293,6 +1353,16 @@ impl State {
         }
         events
     }
+}
+
+/// What `poll` asks for: the pipe to read, the pipe to write and the events.
+fn poll_entries(request: &IpcMessage) -> impl Iterator<Item = (u32, u32, u8)> {
+    let len = (request.len as usize).clamp(4, IPC_MAX_DATA);
+    let entries = request.data[4..len].as_chunks::<PIPE_POLL_ENTRY>().0;
+    entries.iter().take(PIPE_POLL_MOST).map(|entry| {
+        let id = |at: usize| u32::from(u16::from_le_bytes([entry[at], entry[at + 1]]));
+        (id(0), id(2), entry[4])
+    })
 }
 
 /// `None` if the pipe is not one of a pseudoterminal.

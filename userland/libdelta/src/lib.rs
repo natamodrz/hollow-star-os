@@ -16,7 +16,7 @@ mod shm;
 
 use core::arch::asm;
 use core::fmt;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub use delta_abi;
 use delta_abi::{
@@ -412,7 +412,38 @@ pub fn last_clock_sync() -> Option<ClockPacket> {
 }
 
 pub fn uptime_ms() -> u64 {
-    sys_caps().map_or(0, |caps| caps.uptime_ms)
+    match shown_uptime() {
+        Some(uptime) => uptime.load(Ordering::Acquire),
+        None => sys_caps().map_or(0, |caps| caps.uptime_ms),
+    }
+}
+
+/// Where the kernel shows the uptime, so that nobody has to ask. On 64-bit computers.
+#[cfg(target_arch = "x86_64")]
+fn shown_uptime() -> Option<&'static AtomicU64> {
+    /// The address, [`UNKNOWN`] at first, or [`NOWHERE`] with an older kernel.
+    static PLACE: AtomicUsize = AtomicUsize::new(UNKNOWN);
+    const UNKNOWN: usize = 0;
+    const NOWHERE: usize = 1;
+    let mut place = PLACE.load(Ordering::Relaxed);
+    if place == UNKNOWN {
+        let mut found = 0_u64;
+        // SAFETY: the kernel writes one `u64`.
+        let done = unsafe {
+            let to = &raw mut found as usize;
+            syscall(SyscallId::Foreign, [delta_abi::FOREIGN_CLOCK, to, 0, 0])
+        };
+        place = done.map_or(NOWHERE, |_| found as usize);
+        PLACE.store(place, Ordering::Relaxed);
+    }
+    // SAFETY: the kernel maps an aligned `u64` there for every program, for good, and only the kernel
+    // changes it.
+    (place != NOWHERE).then(|| unsafe { &*(place as *const AtomicU64) })
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn shown_uptime() -> Option<&'static AtomicU64> {
+    None
 }
 
 /// Fills `out` with unpredictable numbers for keys: the cycle counter around switches to other

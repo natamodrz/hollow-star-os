@@ -1771,6 +1771,8 @@ pub const DISK_IDE: u32 = 1;
 pub const DISK_AHCI: u32 = 2;
 /// [`SdMmioInfo::kind`]: disk image in memory.
 pub const DISK_RAM: u32 = 3;
+/// [`SdMmioInfo::kind`]: NVM Express PCIe SSD controller (`drv-ata`, Standard edition).
+pub const DISK_NVME: u32 = 4;
 pub use sd::{SD_INFO_CARD, SD_INFO_DISC};
 
 /// System hardware, memory, and wireless capability snapshot (`GetSysCaps`).

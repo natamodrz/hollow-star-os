@@ -23,6 +23,7 @@ const NO_INTERRUPTS: u32 = 1 << 10;
 /// Class, subclass and programming interface.
 const IDE: u32 = 0x0101;
 const AHCI: u32 = 0x01_0601;
+const NVME: u32 = 0x01_0802;
 
 /// Class and subclass.
 const AC97: u32 = 0x0401;
@@ -51,6 +52,8 @@ const NVIDIA: u32 = 0x10DE;
 const HDA_BYTES: usize = 0x4000;
 /// Registers of all 32 ports an AHCI controller can have.
 const AHCI_BYTES: usize = 0x1100;
+/// NVMe registers (`CAP..ACQ`) plus admin and I/O doorbells.
+const NVME_BYTES: usize = 0x4000;
 
 /// 32 bits at `place`: `bus << 16 | device << 11 | function << 8 | offset`.
 pub fn read_settings(place: u32) -> u32 {
@@ -285,7 +288,7 @@ fn built_in(class: u32, vendor: u32, product: u32) -> bool {
     );
     match class >> 8 {
         // Disks, sound, USB.
-        0x0101 | 0x0106 | 0x0401 | 0x0403 | 0x0C03 => true,
+        0x0101 | 0x0106 | 0x0108 | 0x0401 | 0x0403 | 0x0C03 => true,
         0x0200 => known_network,
         CARD_READER => true,
         _ if (vendor, product) == RTS5227 => true,
@@ -1006,6 +1009,26 @@ fn enable_sata_ports(device: &Function) {
 
 fn add(device: &Function, found: &mut DeviceList) {
     let class = device.read(CLASS) >> 8;
+    if class == NVME {
+        let low = device.bar(0);
+        let high = if low & 4 != 0 {
+            u64::from(device.bar(1))
+        } else {
+            0
+        };
+        let base = u64::from(low & !0xF) | (high << 32);
+        if low & 1 == 0 && base != 0 {
+            device.wake();
+            device.command(USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);
+            found.add(Device {
+                kind: DeviceKind::Nvme,
+                ports: [PortRange::NONE; Device::PORTS],
+                memory: Some((base, NVME_BYTES)),
+                irq: device.irq(),
+            });
+        }
+        return;
+    }
     let registers = device.bar(5) & !0xF;
     if class == AHCI && registers != 0 {
         device.command(USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);

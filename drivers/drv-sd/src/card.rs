@@ -109,21 +109,30 @@ impl Card {
         // 3.2 to 3.4 V, and large cards are welcome.
         let wish = 0x0030_0000 | if modern { 1 << 30 } else { 0 };
         let end = uptime_ms() + READY_MS;
-        let conditions = loop {
+        let sd_conditions = loop {
             const READY: u32 = 1 << 31;
-            host.command(short(55, 0))?;
-            let answer = host.command(Command {
+            if host.command(short(55, 0)).is_err() {
+                break None;
+            }
+            let Ok(answer) = host.command(Command {
                 number: 41,
                 argument: wish,
                 answer: Answer::Plain,
-            })?;
+            }) else {
+                break None;
+            };
             if answer[0] & READY != 0 {
-                break answer[0];
+                break Some(answer[0]);
             }
             if uptime_ms() > end {
-                return Err(errno::EIO);
+                break None;
             }
             sleep(10);
+        };
+        let Some(conditions) = sd_conditions else {
+            // Not an SD card: retry as an eMMC / MMC device (JEDEC JESD84).
+            host.recover();
+            return Self::open_mmc(host);
         };
         let large = conditions & 1 << 30 != 0;
         let long = |number, argument| Command {
@@ -171,6 +180,119 @@ impl Card {
             }
         }
         // A card that cannot be read is no disk.
+        let mut first = [0; SECTOR];
+        if card.transfer(host, 0, Data::In(&mut first)).is_err() {
+            host.recover();
+            host.clock(25_000, false)?;
+            card.transfer(host, 0, Data::In(&mut first))?;
+        }
+        Ok(card)
+    }
+
+    /// Initializes an eMMC / MMC device (CMD1, host-assigned RCA, EXT_CSD, 4-bit / HS timing).
+    fn open_mmc(host: &mut dyn Host) -> Result<Self> {
+        host.command(Command {
+            number: 0,
+            argument: 0,
+            answer: Answer::None,
+        })?;
+        sleep(2);
+        // Sector addressing (bit 30) + 2.7–3.6 V window.
+        const MMC_OCR_WISH: u32 = 0x40FF_8000;
+        const READY: u32 = 1 << 31;
+        let end = uptime_ms() + READY_MS;
+        let ocr = loop {
+            let answer = host.command(Command {
+                number: 1,
+                argument: MMC_OCR_WISH,
+                answer: Answer::Plain,
+            })?;
+            if answer[0] & READY != 0 {
+                break answer[0];
+            }
+            if uptime_ms() > end {
+                return Err(errno::EIO);
+            }
+            sleep(10);
+        };
+        let large = ocr & (1 << 30) != 0;
+        let long = |number, argument| Command {
+            number,
+            argument,
+            answer: Answer::Long,
+        };
+        let identity = host.command(long(2, 0))?;
+        // For MMC, CMD3 assigns the host-chosen RCA (in bits 31..16).
+        let address = 1u32 << 16;
+        host.command(short(3, address))?;
+        let details = host.command(long(9, address))?;
+        let mut sectors = mmc_csd_capacity(&details).unwrap_or(0);
+        host.command(Command {
+            number: 7,
+            argument: address,
+            answer: Answer::Busy,
+        })?;
+        host.clock(25_000, false)?;
+        if !large {
+            host.command(short(16, SECTOR as u32))?;
+        }
+
+        let mut card = Self {
+            sectors,
+            name: mmc_name(&identity),
+            address,
+            large,
+            version: bits(&details, 127, 126) as u8,
+            protected: bits(&details, 13, 12) != 0 || host.protected(),
+            lost: false,
+        };
+
+        // Read 512-byte Extended CSD (CMD8) for exact >2 GiB capacity, High-Speed & 4-bit width.
+        let mut ext_csd = [0u8; SECTOR];
+        if host.read(short(8, 0), SECTOR, &mut ext_csd).is_ok() {
+            let sec_count =
+                u32::from_le_bytes([ext_csd[212], ext_csd[213], ext_csd[214], ext_csd[215]]);
+            if sec_count > 0 {
+                sectors = u64::from(sec_count);
+                card.sectors = sectors;
+            }
+            // Switch to 4-bit bus width (EXT_CSD[183] = 1).
+            let width_ok = host
+                .command(Command {
+                    number: 6,
+                    argument: 0x03B7_0100,
+                    answer: Answer::Busy,
+                })
+                .is_ok()
+                && card.settle(host).is_ok();
+            if width_ok {
+                let _ = host.widen();
+            } else {
+                host.recover();
+            }
+            // Switch to High-Speed 52 MHz if supported (EXT_CSD[196] bit 1).
+            if ext_csd[196] & 0x02 != 0 {
+                let hs_ok = host
+                    .command(Command {
+                        number: 6,
+                        argument: 0x03B9_0100,
+                        answer: Answer::Busy,
+                    })
+                    .is_ok()
+                    && card.settle(host).is_ok();
+                if hs_ok {
+                    let _ = host.clock(52_000, true);
+                } else {
+                    host.recover();
+                }
+            }
+        } else {
+            host.recover();
+        }
+
+        if card.sectors == 0 {
+            return Err(errno::EINVAL);
+        }
         let mut first = [0; SECTOR];
         if card.transfer(host, 0, Data::In(&mut first)).is_err() {
             host.recover();
@@ -322,6 +444,29 @@ fn name(identity: &[u32; 4]) -> [u8; 40] {
     let mut name = [b' '; 40];
     name[..3].copy_from_slice(b"SD ");
     for (i, letter) in name[3..8].iter_mut().enumerate() {
+        let high = 103 - i * 8;
+        *letter = (bits(identity, high, high - 7) as u8).clamp(b' ', b'~');
+    }
+    name
+}
+
+/// Legacy MMC CSD capacity (for cards <= 2 GiB before EXT_CSD `SEC_COUNT`).
+fn mmc_csd_capacity(details: &[u32; 4]) -> Option<u64> {
+    let c_size = u64::from(bits(details, 73, 62));
+    if c_size == 0xFFF {
+        return None;
+    }
+    let mult = bits(details, 49, 47) + 2;
+    let bl_len = bits(details, 83, 80);
+    let sectors = ((c_size + 1) << (mult + bl_len)) >> 9;
+    (sectors > 0).then_some(sectors)
+}
+
+/// eMMC CID product name (6 ASCII bytes in bits 103..56).
+fn mmc_name(identity: &[u32; 4]) -> [u8; 40] {
+    let mut name = [b' '; 40];
+    name[..5].copy_from_slice(b"eMMC ");
+    for (i, letter) in name[5..11].iter_mut().enumerate() {
         let high = 103 - i * 8;
         *letter = (bits(identity, high, high - 7) as u8).clamp(b' ', b'~');
     }

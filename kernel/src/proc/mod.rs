@@ -1573,13 +1573,14 @@ pub fn map_device(me: Current, phys: u64, bytes: usize, access: Access) -> Resul
 /// it is mapped. Never freed, because the device may use it after the driver died.
 pub fn allocate_dma(me: Current) -> Result<(usize, usize), isize> {
     use DeviceKind::{
-        Ac97, Ahci, Atheros, AtherosFast, CardReader, E100, E1000, Ehci, Hda, Igb, Ohci, Pci,
+        Ac97, Ahci, Atheros, AtherosFast, CardReader, E100, E1000, Ehci, Hda, Igb, Nvme, Ohci, Pci,
         RealtekReader, Rtl8139, Rtl8169, Uhci, Xhci,
     };
     let uses_memory = |device: &Device| {
         matches!(
             device.kind,
-            Ahci | Ac97
+            Ahci | Nvme
+                | Ac97
                 | Ehci
                 | Hda
                 | Ohci

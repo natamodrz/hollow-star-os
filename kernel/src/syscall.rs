@@ -1,7 +1,7 @@
 //! System calls of `delta-abi`.
 
 use delta_abi::{
-    AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
+    AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_NVME, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
     NET_RTL8169, PCI_BAR_IO, PCI_DEVICE, PCI_MAP_WC, PCI_OP_BAR_INFO, PCI_OP_CFG_READ,
     PCI_OP_CFG_WRITE, PCI_OP_ENABLE_MSI, PCI_OP_MAP_BAR, PORT_NO_WAIT, POWER_CMD_BUTTON,
@@ -598,6 +598,7 @@ fn disk_controller(me: Current, index: usize) -> Result<SdMmioInfo, isize> {
             (DISK_IDE | (dma as u32) << 16, command | control << 16)
         }
         DeviceKind::Ahci => (DISK_AHCI, map(Access::Device)?),
+        DeviceKind::Nvme => (DISK_NVME, map(Access::Device)?),
         DeviceKind::RamDisk => {
             irq_num = device.memory.map_or(0, |(_, bytes)| bytes as u32 / 512);
             (DISK_RAM, map(Access::ReadWrite)?)

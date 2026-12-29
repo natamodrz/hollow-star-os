@@ -27,12 +27,12 @@ hollow-star-os/
 │   ├── hal-core/             # Hardware-agnostic traits (Board, SerialConsole, Timer, IRQ, Multiboot1/2 BootInfo parser)
 │   └── board-pc/             # Netbook/PC hardware layer (16550 COM1, VGA text, 8259 PIC, 8254 PIT, Local APIC, PCI disk controllers, CPUID, ACPI RSDP/MADT, linker script)
 ├── drivers/
-│   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI, CD/DVD and audio CDs (ATAPI) and RAM disks (svc.blk); dma.rs: DMA for IDE
+│   ├── drv-ata/              # Ring-3 disk server for IDE, AHCI, NVMe (nvme.rs), CD/DVD and audio CDs (ATAPI) and RAM disks (svc.blk); dma.rs: DMA for IDE
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb), Intel HD VSync, HW cursor, BCS blitter, and Haswell 3D RCS0 (render.rs)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
 │   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net with the firewall (firewall.rs)
-│   ├── drv-sd/               # Ring-3 driver for memory card readers (SD standard, Realtek RTS5227)
+│   ├── drv-sd/               # Ring-3 driver for SD/eMMC memory card controllers (SDHCI + eMMC, Realtek RTS5227)
 │   ├── drv-usb/              # Ring-3 driver for USB keyboards (also multimedia keys), mice, disks and hubs
 │   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files, memory for its graphics processor (desktop and 3D)
 │   ├── drv-power/            # Ring-3 server for the battery and the brightness of the screen (svc.power), runs ACPI code of the BIOS

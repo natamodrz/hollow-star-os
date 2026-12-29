@@ -492,6 +492,13 @@ smoke_one() {
     disk+=(-device usb-storage,drive=stick,bus=fast.0)
     usb="Keyboard"
     sound="HD Audio"
+  elif [ "$controller" = "nvme" ]; then
+    disk+=(-device nvme,serial=hollowstar,drive=disk)
+    disk+=(-device intel-hda -device hda-output,audiodev=sound)
+    disk+=(-device qemu-xhci,id=fast -device usb-mouse,bus=fast.0 -device usb-kbd,bus=fast.0)
+    disk+=(-device usb-storage,drive=stick,bus=fast.0)
+    usb="Keyboard"
+    sound="HD Audio"
   else
     disk+=(-device ide-hd,drive=disk,bus=ide.0 -device ide-cd,drive=cd,bus=ide.1)
     disk+=(-device AC97,audiodev=sound -device edu)
@@ -733,9 +740,11 @@ cmd_smoke() {
       "run /system/apps/SdlTest.hsapp --selftest" "run /system/apps/Shaders.hsapp --selftest" \
       "run /system/apps/Compute.hsapp --selftest" \
       "run /system/apps/CxxTest.hsapp"
-    # The same disk on the other controller still has the file.
+    # The same disk on the other controllers still has the file.
     smoke_one "$a" ahci "saved on IDE;built by delta-cc;Read from the CD" "hello" "cat /user/smoke.txt" \
       "run /system/apps/CcHello.hsapp" "cat /cd/Disc note.txt"
+    smoke_one "$a" nvme "\\[disk]   Disk [0-9]: NVMe,;saved on IDE;saved on NVMe" \
+      "cat /user/smoke.txt" "write /user/nvme.txt saved on NVMe" "cat /user/nvme.txt"
     rm -f "target/smoke-$a.img" target/smoke-stick.img
   done
   rm -rf target/smoke.iso target/smoke-disc.txt target/smoke-guardian target/smoke-guardian.txt

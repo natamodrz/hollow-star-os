@@ -123,6 +123,16 @@ impl Server {
                 for id in client.all(|o| matches!(o, Object::Keyboard)) {
                     client.event(id, 2).uint(serial).uint(place.surface);
                 }
+                let locked = client.all(|o| {
+                    matches!(
+                        o,
+                        Object::LockedPointer(s) | Object::ConfinedPointer(s)
+                            if *s == place.surface
+                    )
+                });
+                for id in locked {
+                    client.event(id, 1);
+                }
             }
             self.configure(place, None);
         }
@@ -252,9 +262,26 @@ impl Server {
             }
             self.enter_pointers();
         } else if old != (x, y) {
+            let dx = x - old.0;
+            let dy = y - old.1;
+            let now_ms = uptime_ms();
+            let utime = now_ms.saturating_mul(1000);
+            let (utime_hi, utime_lo) = ((utime >> 32) as u32, utime as u32);
             self.send_to_pointers(|client, id, _| {
-                client.event(id, 2).uint(time()).fixed(x).fixed(y);
+                client.event(id, 2).uint(now_ms as u32).fixed(x).fixed(y);
             });
+            if let Some(client) = &mut self.clients[under.client] {
+                for id in client.all(|o| matches!(o, Object::RelativePointer)) {
+                    client
+                        .event(id, 0)
+                        .uint(utime_hi)
+                        .uint(utime_lo)
+                        .fixed(dx)
+                        .fixed(dy)
+                        .fixed(dx)
+                        .fixed(dy);
+                }
+            }
         }
     }
 

@@ -22,7 +22,7 @@ and checked with SHA-256. The computer needs `pkg-config` and `python3`.
 The Wayland server starts Xwayland when a program connects to `:0`, and is its window manager
 (`userland/wayland/src/x11.rs`).
 
-Missing: 3D (GLX), pictures in the clipboard, and dragging between programs. Menus of xterm use the fonts of the
+Missing: native GLX in Xwayland (Linux programs use Mesa/EGL GLX). Menus of xterm use the fonts of the
 server, which are not smooth.
 
 Licenses: like MIT, and the FreeType License; the texts are in `/system/share/licenses/x11`.

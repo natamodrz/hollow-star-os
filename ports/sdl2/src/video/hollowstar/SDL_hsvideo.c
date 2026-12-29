@@ -98,6 +98,9 @@ static int HOLLOWSTAR_Open(SDL_Window *window)
     if (!game || SDL_strcmp(game, "0") != 0) {
         flags |= DELTA_WIN_GAME_MODE;
     }
+    if (window->flags & SDL_WINDOW_RESIZABLE) {
+        flags |= DELTA_WIN_RESIZABLE;
+    }
     if (window->flags & (SDL_WINDOW_BORDERLESS | SDL_WINDOW_FULLSCREEN)) {
         flags |= DELTA_WIN_BORDERLESS;
     }
@@ -487,6 +490,19 @@ static void HOLLOWSTAR_Event(SDL_Window *window, SDL_WindowData *data, const del
             SDL_SendKeyboardText(text);
         }
         break;
+    }
+    case DELTA_KEY_RESIZE: {
+        uint32_t nw = 0, nh = 0;
+        uint32_t *pic = delta_window_pixels(data->handle, &nw, &nh);
+        if (pic && nw > 0 && nh > 0) {
+            data->w = (int)nw;
+            data->h = (int)nh;
+            if (context.window == window) {
+                HOLLOWSTAR_DrawInto(pic, (int)nw, (int)nh);
+            }
+            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, data->w, data->h);
+        }
+        return;
     }
     case DELTA_KEY_SESSION_END:
         return;

@@ -22,7 +22,7 @@ use crate::wire::{HEAD, Reader};
 use crate::{Place, Server};
 
 /// What programs can bind: name and version. The number is the place in this list and one.
-const GLOBALS: [(&str, u32); 11] = [
+const GLOBALS: [(&str, u32); 13] = [
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 5),
@@ -35,6 +35,8 @@ const GLOBALS: [(&str, u32); 11] = [
     ("wl_subcompositor", 1),
     // How GTK 3 asks who draws the title bar.
     ("org_kde_kwin_server_decoration_manager", 1),
+    ("zwp_relative_pointer_manager_v1", 1),
+    ("zwp_pointer_constraints_v1", 1),
 ];
 
 /// `wl_seat` has a pointer and a keyboard.
@@ -291,7 +293,7 @@ impl Server {
                 }
                 return Ok(());
             }
-            Role::None | Role::Layer => {
+            Role::None | Role::Layer | Role::DragIcon => {
                 surface.shown = true;
                 self.release(place, pending.buffer.flatten().map(|b| b.0));
                 return Ok(());
@@ -686,6 +688,42 @@ impl Client {
                 }
                 _ => return unknown,
             },
+            Object::RelativePointerManager => match code {
+                0 => self.remove(id),
+                1 => {
+                    let (new, _pointer) = (uint(args)?, uint(args)?);
+                    self.add(new, Object::RelativePointer)?;
+                }
+                _ => return unknown,
+            },
+            Object::RelativePointer if code == 0 => self.remove(id),
+            Object::PointerConstraints => match code {
+                0 => self.remove(id),
+                1 | 2 => {
+                    let (new, surface, _pointer, _region, _lifetime) = (
+                        uint(args)?,
+                        uint(args)?,
+                        uint(args)?,
+                        uint(args)?,
+                        uint(args)?,
+                    );
+                    let obj = if code == 1 {
+                        Object::LockedPointer(surface)
+                    } else {
+                        Object::ConfinedPointer(surface)
+                    };
+                    self.add(new, obj)?;
+                    // Acknowledge lock/confinement immediately on the active surface.
+                    self.event(new, 0);
+                }
+                _ => return unknown,
+            },
+            Object::LockedPointer(_) | Object::ConfinedPointer(_) => match code {
+                0 => self.remove(id),
+                // `set_cursor_position_hint` / `set_region`
+                1 | 2 => {}
+                _ => return unknown,
+            },
             Object::Decorations => match code {
                 0 => self.remove(id),
                 1 => {
@@ -762,6 +800,8 @@ impl Client {
             }
             "wl_subcompositor" => self.add(new, Object::Subcompositor)?,
             "wp_cursor_shape_manager_v1" => self.add(new, Object::Shapes)?,
+            "zwp_relative_pointer_manager_v1" => self.add(new, Object::RelativePointerManager)?,
+            "zwp_pointer_constraints_v1" => self.add(new, Object::PointerConstraints)?,
             _ => self.add(new, Object::Decorations)?,
         }
         Ok(())

@@ -37,7 +37,9 @@ done
 rm -f "$root/lib/libc.a"
 "$tools/llvm-ar" qcsL "$root/lib/libc.a" "target/$target/release/libc_delta.a" "${objects[@]}"
 # Build OpenGL ES 1.1 software library (libGLESv1_CM.a / libGL.a).
-"${DELTA_HOST_CC:-clang}" "${clang_target[@]}" -std=c11 -O2 -ffreestanding -nostdlibinc -fPIE \
+gles_opt=(-O3 -fno-math-errno)
+[ "$arch" = x86 ] && gles_opt+=(-msse2 -mfpmath=sse)
+"${DELTA_HOST_CC:-clang}" "${clang_target[@]}" -std=c11 "${gles_opt[@]}" -ffreestanding -nostdlibinc -fPIE \
   -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections -Wall -Wextra \
   -I "$root/include" -c userland/libdelta-posix/src/gles1.c -o "$root/obj/gles1.o"
 rm -f "$root/lib/libGLESv1_CM.a" "$root/lib/libGL.a"

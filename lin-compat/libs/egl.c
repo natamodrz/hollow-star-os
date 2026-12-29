@@ -1,8 +1,6 @@
 /* libEGL.so.1 for programs made for Linux, written from the EGL 1.5 specification. OpenGL ES 2.0 is
- * drawn by `linux` in the same process, into memory. The picture of a window goes to the X server
- * over the connection of the program, with its own libX11.
- *
- * TODO(TBA-15): windows of Wayland, and more than one context at a time. */
+ * drawn by `linux` in the same process, into memory. Window pictures go to either the X server
+ * (via libX11) or the Wayland server (via libwayland-client + wl_shm). */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -28,7 +26,8 @@ enum {
     BACK_BUFFER = 0x3084, RENDER_BUFFER = 0x3086, CLIENT_APIS = 0x308D, RGB_BUFFER, SWAP_BEHAVIOR = 0x3093,
     BUFFER_DESTROYED = 0x3095, CONTEXT_CLIENT_TYPE = 0x3097, CONTEXT_CLIENT_VERSION,
     CONTEXT_MINOR_VERSION = 0x30FB, OPENGL_ES_API = 0x30A0,
-    PLATFORM_X11 = 0x31D5, PLATFORM_SURFACELESS = 0x31DD,
+    PLATFORM_X11 = 0x31D5, PLATFORM_WAYLAND = 0x31D8, PLATFORM_SURFACELESS = 0x31DD,
+    BUFFER_AGE_EXT = 0x313D,
 };
 enum { PBUFFER_BIT = 1, WINDOW_BIT = 4, OPENGL_ES2_BIT = 4, DONT_CARE = -1, MOST_SIDE = 8192 };
 
@@ -40,9 +39,41 @@ void delta_gl2_reset(void);
 /* Of the C library that the program has. */
 void *malloc(size_t size);
 void free(void *memory);
+char *getenv(const char *name);
 void *dlopen(const char *name, int how);
 void *dlsym(void *library, const char *name);
-enum { RTLD_LAZY = 1, RTLD_GLOBAL = 256 };
+int memfd_create(const char *name, unsigned int flags);
+int ftruncate(int fd, long length);
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, long offset);
+int munmap(void *addr, size_t length);
+int close(int fd);
+enum { RTLD_LAZY = 1, RTLD_GLOBAL = 256, PROT_RW = 3, MAP_SHARED = 1 };
+
+struct wl_egl_window {
+    intptr_t version;
+    int width, height, dx, dy, attached_width, attached_height;
+    void *driver_private;
+    void (*resize_callback)(struct wl_egl_window *, void *);
+    void (*destroy_window_callback)(void *);
+    void *surface;
+};
+
+struct wl_registry_listener {
+    void (*global)(void *data, void *registry, uint32_t name, const char *iface, uint32_t ver);
+    void (*global_remove)(void *data, void *registry, uint32_t name);
+};
+
+struct wayland {
+    void *(*connect)(const char *);
+    int (*roundtrip)(void *);
+    int (*flush)(void *);
+    void *(*marshal_ctor)(void *, uint32_t, const void *, ...);
+    void *(*marshal_ctor_ver)(void *, uint32_t, const void *, uint32_t, ...);
+    void (*marshal)(void *, uint32_t, ...);
+    int (*add_listener)(void *, void (**)(void), void *);
+    void (*destroy_proxy)(void *);
+    const void *display_iface, *registry_iface, *shm_iface, *pool_iface, *buffer_iface;
+};
 
 struct x11 {
     void *(*open_display)(const char *);
@@ -60,9 +91,11 @@ struct x11 {
 };
 
 static struct display {
-    int used, ready;
-    void *x; /* `Display *`, or NULL without windows */
+    int used, ready, is_wayland;
+    void *x; /* `Display *` or `wl_display *`, or NULL without windows */
     struct x11 call;
+    struct wayland wl;
+    void *wl_registry, *wl_shm;
 } display;
 
 struct surface {
@@ -72,14 +105,20 @@ struct surface {
     unsigned long window;
     void *gc;
     unsigned depth;
+    /* Wayland window backing (`wl_shm`). */
+    struct wl_egl_window *wl_win;
+    void *wl_pool, *wl_buf;
+    int shm_fd;
+    size_t shm_len;
     int dropped; /* destroyed while it is current */
 };
 #define MOST_SURFACES 16
+#define MOST_CONTEXTS 16
 static struct surface surfaces[MOST_SURFACES], *drawing;
 static struct context {
     int used, dropped, config;
-} context;
-static int is_current;
+} contexts[MOST_CONTEXTS];
+static struct context *current_ctx;
 /* TODO(TBA-15): one for each thread. */
 static int last_error = SUCCESS;
 
@@ -117,25 +156,95 @@ static int load_x11(struct x11 *x) {
     return 1;
 }
 
-static EGLDisplay get_display(void *native, int with_windows) {
+static int same_str(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+static void wl_on_global(void *data, void *registry, uint32_t name, const char *iface, uint32_t ver) {
+    (void)data;
+    if (same_str(iface, "wl_shm") && !display.wl_shm) {
+        uint32_t v = ver > 1 ? 1 : ver;
+        display.wl_shm =
+            display.wl.marshal_ctor_ver(registry, 0, display.wl.shm_iface, v, name, iface, v, 0);
+    }
+}
+
+static void wl_on_remove(void *data, void *registry, uint32_t name) {
+    (void)data, (void)registry, (void)name;
+}
+
+static int load_wayland(struct wayland *w) {
+    static const char *const names[] = {
+        "wl_display_connect",
+        "wl_display_roundtrip",
+        "wl_display_flush",
+        "wl_proxy_marshal_constructor",
+        "wl_proxy_marshal_constructor_versioned",
+        "wl_proxy_marshal",
+        "wl_proxy_add_listener",
+        "wl_proxy_destroy",
+        "wl_display_interface",
+        "wl_registry_interface",
+        "wl_shm_interface",
+        "wl_shm_pool_interface",
+        "wl_buffer_interface",
+    };
+    _Static_assert(sizeof names / sizeof *names == sizeof *w / sizeof(void *), "one name for each");
+    void *lib = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_GLOBAL), **places = (void **)w;
+    if (!lib) return 0;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!(places[i] = dlsym(lib, names[i]))) return 0;
+    return 1;
+}
+
+static EGLDisplay get_display(void *native, int with_windows, int is_wayland) {
     last_error = SUCCESS;
     if (display.used && (!native || native == display.x)) return &display;
     /* TODO(TBA-15): a second display. */
     if (display.ready) return 0;
-    display = (struct display){.used = 1};
-    if (with_windows && load_x11(&display.call))
+    display = (struct display){.used = 1, .is_wayland = is_wayland};
+    if (with_windows && is_wayland) {
+        if (load_wayland(&display.wl)) {
+            display.x = native ? native : display.wl.connect(0);
+            if (display.x) {
+                static const struct wl_registry_listener listener = {wl_on_global, wl_on_remove};
+                display.wl_registry =
+                    display.wl.marshal_ctor(display.x, 1, display.wl.registry_iface, 0);
+                if (display.wl_registry) {
+                    display.wl.add_listener(display.wl_registry, (void (**)(void))&listener, 0);
+                    display.wl.roundtrip(display.x);
+                }
+            }
+        }
+    } else if (with_windows && load_x11(&display.call)) {
         display.x = native ? native : display.call.open_display(0);
+    }
     return &display;
 }
 
+static int is_wayland_display(void *native) {
+    if (!native) {
+        const char *wl = getenv("WAYLAND_DISPLAY");
+        const char *x = getenv("DISPLAY");
+        return wl && wl[0] && (!x || !x[0]);
+    }
+    void *lib = dlopen("libwayland-client.so.0", RTLD_LAZY);
+    if (!lib) return 0;
+    const void *iface = dlsym(lib, "wl_display_interface");
+    return iface && *(const void **)native == iface;
+}
+
 EGLDisplay eglGetDisplay(void *native) {
-    return get_display(native, 1);
+    return get_display(native, 1, is_wayland_display(native));
 }
 
 EGLDisplay eglGetPlatformDisplay(EGLenum platform, void *native, const EGLAttrib *list) {
     (void)list;
-    if (platform != PLATFORM_X11 && platform != PLATFORM_SURFACELESS) FAIL(BAD_PARAMETER, 0);
-    return get_display(native, platform == PLATFORM_X11);
+    if (platform != PLATFORM_X11 && platform != PLATFORM_WAYLAND &&
+        platform != PLATFORM_SURFACELESS)
+        FAIL(BAD_PARAMETER, 0);
+    return get_display(native, platform != PLATFORM_SURFACELESS, platform == PLATFORM_WAYLAND);
 }
 
 EGLDisplay eglGetPlatformDisplayEXT(EGLenum platform, void *native, const EGLint *list) {
@@ -156,7 +265,8 @@ const char *eglQueryString(EGLDisplay d, EGLint name) {
     /* Without a display: what this library can do. */
     if (!d && name == EXTENSIONS)
         return "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_x11 "
-               "EGL_KHR_platform_x11 EGL_MESA_platform_surfaceless";
+               "EGL_KHR_platform_x11 EGL_EXT_platform_wayland EGL_KHR_platform_wayland "
+               "EGL_MESA_platform_surfaceless";
     if (!d && name == VERSION) return "1.5";
     NEED_DISPLAY(d, 0);
     switch (name) {
@@ -164,7 +274,8 @@ const char *eglQueryString(EGLDisplay d, EGLint name) {
     case VERSION: return "1.5 Hollow Star OS";
     case CLIENT_APIS: return "OpenGL_ES";
     case EXTENSIONS:
-        return "EGL_KHR_surfaceless_context EGL_KHR_get_all_proc_addresses EGL_KHR_create_context";
+        return "EGL_KHR_surfaceless_context EGL_KHR_get_all_proc_addresses EGL_KHR_create_context "
+               "EGL_KHR_swap_buffers_with_damage EGL_EXT_swap_buffers_with_damage";
     }
     FAIL(BAD_PARAMETER, 0);
 }
@@ -208,8 +319,10 @@ static int config_value(const struct config *c, EGLint what, EGLint *value) {
     case CONFORMANT: *value = OPENGL_ES2_BIT; break;
     case COLOR_BUFFER_TYPE: *value = RGB_BUFFER; break;
     case MAX_SWAP_INTERVAL: *value = 1; break;
-    case NATIVE_VISUAL_TYPE: *value = display.x ? TRUE_COLOR : NONE; break;
-    case NATIVE_VISUAL_ID: *value = display.x ? display.call.visual_id(usual_visual()) : 0; break;
+    case NATIVE_VISUAL_TYPE: *value = (display.x && !display.is_wayland) ? TRUE_COLOR : NONE; break;
+    case NATIVE_VISUAL_ID:
+        *value = (display.x && !display.is_wayland) ? display.call.visual_id(usual_visual()) : 0;
+        break;
     case LEVEL:
     case NATIVE_RENDERABLE:
     case SAMPLES:
@@ -304,10 +417,36 @@ static struct surface *get_surface(EGLSurface s) {
     return 0;
 }
 
+static void free_wl_buffer(struct surface *s) {
+    if (s->wl_buf) {
+        display.wl.marshal(s->wl_buf, 0);
+        display.wl.destroy_proxy(s->wl_buf);
+        s->wl_buf = 0;
+    }
+    if (s->wl_pool) {
+        display.wl.marshal(s->wl_pool, 1);
+        display.wl.destroy_proxy(s->wl_pool);
+        s->wl_pool = 0;
+    }
+    if (s->pixels && s->shm_len) {
+        munmap(s->pixels, s->shm_len);
+        s->pixels = 0;
+        s->shm_len = 0;
+    }
+    if (s->shm_fd >= 0) {
+        close(s->shm_fd);
+        s->shm_fd = -1;
+    }
+}
+
 static void free_surface(struct surface *s) {
-    if (s->gc) display.call.free_gc(display.x, s->gc);
-    free(s->pixels);
-    *s = (struct surface){0};
+    if (s->wl_win) {
+        free_wl_buffer(s);
+    } else {
+        if (s->gc) display.call.free_gc(display.x, s->gc);
+        free(s->pixels);
+    }
+    *s = (struct surface){.shm_fd = -1};
 }
 
 /* A new, black picture. */
@@ -316,11 +455,49 @@ static int give_size(struct surface *s, int width, int height) {
     if (height < 1) height = 1;
     if (width > MOST_SIDE || height > MOST_SIDE) return 0;
     size_t count = (size_t)width * (size_t)height;
-    uint32_t *pixels = malloc(count * sizeof *pixels), *old = s->pixels;
+    size_t bytes = count * sizeof(uint32_t);
+    if (s->wl_win) {
+        if (!display.wl_shm) return 0;
+        int fd = memfd_create("egl-wl", 0);
+        if (fd < 0) return 0;
+        if (ftruncate(fd, (long)bytes) != 0) {
+            close(fd);
+            return 0;
+        }
+        uint32_t *pixels = mmap(0, bytes, PROT_RW, MAP_SHARED, fd, 0);
+        if (pixels == (void *)-1 || !pixels) {
+            close(fd);
+            return 0;
+        }
+        void *pool =
+            display.wl.marshal_ctor(display.wl_shm, 0, display.wl.pool_iface, 0, fd, (int32_t)bytes);
+        if (!pool) {
+            munmap(pixels, bytes);
+            close(fd);
+            return 0;
+        }
+        /* Format 0 = ARGB8888, 1 = XRGB8888. */
+        uint32_t fmt = (s->config == 2 || s->config == 4) ? 0 : 1;
+        void *buf = display.wl.marshal_ctor(pool, 0, display.wl.buffer_iface, 0, 0, width, height,
+                                            width * 4, fmt);
+        if (!buf) {
+            display.wl.marshal(pool, 1);
+            display.wl.destroy_proxy(pool);
+            munmap(pixels, bytes);
+            close(fd);
+            return 0;
+        }
+        free_wl_buffer(s);
+        s->pixels = pixels, s->width = width, s->height = height;
+        s->shm_fd = fd, s->shm_len = bytes, s->wl_pool = pool, s->wl_buf = buf;
+        if (current_ctx && drawing == s) delta_gl2_set_framebuffer(pixels, width, height);
+        return 1;
+    }
+    uint32_t *pixels = malloc(bytes), *old = s->pixels;
     if (!pixels) return 0;
     for (size_t i = 0; i < count; i++) pixels[i] = 0;
     s->pixels = pixels, s->width = width, s->height = height;
-    if (is_current && drawing == s) delta_gl2_set_framebuffer(pixels, width, height);
+    if (current_ctx && drawing == s) delta_gl2_set_framebuffer(pixels, width, height);
     free(old);
     return 1;
 }
@@ -328,17 +505,38 @@ static int give_size(struct surface *s, int width, int height) {
 static struct surface *new_surface(int kind, EGLConfig config) {
     for (int i = 0; i < MOST_SURFACES; i++)
         if (!surfaces[i].kind) {
-            surfaces[i] = (struct surface){.kind = kind, .config = get_config(config)->id};
+            surfaces[i] =
+                (struct surface){.kind = kind, .config = get_config(config)->id, .shm_fd = -1};
             return &surfaces[i];
         }
     return 0;
 }
 
 static int window_size(struct surface *s, unsigned *width, unsigned *height) {
+    if (s->wl_win) {
+        *width = s->wl_win->width > 0 ? (unsigned)s->wl_win->width : 1;
+        *height = s->wl_win->height > 0 ? (unsigned)s->wl_win->height : 1;
+        return 1;
+    }
     unsigned long root;
     int x, y;
     unsigned border;
     return display.call.geometry(display.x, s->window, &root, &x, &y, width, height, &border, &s->depth);
+}
+
+static EGLSurface wayland_window_surface(EGLDisplay d, EGLConfig c, struct wl_egl_window *win) {
+    NEED_DISPLAY(d, 0);
+    if (!get_config(c)) FAIL(BAD_CONFIG, 0);
+    if (!display.x || !display.is_wayland || !display.wl_shm) FAIL(BAD_MATCH, 0);
+    if (!win || !win->surface) FAIL(BAD_NATIVE_WINDOW, 0);
+    struct surface *s = new_surface(WINDOW_BIT, c);
+    if (!s) FAIL(BAD_ALLOC, 0);
+    s->wl_win = win;
+    if (!give_size(s, win->width, win->height)) {
+        free_surface(s);
+        FAIL(BAD_ALLOC, 0);
+    }
+    return s;
 }
 
 static EGLSurface window_surface(EGLDisplay d, EGLConfig c, unsigned long window) {
@@ -346,6 +544,7 @@ static EGLSurface window_surface(EGLDisplay d, EGLConfig c, unsigned long window
     NEED_DISPLAY(d, 0);
     if (!get_config(c)) FAIL(BAD_CONFIG, 0);
     if (!display.x) FAIL(BAD_MATCH, 0);
+    if (display.is_wayland) return wayland_window_surface(d, c, (struct wl_egl_window *)window);
     struct surface *s = new_surface(WINDOW_BIT, c);
     if (!s) FAIL(BAD_ALLOC, 0);
     s->window = window;
@@ -366,11 +565,12 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, unsigned long windo
     return window_surface(d, c, window);
 }
 
-/* For X11 this one gets the address of the window's number. */
+/* For X11 this gets the address of the window's number; for Wayland it is `struct wl_egl_window *`. */
 EGLSurface eglCreatePlatformWindowSurface(EGLDisplay d, EGLConfig c, void *window,
                                           const EGLAttrib *list) {
     (void)list;
     if (!window) FAIL(BAD_NATIVE_WINDOW, 0);
+    if (display.is_wayland) return wayland_window_surface(d, c, (struct wl_egl_window *)window);
     return window_surface(d, c, *(unsigned long *)window);
 }
 
@@ -419,7 +619,7 @@ EGLBoolean eglDestroySurface(EGLDisplay d, EGLSurface surface) {
     NEED_DISPLAY(d, 0);
     struct surface *s = get_surface(surface);
     if (!s) FAIL(BAD_SURFACE, 0);
-    if (is_current && drawing == s) s->dropped = 1;
+    if (current_ctx && drawing == s) s->dropped = 1;
     else free_surface(s);
     return 1;
 }
@@ -441,6 +641,7 @@ EGLBoolean eglQuerySurface(EGLDisplay d, EGLSurface surface, EGLint what, EGLint
     case RENDER_BUFFER: *value = BACK_BUFFER; return 1;
     case SWAP_BEHAVIOR: *value = BUFFER_DESTROYED; return 1;
     case LARGEST_PBUFFER: *value = 0; return 1;
+    case BUFFER_AGE_EXT: *value = 0; return 1;
     }
     FAIL(BAD_ATTRIBUTE, 0);
 }
@@ -472,9 +673,26 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface surface) {
     unsigned width, height;
     NEED_DISPLAY(d, 0);
     struct surface *s = get_surface(surface);
-    if (!s || !is_current || drawing != s) FAIL(BAD_SURFACE, 0);
+    if (!s || !current_ctx || drawing != s) FAIL(BAD_SURFACE, 0);
     delta_gl2_finish();
     if (s->kind != WINDOW_BIT) return 1;
+    if (s->wl_win) {
+        void *wl_surf = s->wl_win->surface;
+        /* wl_surface.attach(1), damage_buffer(9), commit(6) */
+        display.wl.marshal(wl_surf, 1, s->wl_buf, s->wl_win->dx, s->wl_win->dy);
+        display.wl.marshal(wl_surf, 9, 0, 0, s->width, s->height);
+        display.wl.marshal(wl_surf, 6);
+        display.wl.flush(display.x);
+        s->wl_win->attached_width = s->width;
+        s->wl_win->attached_height = s->height;
+        s->wl_win->dx = 0;
+        s->wl_win->dy = 0;
+        if (window_size(s, &width, &height) &&
+            ((int)width != s->width || (int)height != s->height) &&
+            !give_size(s, (int)width, (int)height))
+            FAIL(BAD_ALLOC, 0);
+        return 1;
+    }
     const struct x11 *x = &display.call;
     /* The answer comes when the X server has the picture before, so programs do not run ahead. */
     if (!window_size(s, &width, &height)) FAIL(BAD_NATIVE_WINDOW, 0);
@@ -489,6 +707,18 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface surface) {
     if (((int)width != s->width || (int)height != s->height) && !give_size(s, width, height))
         FAIL(BAD_ALLOC, 0);
     return 1;
+}
+
+EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay d, EGLSurface surface, const EGLint *rects,
+                                       EGLint n_rects) {
+    (void)rects, (void)n_rects;
+    return eglSwapBuffers(d, surface);
+}
+
+EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay d, EGLSurface surface, const EGLint *rects,
+                                       EGLint n_rects) {
+    (void)rects, (void)n_rects;
+    return eglSwapBuffers(d, surface);
 }
 
 EGLBoolean eglCopyBuffers(EGLDisplay d, EGLSurface s, unsigned long pixmap) {
@@ -508,6 +738,18 @@ EGLenum eglQueryAPI(void) {
     return OPENGL_ES_API;
 }
 
+static struct context *get_context(EGLContext c) {
+    for (int i = 0; i < MOST_CONTEXTS; i++)
+        if (c == &contexts[i] && contexts[i].used && !contexts[i].dropped) return &contexts[i];
+    return 0;
+}
+
+static int any_context_used(void) {
+    for (int i = 0; i < MOST_CONTEXTS; i++)
+        if (contexts[i].used) return 1;
+    return 0;
+}
+
 EGLContext eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext shared, const EGLint *list) {
     int major = 1, minor = 0;
     NEED_DISPLAY(d, 0);
@@ -516,23 +758,28 @@ EGLContext eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext shared, const 
         if (list[0] == CONTEXT_MINOR_VERSION) minor = list[1];
     }
     if (c && !get_config(c)) FAIL(BAD_CONFIG, 0);
-    if (shared && (shared != &context || !context.used)) FAIL(BAD_CONTEXT, 0);
+    if (shared && !get_context(shared)) FAIL(BAD_CONTEXT, 0);
     if (major != 2 || minor) FAIL(BAD_MATCH, 0);
-    if (context.used) FAIL(BAD_ALLOC, 0);
-    context = (struct context){.used = 1, .config = c ? get_config(c)->id : 0};
-    return &context;
+    for (int i = 0; i < MOST_CONTEXTS; i++) {
+        if (!contexts[i].used) {
+            contexts[i] = (struct context){.used = 1, .config = c ? get_config(c)->id : 0};
+            return &contexts[i];
+        }
+    }
+    FAIL(BAD_ALLOC, 0);
 }
 
-static void end_context(void) {
-    delta_gl2_reset();
-    context = (struct context){0};
+static void end_context(struct context *ctx) {
+    *ctx = (struct context){0};
+    if (!any_context_used()) delta_gl2_reset();
 }
 
 EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext c) {
     NEED_DISPLAY(d, 0);
-    if (c != &context || !context.used || context.dropped) FAIL(BAD_CONTEXT, 0);
-    if (is_current) context.dropped = 1;
-    else end_context();
+    struct context *ctx = get_context(c);
+    if (!ctx) FAIL(BAD_CONTEXT, 0);
+    if (current_ctx == ctx) ctx->dropped = 1;
+    else end_context(ctx);
     return 1;
 }
 
@@ -541,21 +788,22 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
     if (c || draw || read) NEED_DISPLAY(d, 0);
     last_error = SUCCESS;
     struct surface *next = draw ? get_surface(draw) : 0, *old = drawing;
+    struct context *next_ctx = c ? get_context(c) : 0, *old_ctx = current_ctx;
     if (draw != read || (!c && draw)) FAIL(BAD_MATCH, 0);
     if (draw && !next) FAIL(BAD_SURFACE, 0);
-    if (c && (c != &context || !context.used)) FAIL(BAD_CONTEXT, 0);
-    if (is_current) delta_gl2_finish();
+    if (c && !next_ctx) FAIL(BAD_CONTEXT, 0);
+    if (old_ctx) delta_gl2_finish();
     if (next) delta_gl2_set_framebuffer(next->pixels, next->width, next->height);
-    else if (c || is_current) delta_gl2_set_framebuffer(0, 0, 0);
+    else if (next_ctx || old_ctx) delta_gl2_set_framebuffer(0, 0, 0);
     drawing = next;
-    is_current = c != 0;
+    current_ctx = next_ctx;
     if (old && old != next && old->dropped) free_surface(old);
-    if (!c && context.dropped) end_context();
+    if (old_ctx && old_ctx != next_ctx && old_ctx->dropped) end_context(old_ctx);
     return 1;
 }
 
 EGLContext eglGetCurrentContext(void) {
-    return is_current ? &context : 0;
+    return current_ctx;
 }
 
 EGLSurface eglGetCurrentSurface(EGLint which) {
@@ -564,15 +812,16 @@ EGLSurface eglGetCurrentSurface(EGLint which) {
 }
 
 EGLDisplay eglGetCurrentDisplay(void) {
-    return is_current ? &display : 0;
+    return current_ctx ? &display : 0;
 }
 
 EGLBoolean eglQueryContext(EGLDisplay d, EGLContext c, EGLint what, EGLint *value) {
     NEED_DISPLAY(d, 0);
-    if (c != &context || !context.used) FAIL(BAD_CONTEXT, 0);
+    struct context *ctx = get_context(c);
+    if (!ctx) FAIL(BAD_CONTEXT, 0);
     if (!value) FAIL(BAD_PARAMETER, 0);
     switch (what) {
-    case CONFIG_ID: *value = context.config; return 1;
+    case CONFIG_ID: *value = ctx->config; return 1;
     case CONTEXT_CLIENT_TYPE: *value = OPENGL_ES_API; return 1;
     case CONTEXT_CLIENT_VERSION: *value = 2; return 1;
     case RENDER_BUFFER: *value = drawing ? BACK_BUFFER : NONE; return 1;
@@ -589,7 +838,7 @@ EGLBoolean eglTerminate(EGLDisplay d) {
     /* What is current stays until it no longer is. */
     if (display.ready) {
         for (int i = 0; i < MOST_SURFACES; i++) eglDestroySurface(d, &surfaces[i]);
-        eglDestroyContext(d, &context);
+        for (int i = 0; i < MOST_CONTEXTS; i++) eglDestroyContext(d, &contexts[i]);
     }
     last_error = SUCCESS;
     display.ready = 0;
@@ -597,7 +846,7 @@ EGLBoolean eglTerminate(EGLDisplay d) {
 }
 
 EGLBoolean eglWaitClient(void) {
-    if (is_current) delta_gl2_finish();
+    if (current_ctx) delta_gl2_finish();
     return 1;
 }
 

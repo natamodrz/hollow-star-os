@@ -28,6 +28,7 @@ struct CWindow {
     frame: Shm,
     width: u32,
     height: u32,
+    flags: u32,
     pointer_locked: bool,
     raw_keys: bool,
 }
@@ -106,6 +107,7 @@ pub unsafe extern "C" fn delta_window_open(
         frame,
         width: w,
         height: h,
+        flags,
         pointer_locked: false,
         raw_keys: false,
     });
@@ -229,7 +231,34 @@ pub unsafe extern "C" fn delta_window_poll(
     if reply.key_kind == KeyCode::Esc as u8 && win.pointer_locked {
         win.pointer_locked = false;
     }
-    let (x, y) = reply.pointer_xy();
+    let (mut x, mut y) = reply.pointer_xy();
+    if reply.key_kind == KeyCode::Resize as u8 {
+        let mut ask = DesktopPacket::empty();
+        ask.width = x.max(64);
+        ask.height = y.max(64);
+        if let Ok(granted) = desktop_call(win.port, MSG_DESKTOP_CONNECT, win.flags, &ask) {
+            let new_w = granted.width.max(64);
+            let new_h = granted.height.max(64);
+            if let Some(bytes) = (new_w as usize)
+                .checked_mul(new_h as usize)
+                .and_then(|n| n.checked_mul(4))
+                && let Ok(new_frame) = Shm::new(bytes)
+                && new_frame.allow(win.port).is_ok()
+            {
+                let mut r = DesktopPacket::empty();
+                r.width = new_w;
+                r.height = new_h;
+                r.shm_id = new_frame.id() as u64;
+                if desktop_call(win.port, MSG_DESKTOP_CONNECT, win.flags, &r).is_ok() {
+                    win.frame = new_frame;
+                    win.width = new_w;
+                    win.height = new_h;
+                    x = new_w;
+                    y = new_h;
+                }
+            }
+        }
+    }
     // SAFETY: caller provides a writable `DeltaEvent`.
     unsafe {
         out.write(DeltaEvent {

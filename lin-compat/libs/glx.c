@@ -109,8 +109,10 @@ static int load(void) {
     if (state) return state > 0;
     state = -1;
     void *x = dlopen("libX11.so.6", RTLD_LAZY | RTLD_GLOBAL);
-    /* With its place, as ours has the same name. */
+    /* With its place, as ours has the same name (Debian/Ubuntu, Arch/Alpine, Fedora). */
     void *mesa = dlopen("/usr/lib/x86_64-linux-gnu/libEGL.so.1", RTLD_LAZY);
+    if (!mesa) mesa = dlopen("/usr/lib/libEGL.so.1", RTLD_LAZY);
+    if (!mesa) mesa = dlopen("/usr/lib64/libEGL.so.1", RTLD_LAZY);
     if (!x || !mesa) return 0;
     void **places = (void **)&egl;
     for (size_t i = 0; i < sizeof egl_names / sizeof *egl_names; i++)

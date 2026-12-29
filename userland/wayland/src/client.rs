@@ -64,6 +64,13 @@ pub enum Object {
     /// Shapes of the pointer that the desktop draws.
     Shapes,
     ShapeDevice,
+    /// Relative pointer motion (`zwp_relative_pointer_manager_v1`).
+    RelativePointerManager,
+    RelativePointer,
+    /// Pointer lock and confinement (`zwp_pointer_constraints_v1`).
+    PointerConstraints,
+    LockedPointer(u32),
+    ConfinedPointer(u32),
 }
 
 pub struct Client {

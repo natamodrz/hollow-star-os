@@ -186,6 +186,8 @@ pub enum Role {
     Menu(u32),
     /// A picture of the pointer, which clicks at this place.
     Cursor(i32, i32),
+    /// An icon carried with a drag-and-drop session.
+    DragIcon,
     /// It lies in another surface (`layers.rs`).
     Layer,
 }

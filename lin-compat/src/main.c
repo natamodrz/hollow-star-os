@@ -367,6 +367,13 @@ static void prepare_system(void) {
     int mesa = wish && !strcmp(wish, "mesa");
     if (!getenv("LD_LIBRARY_PATH"))
         setenv("LD_LIBRARY_PATH", mesa ? OWN_FILES "/glx" : OWN_FILES "/glx:" OWN_FILES, 1);
+    if (!mesa) {
+        /* Prefer our GPU-accelerated OpenGL ES 2.0 + EGL backend on both Wayland and X11. */
+        setenv("GDK_GL", "gles", 0);
+        setenv("QT_OPENGL", "es2", 0);
+        setenv("QT_XCB_GL_INTEGRATION", "xcb_egl", 0);
+        setenv("SDL_RENDER_DRIVER", "opengles2", 0);
+    }
     /* The questions of Debian's packages: without `whiptail` and `dialog` debconf complains in each of
      * them that it cannot show windows, so it shall ask in plain text at once. */
     if (has("/usr/share/debconf/confmodule") && !has("/usr/bin/whiptail") && !has("/usr/bin/dialog"))

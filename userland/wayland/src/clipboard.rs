@@ -272,23 +272,30 @@ impl Server {
 
     // Drag and drop (`wl_data_device.start_drag`).
 
-    pub fn start_drag(&mut self, client: usize, source: u32, _origin: u32, _icon: u32) {
+    pub fn start_drag(&mut self, client: usize, source: u32, _origin: u32, icon: u32) {
         self.drag_cancel();
         if source == 0 {
             return;
         }
-        let Some(client_data) = &self.clients[client] else {
+        let Some(client_data) = &mut self.clients[client] else {
             return;
         };
         let Some(Object::Source(_, mimes, actions)) = client_data.get(source) else {
             return;
         };
+        let mimes = mimes.clone();
         let actions = if *actions == 0 { 1 } else { *actions };
+        if icon != 0
+            && let Some(surface) = client_data.surface(icon)
+            && surface.role == crate::surface::Role::None
+        {
+            surface.role = crate::surface::Role::DragIcon;
+        }
         let drag = Drag {
             origin_client: client,
             source,
             actions,
-            mimes: mimes.clone(),
+            mimes,
             target: None,
             offer: None,
             accepted: None,

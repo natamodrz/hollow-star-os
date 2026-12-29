@@ -114,12 +114,20 @@ impl Server {
             Next::Clipboard(then) => match then {
                 Then::Nothing => {}
                 Then::Select(kind, source) => self.set_selection(client, kind, source),
-                Then::Send(kind, to) => self.send_text(kind, to),
+                Then::Send(kind, mime, to) => self.send_data(kind, &mime, to),
                 Then::Tell(kind) => {
                     if self.focus.is_some_and(|focus| focus.client == client) {
                         self.offer(kind);
                     }
                 }
+                Then::StartDrag(source, origin, icon) => {
+                    self.start_drag(client, source, origin, icon);
+                }
+                Then::DragAccept(mime) => self.drag_accept(client, mime),
+                Then::DragActions(dnd, pref) => self.drag_actions(client, dnd, pref),
+                Then::DragReceive(mime, fd) => self.drag_receive(client, &mime, fd),
+                Then::DragFinish => self.drag_finish(client),
+                Then::DragOfferDestroyed(offer) => self.drag_offer_destroyed(client, offer),
             },
         }
         Ok(())
@@ -204,6 +212,11 @@ impl Server {
         if pending.geometry.is_some() {
             surface.geometry = pending.geometry;
         }
+        if let Some(scale) = pending.scale {
+            surface.scale = scale;
+        }
+        let scale = surface.buffer_scale();
+        let damage = Surface::logical_damage(scale, pending.damage, pending.damage_buffer);
         let xdg = surface.xdg.unwrap_or(0);
         match surface.role {
             Role::Window(_) => {}
@@ -228,7 +241,7 @@ impl Server {
                         if new {
                             surface.opened = opened;
                         }
-                        self.show(place, &buffer, pending.damage);
+                        self.show(place, &buffer, damage);
                         self.release(place, Some(id));
                         let shown = self.surface(place).is_some_and(|s| s.window.is_some());
                         if new && !shown {
@@ -247,7 +260,7 @@ impl Server {
                 surface.role = Role::Cursor(x - pending.offset.0, y - pending.offset.1);
                 if let Some(new) = pending.buffer {
                     surface.image = match &new {
-                        Some((_, buffer)) => crate::cursor::copy(buffer),
+                        Some((_, buffer)) => crate::cursor::copy(buffer, scale),
                         None => Vec::new(),
                     };
                     self.release(place, new.map(|b| b.0));
@@ -263,7 +276,7 @@ impl Server {
                         surface.shown = true;
                     }
                     Some(Some((id, buffer))) => {
-                        self.show(place, &buffer, pending.damage);
+                        self.show(place, &buffer, damage);
                         self.release(place, Some(id));
                     }
                 }
@@ -304,7 +317,7 @@ impl Server {
                 if !surface.acknowledged {
                     return Err((xdg, 3, "a picture before ack_configure"));
                 }
-                self.show(place, &buffer, pending.damage);
+                self.show(place, &buffer, damage);
                 self.release(place, Some(id));
             }
         }
@@ -346,8 +359,10 @@ impl Server {
         let Some(surface) = self.surface(place) else {
             return;
         };
-        let frame = surface.frame_of(buffer.area());
-        let (size, style) = ((frame.w, frame.h), surface.style());
+        let scale = surface.buffer_scale();
+        let all = buffer.logical_area(scale);
+        let frame = surface.frame_of(all);
+        let (size, style) = ((frame.w, frame.h), surface.style(!buffer.opaque));
         let old = surface.window.as_ref();
         let same = old.is_some_and(|w| w.wanted == size && w.style == style && w.parent == parent);
         let mut smaller = None;
@@ -373,7 +388,6 @@ impl Server {
                 }
             }
         }
-        let all = buffer.area();
         let damage = if same { damage } else { Some(all) };
         surface.shown = false;
         surface.paint(buffer, damage.unwrap_or(Area::new(0, 0, 0, 0)));
@@ -517,10 +531,14 @@ impl Client {
                         surface.pending.offset = offset;
                     }
                 }
-                // The scale is always 1, so both kinds of damage are the same.
-                2 | 9 => {
+                2 => {
                     let new = area(args)?;
                     let old = &mut surface.pending.damage;
+                    *old = Some(old.map_or(new, |old| old.with(new)));
+                }
+                9 => {
+                    let new = area(args)?;
+                    let old = &mut surface.pending.damage_buffer;
                     *old = Some(old.map_or(new, |old| old.with(new)));
                 }
                 3 => {
@@ -543,7 +561,14 @@ impl Client {
                     }
                 }
                 6 => return Ok(Next::Commit(id)),
-                7 | 8 => {}
+                7 => {}
+                8 => {
+                    let scale = int(args)?;
+                    if scale <= 0 {
+                        return Err((id, 0, "invalid buffer scale"));
+                    }
+                    surface.pending.scale = Some(scale);
+                }
                 _ => return unknown,
             },
             Object::Seat(version) => {
@@ -575,7 +600,8 @@ impl Client {
                         surface.role = Role::Cursor(x, y);
                         if let Some((buffer, picture)) = surface.held.take() {
                             // Of Xwayland, which was drawn first.
-                            surface.image = crate::cursor::copy(&picture);
+                            let scale = surface.buffer_scale();
+                            surface.image = crate::cursor::copy(&picture, scale);
                             self.event(buffer, 0);
                         }
                         self.cursor = Some(Cursor::Surface(number));
@@ -915,8 +941,14 @@ impl Client {
                 };
                 return Ok(Next::Configure(number, new));
             }
-            // The parent, its menu, minimizing.
-            1 | 4 | 13 => {}
+            // The parent, its menu.
+            1 | 4 => {}
+            // Minimizing (`xdg_toplevel.set_minimized`).
+            13 => {
+                if let Some(window) = &surface.window {
+                    window.minimize();
+                }
+            }
             _ => return Err((id, INVALID_METHOD, "unknown request")),
         }
         Ok(Next::Nothing)

@@ -238,6 +238,11 @@ impl Server {
         let (x, y) = start.map_or((x, y), |area| (x + area.x, y + area.y));
         let (under, (x, y)) = self.surface_under(place, (x, y));
         let old = core::mem::replace(&mut self.at, (x, y));
+        if self.drag.as_ref().is_some_and(|d| !d.dropped) {
+            self.pointer = Some(under);
+            self.drag_motion(under, x, y);
+            return;
+        }
         if self.pointer != Some(under) {
             self.leave_pointer();
             self.pointer = Some(under);
@@ -278,6 +283,11 @@ impl Server {
     }
 
     pub fn leave_pointer(&mut self) {
+        if self.drag.as_ref().is_some_and(|d| !d.dropped) {
+            self.drag_leave();
+            self.pointer = None;
+            return;
+        }
         let serial = self.next_serial();
         if let Some(place) = self.pointer {
             self.send_to_pointers(|client, id, _| {
@@ -288,6 +298,11 @@ impl Server {
     }
 
     pub fn press(&mut self, changed: u8, down: bool) {
+        if !down && self.drag.as_ref().is_some_and(|d| !d.dropped) {
+            self.buttons &= !changed;
+            self.drag_drop();
+            return;
+        }
         for (bit, button) in BUTTONS {
             if changed & bit == 0 || (self.buttons & bit != 0) == down {
                 continue;

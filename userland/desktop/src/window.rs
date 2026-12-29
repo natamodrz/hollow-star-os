@@ -225,6 +225,8 @@ pub struct Window {
     pub on_top: bool,
     /// No title bar and no border.
     pub borderless: bool,
+    /// Premultiplied ARGB8888 content alpha-blended onto what lies behind it.
+    pub alpha: bool,
     /// What the program has asked for.
     pub flags: u32,
     /// Size that the user wants.
@@ -280,6 +282,7 @@ impl Window {
             resizable: false,
             on_top: false,
             borderless: false,
+            alpha: false,
             flags: 0,
             wanted: (content.w, content.h),
             asked: None,
@@ -433,6 +436,9 @@ impl Window {
 
     /// What nothing below can be seen through.
     pub fn solid(&self) -> Rect {
+        if self.alpha {
+            return Rect::new(0, 0, 0, 0);
+        }
         if !glassy() {
             return self.outer();
         }
@@ -678,6 +684,9 @@ impl Window {
 
     /// Draws the shadow of the window at `area`, with `part` of 255 of its strength.
     pub fn draw_shadow(&self, canvas: &mut Canvas, focused: bool, area: Rect, part: u8) {
+        if self.borderless && self.alpha {
+            return;
+        }
         let shadow = SHADOWS[usize::from(!focused)];
         let strength = (u32::from(shadow.strength) * u32::from(part) / 255) as u8;
         let shadow = Shadow { strength, ..shadow };
@@ -834,8 +843,37 @@ impl Window {
         let clip = canvas.clip();
         let side = self.side();
         let Rect { x, y, w, h } = self.content;
-        canvas.set_clip(clip.intersect(Rect::new(x + side, y, w - side, h)));
-        canvas.image(x, y, pixels(&mut self.frame), w as usize);
+        let main = Rect::new(x + side, y, w - side, h);
+        canvas.set_clip(clip.intersect(main));
+        if self.alpha {
+            let visible =
+                main.intersect(clip)
+                    .intersect(Rect::new(0, 0, canvas.width(), canvas.height()));
+            let width = canvas.width();
+            let source = pixels(&mut self.frame);
+            let screen = canvas.pixels_mut();
+            for row in visible.y..visible.y + visible.h {
+                let from = ((row - y) * w + visible.x - x) as usize;
+                let to = (row * width + visible.x) as usize;
+                let count = visible.w as usize;
+                let (Some(from), Some(to)) = (
+                    source.get(from..from + count),
+                    screen.get_mut(to..to + count),
+                ) else {
+                    continue;
+                };
+                for (dst, &src) in to.iter_mut().zip(from) {
+                    let a = src >> 24;
+                    if a == 255 {
+                        *dst = src & 0x00FF_FFFF;
+                    } else if a > 0 {
+                        *dst = over_premul(src, *dst);
+                    }
+                }
+            }
+        } else {
+            canvas.image(x, y, pixels(&mut self.frame), w as usize);
+        }
         if side > 0 {
             // Glass where the program has left the color of panels, and its picture elsewhere.
             let strip = Rect::new(x, y, side, h);
@@ -917,6 +955,18 @@ impl Window {
         self.closing = true;
         self.send(Event::key(KeyCode::SessionEnd, 0));
     }
+}
+
+/// Premultiplied `top` (`0xAARRGGBB`) over opaque `below` (`0x00RRGGBB`).
+fn over_premul(top: u32, below: u32) -> u32 {
+    let inv = 255 - (top >> 24);
+    let mix = |shift: u32| {
+        let s = (top >> shift) & 0xFF;
+        let d = (below >> shift) & 0xFF;
+        let bg = (d * inv + 128) >> 8;
+        (s + bg).min(255) << shift
+    };
+    mix(16) | mix(8) | mix(0)
 }
 
 /// A little window: an empty rectangle with a thick upper edge.

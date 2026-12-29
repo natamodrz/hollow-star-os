@@ -918,6 +918,8 @@ pub const MSG_DESKTOP_POINTER: u64 = 0x789;
 /// `shm_id` has that many rows of pixels `0xAARRGGBB`, which are not multiplied by their alpha.
 /// `arg` is an `ICON_OF_*` value.
 pub const MSG_DESKTOP_ICON: u64 = 0x78A;
+/// Minimizes window `key_ch` of the caller (Standard edition).
+pub const MSG_DESKTOP_MINIMIZE: u64 = 0x78B;
 /// Of the window `key_ch`. `text` is the name of its program, such as the `app_id` of Wayland, with
 /// another one in a second line if there is one. Without `shm_id` the desktop looks for an icon by
 /// the name.
@@ -1016,6 +1018,10 @@ pub const DESKTOP_LINUX: u32 = 128;
 /// until it closes. `arg` = user number of the account that shall answer; `EACCES` if it does not use
 /// the computer now or has locked it.
 pub const DESKTOP_GUARDIAN: u32 = 256;
+/// [`MSG_DESKTOP_CONNECT`] flag (Standard edition): pixels are premultiplied `0xAARRGGBB` and
+/// alpha-blended onto the desktop behind the window. Borderless alpha windows draw their own
+/// shadow instead of the compositor's rectangular drop shadow.
+pub const DESKTOP_ALPHA: u32 = 512;
 /// Bits of `flags` for [`MSG_DESKTOP_CONNECT`] from here on: the width in pixels of a panel at the
 /// left edge of the window that the desktop may show as glass in a theme of glass, where its
 /// pixels have the color of panels (Standard edition).

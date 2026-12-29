@@ -5,12 +5,12 @@ use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
 
 use libdelta::delta_abi::{
-    CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BORDERLESS, DESKTOP_LINUX, DESKTOP_POLL_ALL,
-    DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket, ICON_OF_WINDOW,
-    ICON_SIZE, KeyCode, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_ICON, MSG_DESKTOP_MOVE, MSG_DESKTOP_POINTER,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT, POINTER_IMAGE_SIZE, SVC_DESKTOP, errno, pack_msg,
-    unpack_msg,
+    CLIPBOARD_SIZE, DESKTOP_ALPHA, DESKTOP_ASKS_CLOSE, DESKTOP_BORDERLESS, DESKTOP_LINUX,
+    DESKTOP_POLL_ALL, DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket,
+    ICON_OF_WINDOW, ICON_SIZE, KeyCode, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_ICON, MSG_DESKTOP_MINIMIZE,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_PRESENT,
+    POINTER_IMAGE_SIZE, SVC_DESKTOP, errno, pack_msg, unpack_msg,
 };
 use libdelta::{Result, Shm, port_call, service_lookup};
 
@@ -97,6 +97,8 @@ pub struct Style {
     pub fullscreen: bool,
     /// The program was made for Linux.
     pub linux: bool,
+    /// Premultiplied ARGB8888 pixels alpha-blended onto the desktop.
+    pub alpha: bool,
 }
 
 impl Style {
@@ -110,6 +112,9 @@ impl Style {
         }
         if self.linux {
             flags |= DESKTOP_LINUX;
+        }
+        if self.alpha {
+            flags |= DESKTOP_ALPHA;
         }
         flags
     }
@@ -128,6 +133,7 @@ pub fn room(fullscreen: bool) -> Option<(i32, i32)> {
         resizable: true,
         fullscreen,
         linux: false,
+        alpha: false,
     };
     let reply = call(MSG_DESKTOP_CONNECT, style.flags(), &DesktopPacket::empty()).ok()?;
     Some((reply.width as i32, reply.height as i32))
@@ -250,7 +256,7 @@ impl Window {
         (request.width, request.height) = (size.0 as u32, size.1 as u32);
         let mut flags = style.flags();
         if let Some((window, x, y)) = parent {
-            flags = DESKTOP_POPUP;
+            flags = DESKTOP_POPUP | if style.alpha { DESKTOP_ALPHA } else { 0 };
             request.reserved = window;
             request.set_pointer_xy(x as u32, y as u32);
         }
@@ -287,7 +293,8 @@ impl Window {
         (request.width, request.height) = (self.width as u32, self.height as u32);
         request.shm_id = self.frame.id() as u64;
         request.set_pointer_xy(x as u32, y as u32);
-        let _ = call(MSG_DESKTOP_CONNECT, DESKTOP_POPUP, &request);
+        let flags = DESKTOP_POPUP | if self.style.alpha { DESKTOP_ALPHA } else { 0 };
+        let _ = call(MSG_DESKTOP_CONNECT, flags, &request);
         self.present(0, 0, self.width, self.height);
     }
 
@@ -348,6 +355,11 @@ impl Window {
     /// Only these edges do that if there are any (`DESKTOP_HOLD_*`).
     pub fn follow_pointer(&self, edges: u32) {
         let _ = call(MSG_DESKTOP_MOVE, edges, &self.request());
+    }
+
+    /// Minimizes the window to the dock.
+    pub fn minimize(&self) {
+        let _ = call(MSG_DESKTOP_MINIMIZE, 0, &self.request());
     }
 
     pub fn close(self) {

@@ -23,7 +23,7 @@ use core::ffi::{c_char, c_int};
 use libdelta::{println, uptime_ms};
 
 use client::Client;
-use clipboard::{Kind, Transfer};
+use clipboard::{Drag, Kind, Transfer};
 use keys::Keys;
 use screen::Input;
 use sys::{Owned, POLLIN, POLLOUT, Pollfd};
@@ -75,10 +75,14 @@ pub struct Server {
     /// Where the pointer is in the picture.
     pub at: (i32, i32),
     serial: u32,
-    /// Text on its way, who has copied something, and the text that is selected.
+    /// Text or images on their way, who has copied something, and the text that is selected.
     pub transfers: Vec<Transfer>,
     pub sources: Vec<(Kind, Place)>,
     pub selected: String,
+    /// Binary image on the clipboard (`(mime, bytes)`), shared between Wayland and X11.
+    pub clip_image: Option<(String, Vec<u8>)>,
+    /// Active drag-and-drop session, if any.
+    pub drag: Option<Drag>,
     /// Where programs of X11 connect.
     pub x_socket: Owned,
     /// Xwayland while it runs.
@@ -150,6 +154,11 @@ impl Server {
                     self.active = None;
                 }
                 self.sources.retain(|(_, source)| source.client != i);
+                if self.drag.as_ref().is_some_and(|d| {
+                    d.origin_client == i || d.target.is_some_and(|t| t.client == i)
+                }) {
+                    self.drag_cancel();
+                }
                 if lost(&self.pointer) {
                     self.pointer = None;
                 }
@@ -198,6 +207,8 @@ fn run() -> Option<()> {
         transfers: Vec::new(),
         sources: Vec::new(),
         selected: String::new(),
+        clip_image: None,
+        drag: None,
         x_socket: sys::listen_at(x11::SOCKET)?,
         x11: None,
         ended: false,

@@ -103,6 +103,51 @@ impl Buffer {
     pub fn area(&self) -> Area {
         Area::new(0, 0, self.width, self.height)
     }
+
+    /// Logical size in surface coordinates when `wl_surface.set_buffer_scale` is used.
+    pub fn logical_area(&self, scale: i32) -> Area {
+        let s = scale.max(1);
+        Area::new(0, 0, (self.width / s).max(1), (self.height / s).max(1))
+    }
+
+    /// Copies one logical row `y` (from `x`, `width` logical pixels) into `out` (`width * 4` bytes),
+    /// downsampling by `scale` when `scale > 1`.
+    pub fn copy_scaled_row(&self, x: i32, y: i32, width: i32, scale: i32, out: &mut [u8]) {
+        let s = scale.max(1);
+        if s == 1 {
+            let from = y as usize * self.stride + x as usize * 4;
+            self.map.copy(self.offset + from, out);
+            return;
+        }
+        let s_usize = s as usize;
+        let count = width as usize;
+        let mut src_pixel = [0u8; 4];
+        for i in 0..count {
+            let bx = (x + i as i32) * s;
+            let by = y * s;
+            if s == 2 && bx + 1 < self.width && by + 1 < self.height {
+                let mut sum = [0u32; 4];
+                for dy in 0..2 {
+                    let row_off = self.offset + (by + dy) as usize * self.stride + bx as usize * 4;
+                    let mut pair = [0u8; 8];
+                    self.map.copy(row_off, &mut pair);
+                    for c in 0..4 {
+                        sum[c] += u32::from(pair[c]) + u32::from(pair[c + 4]);
+                    }
+                }
+                for c in 0..4 {
+                    out[i * 4 + c] = ((sum[c] + 2) >> 2) as u8;
+                }
+            } else {
+                let sx = bx.min(self.width - 1) as usize;
+                let sy = by.min(self.height - 1) as usize;
+                let from = self.offset + sy * self.stride + sx * 4;
+                self.map.copy(from, &mut src_pixel);
+                let _ = s_usize;
+                out[i * 4..i * 4 + 4].copy_from_slice(&src_pixel);
+            }
+        }
+    }
 }
 
 /// What an `attach` asked for: the number of the buffer for its release, and the picture.
@@ -112,7 +157,12 @@ pub type Attached = Option<(u32, Rc<Buffer>)>;
 #[derive(Default)]
 pub struct Pending {
     pub buffer: Option<Attached>,
+    /// Damage in logical surface coordinates (`wl_surface.damage`).
     pub damage: Option<Area>,
+    /// Damage in buffer pixel coordinates (`wl_surface.damage_buffer`).
+    pub damage_buffer: Option<Area>,
+    /// Buffer scale from `wl_surface.set_buffer_scale`.
+    pub scale: Option<i32>,
     pub frames: Vec<u32>,
     pub geometry: Option<Area>,
     /// How far the picture has moved, which only matters for the pointer.
@@ -200,6 +250,8 @@ pub struct Surface {
     pub shown: bool,
     /// When the last ones were answered.
     pub answered: u64,
+    /// Buffer scale (`wl_surface.set_buffer_scale`, 0 means default 1).
+    pub scale: i32,
 }
 
 impl Surface {
@@ -224,12 +276,34 @@ impl Surface {
         )
     }
 
-    pub fn style(&self) -> Style {
+    pub fn buffer_scale(&self) -> i32 {
+        self.scale.max(1)
+    }
+
+    /// Combines surface-coordinate damage and buffer-coordinate damage into logical surface area.
+    pub fn logical_damage(
+        scale: i32,
+        surface_dmg: Option<Area>,
+        buffer_dmg: Option<Area>,
+    ) -> Option<Area> {
+        let s = scale.max(1);
+        let scaled = buffer_dmg.map(|b| {
+            let x = b.x.div_euclid(s);
+            let y = b.y.div_euclid(s);
+            let right = b.x.saturating_add(b.w).saturating_add(s - 1).div_euclid(s);
+            let bottom = b.y.saturating_add(b.h).saturating_add(s - 1).div_euclid(s);
+            Area::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+        });
+        join(surface_dmg, scaled)
+    }
+
+    pub fn style(&self, alpha: bool) -> Style {
         let fixed = self.least == self.most && self.least.0 > 0;
         Style {
             resizable: !fixed,
             fullscreen: self.fullscreen,
             linux: self.linux,
+            alpha,
         }
     }
 
@@ -241,13 +315,14 @@ impl Surface {
 
     /// Copies the changed part of the picture to the window and shows it.
     pub fn paint(&mut self, buffer: &Buffer, damage: Area) {
+        let scale = self.buffer_scale();
         if self.is_layered() {
             // `Server::commit` puts them together.
-            let new = Picture::update(&mut self.picture, buffer, Some(damage));
+            let new = Picture::update(&mut self.picture, buffer, scale, Some(damage));
             self.changed = join(self.changed, new);
             return;
         }
-        let frame = self.frame_of(buffer.area());
+        let frame = self.frame_of(buffer.logical_area(scale));
         let Some(window) = &mut self.window else {
             return;
         };
@@ -260,9 +335,8 @@ impl Surface {
         }
         let (x, y) = (part.x - frame.x, part.y - frame.y);
         for row in 0..part.h {
-            let from = (part.y + row) as usize * buffer.stride + part.x as usize * 4;
             let to = window.row(x, y + row, part.w);
-            buffer.map.copy(buffer.offset + from, to);
+            buffer.copy_scaled_row(part.x, part.y + row, part.w, scale, to);
         }
         window.present(x, y, part.w, part.h);
     }

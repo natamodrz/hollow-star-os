@@ -20,28 +20,29 @@ use dock::{Dock, Item, Moving, Owner};
 use guard::Guard;
 use libdelta::delta_abi::power::{BrightnessPacket, MSG_POWER_BRIGHTNESS, MSG_POWER_STATUS};
 use libdelta::delta_abi::{
-    APP_NAME, AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ASKS_CLOSE, DESKTOP_BACKGROUND,
-    DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST, DESKTOP_GUARDIAN, DESKTOP_HIDDEN,
-    DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT, DESKTOP_LINUX, DESKTOP_ON_TOP,
-    DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER, DESKTOP_POLL_LOCK, DESKTOP_POLL_MEDIA,
-    DESKTOP_POLL_RAW, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT, DESKTOP_POPUP, DESKTOP_PRESENT_LATER,
-    DESKTOP_RESIZABLE, DesktopPacket, ICON_OF_PROGRAM, ICON_OF_WINDOW, IpcMessage,
-    KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR, LAUNCH_FACE, LAUNCH_FOLDER,
-    LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE, LAUNCH_PICTURE, LAUNCH_PROGRAM,
-    LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING, MSG_AUDIO_STATUS, MSG_DESKTOP_ACK,
-    MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET, MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG,
-    MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE, MSG_DESKTOP_GRAPHICS, MSG_DESKTOP_ICON,
-    MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POINTER,
-    MSG_DESKTOP_POLL_KEY, MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG,
-    MSG_DESKTOP_SET_MENU, MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL,
-    MSG_DESKTOP_TRAY_REMOVE, MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ,
-    MSG_SOUND_SETTINGS, NOTIFY_ACTION, NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT, POINTER_ABS_MAX,
-    POINTER_FLAG_ABSOLUTE, POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POINTER_IMAGE_SIZE,
-    POINTER_LOOK_ACROSS, POINTER_LOOK_ARROW, POINTER_LOOK_DOWN, POINTER_LOOK_FALLING,
-    POINTER_LOOK_HAND, POINTER_LOOK_HIDDEN, POINTER_LOOK_IMAGE, POINTER_LOOK_MOVE,
-    POINTER_LOOK_RISING, POINTER_LOOK_TEXT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket,
-    ProcessInfo, SVC_AUDIO, SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_POWER, SVC_SOUNDS, errno, pack_msg,
-    pointer_btn, unpack_msg,
+    APP_NAME, AudioPacket, CLIP_DRAGGED, CLIPBOARD_SIZE, DESKTOP_ALPHA, DESKTOP_ASKS_CLOSE,
+    DESKTOP_BACKGROUND, DESKTOP_BORDERLESS, DESKTOP_GAME_MODE, DESKTOP_GRAPHICS_HOST,
+    DESKTOP_GUARDIAN, DESKTOP_HIDDEN, DESKTOP_HOLD_BOTTOM, DESKTOP_HOLD_LEFT, DESKTOP_HOLD_RIGHT,
+    DESKTOP_LINUX, DESKTOP_ON_TOP, DESKTOP_POLL_ALL, DESKTOP_POLL_HAND, DESKTOP_POLL_HOVER,
+    DESKTOP_POLL_LOCK, DESKTOP_POLL_MEDIA, DESKTOP_POLL_RAW, DESKTOP_POLL_TEXT, DESKTOP_POLL_WAIT,
+    DESKTOP_POPUP, DESKTOP_PRESENT_LATER, DESKTOP_RESIZABLE, DesktopPacket, ICON_OF_PROGRAM,
+    ICON_OF_WINDOW, IpcMessage, KILLED_EXIT_CODE, KbdPacket, KeyCode, LAUNCH_COPY, LAUNCH_ERROR,
+    LAUNCH_FACE, LAUNCH_FOLDER, LAUNCH_FONT, LAUNCH_INFO, LAUNCH_NOTICE, LAUNCH_PACKAGE,
+    LAUNCH_PICTURE, LAUNCH_PROGRAM, LAUNCH_SOUND, LAUNCH_TEXT, LAUNCH_WALLPAPER, LAUNCH_WARNING,
+    MSG_AUDIO_STATUS, MSG_DESKTOP_ACK, MSG_DESKTOP_CLIP_GET, MSG_DESKTOP_CLIP_SET,
+    MSG_DESKTOP_CONNECT, MSG_DESKTOP_DRAG, MSG_DESKTOP_EXIT_TO_SHELL, MSG_DESKTOP_GAME_STATE,
+    MSG_DESKTOP_GRAPHICS, MSG_DESKTOP_ICON, MSG_DESKTOP_LAUNCH, MSG_DESKTOP_MINIMIZE,
+    MSG_DESKTOP_MOVE, MSG_DESKTOP_NOTIFY, MSG_DESKTOP_POINTER, MSG_DESKTOP_POLL_KEY,
+    MSG_DESKTOP_POWER, MSG_DESKTOP_PRESENT, MSG_DESKTOP_REFRESH_CFG, MSG_DESKTOP_SET_MENU,
+    MSG_DESKTOP_SET_MODE, MSG_DESKTOP_START_STEP, MSG_DESKTOP_TRAY_POLL, MSG_DESKTOP_TRAY_REMOVE,
+    MSG_DESKTOP_TRAY_SET, MSG_KBD_POINTER, MSG_KBD_READ, MSG_SOUND_SETTINGS, NOTIFY_ACTION,
+    NOTIFY_MAX_ACTIONS, NOTIFY_MAX_TEXT, POINTER_ABS_MAX, POINTER_FLAG_ABSOLUTE,
+    POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, POINTER_IMAGE_SIZE, POINTER_LOOK_ACROSS,
+    POINTER_LOOK_ARROW, POINTER_LOOK_DOWN, POINTER_LOOK_FALLING, POINTER_LOOK_HAND,
+    POINTER_LOOK_HIDDEN, POINTER_LOOK_IMAGE, POINTER_LOOK_MOVE, POINTER_LOOK_RISING,
+    POINTER_LOOK_TEXT, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PointerPacket, ProcessInfo, SVC_AUDIO,
+    SVC_DESKTOP, SVC_HOST, SVC_KBD, SVC_POWER, SVC_SOUNDS, errno, pack_msg, pointer_btn,
+    unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, port_call, port_create, port_recv_timeout, port_reply, port_send,
@@ -651,6 +652,7 @@ impl Desktop {
                 | MSG_DESKTOP_CLIP_GET
                 | MSG_DESKTOP_DRAG
                 | MSG_DESKTOP_MOVE
+                | MSG_DESKTOP_MINIMIZE
                 | MSG_DESKTOP_LAUNCH
                 | MSG_DESKTOP_POWER
                 | MSG_DESKTOP_REFRESH_CFG
@@ -857,6 +859,17 @@ impl Desktop {
             }
             MSG_DESKTOP_DRAG => self.drag_file(sender, &packet),
             MSG_DESKTOP_MOVE => self.hold((sender, packet.key_ch), msg.flags),
+            MSG_DESKTOP_MINIMIZE => {
+                let owner = (sender, packet.key_ch);
+                let find = |w: &Option<Window>| {
+                    w.as_ref()
+                        .is_some_and(|w| w.is(owner) && w.visible() && w.parent.is_none())
+                };
+                if let Some(index) = self.windows.iter().position(find) {
+                    self.minimize(index);
+                }
+                Ok(DesktopPacket::empty())
+            }
             MSG_DESKTOP_POINTER => self.set_pointer((sender, packet.key_ch), &packet),
             MSG_DESKTOP_ICON => self.set_icon((sender, packet.key_ch), &packet),
             MSG_DESKTOP_EXIT_TO_SHELL => {
@@ -1288,6 +1301,7 @@ impl Desktop {
             && let Some(window) = &mut self.windows[index]
         {
             window.set_next(frame, (w, h), room, borderless);
+            window.alpha = flags & DESKTOP_ALPHA != 0;
             window.flags = flags;
             if owner.1 > 0 {
                 window.resizable = flags & DESKTOP_RESIZABLE != 0;
@@ -1337,6 +1351,7 @@ impl Desktop {
         window.resizable = flags & DESKTOP_RESIZABLE != 0;
         window.on_top = flags & DESKTOP_ON_TOP != 0;
         window.borderless = borderless;
+        window.alpha = flags & DESKTOP_ALPHA != 0;
         window.game_mode = flags & DESKTOP_GAME_MODE != 0;
         window.flags = flags;
         window.used = self.last_used;
@@ -1397,6 +1412,7 @@ impl Desktop {
         if let Some(window) = self.windows.iter_mut().flatten().find(|w| w.is(owner)) {
             window.set_next(frame, (w, h), room, true);
             window.place_at(x, y);
+            window.alpha = flags & DESKTOP_ALPHA != 0;
             window.flags = flags;
             return Ok(reply);
         }
@@ -1406,6 +1422,7 @@ impl Desktop {
         let content = Rect::new(x, y, w, h);
         let mut window = Window::new(owner.0, self.last_number, request, frame, content);
         (window.parent, window.borderless) = (Some(number), true);
+        window.alpha = flags & DESKTOP_ALPHA != 0;
         window.flags = flags;
         window.away = self.is_away(owner.0);
         self.windows[free] = Some(window);

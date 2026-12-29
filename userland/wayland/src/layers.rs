@@ -94,8 +94,13 @@ impl Picture {
     }
 
     /// Copies the changed part of the buffer. Returns what looks different now.
-    pub fn update(old: &mut Option<Self>, buffer: &Buffer, changed: Option<Area>) -> Option<Area> {
-        let all = Area::new(0, 0, buffer.width, buffer.height);
+    pub fn update(
+        old: &mut Option<Self>,
+        buffer: &Buffer,
+        scale: i32,
+        changed: Option<Area>,
+    ) -> Option<Area> {
+        let all = buffer.logical_area(scale);
         let same = old
             .as_ref()
             .is_some_and(|old| old.area() == all && old.opaque == buffer.opaque);
@@ -109,9 +114,8 @@ impl Picture {
             return None;
         }
         for y in part.y..part.y + part.h {
-            let from = y as usize * buffer.stride + part.x as usize * 4;
             let to = new.row(part.x, y, part.w).as_flattened_mut();
-            buffer.map.copy(buffer.offset + from, to);
+            buffer.copy_scaled_row(part.x, y, part.w, scale, to);
         }
         if same {
             Some(part)
@@ -121,12 +125,12 @@ impl Picture {
     }
 
     /// Draws row `y` into `out`, whose first pixel is at `x` of the picture.
-    fn draw(&mut self, x: i32, y: i32, out: &mut [u32], lowest: bool) {
+    fn draw(&mut self, x: i32, y: i32, out: &mut [u32], lowest: bool, alpha_window: bool) {
         let part = Area::new(x, y, out.len() as i32, 1).within(self.area());
         if part.is_empty() {
             return;
         }
-        let opaque = self.opaque || lowest;
+        let opaque = self.opaque || (lowest && !alpha_window);
         let out = &mut out[(part.x - x) as usize..];
         for (out, pixel) in out.iter_mut().zip(self.row(part.x, y, part.w)) {
             let pixel = u32::from_le_bytes(*pixel);
@@ -370,6 +374,8 @@ impl Client {
             old = core::mem::replace(&mut all.buffer, new.buffer).flatten();
         }
         all.damage = join(all.damage, new.damage);
+        all.damage_buffer = join(all.damage_buffer, new.damage_buffer);
+        all.scale = new.scale.or(all.scale);
         all.frames.extend(new.frames);
         all.reach = new.reach.or(all.reach);
         if surface.frames.len() + all.frames.len() > FRAMES {
@@ -395,12 +401,17 @@ impl Client {
         if let Some(reach) = new.reach {
             surface.reach = reach;
         }
+        if let Some(scale) = new.scale {
+            surface.scale = scale;
+        }
+        let scale = surface.buffer_scale();
+        let damage = Surface::logical_damage(scale, new.damage, new.damage_buffer);
         let changed = match &new.buffer {
             None => None,
             Some(None) => surface.picture.take().map(|_| EVERYTHING),
             Some(Some((_, buffer))) => {
                 let first = surface.picture.is_none();
-                let changed = Picture::update(&mut surface.picture, buffer, new.damage);
+                let changed = Picture::update(&mut surface.picture, buffer, scale, damage);
                 // Those in it appear as well.
                 if first { Some(EVERYTHING) } else { changed }
             }
@@ -485,14 +496,16 @@ impl Client {
                 picture.is_some_and(|p| p.opaque && part.within(p.area().moved((*x, *y))) == part)
             };
             let first = layers.iter().rposition(hides).unwrap_or(0);
+            let alpha_window = window.style.alpha;
+            let fill_color = if alpha_window { 0 } else { 0xFF00_0000 };
             let mut row = vec![0; part.w as usize];
             for y in part.y..part.y + part.h {
-                row.fill(0xFF00_0000);
+                row.fill(fill_color);
                 for (i, (id, left, top)) in layers[first..].iter().enumerate() {
                     if let Some(surface) = self.surface(*id)
                         && let Some(picture) = &mut surface.picture
                     {
-                        picture.draw(part.x - left, y - top, &mut row, i == 0);
+                        picture.draw(part.x - left, y - top, &mut row, i == 0, alpha_window);
                     }
                 }
                 let to = window.row(part.x - frame.x, y - frame.y, part.w);

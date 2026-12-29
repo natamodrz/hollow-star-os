@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
-use crate::clipboard::Kind;
+use crate::clipboard::{Kind, OfferKind};
 use crate::cursor::Cursor;
 use crate::layers::Region;
 use crate::popup::Rule;
@@ -58,9 +58,9 @@ pub enum Object {
     /// Of the clipboard, or of the selected text (`clipboard.rs`).
     DataManager(Kind),
     DataDevice(Kind),
-    /// What a program has copied, with the names of its formats.
-    Source(Kind, Vec<String>),
-    Offer(Kind),
+    /// What a program has copied or is dragging, with the names of its formats and DnD actions.
+    Source(Kind, Vec<String>, u32),
+    Offer(OfferKind),
     /// Shapes of the pointer that the desktop draws.
     Shapes,
     ShapeDevice,

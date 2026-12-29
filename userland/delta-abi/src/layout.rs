@@ -73,6 +73,33 @@ assert_layout! {
     crate::gpu::GpuComposePacket, 80 {
         width 0, height 2, dirty 4, brightness 12, count 13, status 14, layers 16
     }
+    crate::gpu::GpuAdapterPacket, 80 {
+        vendor_id 0, device_id 2, vram_mib 4, caps 8, driver_len 12, name_len 13, _pad 14,
+        driver 16, name 32
+    }
+    crate::gpu::GpuTelemetryPacket, 32 {
+        gpu_busy_permille 0, temp_c 2, vram_used_mib 4, vram_total_mib 8, core_mhz 12,
+        mem_mhz 14, fan_rpm 16, fan_percent 18, power_profile 19, power_mw 20, flags 24, status 28
+    }
+    crate::gpu::GpuDisplayMode, 8 {
+        width 0, height 2, refresh_hz 4, flags 6
+    }
+    crate::gpu::GpuModeListPacket, 76 {
+        start 0, total 2, count 4, _pad 5, status 8, modes 12
+    }
+    crate::gpu::GpuModePacket, 20 {
+        width 0, height 4, refresh_hz 8, flags 10, pitch 12, status 16
+    }
+    crate::gpu::GpuPresentPacket, 28 {
+        shm_id 0, width 4, height 6, dirty 8, flags 16, shift 20, status 24
+    }
+    crate::gpu::GpuCursorPacket, 20 {
+        op 0, visible 1, hotspot_x 2, hotspot_y 3, shm_id 4, x 8, y 12, status 16
+    }
+    crate::gpu::GpuControlPacket, 16 {
+        mask 0, power_profile 4, fan_percent 5, vsync_override 6, _pad 7, core_offset_mhz 8,
+        mem_offset_mhz 10, status 12
+    }
     crate::power::PowerStatusPacket, 8 {
         present 0, gauge 1, percent 2, flags 3, millivolts 4, i2c_addr 6, _pad 7
     }

@@ -315,6 +315,8 @@ pub const FB_FLIP: u8 = 8;
 pub const FB_FLIP_COPY: u8 = 9;
 /// The same, plus the Haswell 3D Render Command Streamer (`RCS0`) is active and verified.
 pub const FB_FLIP_3D: u8 = 10;
+/// `drv-fb` is forwarding display presentation to an external `svc.gpu` driver (Standard edition).
+pub const FB_EXTERNAL_GPU: u8 = 11;
 /// Bit 0 of `FbPacket::_pad[0]` in `MSG_FB_PRESENT` (Standard edition only): more areas of the same
 /// picture follow.
 pub const FB_MORE: u8 = 1;
@@ -3197,6 +3199,39 @@ mod tests {
         let dmsg = pack_msg(MSG_DESKTOP_LAUNCH, &dp);
         let ddec: DesktopPacket = unpack_msg(&dmsg).expect("unpack DesktopPacket");
         assert_eq!(ddec.text_str(), "Terminal.hsapp");
+
+        let mut adapter = gpu::GpuAdapterPacket {
+            vendor_id: 0x10DE,
+            device_id: 0x1C03,
+            vram_mib: 6144,
+            caps: gpu::GPU_CAP_MODES | gpu::GPU_CAP_VSYNC | gpu::GPU_CAP_TELEMETRY,
+            ..Default::default()
+        };
+        adapter.set_driver("nouveau");
+        adapter.set_name("NVIDIA GeForce GTX 1060");
+        let amsg = pack_msg(gpu::MSG_GPU_ADAPTER, &adapter);
+        let adec: gpu::GpuAdapterPacket = unpack_msg(&amsg).expect("unpack GpuAdapterPacket");
+        assert_eq!(adec.driver_str(), "nouveau");
+        assert_eq!(adec.name_str(), "NVIDIA GeForce GTX 1060");
+        assert_eq!(adec.vram_mib, 6144);
+
+        let telem = gpu::GpuTelemetryPacket {
+            gpu_busy_permille: 425,
+            temp_c: 62,
+            vram_used_mib: 512,
+            vram_total_mib: 6144,
+            core_mhz: 1506,
+            mem_mhz: 4004,
+            fan_rpm: 1200,
+            fan_percent: 35,
+            power_profile: gpu::GPU_POWER_BALANCED,
+            power_mw: 45_000,
+            flags: gpu::GPU_TELEM_VRAM | gpu::GPU_TELEM_TEMP | gpu::GPU_TELEM_CLOCKS,
+            status: 0,
+        };
+        let tmsg = pack_msg(gpu::MSG_GPU_TELEMETRY, &telem);
+        let tdec: gpu::GpuTelemetryPacket = unpack_msg(&tmsg).expect("unpack GpuTelemetryPacket");
+        assert_eq!(tdec, telem);
     }
 
     #[test]

@@ -2,8 +2,12 @@
 
 use core::fmt::Write;
 
+use libdelta::delta_abi::gpu::{
+    GPU_TELEM_CLOCKS, GPU_TELEM_FAN, GPU_TELEM_TEMP, GPU_TELEM_VRAM, GPU_TEMP_UNKNOWN,
+    GpuTelemetryPacket,
+};
 use libdelta::delta_abi::{KeyCode, ProcessInfo};
-use libdelta::{Result, cpu_times, net, processes, sys_caps, uptime_ms};
+use libdelta::{Result, cpu_times, gpu, net, processes, sys_caps, uptime_ms};
 use libdelta_ui::client::{self, Event, Window};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::theme::{CYAN, OK_GREEN};
@@ -100,6 +104,9 @@ pub struct History {
     frames: Option<(u32, u32)>,
     rate: (u32, u32),
     address: Option<[u8; 4]>,
+    /// External `svc.gpu` adapter name and live telemetry when an external GPU driver is running.
+    gpu_name: Text<48>,
+    gpu_telem: Option<GpuTelemetryPacket>,
 }
 
 impl Default for History {
@@ -120,6 +127,8 @@ impl Default for History {
             frames: None,
             rate: (0, 0),
             address: None,
+            gpu_name: Text::default(),
+            gpu_telem: None,
         }
     }
 }
@@ -132,6 +141,23 @@ impl History {
             .filter(|(p, _)| DRAWING.contains(&p.name()))
             .map(|(_, busy)| busy)
             .sum();
+        let gpu_busy = match gpu::telemetry() {
+            Ok(telem) => {
+                if self.gpu_name.is_empty()
+                    && let Ok(adapter) = gpu::adapter()
+                    && !adapter.name_str().is_empty()
+                {
+                    self.gpu_name = Text::from(adapter.name_str());
+                }
+                self.gpu_telem = Some(telem);
+                u32::from(telem.gpu_busy_permille)
+            }
+            Err(_) => {
+                self.gpu_telem = None;
+                self.gpu_name = Text::default();
+                drawing
+            }
+        };
         let caps = sys_caps().ok();
         let (total, free) = caps.map_or((0, 0), |c| (c.ram_total_bytes, c.ram_free_bytes));
         self.memory_total = total;
@@ -145,7 +171,7 @@ impl History {
         let now = [
             processor.min(1000),
             memory.min(1000) as u32,
-            drawing.min(1000),
+            gpu_busy.min(1000),
             network.min(u32::from(u16::MAX)),
         ];
         for (values, now) in self.values.iter_mut().zip(now) {
@@ -242,17 +268,58 @@ impl History {
                 facts[3] = (tr("Largest", "Największy"), named(name, &size));
             }
             Kind::Graphics => {
-                facts[0] = (
-                    tr("Pictures", "Obrazy"),
-                    Text::from(crate::info::graphics()),
-                );
-                let share = percent(u32::from(self.last(kind)));
-                facts[1] = (tr("Drawing programs", "Programy rysujące"), share);
-                let (name, busy) = &self.busiest;
-                facts[2] = (
-                    tr("Busiest", "Najbardziej zajęty"),
-                    named(name, &percent(*busy)),
-                );
+                if let Some(telem) = self.gpu_telem {
+                    let adapter = if self.gpu_name.is_empty() {
+                        Text::from(crate::info::graphics())
+                    } else {
+                        Text::from(&*self.gpu_name)
+                    };
+                    facts[0] = (tr("Adapter", "Karta"), adapter);
+                    if telem.flags & GPU_TELEM_VRAM != 0 && telem.vram_total_mib > 0 {
+                        let mut vram = Text::<40>::default();
+                        let _ = write!(
+                            vram,
+                            "{} / {} MiB",
+                            telem.vram_used_mib, telem.vram_total_mib
+                        );
+                        facts[1] = ("VRAM", vram);
+                    } else {
+                        facts[1] = (
+                            tr("GPU load", "Obciążenie GPU"),
+                            percent(u32::from(self.last(kind))),
+                        );
+                    }
+                    if telem.flags & GPU_TELEM_TEMP != 0 && telem.temp_c != GPU_TEMP_UNKNOWN {
+                        let mut temp = Text::<40>::default();
+                        if telem.flags & GPU_TELEM_FAN != 0 && telem.fan_percent <= 100 {
+                            let _ = write!(temp, "{} C  ({}%)", telem.temp_c, telem.fan_percent);
+                        } else {
+                            let _ = write!(temp, "{} C", telem.temp_c);
+                        }
+                        facts[2] = (tr("Temperature", "Temperatura"), temp);
+                    }
+                    if telem.flags & GPU_TELEM_CLOCKS != 0 && telem.core_mhz > 0 {
+                        let mut clocks = Text::<40>::default();
+                        if telem.mem_mhz > 0 {
+                            let _ = write!(clocks, "{} / {} MHz", telem.core_mhz, telem.mem_mhz);
+                        } else {
+                            let _ = write!(clocks, "{} MHz", telem.core_mhz);
+                        }
+                        facts[3] = (tr("Clocks", "Taktowanie"), clocks);
+                    }
+                } else {
+                    facts[0] = (
+                        tr("Pictures", "Obrazy"),
+                        Text::from(crate::info::graphics()),
+                    );
+                    let share = percent(u32::from(self.last(kind)));
+                    facts[1] = (tr("Drawing programs", "Programy rysujące"), share);
+                    let (name, busy) = &self.busiest;
+                    facts[2] = (
+                        tr("Busiest", "Najbardziej zajęty"),
+                        named(name, &percent(*busy)),
+                    );
+                }
             }
             Kind::Network => {
                 let address = match self.address {
@@ -306,13 +373,14 @@ impl History {
         text
     }
 
-    fn details(&self, kind: Kind) -> &'static str {
+    fn details(&self, kind: Kind) -> &str {
         match kind {
             Kind::Processor if self.cpus > 1 => {
                 tr("All processors together", "Wszystkie procesory razem")
             }
             Kind::Processor => tr("One processor", "Jeden procesor"),
             Kind::Memory => tr("Memory in use", "Używana pamięć"),
+            Kind::Graphics if !self.gpu_name.is_empty() => &self.gpu_name,
             Kind::Graphics => crate::info::graphics(),
             Kind::Network => tr(
                 "Frames received and sent each second",

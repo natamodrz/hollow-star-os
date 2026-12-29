@@ -2,11 +2,15 @@
 
 use core::fmt::Write;
 
-use libdelta::delta_abi::{
-    DESKTOP_GRAPHICS_HOST, DesktopPacket, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY,
-    FbPacket, MSG_DESKTOP_GRAPHICS, MSG_FB_GET_INFO, SVC_DESKTOP, SVC_FB, pack_msg, unpack_msg,
+use libdelta::delta_abi::gpu::{
+    GPU_TELEM_CLOCKS, GPU_TELEM_TEMP, GPU_TELEM_VRAM, GPU_TEMP_UNKNOWN,
 };
-use libdelta::{fs, hardware_text, port_call, service_lookup, sys_caps};
+use libdelta::delta_abi::{
+    DESKTOP_GRAPHICS_HOST, DesktopPacket, FB_BLITTER, FB_CPU, FB_EXTERNAL_GPU, FB_FLIP, FB_FLIP_3D,
+    FB_FLIP_COPY, FbPacket, MSG_DESKTOP_GRAPHICS, MSG_FB_GET_INFO, SVC_DESKTOP, SVC_FB, pack_msg,
+    unpack_msg,
+};
+use libdelta::{fs, gpu, hardware_text, port_call, service_lookup, sys_caps};
 use libdelta_ui::i18n::tr;
 use libdelta_ui::{ACCENT_AMBER, Align, Canvas, MUTED, Rect, TEXT, Text, font};
 
@@ -37,6 +41,10 @@ pub fn graphics() -> &'static str {
         unpack_msg::<FbPacket>(&reply).map(|info| info.hw_active)
     };
     match state() {
+        Some(FB_EXTERNAL_GPU) => tr(
+            "external GPU driver (svc.gpu)",
+            "zewnętrzny sterownik GPU (svc.gpu)",
+        ),
         Some(FB_FLIP_3D) => tr(
             "Intel HD VSync + blitter + 3D engine (RCS0)",
             "Intel HD VSync + blitter + silnik 3D (RCS0)",
@@ -137,7 +145,46 @@ pub fn draw(canvas: &mut Canvas, tasks: &Tasks) {
 
     lines.title(tr("Graphics", "Grafika"));
     lines.line(tr("Screen", "Ekran"), find("screen"));
-    lines.line(tr("Pictures", "Obrazy"), graphics());
+    if let Ok(adapter) = gpu::adapter()
+        && !adapter.name_str().is_empty()
+    {
+        text = Text::default();
+        if adapter.vram_mib > 0 {
+            let _ = write!(
+                text,
+                "{} ({} MiB VRAM)",
+                adapter.name_str(),
+                adapter.vram_mib
+            );
+        } else {
+            let _ = write!(text, "{}", adapter.name_str());
+        }
+        lines.line(tr("GPU", "Karta GPU"), &text);
+        if let Ok(telem) = gpu::telemetry() {
+            text = Text::default();
+            let mut sep = "";
+            if telem.flags & GPU_TELEM_VRAM != 0 && telem.vram_total_mib > 0 {
+                let _ = write!(
+                    text,
+                    "{sep}VRAM {}/{} MiB",
+                    telem.vram_used_mib, telem.vram_total_mib
+                );
+                sep = "  ";
+            }
+            if telem.flags & GPU_TELEM_TEMP != 0 && telem.temp_c != GPU_TEMP_UNKNOWN {
+                let _ = write!(text, "{sep}{} C", telem.temp_c);
+                sep = "  ";
+            }
+            if telem.flags & GPU_TELEM_CLOCKS != 0 && telem.core_mhz > 0 {
+                let _ = write!(text, "{sep}{} MHz", telem.core_mhz);
+            }
+            if !text.is_empty() {
+                lines.line(tr("GPU sensors", "Czujniki GPU"), &text);
+            }
+        }
+    } else {
+        lines.line(tr("Pictures", "Obrazy"), graphics());
+    }
 
     lines.title("System");
     lines.line(

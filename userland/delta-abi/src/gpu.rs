@@ -169,3 +169,268 @@ pub fn renderer_name(renderer: u8) -> &'static str {
         _ => "CPU",
     }
 }
+
+// ============================================================================
+// Standard-edition external GPU driver protocol (`svc.gpu`, `0x910..=0x91F`).
+// Deck-compatible `0x901`/`0x902`/`0x9FF` packets above remain untouched.
+// ============================================================================
+
+/// Queries static adapter identification and capability flags ([`GpuAdapterPacket`]).
+pub const MSG_GPU_ADAPTER: u64 = 0x910;
+/// Queries live GPU telemetry: utilisation, VRAM, temperature, clocks, fan ([`GpuTelemetryPacket`]).
+pub const MSG_GPU_TELEMETRY: u64 = 0x911;
+/// Lists supported display modes starting at [`GpuModeListPacket::start`].
+pub const MSG_GPU_MODES: u64 = 0x912;
+/// Sets the active display mode ([`GpuModePacket`]). System/compositor (`drv-fb`) only.
+pub const MSG_GPU_SET_MODE: u64 = 0x913;
+/// Presents a 32-bit `0x00RRGGBB` shared-memory frame ([`GpuPresentPacket`]). `drv-fb` only.
+pub const MSG_GPU_PRESENT: u64 = 0x914;
+/// Updates or moves the hardware cursor plane ([`GpuCursorPacket`]). `drv-fb` only.
+pub const MSG_GPU_CURSOR: u64 = 0x915;
+/// Adjusts power profile, fan target, VSync override, or clock offsets ([`GpuControlPacket`]).
+/// Administrator / system (`process_user == 0`) only.
+pub const MSG_GPU_CONTROL: u64 = 0x916;
+
+/// [`GpuAdapterPacket::caps`] bitmask: driver supports display mode setting (`MSG_GPU_SET_MODE`).
+pub const GPU_CAP_MODES: u32 = 1 << 0;
+/// Driver supports `MSG_GPU_PRESENT` (and VSync page flipping).
+pub const GPU_CAP_VSYNC: u32 = 1 << 1;
+/// Driver supports a hardware cursor plane (`MSG_GPU_CURSOR`).
+pub const GPU_CAP_CURSOR: u32 = 1 << 2;
+/// Driver reports live hardware telemetry (`MSG_GPU_TELEMETRY`).
+pub const GPU_CAP_TELEMETRY: u32 = 1 << 3;
+/// Driver supports power/fan/clock management (`MSG_GPU_CONTROL`).
+pub const GPU_CAP_POWER: u32 = 1 << 4;
+/// Driver provides 3D/compute acceleration.
+pub const GPU_CAP_3D: u32 = 1 << 5;
+
+/// [`GpuTelemetryPacket::flags`] bitmask: which sensor fields are valid.
+pub const GPU_TELEM_VRAM: u32 = 1 << 0;
+pub const GPU_TELEM_TEMP: u32 = 1 << 1;
+pub const GPU_TELEM_CLOCKS: u32 = 1 << 2;
+pub const GPU_TELEM_FAN: u32 = 1 << 3;
+pub const GPU_TELEM_POWER: u32 = 1 << 4;
+
+/// Sentinel for unknown temperature in [`GpuTelemetryPacket::temp_c`].
+pub const GPU_TEMP_UNKNOWN: i16 = i16::MIN;
+/// Sentinel for automatic / unknown fan duty in [`GpuTelemetryPacket::fan_percent`] and
+/// [`GpuControlPacket::fan_percent`].
+pub const GPU_FAN_AUTO: u8 = 255;
+
+/// [`GpuTelemetryPacket::power_profile`] and [`GpuControlPacket::power_profile`] values.
+pub const GPU_POWER_AUTO: u8 = 0;
+pub const GPU_POWER_SAVE: u8 = 1;
+pub const GPU_POWER_BALANCED: u8 = 2;
+pub const GPU_POWER_PERF: u8 = 3;
+
+/// [`GpuDisplayMode::flags`] bits.
+pub const GPU_MODE_PREFERRED: u16 = 1 << 0;
+pub const GPU_MODE_CURRENT: u16 = 1 << 1;
+
+/// [`GpuModePacket::flags`] bits.
+pub const GPU_MODE_VSYNC: u16 = 1 << 0;
+
+/// [`GpuPresentPacket::flags`] bits.
+pub const GPU_PRESENT_VSYNC: u32 = 1 << 0;
+/// More dirty rectangles of the same frame follow; defer flip until cleared.
+pub const GPU_PRESENT_MORE: u32 = 1 << 1;
+
+/// [`GpuCursorPacket::op`] values.
+pub const GPU_CURSOR_IMAGE: u8 = 1;
+pub const GPU_CURSOR_MOVE: u8 = 2;
+
+/// [`GpuControlPacket::mask`] bits indicating which fields to apply.
+pub const GPU_CTRL_POWER_PROFILE: u32 = 1 << 0;
+pub const GPU_CTRL_FAN: u32 = 1 << 1;
+pub const GPU_CTRL_VSYNC: u32 = 1 << 2;
+pub const GPU_CTRL_CLOCK_OFFSET: u32 = 1 << 3;
+
+/// Maximum modes returned in a single [`GpuModeListPacket`].
+pub const GPU_MODES_PER_PACKET: usize = 8;
+
+/// Static identification and capabilities of an external `svc.gpu` driver ([`MSG_GPU_ADAPTER`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuAdapterPacket {
+    pub vendor_id: u16,
+    pub device_id: u16,
+    /// Total dedicated VRAM in MiB (`0` if shared system RAM or unknown).
+    pub vram_mib: u32,
+    /// Capability bitmask (`GPU_CAP_*`).
+    pub caps: u32,
+    pub driver_len: u8,
+    pub name_len: u8,
+    pub _pad: [u8; 2],
+    /// Short driver identifier (UTF-8, e.g. `"virtio-gpu"`, `"nouveau"`).
+    pub driver: [u8; 16],
+    /// Human-readable adapter name (UTF-8, e.g. `"NVIDIA GeForce GTX 1060"`).
+    pub name: [u8; 48],
+}
+
+impl Default for GpuAdapterPacket {
+    fn default() -> Self {
+        Self {
+            vendor_id: 0,
+            device_id: 0,
+            vram_mib: 0,
+            caps: 0,
+            driver_len: 0,
+            name_len: 0,
+            _pad: [0; 2],
+            driver: [0; 16],
+            name: [0; 48],
+        }
+    }
+}
+
+impl GpuAdapterPacket {
+    pub fn driver_str(&self) -> &str {
+        let len = usize::from(self.driver_len).min(self.driver.len());
+        core::str::from_utf8(&self.driver[..len]).unwrap_or("")
+    }
+
+    pub fn name_str(&self) -> &str {
+        let len = usize::from(self.name_len).min(self.name.len());
+        core::str::from_utf8(&self.name[..len]).unwrap_or("")
+    }
+
+    pub fn set_driver(&mut self, text: &str) {
+        self.driver = [0; 16];
+        let bytes = text.as_bytes();
+        let len = bytes.len().min(self.driver.len());
+        self.driver[..len].copy_from_slice(&bytes[..len]);
+        self.driver_len = len as u8;
+    }
+
+    pub fn set_name(&mut self, text: &str) {
+        self.name = [0; 48];
+        let bytes = text.as_bytes();
+        let len = bytes.len().min(self.name.len());
+        self.name[..len].copy_from_slice(&bytes[..len]);
+        self.name_len = len as u8;
+    }
+}
+
+/// Live GPU telemetry snapshot ([`MSG_GPU_TELEMETRY`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuTelemetryPacket {
+    /// GPU engine utilisation in tenths of a percent (`0..=1000`).
+    pub gpu_busy_permille: u16,
+    /// Core temperature in degrees Celsius ([`GPU_TEMP_UNKNOWN`] when unavailable).
+    pub temp_c: i16,
+    /// Used VRAM in MiB.
+    pub vram_used_mib: u32,
+    /// Total VRAM in MiB.
+    pub vram_total_mib: u32,
+    /// Active core/engine clock in MHz (`0` = unknown).
+    pub core_mhz: u16,
+    /// Active memory clock in MHz (`0` = unknown).
+    pub mem_mhz: u16,
+    /// Fan speed in RPM (`0` = passive / unknown).
+    pub fan_rpm: u16,
+    /// Fan duty cycle `0..=100` ([`GPU_FAN_AUTO`] = automatic/unknown).
+    pub fan_percent: u8,
+    /// Active power profile (`GPU_POWER_*`).
+    pub power_profile: u8,
+    /// Board power draw in milliwatts (`0` = unknown).
+    pub power_mw: u32,
+    /// Valid-field bitmask (`GPU_TELEM_*`).
+    pub flags: u32,
+    /// `0` on success, or negative errno.
+    pub status: i32,
+}
+
+impl Default for GpuTelemetryPacket {
+    fn default() -> Self {
+        Self {
+            gpu_busy_permille: 0,
+            temp_c: GPU_TEMP_UNKNOWN,
+            vram_used_mib: 0,
+            vram_total_mib: 0,
+            core_mhz: 0,
+            mem_mhz: 0,
+            fan_rpm: 0,
+            fan_percent: GPU_FAN_AUTO,
+            power_profile: GPU_POWER_AUTO,
+            power_mw: 0,
+            flags: 0,
+            status: 0,
+        }
+    }
+}
+
+/// One display mode entry inside [`GpuModeListPacket`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuDisplayMode {
+    pub width: u16,
+    pub height: u16,
+    pub refresh_hz: u16,
+    pub flags: u16,
+}
+
+/// Request/reply for [`MSG_GPU_MODES`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuModeListPacket {
+    pub start: u16,
+    pub total: u16,
+    pub count: u8,
+    pub _pad: [u8; 3],
+    pub status: i32,
+    pub modes: [GpuDisplayMode; GPU_MODES_PER_PACKET],
+}
+
+/// Request/reply for [`MSG_GPU_SET_MODE`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuModePacket {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u16,
+    pub flags: u16,
+    pub pitch: u32,
+    pub status: i32,
+}
+
+/// Request/reply for [`MSG_GPU_PRESENT`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuPresentPacket {
+    pub shm_id: u32,
+    pub width: u16,
+    pub height: u16,
+    pub dirty: [u16; 4],
+    pub flags: u32,
+    pub shift: [i16; 2],
+    pub status: i32,
+}
+
+/// Request/reply for [`MSG_GPU_CURSOR`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuCursorPacket {
+    pub op: u8,
+    pub visible: u8,
+    pub hotspot_x: u8,
+    pub hotspot_y: u8,
+    pub shm_id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub status: i32,
+}
+
+/// Request/reply for [`MSG_GPU_CONTROL`] (administrator / system only).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuControlPacket {
+    pub mask: u32,
+    pub power_profile: u8,
+    pub fan_percent: u8,
+    pub vsync_override: u8,
+    pub _pad: u8,
+    pub core_offset_mhz: i16,
+    pub mem_offset_mhz: i16,
+    pub status: i32,
+}

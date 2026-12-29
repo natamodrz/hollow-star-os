@@ -6,7 +6,9 @@
 //! A program defines `#[unsafe(no_mangle)] fn delta_main() -> usize` and returns its exit code.
 
 mod batch;
+pub mod firmware;
 pub mod fs;
+pub mod gpu;
 pub mod guardian;
 pub mod host3d;
 pub mod io;

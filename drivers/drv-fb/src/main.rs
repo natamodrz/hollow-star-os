@@ -13,20 +13,35 @@ mod render;
 
 use flip::Flip;
 use gma::Gma;
+use libdelta::delta_abi::gpu::{
+    GPU_CAP_CURSOR, GPU_CAP_MODES, GPU_CAP_VSYNC, GPU_MODE_VSYNC, GPU_PRESENT_MORE,
+    GPU_PRESENT_VSYNC, GpuPresentPacket,
+};
 use libdelta::delta_abi::{
-    BlitterInfo, FB_BLITTER, FB_CPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE, FB_STOPPED,
-    FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE, MSG_FB_GET_INFO,
-    MSG_FB_GPU_3D_DRAW, MSG_FB_GPU_3D_PING, MSG_FB_PRESENT, MSG_FB_SET_MODE, MSG_FB_SET_POSITION,
-    SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
+    BlitterInfo, FB_BLITTER, FB_CPU, FB_EXTERNAL_GPU, FB_FLIP, FB_FLIP_3D, FB_FLIP_COPY, FB_MORE,
+    FB_STOPPED, FbPacket, IpcMessage, MSG_FB_ACK, MSG_FB_CURSOR_IMAGE, MSG_FB_CURSOR_MOVE,
+    MSG_FB_GET_INFO, MSG_FB_GPU_3D_DRAW, MSG_FB_GPU_3D_PING, MSG_FB_PRESENT, MSG_FB_SET_MODE,
+    MSG_FB_SET_POSITION, SVC_FB, ScreenInfo, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, Shm, port_create, port_recv, port_reply, println, process_user, screen_info,
-    service_register,
+    Result, Shm, gpu, port_create, port_recv, port_reply, println, process_user, screen_info,
+    service_register, shm_allow_port, uptime_ms,
 };
 use libgma::Area;
 
 /// Frames always have 32-bit pixels: `0x00RRGGBB`.
 const FRAME_BPP: u32 = 32;
+/// Minimum interval (ms) between retries when probing for an external `svc.gpu` driver.
+const GPU_PROBE_INTERVAL_MS: u64 = 1000;
+
+struct ExternalGpu {
+    port: usize,
+    caps: u32,
+    /// Scanout staging buffer owned by `drv-fb` and authorised for `svc.gpu`.
+    frame: Option<Shm>,
+    /// 64×64 ARGB32 cursor staging buffer owned by `drv-fb` and authorised for `svc.gpu`.
+    cursor: Option<Shm>,
+}
 
 struct Screen {
     info: ScreenInfo,
@@ -34,6 +49,13 @@ struct Screen {
     frame: Option<Shm>,
     gma: Option<Gma>,
     flip: Option<Flip>,
+    /// Optional external `svc.gpu` driver backend. `drv-fb` retains `svc.fb` ownership and falls
+    /// back automatically to the built-in display path if `svc.gpu` fails or disconnects.
+    gpu: Option<ExternalGpu>,
+    /// Last `uptime_ms()` when we probed `svc.gpu`.
+    gpu_probe_ms: u64,
+    /// Built-in `hw_active` state restored if the external GPU driver disconnects.
+    base_state: u8,
     /// `hw_active` in replies.
     state: u8,
     /// How far the picture is moved to the right and down.
@@ -41,7 +63,51 @@ struct Screen {
 }
 
 impl Screen {
+    /// Checks whether an external `svc.gpu` driver with display scanout (`GPU_CAP_VSYNC`) is
+    /// available and attaches to it. Throttled to once per second when none is present.
+    fn probe_gpu(&mut self) {
+        if self.gpu.is_some() {
+            return;
+        }
+        let now = uptime_ms();
+        if self.gpu_probe_ms != 0 && now.saturating_sub(self.gpu_probe_ms) < GPU_PROBE_INTERVAL_MS {
+            return;
+        }
+        self.gpu_probe_ms = now;
+        let Ok(port) = gpu::port() else {
+            return;
+        };
+        let Ok(adapter) = gpu::adapter_on(port) else {
+            return;
+        };
+        if adapter.caps & GPU_CAP_VSYNC == 0 {
+            return;
+        }
+        println!(
+            "[fb]     External GPU driver attached: {} ({})",
+            adapter.name_str(),
+            adapter.driver_str()
+        );
+        self.gpu = Some(ExternalGpu {
+            port,
+            caps: adapter.caps,
+            frame: None,
+            cursor: None,
+        });
+        self.state = FB_EXTERNAL_GPU;
+    }
+
+    /// Detaches a failed external `svc.gpu` driver and restores built-in VBE/GOP/Intel output.
+    fn drop_gpu(&mut self, reason: isize) {
+        if self.gpu.take().is_some() {
+            println!("[fb]     External GPU driver failed ({reason}), falling back to built-in");
+            self.state = self.base_state;
+            self.gpu_probe_ms = uptime_ms();
+        }
+    }
+
     fn present(&mut self, request: &FbPacket) -> Result<()> {
+        self.probe_gpu();
         let (width, height) = (self.info.width as usize, self.info.height as usize);
         let id = request.shm_id as usize;
         if self.frame.as_ref().is_none_or(|frame| frame.id() != id) {
@@ -52,6 +118,13 @@ impl Screen {
             self.frame = None;
             return Err(errno::EINVAL);
         }
+        let more = request._pad[0] & FB_MORE != 0;
+        if self.gpu.is_some() {
+            match self.present_external(request.dirty, more) {
+                Ok(()) => return Ok(()),
+                Err(e) => self.drop_gpu(e),
+            }
+        }
         let area = match request.dirty.map(i32::from) {
             [_, _, 0, _] | [_, _, _, 0] => [0, 0, width as i32, height as i32],
             [x, y, w, h] => {
@@ -60,8 +133,126 @@ impl Screen {
                 [left, top, x + right + w - left, y + down + h - top]
             }
         };
-        self.show(area, request._pad[0] & FB_MORE != 0);
+        self.show(area, more);
         Ok(())
+    }
+
+    /// Copies the updated region into `drv-fb`'s own staging `Shm` and forwards it to `svc.gpu`.
+    fn present_external(&mut self, dirty: [u16; 4], more: bool) -> Result<()> {
+        let (width, height) = (self.info.width as usize, self.info.height as usize);
+        let bytes = width * height * 4;
+        let src = self.frame.as_deref().ok_or(errno::EINVAL)?;
+        let gpu_dev = self.gpu.as_mut().ok_or(errno::ENODEV)?;
+        let mut full = dirty[2] == 0 || dirty[3] == 0;
+        if gpu_dev.frame.as_ref().is_none_or(|f| f.len() < bytes) {
+            let buf = Shm::new(bytes)?;
+            shm_allow_port(buf.id(), gpu_dev.port)?;
+            gpu_dev.frame = Some(buf);
+            full = true;
+        }
+        let dst = gpu_dev.frame.as_mut().ok_or(errno::ENOMEM)?;
+        let shm_id = dst.id() as u32;
+        if full {
+            dst[..bytes].copy_from_slice(&src[..bytes]);
+        } else {
+            let x0 = usize::from(dirty[0]).min(width);
+            let y0 = usize::from(dirty[1]).min(height);
+            let x1 = x0.saturating_add(usize::from(dirty[2])).min(width);
+            let y1 = y0.saturating_add(usize::from(dirty[3])).min(height);
+            let row_bytes = (x1 - x0) * 4;
+            if row_bytes > 0 {
+                for row in y0..y1 {
+                    let off = (row * width + x0) * 4;
+                    dst[off..off + row_bytes].copy_from_slice(&src[off..off + row_bytes]);
+                }
+            }
+        }
+        let pkt = GpuPresentPacket {
+            shm_id,
+            width: width as u16,
+            height: height as u16,
+            dirty: if full { [0; 4] } else { dirty },
+            flags: GPU_PRESENT_VSYNC | if more { GPU_PRESENT_MORE } else { 0 },
+            shift: [self.shift[0] as i16, self.shift[1] as i16],
+            status: 0,
+        };
+        gpu::present_on(gpu_dev.port, &pkt)
+    }
+
+    fn set_mode(&mut self, width: u32, height: u32) -> Result<()> {
+        self.probe_gpu();
+        if let Some(gpu_dev) = &mut self.gpu
+            && gpu_dev.caps & GPU_CAP_MODES != 0
+        {
+            gpu_dev.frame = None;
+            let port = gpu_dev.port;
+            match gpu::set_mode_on(port, width, height, 0, GPU_MODE_VSYNC) {
+                Ok(m) => {
+                    self.info.width = m.width;
+                    self.info.height = m.height;
+                    self.info.pitch = if m.pitch != 0 { m.pitch } else { m.width * 4 };
+                    return Ok(());
+                }
+                Err(e) if e == errno::EINVAL || e == errno::EOPNOTSUPP => return Err(e),
+                Err(e) => self.drop_gpu(e),
+            }
+        }
+        mode::set(&mut self.info, width, height)
+    }
+
+    fn set_cursor_image(&mut self, shm_id: usize) -> Result<()> {
+        if let Some(gpu_dev) = &mut self.gpu
+            && gpu_dev.caps & GPU_CAP_CURSOR != 0
+        {
+            let src = Shm::open(shm_id)?;
+            let len = src.len();
+            if gpu_dev.cursor.as_ref().is_none_or(|c| c.len() < len) {
+                let buf = Shm::new(len.max(64 * 64 * 4))?;
+                shm_allow_port(buf.id(), gpu_dev.port)?;
+                gpu_dev.cursor = Some(buf);
+            }
+            let dst = gpu_dev.cursor.as_mut().ok_or(errno::ENOMEM)?;
+            dst[..len].copy_from_slice(&src[..len]);
+            let dst_id = dst.id() as u32;
+            let port = gpu_dev.port;
+            match gpu::set_cursor_image_on(port, dst_id, 0, 0) {
+                Ok(()) => return Ok(()),
+                Err(e) if e == errno::EINVAL || e == errno::EOPNOTSUPP => return Err(e),
+                Err(e) => self.drop_gpu(e),
+            }
+        }
+        if let Some(flip) = &mut self.flip {
+            let buf = Shm::open(shm_id)?;
+            if flip.set_cursor_image(&buf) {
+                Ok(())
+            } else {
+                Err(errno::EINVAL)
+            }
+        } else {
+            Err(errno::ENODEV)
+        }
+    }
+
+    fn move_cursor(&mut self, x: i32, y: i32, visible: bool) -> Result<()> {
+        if let Some(gpu_dev) = &self.gpu
+            && gpu_dev.caps & GPU_CAP_CURSOR != 0
+        {
+            let port = gpu_dev.port;
+            match gpu::move_cursor_on(port, x, y, visible) {
+                Ok(()) => return Ok(()),
+                Err(e) if e == errno::EINVAL || e == errno::EOPNOTSUPP => return Err(e),
+                Err(e) => self.drop_gpu(e),
+            }
+        }
+        if let Some(flip) = &mut self.flip {
+            if flip.move_cursor(x, y, visible) {
+                Ok(())
+            } else {
+                Err(errno::ENODEV)
+            }
+        } else {
+            Err(errno::ENODEV)
+        }
     }
 
     /// Moves the picture and shows all of it again.
@@ -70,7 +261,14 @@ impl Screen {
         let (w, h) = (self.info.width as i32, self.info.height as i32);
         let shift = [right.clamp(-w / 4, w / 4), down.clamp(-h / 4, h / 4)];
         if core::mem::replace(&mut self.shift, shift) != shift && self.frame.is_some() {
-            self.show([0, 0, w, h], false);
+            if self.gpu.is_some() {
+                if let Err(e) = self.present_external([0; 4], false) {
+                    self.drop_gpu(e);
+                    self.show([0, 0, w, h], false);
+                }
+            } else {
+                self.show([0, 0, w, h], false);
+            }
         }
     }
 
@@ -257,6 +455,9 @@ fn serve() -> Result<()> {
         frame: None,
         gma,
         flip,
+        gpu: None,
+        gpu_probe_ms: 0,
+        base_state: state,
         state,
         shift: [0; 2],
     };
@@ -267,7 +468,10 @@ fn serve() -> Result<()> {
         let reply = match unpack_msg::<FbPacket>(&msg) {
             Some(mut packet) => {
                 let result = match msg.tag {
-                    MSG_FB_GET_INFO => Ok(()),
+                    MSG_FB_GET_INFO => {
+                        screen.probe_gpu();
+                        Ok(())
+                    }
                     // Only the desktop changes what is on the screen. Another program could draw
                     // over the question of Guardian.
                     MSG_FB_PRESENT | MSG_FB_SET_MODE | MSG_FB_SET_POSITION
@@ -280,40 +484,21 @@ fn serve() -> Result<()> {
                     MSG_FB_SET_MODE => {
                         // The frame is too small or large now.
                         (screen.frame, screen.shift) = (None, [0; 2]);
-                        mode::set(&mut screen.info, packet.width, packet.height)
+                        screen.set_mode(packet.width, packet.height)
                     }
                     MSG_FB_SET_POSITION => {
                         screen.set_position(&packet);
                         Ok(())
                     }
-                    MSG_FB_CURSOR_IMAGE => {
-                        if let Some(flip) = &mut screen.flip {
-                            let shm = Shm::open(packet.shm_id as usize);
-                            match shm {
-                                Ok(buf) if flip.set_cursor_image(&buf) => Ok(()),
-                                Ok(_) => Err(errno::EINVAL),
-                                Err(e) => Err(e),
-                            }
-                        } else {
-                            Err(errno::ENODEV)
-                        }
-                    }
+                    MSG_FB_CURSOR_IMAGE => screen.set_cursor_image(packet.shm_id as usize),
                     MSG_FB_CURSOR_MOVE => {
-                        if let Some(flip) = &mut screen.flip {
-                            let [x, y, visible, _] = packet.dirty;
-                            let [sx, sy] = screen.shift;
-                            if flip.move_cursor(
-                                i32::from(x as i16) + sx,
-                                i32::from(y as i16) + sy,
-                                visible != 0,
-                            ) {
-                                Ok(())
-                            } else {
-                                Err(errno::ENODEV)
-                            }
-                        } else {
-                            Err(errno::ENODEV)
-                        }
+                        let [x, y, visible, _] = packet.dirty;
+                        let [sx, sy] = screen.shift;
+                        screen.move_cursor(
+                            i32::from(x as i16) + sx,
+                            i32::from(y as i16) + sy,
+                            visible != 0,
+                        )
                     }
                     MSG_FB_GPU_3D_PING => {
                         if let Some(flip) = &mut screen.flip {

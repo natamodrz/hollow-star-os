@@ -17,7 +17,7 @@ const CAP_INDEX_BITS: usize = 9;
 const MAX_SERVICES: usize = 32;
 /// A thread makes one call at a time.
 const MAX_CALLS: usize = MAX_THREADS;
-const IRQ_LINES: usize = 16;
+const IRQ_LINES: usize = 24;
 pub const MAX_NAME: usize = 32;
 
 pub type Wake<'a> = &'a mut dyn FnMut(ThreadId);

@@ -6,6 +6,10 @@ use hal_core::{InterruptController, LocalIrq, Timer};
 
 use crate::{arch, board, ipc, power, sched, smp};
 
+/// First IRQ line number reserved for PCI MSI (IDT vectors `48..56`).
+pub const MSI_FIRST_IRQ: u8 = 16;
+pub const MSI_COUNT: u8 = 8;
+
 /// Timer of secondary CPUs. The boot CPU is driven by the board timer (IRQ 0).
 pub const VECTOR_LOCAL_TIMER: u8 = 240;
 /// Sent by another CPU that made a thread ready or changed page tables.
@@ -27,6 +31,11 @@ pub fn handle_vector(vector: u8) {
         VECTOR_RESCHEDULE => {
             acknowledge_local();
             smp::answer_flush();
+            sched::preempt();
+        }
+        48..=55 => {
+            acknowledge_local();
+            ipc::irq_fired(vector - 32);
             sched::preempt();
         }
         _ => handle_irq(vector.wrapping_sub(32)),

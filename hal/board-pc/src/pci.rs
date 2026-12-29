@@ -380,6 +380,114 @@ pub fn enable_device(address: u32) {
     device.command(USE_PORTS | USE_MEMORY | BUS_MASTER, NO_INTERRUPTS);
 }
 
+/// Decoded PCI Base Address Register (32-bit I/O, 32-bit MMIO, or 64-bit MMIO).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciBar {
+    pub phys: u64,
+    pub size: u64,
+    /// Bit 0 = I/O space, bit 1 = 64-bit memory BAR, bit 2 = prefetchable (VRAM-friendly).
+    pub flags: u32,
+}
+
+/// Reads and sizes BAR `index` (`0..=5`) of the PCI function at `address`, including 64-bit BARs
+/// above 4 GiB. Returns `None` if `index >= 6`, if `index` is the upper half of a 64-bit BAR, or
+/// if the BAR is unimplemented (`size == 0`).
+pub fn bar_info(address: u32, index: u8) -> Option<PciBar> {
+    if index >= 6 {
+        return None;
+    }
+    let device = Function(1 << 31 | address & 0x00FF_FF00);
+    // Reject the upper half of a preceding 64-bit BAR.
+    let mut scan = 0u8;
+    while scan < index {
+        let bar = device.bar(scan);
+        let wide = bar & 1 == 0 && bar & 6 == 4;
+        if wide && scan + 1 == index {
+            return None;
+        }
+        scan += if wide { 2 } else { 1 };
+    }
+    let low = device.bar(index);
+    if low & 1 != 0 {
+        let size = u64::from(device.bar_size(index));
+        let phys = u64::from(low & 0xFFFC);
+        return (size != 0 && phys != 0).then_some(PciBar {
+            phys,
+            size,
+            flags: 1,
+        });
+    }
+    let wide = low & 6 == 4;
+    if wide && index >= 5 {
+        return None;
+    }
+    let prefetch = if low & 8 != 0 { 4 } else { 0 };
+    let high = if wide { device.bar(index + 1) } else { 0 };
+    let phys = u64::from(low & !0xF) | (u64::from(high) << 32);
+    let offset = BAR0 + index * 4;
+    let command = device.read(COMMAND);
+    device.command(0, USE_PORTS | USE_MEMORY);
+    device.write(offset, 0xFFFF_FFFF);
+    let mask_low = device.read(offset) & !0xF;
+    let mask_high = if wide {
+        device.write(offset + 4, 0xFFFF_FFFF);
+        let m = device.read(offset + 4);
+        device.write(offset + 4, high);
+        m
+    } else {
+        0xFFFF_FFFF
+    };
+    device.write(offset, low);
+    device.write16(COMMAND, command as u16);
+    let mask = u64::from(mask_low) | (u64::from(mask_high) << 32);
+    let size = (!mask).wrapping_add(1);
+    (size != 0 && phys != 0).then_some(PciBar {
+        phys,
+        size,
+        flags: (if wide { 2 } else { 0 }) | prefetch,
+    })
+}
+
+/// Reads a 32-bit configuration register of the PCI function at `address`.
+pub fn read_config(address: u32, offset: u8) -> u32 {
+    let device = Function(1 << 31 | address & 0x00FF_FF00);
+    device.read(offset & !3)
+}
+
+/// Writes a 32-bit configuration register of the PCI function at `address`.
+pub fn write_config(address: u32, offset: u8, value: u32) {
+    let device = Function(1 << 31 | address & 0x00FF_FF00);
+    device.write(offset & !3, value);
+}
+
+/// Enables a single PCI Message Signaled Interrupt (MSI) on the PCI function at `address`,
+/// targeting `lapic_id` with IDT `vector`. Disables legacy INTx so the device does not fire both.
+pub fn enable_msi(address: u32, vector: u8, lapic_id: u8) -> bool {
+    const CAP_MSI: u32 = 0x05;
+    let device = Function(1 << 31 | address & 0x00FF_FF00);
+    let Some(cap) = device.capability(CAP_MSI) else {
+        return false;
+    };
+    let head = device.read(cap);
+    let ctrl = (head >> 16) as u16;
+    let is_64bit = (ctrl & (1 << 7)) != 0;
+    let msg_addr = 0xFEE0_0000u32 | (u32::from(lapic_id) << 12);
+    let msg_data = u32::from(vector);
+    device.write(cap + 4, msg_addr);
+    if is_64bit {
+        device.write(cap + 8, 0);
+        device.write16(cap + 12, msg_data as u16);
+    } else {
+        device.write16(cap + 8, msg_data as u16);
+    }
+    // Single message (bits 6:4 = 0) + MSI enable (bit 0 = 1).
+    let new_ctrl = (ctrl & !(0b111 << 4)) | 1;
+    device.write16(cap + 2, new_ctrl);
+    // Disable legacy INTx now that MSI is active.
+    device.command(USE_PORTS | USE_MEMORY | BUS_MASTER | NO_INTERRUPTS, 0);
+    true
+}
+
 /// The power management of an Intel chipset, in the bridge to the old devices: two registers that
 /// also tell why the computer has started.
 pub fn intel_power() -> Option<[u32; 2]> {

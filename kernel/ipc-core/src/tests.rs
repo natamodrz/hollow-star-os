@@ -167,6 +167,20 @@ fn interrupts_survive_a_full_queue() {
 }
 
 #[test]
+fn msi_irq_lines_deliver_notifications() {
+    let mut w = world(2);
+    w.ipc.bind_irq(SERVER, w.port, 16).unwrap();
+    w.ipc.bind_irq(SERVER, w.port, 23).unwrap();
+    assert_eq!(w.ipc.bind_irq(SERVER, w.port, 24), Err(errno::EINVAL));
+    w.ipc.irq_fired(16, &mut |_| ());
+    w.ipc.irq_fired(23, &mut |_| ());
+    let first = w.receive().unwrap().unwrap();
+    let second = w.receive().unwrap().unwrap();
+    assert_eq!((first.tag, first.flags), (MSG_IRQ_NOTIFY, 16));
+    assert_eq!((second.tag, second.flags), (MSG_IRQ_NOTIFY, 23));
+}
+
+#[test]
 fn nothing_leaks_over_many_process_lifetimes() {
     let mut w = world(4);
     for pid in 10..5000 {

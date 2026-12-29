@@ -121,7 +121,7 @@ extern "C" fn rust_irq_handler_x86(frame: &mut TrapFrame32) {
 }
 
 unsafe extern "C" {
-    static isr32_stub_table: [usize; 53];
+    static isr32_stub_table: [usize; 61];
 }
 
 global_asm!(
@@ -199,6 +199,14 @@ IRQ32_STUB 44
 IRQ32_STUB 45
 IRQ32_STUB 46
 IRQ32_STUB 47
+IRQ32_STUB 48
+IRQ32_STUB 49
+IRQ32_STUB 50
+IRQ32_STUB 51
+IRQ32_STUB 52
+IRQ32_STUB 53
+IRQ32_STUB 54
+IRQ32_STUB 55
 IRQ32_STUB 240
 IRQ32_STUB 241
 IRQ32_STUB 128
@@ -309,6 +317,14 @@ isr32_stub_table:
     .long isr32_stub_45
     .long isr32_stub_46
     .long isr32_stub_47
+    .long isr32_stub_48
+    .long isr32_stub_49
+    .long isr32_stub_50
+    .long isr32_stub_51
+    .long isr32_stub_52
+    .long isr32_stub_53
+    .long isr32_stub_54
+    .long isr32_stub_55
     .long isr32_stub_default
     .long isr32_stub_240
     .long isr32_stub_241
@@ -325,12 +341,12 @@ pub fn init() {
         let mut vec = 0usize;
         while vec < 256 {
             let stub = match vec {
-                0..=47 => vec,
-                240 => 49,
-                241 => 50,
-                255 => 51,
-                SYSCALL_ENTRY => 52,
-                _ => 48,
+                0..=55 => vec,
+                240 => 57,
+                241 => 58,
+                255 => 59,
+                SYSCALL_ENTRY => 60,
+                _ => 56,
             };
             let addr = isr32_stub_table[stub];
             // System calls: open to Ring 3, and interrupts stay enabled.

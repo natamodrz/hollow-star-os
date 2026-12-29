@@ -1335,6 +1335,10 @@ pub enum SyscallId {
     /// from now on (Standard edition). They pass it on to all of theirs. Only processes of the
     /// system (user `0`) may call it; others get `EPERM`.
     SetChildApp = 130,
+    /// PCI device control for Ring-3 `.dkex` drivers (Standard edition): `arg0 = ptr to PciRequest`.
+    /// Supports querying 32/64-bit BARs, mapping MMIO/VRAM with UC or PAT Write-Combining, safe
+    /// config-space access, and enabling PCI MSI interrupts for the caller's own assigned device.
+    PciControl = 131,
 }
 
 impl SyscallId {
@@ -1412,6 +1416,7 @@ impl SyscallId {
             128 => Some(Self::SpawnFor),
             129 => Some(Self::ProcessApp),
             130 => Some(Self::SetChildApp),
+            131 => Some(Self::PciControl),
             _ => None,
         }
     }
@@ -1572,6 +1577,46 @@ pub struct PciDeviceInfo {
     pub port_count: u16,
     pub irq: u8,
     pub _pad: [u8; 3],
+}
+
+/// Operations for [`SyscallId::PciControl`] (Standard edition).
+pub const PCI_OP_BAR_INFO: u32 = 1;
+pub const PCI_OP_MAP_BAR: u32 = 2;
+pub const PCI_OP_CFG_READ: u32 = 3;
+pub const PCI_OP_CFG_WRITE: u32 = 4;
+pub const PCI_OP_ENABLE_MSI: u32 = 5;
+
+/// Flags returned in [`PciRequest::flags`] by [`PCI_OP_BAR_INFO`].
+pub const PCI_BAR_IO: u32 = 1;
+pub const PCI_BAR_64: u32 = 2;
+pub const PCI_BAR_PREFETCH: u32 = 4;
+
+/// Flags passed in [`PciRequest::flags`] to [`PCI_OP_MAP_BAR`].
+/// Maps the BAR region with PAT Write-Combining (`Access::Screen`) for fast VRAM writes.
+pub const PCI_MAP_WC: u32 = 1;
+
+/// Request/reply packet for [`SyscallId::PciControl`] (Standard edition).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PciRequest {
+    /// One of `PCI_OP_*`.
+    pub op: u32,
+    /// Index among the caller's assigned PCI devices (usually `0`).
+    pub device_index: u32,
+    /// BAR index (`0..=5`) for `BAR_INFO`/`MAP_BAR`, or 4-byte aligned config offset for `CFG_*`.
+    pub bar_or_offset: u32,
+    /// `PCI_MAP_*` on input for `MAP_BAR`, `PCI_BAR_*` on output for `BAR_INFO`.
+    pub flags: u32,
+    /// Input/output argument 0:
+    /// - `BAR_INFO`: out = physical base address
+    /// - `MAP_BAR`: in = byte offset within BAR, out = mapped virtual address
+    /// - `CFG_READ`: out = 32-bit value; `CFG_WRITE`: in = 32-bit value
+    /// - `ENABLE_MSI`: in = target IPC port id, out = allocated MSI IRQ number (`16..24`)
+    pub arg0: u64,
+    /// Input/output argument 1:
+    /// - `BAR_INFO`: out = BAR size in bytes
+    /// - `MAP_BAR`: in = bytes to map (`0` = full BAR up to kernel limit)
+    pub arg1: u64,
 }
 
 /// Request of [`SyscallId::KernelConsole`]. What is read comes back in `value`.

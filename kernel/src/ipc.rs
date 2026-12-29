@@ -135,8 +135,49 @@ pub fn bind_irq(me: Current, port: usize, irq: usize) -> Result<(), isize> {
     Ok(())
 }
 
+/// PID owning each PCI MSI IRQ (`16..24`), `0` = free.
+static MSI_OWNERS: IrqSpinLock<[u64; crate::irq::MSI_COUNT as usize]> =
+    IrqSpinLock::new([0; crate::irq::MSI_COUNT as usize]);
+
+/// Allocates a free PCI MSI IRQ (`16..24`) and binds it to `port` for `pid`.
+pub fn alloc_msi(pid: u64, port: usize) -> Result<u8, isize> {
+    let mut owners = MSI_OWNERS.lock();
+    let slot = owners
+        .iter()
+        .position(|&owner| owner == 0)
+        .ok_or(errno::ENOMEM)?;
+    let irq = crate::irq::MSI_FIRST_IRQ + slot as u8;
+    IPC.lock().bind_irq(pid, port, irq.into())?;
+    owners[slot] = pid;
+    Ok(irq)
+}
+
+/// Releases an MSI IRQ if configuring the PCI device failed.
+pub fn free_msi(pid: u64, irq: u8) {
+    if let Some(slot) = irq
+        .checked_sub(crate::irq::MSI_FIRST_IRQ)
+        .filter(|&s| s < crate::irq::MSI_COUNT)
+    {
+        let mut owners = MSI_OWNERS.lock();
+        if owners[slot as usize] == pid {
+            owners[slot as usize] = 0;
+        }
+    }
+}
+
 /// Allows the next interrupt after the driver handled one.
 pub fn ack_irq(me: Current, irq: usize) -> Result<(), isize> {
+    if (usize::from(crate::irq::MSI_FIRST_IRQ)
+        ..usize::from(crate::irq::MSI_FIRST_IRQ + crate::irq::MSI_COUNT))
+        .contains(&irq)
+    {
+        let slot = irq - usize::from(crate::irq::MSI_FIRST_IRQ);
+        if MSI_OWNERS.lock()[slot] == me.pid {
+            // MSI is edge-triggered on the Local APIC; nothing to unmask.
+            return Ok(());
+        }
+        return Err(errno::EPERM);
+    }
     board::enable_irq(own_irq(me, irq)?);
     Ok(())
 }
@@ -161,6 +202,11 @@ pub fn abandon(thread: crate::sched::ThreadId) {
 
 /// Frees everything an exiting process owns.
 pub fn release(pid: u64) {
+    for owner in MSI_OWNERS.lock().iter_mut() {
+        if *owner == pid {
+            *owner = 0;
+        }
+    }
     IPC.lock().release(pid, &mut sched::wake);
 }
 

@@ -3,10 +3,12 @@
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_RAM, DmaPageInfo,
     FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
-    NET_RTL8169, PCI_DEVICE, PORT_NO_WAIT, POWER_CMD_BUTTON, POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN,
-    PciDeviceInfo, ProcessInfo, SD_REALTEK, SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX,
-    SWAP_CHANGE, SWAP_INFO, SWAP_NEXT, SWAP_START, ScreenInfo, SdMmioInfo, SysCaps, SyscallId,
-    USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, UartKind, UartMmioInfo, errno,
+    NET_RTL8169, PCI_BAR_IO, PCI_DEVICE, PCI_MAP_WC, PCI_OP_BAR_INFO, PCI_OP_CFG_READ,
+    PCI_OP_CFG_WRITE, PCI_OP_ENABLE_MSI, PCI_OP_MAP_BAR, PORT_NO_WAIT, POWER_CMD_BUTTON,
+    POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo, PciRequest, ProcessInfo, SD_REALTEK,
+    SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX, SWAP_CHANGE, SWAP_INFO, SWAP_NEXT,
+    SWAP_START, ScreenInfo, SdMmioInfo, SysCaps, SyscallId, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI,
+    UartKind, UartMmioInfo, errno,
 };
 use hal_core::{Device, DeviceKind, PAGE_SIZE};
 
@@ -239,6 +241,7 @@ fn run(
         SyscallId::ShmMapAt => shm::map_at(me, a, b, c),
         SyscallId::ShmUnmapAt => shm::unmap_at(me, a, b).map(done),
         SyscallId::KernelConsole => console::run(me, a).map(done),
+        SyscallId::PciControl => pci_control(me, a).map(done),
         SyscallId::GetFbMmioInfo => {
             let info = screen(me)?;
             user::write_value(me.space, a, &info).map(done)
@@ -332,6 +335,95 @@ fn pci_devices(me: Current, to: usize, most: usize) -> Result<usize, isize> {
         user::write_value(me.space, to + i * size_of::<PciDeviceInfo>(), info)?;
     }
     Ok(count)
+}
+
+/// PCI BAR inspection/mapping (including 64-bit BARs and PAT Write-Combining), safe config-space
+/// access, and MSI interrupt setup for a Ring-3 `.dkex` driver's own assigned PCI device.
+#[inline(never)]
+fn pci_control(me: Current, req_ptr: usize) -> Result<(), isize> {
+    const MAX_MAP_BYTES: usize = if cfg!(target_pointer_width = "64") {
+        512 << 20
+    } else {
+        64 << 20
+    };
+    let mut req: PciRequest = user::read_value(me.space, req_ptr)?;
+    let devices = proc::devices(me.pid);
+    let pci_id = devices
+        .iter()
+        .filter_map(|d| match d.kind {
+            DeviceKind::Pci(id) => Some(id),
+            _ => None,
+        })
+        .nth(req.device_index as usize)
+        .ok_or(errno::EPERM)?;
+    match req.op {
+        PCI_OP_BAR_INFO => {
+            let bar = u8::try_from(req.bar_or_offset).map_err(|_| errno::EINVAL)?;
+            let info = board::pci_bar_info(pci_id.address, bar).ok_or(errno::ENOENT)?;
+            req.arg0 = info.phys;
+            req.arg1 = info.size;
+            req.flags = info.flags;
+        }
+        PCI_OP_MAP_BAR => {
+            let bar = u8::try_from(req.bar_or_offset).map_err(|_| errno::EINVAL)?;
+            let info = board::pci_bar_info(pci_id.address, bar).ok_or(errno::ENOENT)?;
+            if info.flags & PCI_BAR_IO != 0 {
+                return Err(errno::EINVAL);
+            }
+            let offset = req.arg0;
+            if offset >= info.size {
+                return Err(errno::EINVAL);
+            }
+            let avail = info.size - offset;
+            let wanted = if req.arg1 == 0 {
+                avail.min(MAX_MAP_BYTES as u64)
+            } else {
+                req.arg1
+            };
+            if wanted == 0 || wanted > avail || wanted > MAX_MAP_BYTES as u64 {
+                return Err(errno::EINVAL);
+            }
+            let phys = info.phys.checked_add(offset).ok_or(errno::EINVAL)?;
+            let access = if req.flags & PCI_MAP_WC != 0 {
+                Access::Screen
+            } else {
+                Access::Device
+            };
+            let virt = proc::map_device(me, phys, wanted as usize, access)?;
+            req.arg0 = virt as u64;
+            req.arg1 = wanted;
+        }
+        PCI_OP_CFG_READ => {
+            let offset = u8::try_from(req.bar_or_offset).map_err(|_| errno::EINVAL)?;
+            if offset & 3 != 0 {
+                return Err(errno::EINVAL);
+            }
+            req.arg0 = u64::from(board::pci_read_config(pci_id.address, offset));
+        }
+        PCI_OP_CFG_WRITE => {
+            let offset = u8::try_from(req.bar_or_offset).map_err(|_| errno::EINVAL)?;
+            // Allow Command (0x04) and capability/vendor-specific space (>= 0x40), never BARs.
+            if offset & 3 != 0 || (offset != 0x04 && offset < 0x40) {
+                return Err(errno::EPERM);
+            }
+            board::pci_write_config(pci_id.address, offset, req.arg0 as u32);
+        }
+        PCI_OP_ENABLE_MSI => {
+            if board::local_irq().is_none() {
+                return Err(errno::ENODEV);
+            }
+            let port = usize::try_from(req.arg0).map_err(|_| errno::EINVAL)?;
+            let irq = ipc::alloc_msi(me.pid, port)?;
+            let vector = 32 + irq;
+            if !board::pci_enable_msi(pci_id.address, vector) {
+                ipc::free_msi(me.pid, irq);
+                return Err(errno::ENODEV);
+            }
+            req.arg0 = u64::from(irq);
+        }
+        _ => return Err(errno::EINVAL),
+    }
+    user::write_value(me.space, req_ptr, &req)
 }
 
 /// Tells a driver which pages shared memory has, so that its device can use them.

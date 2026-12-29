@@ -30,6 +30,8 @@ struct Region {
     /// Processes besides the owner that may map the region.
     allowed: [u64; MAX_PEERS],
     mappings: [Option<Mapping>; MAX_MAPPINGS],
+    /// Physical frame numbers were handed to a PCI device for DMA; frames stay pinned in RAM.
+    dma_pinned: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +67,7 @@ static TABLE: IrqSpinLock<Table> = IrqSpinLock::new(Table {
         frames: FrameList { list: 0, len: 0 },
         allowed: [0; MAX_PEERS],
         mappings: [None; MAX_MAPPINGS],
+        dma_pinned: false,
     }; MAX_REGIONS],
     last_id: 0,
 });
@@ -148,6 +151,7 @@ pub fn create(me: Current, bytes: usize) -> Result<(usize, usize), isize> {
                 frames,
                 allowed: [0; MAX_PEERS],
                 mappings: [None; MAX_MAPPINGS],
+                dma_pinned: false,
             };
             region.mappings[0] = Some(Mapping {
                 pid: me.pid,
@@ -303,6 +307,7 @@ pub fn pages(me: Current, id: usize, first: usize, to: &mut [u32]) -> Result<usi
     if !region.mappings.iter().flatten().any(|m| m.pid == me.pid) {
         return Err(errno::EPERM);
     }
+    region.dma_pinned = true;
     let frames = region.frames.iter().skip(first);
     let pages = to.iter_mut().zip(frames);
     Ok(pages

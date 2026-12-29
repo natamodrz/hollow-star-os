@@ -120,6 +120,26 @@ pub fn enable_pci(address: u32) {
     board_pc::pci::enable_device(address);
 }
 
+pub fn pci_bar_info(address: u32, index: u8) -> Option<board_pc::pci::PciBar> {
+    let _guard = PCI.lock();
+    board_pc::pci::bar_info(address, index)
+}
+
+pub fn pci_read_config(address: u32, offset: u8) -> u32 {
+    let _guard = PCI.lock();
+    board_pc::pci::read_config(address, offset)
+}
+
+pub fn pci_write_config(address: u32, offset: u8, value: u32) {
+    let _guard = PCI.lock();
+    board_pc::pci::write_config(address, offset, value);
+}
+
+pub fn pci_enable_msi(address: u32, vector: u8) -> bool {
+    let _guard = PCI.lock();
+    board_pc::pci::enable_msi(address, vector, 0)
+}
+
 /// The registers behind two ports need several steps, which must not mix.
 static PCI: IrqSpinLock<()> = IrqSpinLock::new(());
 

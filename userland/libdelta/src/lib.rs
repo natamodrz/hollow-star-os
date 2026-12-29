@@ -153,6 +153,88 @@ pub fn pci_devices(out: &mut [delta_abi::PciDeviceInfo]) -> Result<usize> {
     unsafe { syscall(SyscallId::PciDevices, args) }
 }
 
+/// Sends a [`delta_abi::PciRequest`] for the caller's own assigned PCI device (Standard edition).
+pub fn pci_control(req: &mut delta_abi::PciRequest) -> Result<()> {
+    let args = [req as *mut delta_abi::PciRequest as usize, 0, 0, 0];
+    // SAFETY: `req` is a valid writable `PciRequest` for the duration of the syscall.
+    unsafe { syscall(SyscallId::PciControl, args) }.map(drop)
+}
+
+/// Returns `(phys, size, flags)` for BAR `bar` (`0..=5`) of the caller's assigned PCI device.
+pub fn pci_bar_info(device_index: u32, bar: u8) -> Result<(u64, u64, u32)> {
+    let mut req = delta_abi::PciRequest {
+        op: delta_abi::PCI_OP_BAR_INFO,
+        device_index,
+        bar_or_offset: u32::from(bar),
+        ..Default::default()
+    };
+    pci_control(&mut req)?;
+    Ok((req.arg0, req.arg1, req.flags))
+}
+
+/// Maps `bytes` (`0` = full BAR) at `offset` in BAR `bar` of the caller's assigned PCI device.
+/// Set `write_combining = true` for VRAM/framebuffer BARs (PAT Write-Combining).
+/// Returns `(virt_addr, mapped_bytes)`.
+pub fn pci_map_bar(
+    device_index: u32,
+    bar: u8,
+    offset: u64,
+    bytes: u64,
+    write_combining: bool,
+) -> Result<(usize, usize)> {
+    let mut req = delta_abi::PciRequest {
+        op: delta_abi::PCI_OP_MAP_BAR,
+        device_index,
+        bar_or_offset: u32::from(bar),
+        flags: if write_combining {
+            delta_abi::PCI_MAP_WC
+        } else {
+            0
+        },
+        arg0: offset,
+        arg1: bytes,
+    };
+    pci_control(&mut req)?;
+    Ok((req.arg0 as usize, req.arg1 as usize))
+}
+
+/// Reads a 32-bit PCI configuration register of the caller's assigned PCI device.
+pub fn pci_cfg_read(device_index: u32, offset: u8) -> Result<u32> {
+    let mut req = delta_abi::PciRequest {
+        op: delta_abi::PCI_OP_CFG_READ,
+        device_index,
+        bar_or_offset: u32::from(offset),
+        ..Default::default()
+    };
+    pci_control(&mut req)?;
+    Ok(req.arg0 as u32)
+}
+
+/// Writes a 32-bit PCI configuration register (Command `0x04` or capability space `>= 0x40`).
+pub fn pci_cfg_write(device_index: u32, offset: u8, value: u32) -> Result<()> {
+    let mut req = delta_abi::PciRequest {
+        op: delta_abi::PCI_OP_CFG_WRITE,
+        device_index,
+        bar_or_offset: u32::from(offset),
+        arg0: u64::from(value),
+        ..Default::default()
+    };
+    pci_control(&mut req)
+}
+
+/// Enables PCI MSI on the caller's assigned PCI device and binds it to `port`.
+/// Returns the allocated MSI IRQ number (`16..24`).
+pub fn pci_enable_msi(device_index: u32, port: usize) -> Result<u8> {
+    let mut req = delta_abi::PciRequest {
+        op: delta_abi::PCI_OP_ENABLE_MSI,
+        device_index,
+        arg0: port as u64,
+        ..Default::default()
+    };
+    pci_control(&mut req)?;
+    Ok(req.arg0 as u8)
+}
+
 /// Starts a driver from disk with PCI device `index` of [`pci_devices`] (Standard edition, only
 /// for `init`).
 pub fn spawn_driver(name: &str, elf: &[u8], index: usize) -> Result<usize> {

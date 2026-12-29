@@ -497,20 +497,38 @@ impl Client {
             };
             let first = layers.iter().rposition(hides).unwrap_or(0);
             let alpha_window = window.style.alpha;
-            let fill_color = if alpha_window { 0 } else { 0xFF00_0000 };
-            let mut row = vec![0; part.w as usize];
-            for y in part.y..part.y + part.h {
-                row.fill(fill_color);
-                for (i, (id, left, top)) in layers[first..].iter().enumerate() {
-                    if let Some(surface) = self.surface(*id)
-                        && let Some(picture) = &mut surface.picture
-                    {
-                        picture.draw(part.x - left, y - top, &mut row, i == 0, alpha_window);
-                    }
+            let visible_layers = &layers[first..];
+            let fast_single = if let [(only_id, left, top)] = visible_layers
+                && !alpha_window
+                && let Some(surface) = self.surface(*only_id)
+                && let Some(picture) = &mut surface.picture
+                && part.within(picture.area().moved((*left, *top))) == part
+            {
+                for y in part.y..part.y + part.h {
+                    let src = picture.row(part.x - left, y - top, part.w).as_flattened();
+                    let dst = window.row(part.x - frame.x, y - frame.y, part.w);
+                    dst.copy_from_slice(src);
                 }
-                let to = window.row(part.x - frame.x, y - frame.y, part.w);
-                for (to, pixel) in to.as_chunks_mut().0.iter_mut().zip(&row) {
-                    *to = pixel.to_le_bytes();
+                true
+            } else {
+                false
+            };
+            if !fast_single {
+                let fill_color = if alpha_window { 0 } else { 0xFF00_0000 };
+                let mut row = vec![0; part.w as usize];
+                for y in part.y..part.y + part.h {
+                    row.fill(fill_color);
+                    for (i, (id, left, top)) in visible_layers.iter().enumerate() {
+                        if let Some(surface) = self.surface(*id)
+                            && let Some(picture) = &mut surface.picture
+                        {
+                            picture.draw(part.x - left, y - top, &mut row, i == 0, alpha_window);
+                        }
+                    }
+                    let to = window.row(part.x - frame.x, y - frame.y, part.w);
+                    for (to, pixel) in to.as_chunks_mut().0.iter_mut().zip(&row) {
+                        *to = pixel.to_le_bytes();
+                    }
                 }
             }
             window.present(part.x - frame.x, part.y - frame.y, part.w, part.h);

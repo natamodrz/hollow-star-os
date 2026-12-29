@@ -217,6 +217,9 @@ impl Server {
         if let Some(scale) = pending.scale {
             surface.scale = scale;
         }
+        if let Some(opaque) = pending.opaque_region {
+            surface.opaque_region = opaque;
+        }
         let scale = surface.buffer_scale();
         let damage = Surface::logical_damage(scale, pending.damage, pending.damage_buffer);
         let xdg = surface.xdg.unwrap_or(0);
@@ -364,7 +367,8 @@ impl Server {
         let scale = surface.buffer_scale();
         let all = buffer.logical_area(scale);
         let frame = surface.frame_of(all);
-        let (size, style) = ((frame.w, frame.h), surface.style(!buffer.opaque));
+        let alpha = surface.is_transparent(buffer, frame, parent.is_some());
+        let (size, style) = ((frame.w, frame.h), surface.style(alpha));
         let old = surface.window.as_ref();
         let same = old.is_some_and(|w| w.wanted == size && w.style == style && w.parent == parent);
         let mut smaller = None;
@@ -551,7 +555,16 @@ impl Client {
                     surface.pending.frames.push(callback);
                     self.add(callback, Object::Callback)?;
                 }
-                4 => {}
+                4 => {
+                    let region = uint(args)?;
+                    let opaque = match self.get(region) {
+                        Some(Object::Region(region)) => Some(Rc::new(region.clone())),
+                        _ => None,
+                    };
+                    if let Some(surface) = self.surface(id) {
+                        surface.pending.opaque_region = Some(opaque);
+                    }
+                }
                 5 => {
                     let region = uint(args)?;
                     let reach = match self.get(region) {

@@ -169,6 +169,8 @@ pub struct Pending {
     pub offset: (i32, i32),
     /// Only for surfaces in others.
     pub reach: Option<Reach>,
+    /// Opaque region from `wl_surface.set_opaque_region`.
+    pub opaque_region: Option<Reach>,
 }
 
 /// What a surface is for.
@@ -237,6 +239,8 @@ pub struct Surface {
     /// Where it lies in another one, and where it gets the pointer there.
     pub layer: Option<Layer>,
     pub reach: Reach,
+    /// Opaque region reported by `wl_surface.set_opaque_region`.
+    pub opaque_region: Reach,
     /// Surfaces that lie in it, with the lowest one first. Its own number stands for itself. Empty
     /// if there were none yet; only with some it has a `picture`, whose `changed` part is new.
     pub layers: Vec<u32>,
@@ -297,6 +301,32 @@ impl Surface {
             Area::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
         });
         join(surface_dmg, scaled)
+    }
+
+    /// Whether the desktop window needs premultiplied alpha blending.
+    /// Respects `wl_surface.set_opaque_region` and keeps normal titled windows on the fast opaque
+    /// `memcpy` path while preserving smooth transparent shadows on popups and borderless surfaces.
+    pub fn is_transparent(&self, buffer: &Buffer, frame: Area, is_popup: bool) -> bool {
+        if buffer.opaque {
+            return false;
+        }
+        if !is_popup && !self.fullscreen {
+            return false;
+        }
+        if let Some(region) = &self.opaque_region {
+            let mut covered = false;
+            for &(added, rect) in region.iter() {
+                if added && frame.within(rect) == frame {
+                    covered = true;
+                } else if !added && !frame.within(rect).is_empty() {
+                    covered = false;
+                }
+            }
+            if covered {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn style(&self, alpha: bool) -> Style {

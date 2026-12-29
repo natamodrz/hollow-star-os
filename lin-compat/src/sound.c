@@ -29,8 +29,8 @@ long linux_sound_send(const int16_t *samples, size_t pairs);
 
 enum {
     RATE = 48000, LEAST_RATE = 4000, MOST_RATE = 192000, CHANNELS = 2, PAIR = 4,
-    PART = 512, /* pairs that go to the server together */
-    AHEAD = 6,  /* parts that wait there, at most 8 */
+    PART = 1024, /* pairs that go to the server together (21.3 ms, exact 4 KiB page) */
+    AHEAD = 7,   /* parts that wait there (~150 ms lead, at most 8) */
     SERVER = 3072, /* pairs that the server itself has prepared */
     STREAMS = 16, CONTROLS = 16,
     /* For other rates: how many pairs make a new one, and places between two of them. */
@@ -186,9 +186,9 @@ static void *play(void *unused) {
         long now = linux_sound_clock();
         while (now >= 0 && playing && (waiting = end - now) <= (AHEAD - 1) * PART) {
             if (waiting <= 0) {
-                /* Nothing is left. Silence first, so that a thread that comes late is not heard. */
+                /* Nothing is left. Short silence cushion before resuming live audio immediately. */
                 end = now;
-                for (int i = 0; i < AHEAD - 1; i++)
+                for (int i = 0; i < 2; i++)
                     if (linux_sound_send(silence, PART) >= 0) end += PART;
             }
             if (!(playing = mix(part))) break;

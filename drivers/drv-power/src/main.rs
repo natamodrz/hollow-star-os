@@ -133,8 +133,9 @@ fn serve() -> Result<()> {
     service_register(SVC_POWER, port)?;
     let mut status = batteries.status(&mut aml);
     println!(
-        "[power]  Battery: {}, {}%, {} mV ({} tables, {} names, {} parts left out)",
+        "[power]  Battery: {} ({}), {}%, {} mV ({} tables, {} names, {} parts left out)",
         if status.present { "yes" } else { "no" },
+        status.count,
         status.percent,
         status.millivolts,
         count,
@@ -189,11 +190,20 @@ fn serve() -> Result<()> {
             let key = displays.as_ref().and_then(|d| d.key(&aml, notice));
             if let Some(change) = key {
                 set_brightness(&mut displays, &mut aml, change);
+            } else {
+                // ACPI battery/dock hot-plug or status Notify (0x00/0x01/0x03/0x80/0x81).
+                changed = true;
             }
         }
         if changed || uptime_ms() - checked >= CHECK_MS {
             let old = core::mem::replace(&mut status, batteries.status(&mut aml));
             checked = uptime_ms();
+            if old.count != status.count {
+                println!(
+                    "[power]  Batteries changed: {} -> {} present ({}%)",
+                    old.count, status.count, status.percent
+                );
+            }
             if packet(&old) != packet(&status) {
                 report(&status);
             }

@@ -15,8 +15,13 @@ pub struct Layout {
     pub x: Field,
     pub y: Field,
     pub wheel: Field,
-    /// Largest position if x and y are positions, `0` if they are movements.
+    /// Largest X position if x and y are positions, `0` if they are movements.
     pub most: u32,
+    /// Largest Y position when different from `most` (common on 16:9 touchscreens).
+    pub most_y: u32,
+    /// Smallest X and Y logical values (non-zero on some digitizers).
+    pub least_x: u32,
+    pub least_y: u32,
 }
 
 /// What [`Layout::read`] finds in a report.
@@ -38,23 +43,36 @@ pub const BOOT: Layout = Layout {
     y: Field { at: 16, size: 8 },
     wheel: Field { at: 24, size: 8 },
     most: 0,
+    most_y: 0,
+    least_x: 0,
+    least_y: 0,
 };
 
-/// Usage of mice, and of tablets that act as a mouse.
+/// Usage of mice, tablets that act as a mouse, and USB HID touchscreens / digitizers.
 const MOUSE: u32 = 0x1_0002;
+const DIGITIZER: u32 = 0xD_0001;
+const PEN: u32 = 0xD_0002;
+const TOUCH_SCREEN: u32 = 0xD_0004;
+const FINGER: u32 = 0xD_0022;
+const TIP_SWITCH: u32 = 0xD_0042;
 /// Mice have fewer values of one kind.
 const MOST_VALUES: u32 = 64;
 
 /// Reads a report descriptor. `None` if it has no movement to the side and down.
 pub fn layout(descriptor: &[u8]) -> Option<Layout> {
     let mut layout = Layout::default();
-    let mut mouse = false;
+    let mut pointer_device = false;
+    let mut btn_id = 0u8;
     descriptor::read(descriptor, |part| {
         let input = match part {
             Part::Input(input) if !input.is_constant() => input,
             Part::Input(_) => return,
             Part::Group(usages) => {
-                mouse |= usages.contains(MOUSE);
+                pointer_device |= usages.contains(MOUSE)
+                    || usages.contains(DIGITIZER)
+                    || usages.contains(PEN)
+                    || usages.contains(TOUCH_SCREEN)
+                    || usages.contains(FINGER);
                 return;
             }
         };
@@ -70,20 +88,40 @@ pub fn layout(descriptor: &[u8]) -> Option<Layout> {
                         at: field.at,
                         size: input.count.min(8) as u8,
                     };
+                    btn_id = input.id;
+                }
+                TIP_SWITCH if input.size == 1 && layout.buttons.size == 0 => {
+                    layout.buttons = Field {
+                        at: field.at,
+                        size: 1,
+                    };
+                    btn_id = input.id;
                 }
                 0x1_0030 if layout.x.size == 0 => {
+                    if layout.buttons.size > 0 && btn_id != input.id {
+                        layout.buttons = Field::default();
+                    }
                     layout.x = field;
                     layout.id = input.id;
-                    layout.most = if input.is_relative() { 0 } else { input.most };
+                    if !input.is_relative() {
+                        layout.most = input.most;
+                        layout.least_x = input.least;
+                    }
                 }
-                0x1_0031 if layout.y.size == 0 => layout.y = field,
+                0x1_0031 if layout.y.size == 0 => {
+                    layout.y = field;
+                    if !input.is_relative() {
+                        layout.most_y = input.most;
+                        layout.least_y = input.least;
+                    }
+                }
                 0x1_0038 if layout.wheel.size == 0 => layout.wheel = field,
                 _ => {}
             }
         }
     })?;
     // Sticks of game controllers also have positions.
-    let usable = layout.most == 0 || mouse;
+    let usable = layout.most == 0 || pointer_device;
     (usable && layout.x.size > 0 && layout.y.size > 0).then_some(layout)
 }
 
@@ -102,16 +140,23 @@ impl Layout {
             }
         };
         let clamp = |value: i32, limit: i32| value.clamp(-limit, limit - 1);
-        let way = |field: Field| -> i16 {
-            match u64::from(self.most) {
+        let way = |field: Field, least: u32, most: u32| -> i16 {
+            let max = if most > 0 { most } else { self.most };
+            match u64::from(max) {
                 0 => clamp(signed(field), 1 << 15) as i16,
-                most => (u64::from(bits(field)).min(most) * POINTER_ABS_MAX as u64 / most) as i16,
+                most => {
+                    let span = most.saturating_sub(u64::from(least)).max(1);
+                    let pos = u64::from(bits(field))
+                        .saturating_sub(u64::from(least))
+                        .min(span);
+                    (pos * POINTER_ABS_MAX as u64 / span) as i16
+                }
             }
         };
         Some(Moved {
             buttons: bits(self.buttons) as u8,
-            x: way(self.x),
-            y: way(self.y),
+            x: way(self.x, self.least_x, self.most),
+            y: way(self.y, self.least_y, self.most_y),
             wheel: clamp(signed(self.wheel), 1 << 7) as i8,
             absolute: self.most > 0,
         })
@@ -181,5 +226,54 @@ pub(crate) mod tests {
             (moved.buttons, moved.x, moved.y, moved.wheel),
             (2, -1, 5, 1)
         );
+    }
+
+    /// USB HID touchscreen (Usage Page 0x0D Digitizers, Touch Screen, Finger, Tip Switch,
+    /// X 0..=1366, Y 0..=768 with independent logical maxima).
+    #[test]
+    fn reads_a_touchscreen() {
+        let descriptor = [
+            0x05, 0x0D, // Usage Page (Digitizers)
+            0x09, 0x04, // Usage (Touch Screen)
+            0xA1, 0x01, // Collection (Application)
+            0x85, 0x01, //   Report ID (1)
+            0x09, 0x22, //   Usage (Finger)
+            0xA1, 0x02, //   Collection (Logical)
+            0x09, 0x42, //     Usage (Tip Switch)
+            0x15, 0x00, //     Logical Minimum (0)
+            0x25, 0x01, //     Logical Maximum (1)
+            0x75, 0x01, //     Report Size (1)
+            0x95, 0x01, //     Report Count (1)
+            0x81, 0x02, //     Input (Data, Var, Abs)
+            0x95, 0x07, //     Report Count (7) padding
+            0x81, 0x03, //     Input (Const, Var, Abs)
+            0x05, 0x01, //     Usage Page (Generic Desktop)
+            0x09, 0x30, //     Usage (X)
+            0x15, 0x00, //     Logical Minimum (0)
+            0x26, 0x56, 0x05, // Logical Maximum (1366)
+            0x75, 0x10, //     Report Size (16)
+            0x95, 0x01, //     Report Count (1)
+            0x81, 0x02, //     Input (Data, Var, Abs)
+            0x09, 0x31, //     Usage (Y)
+            0x26, 0x00, 0x03, // Logical Maximum (768)
+            0x81, 0x02, //     Input (Data, Var, Abs)
+            0xC0, //   End Collection
+            0xC0, // End Collection
+        ];
+        let touch = layout(&descriptor).unwrap();
+        assert_eq!(touch.id, 1);
+        assert_eq!(touch.most, 1366);
+        assert_eq!(touch.most_y, 768);
+        // Touch down at exact center (683, 384).
+        let report = [1, 0x01, 0xAB, 0x02, 0x80, 0x01];
+        let moved = touch.read(&report).unwrap();
+        assert_eq!(moved.buttons, 1);
+        assert!(moved.absolute);
+        let max = POINTER_ABS_MAX as i16;
+        assert!((moved.x - max / 2).abs() <= 1);
+        assert!((moved.y - max / 2).abs() <= 1);
+        // Touch up at bottom-right (1366, 768).
+        let up = touch.read(&[1, 0x00, 0x56, 0x05, 0x00, 0x03]).unwrap();
+        assert_eq!((up.buttons, up.x, up.y), (0, max, max));
     }
 }

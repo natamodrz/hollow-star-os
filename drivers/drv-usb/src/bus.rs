@@ -490,7 +490,7 @@ impl<H: Host> Bus<H> {
             // protocol). Otherwise the simple reports that all keyboards and mice have.
             let mut protocol = BOOT_PROTOCOL;
             if let Kind::Reports(mouse, buttons) = &mut kind {
-                let mut descriptor = [0; 512];
+                let mut descriptor = [0; 1024];
                 let request = [
                     GET | TO_INTERFACE,
                     GET_DESCRIPTOR,
@@ -499,7 +499,7 @@ impl<H: Host> Bus<H> {
                     number,
                     0,
                     0,
-                    2,
+                    4,
                 ];
                 if self.host.request(control, request, &mut descriptor).is_ok() {
                     // Without the simple reports, only tablets are used.

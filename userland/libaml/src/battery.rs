@@ -17,6 +17,8 @@ const PREPARE_MS: u64 = 1_000;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Status {
     pub present: bool,
+    /// Number of batteries currently present (`0..=4`; changes on hot-plug docks).
+    pub count: u8,
     pub percent: u8,
     pub charging: bool,
     /// Connected to the mains.
@@ -43,12 +45,22 @@ impl Batteries {
             supplies: aml.find_devices(POWER_SUPPLY),
             trouble: None,
         };
-        let mut node = found.batteries[0]?;
-        // Code for the parents comes first.
-        let mut parents = [0; 8];
-        for parent in &mut parents {
-            node = aml.parent(node);
-            *parent = node;
+        let _ = found.batteries[0]?;
+        // Collect unique ancestors of all discovered batteries (including hot-plug dock bays).
+        let mut parents = [0u16; 16];
+        let mut parent_count = 0usize;
+        for mut node in found.batteries.into_iter().flatten() {
+            let mut chain = [0u16; 8];
+            for slot in &mut chain {
+                node = aml.parent(node);
+                *slot = node;
+            }
+            for ancestor in chain.into_iter().rev().filter(|p| *p != 0) {
+                if parent_count < parents.len() && !parents[..parent_count].contains(&ancestor) {
+                    parents[parent_count] = ancestor;
+                    parent_count += 1;
+                }
+            }
         }
         let controllers = aml.find_devices(CONTROLLER);
         let answer = core::mem::replace(&mut aml.limit, PREPARE_MS);
@@ -60,8 +72,8 @@ impl Batteries {
             }
         };
         ready(aml);
-        for parent in parents.into_iter().rev().filter(|parent| *parent != 0) {
-            match aml.evaluate(parent, b"_INI", &[]) {
+        for parent in &parents[..parent_count] {
+            match aml.evaluate(*parent, b"_INI", &[]) {
                 Err(Error {
                     problem: Problem::Missing,
                     at: 0,
@@ -106,6 +118,8 @@ impl Batteries {
                     }
                 },
             };
+            let unit = aml.field(list, first - 1).unwrap_or(0);
+            let design_mv = aml.field(list, first + 3).unwrap_or(0);
             let sizes = [aml.field(list, first + 1), aml.field(list, first)];
             let full = sizes.into_iter().flatten().find(|size| *size > 0);
             let now = match aml.evaluate(battery, b"_BST", &[]) {
@@ -117,12 +131,22 @@ impl Batteries {
             };
             if let (Some(full), Some(left)) = (full, aml.field(now, 2)) {
                 status.present = true;
-                charge += left;
-                capacity += full;
+                status.count = status.count.saturating_add(1);
+                // Convert mAh (unit == 1) to mWh when design voltage is known so mixed batteries
+                // (e.g. tablet + detachable dock battery) combine accurately.
+                let (scaled_left, scaled_full) = if unit == 1 && design_mv > 0 {
+                    (left * design_mv / 1000, full * design_mv / 1000)
+                } else {
+                    (left, full)
+                };
+                charge += scaled_left;
+                capacity += scaled_full;
                 let state = aml.field(now, 0).unwrap_or(0);
                 status.charging |= state & CHARGING != 0;
-                let voltage = aml.field(now, 3).unwrap_or(0);
-                status.millivolts = voltage.try_into().unwrap_or(0);
+                let voltage: u16 = aml.field(now, 3).unwrap_or(0).try_into().unwrap_or(0);
+                if voltage > 0 {
+                    status.millivolts = voltage;
+                }
             }
         }
         let percent = (charge * 100).checked_div(capacity);
@@ -235,6 +259,7 @@ pub(crate) mod tests {
         assert!(aml.machine.1 < 2 * PREPARE_MS);
         let full = Status {
             present: true,
+            count: 1,
             percent: 75,
             charging: true,
             external: true,

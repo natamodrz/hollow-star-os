@@ -190,6 +190,17 @@ pub const MSG_GPU_CURSOR: u64 = 0x915;
 /// Adjusts power profile, fan target, VSync override, or clock offsets ([`GpuControlPacket`]).
 /// Administrator / system (`process_user == 0`) only.
 pub const MSG_GPU_CONTROL: u64 = 0x916;
+/// Creates a per-client 3D/compute context on `svc.gpu` ([`GpuContextPacket`]).
+/// When [`GPU_CTX_HOST3D`] is set, `shm_id` carries a `delta_abi::host_3d` command ring.
+pub const MSG_GPU_CTX_CREATE: u64 = 0x917;
+/// Destroys a previously created context ([`GpuContextPacket`]). Driver checks `sender_pid`.
+pub const MSG_GPU_CTX_DESTROY: u64 = 0x918;
+/// Submits a raw command buffer in `Shm` to `svc.gpu` ([`GpuSubmitPacket`]).
+pub const MSG_GPU_SUBMIT: u64 = 0x919;
+/// Polls or waits for a submitted fence to complete ([`GpuFencePacket`]).
+pub const MSG_GPU_WAIT_FENCE: u64 = 0x91A;
+/// Allocates, imports from `Shm`, or frees a GPU buffer object ([`GpuBoPacket`]).
+pub const MSG_GPU_BO: u64 = 0x91B;
 
 /// [`GpuAdapterPacket::caps`] bitmask: driver supports display mode setting (`MSG_GPU_SET_MODE`).
 pub const GPU_CAP_MODES: u32 = 1 << 0;
@@ -432,5 +443,97 @@ pub struct GpuControlPacket {
     pub _pad: u8,
     pub core_offset_mhz: i16,
     pub mem_offset_mhz: i16,
+    pub status: i32,
+}
+
+/// [`GpuContextPacket::flags`] bits.
+/// Context uses a `delta_abi::host_3d` ring buffer in `shm_id` (GLES1/GLES2/OpenCL/virgl).
+pub const GPU_CTX_HOST3D: u32 = 1 << 0;
+/// Context submits raw vendor/Gallium 3D command buffers via [`MSG_GPU_SUBMIT`].
+pub const GPU_CTX_RAW_3D: u32 = 1 << 1;
+/// Context submits compute command buffers via [`MSG_GPU_SUBMIT`].
+pub const GPU_CTX_COMPUTE: u32 = 1 << 2;
+
+/// [`GpuSubmitPacket::flags`] bits.
+/// Block until the GPU finishes this submission before replying.
+pub const GPU_SUBMIT_SYNC: u32 = 1 << 0;
+/// Route command buffer to the compute queue/ring.
+pub const GPU_SUBMIT_COMPUTE: u32 = 1 << 1;
+
+/// [`GpuBoPacket::op`] values.
+pub const GPU_BO_ALLOC: u8 = 1;
+pub const GPU_BO_IMPORT_SHM: u8 = 2;
+pub const GPU_BO_FREE: u8 = 3;
+
+/// [`GpuBoPacket::usage`] bitmask.
+pub const GPU_BO_VERTEX: u8 = 1 << 0;
+pub const GPU_BO_TEXTURE: u8 = 1 << 1;
+pub const GPU_BO_RENDER_TARGET: u8 = 1 << 2;
+pub const GPU_BO_COMPUTE: u8 = 1 << 3;
+
+/// Request/reply for [`MSG_GPU_CTX_CREATE`] and [`MSG_GPU_CTX_DESTROY`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuContextPacket {
+    /// Context handle assigned by the driver (`> 0`).
+    pub ctx_id: u32,
+    /// Shared memory ID for [`GPU_CTX_HOST3D`] ring (`0` if unused).
+    pub shm_id: u32,
+    /// Context flags (`GPU_CTX_*`).
+    pub flags: u32,
+    /// Reply: supported feature bits (`host_3d::FEATURES` or driver-defined).
+    pub features: u32,
+    /// `0` on success, or negative errno.
+    pub status: i32,
+}
+
+/// Request/reply for [`MSG_GPU_SUBMIT`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuSubmitPacket {
+    pub ctx_id: u32,
+    /// Shared memory containing the command stream (authorised via `shm_allow_port`).
+    pub cmd_shm_id: u32,
+    pub cmd_offset: u32,
+    pub cmd_bytes: u32,
+    /// Optional render-target / output `Shm` ID (`0` if none).
+    pub target_shm_id: u32,
+    /// Submission flags (`GPU_SUBMIT_*`).
+    pub flags: u32,
+    /// Reply: fence token to pass to [`MSG_GPU_WAIT_FENCE`].
+    pub fence_id: u32,
+    /// `0` on success, or negative errno.
+    pub status: i32,
+}
+
+/// Request/reply for [`MSG_GPU_WAIT_FENCE`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuFencePacket {
+    pub ctx_id: u32,
+    pub fence_id: u32,
+    /// `0` = non-blocking poll (`-EAGAIN` if busy), `u32::MAX` = wait indefinitely.
+    pub timeout_ms: u32,
+    /// `0` = signaled, `-EAGAIN` = still busy / timed out, negative errno on fault.
+    pub status: i32,
+}
+
+/// Request/reply for [`MSG_GPU_BO`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuBoPacket {
+    /// Operation (`GPU_BO_*`).
+    pub op: u8,
+    /// Usage hints (`GPU_BO_VERTEX | ...`).
+    pub usage: u8,
+    pub _pad: u16,
+    pub ctx_id: u32,
+    /// Driver-assigned buffer object handle (`> 0`).
+    pub handle: u32,
+    /// Backing `Shm` ID (for `GPU_BO_IMPORT_SHM`, or CPU-mappable `Shm` returned by `ALLOC`).
+    pub shm_id: u32,
+    /// Size in bytes.
+    pub size: u32,
+    /// `0` on success, or negative errno.
     pub status: i32,
 }

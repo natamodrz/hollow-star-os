@@ -100,6 +100,19 @@ assert_layout! {
         mask 0, power_profile 4, fan_percent 5, vsync_override 6, _pad 7, core_offset_mhz 8,
         mem_offset_mhz 10, status 12
     }
+    crate::gpu::GpuContextPacket, 20 {
+        ctx_id 0, shm_id 4, flags 8, features 12, status 16
+    }
+    crate::gpu::GpuSubmitPacket, 32 {
+        ctx_id 0, cmd_shm_id 4, cmd_offset 8, cmd_bytes 12, target_shm_id 16, flags 20,
+        fence_id 24, status 28
+    }
+    crate::gpu::GpuFencePacket, 16 {
+        ctx_id 0, fence_id 4, timeout_ms 8, status 12
+    }
+    crate::gpu::GpuBoPacket, 24 {
+        op 0, usage 1, _pad 2, ctx_id 4, handle 8, shm_id 12, size 16, status 20
+    }
     crate::power::PowerStatusPacket, 8 {
         present 0, gauge 1, percent 2, flags 3, millivolts 4, i2c_addr 6, _pad 7
     }

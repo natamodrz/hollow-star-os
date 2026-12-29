@@ -3,10 +3,12 @@
 //! Licensed under LGPL-2.1-or-later as part of `libdelta`.
 
 use delta_abi::gpu::{
-    GPU_CURSOR_IMAGE, GPU_CURSOR_MOVE, GpuAdapterPacket, GpuControlPacket, GpuCursorPacket,
-    GpuDisplayMode, GpuModeListPacket, GpuModePacket, GpuPresentPacket, GpuTelemetryPacket,
-    MSG_GPU_ADAPTER, MSG_GPU_CONTROL, MSG_GPU_CURSOR, MSG_GPU_MODES, MSG_GPU_PRESENT,
-    MSG_GPU_SET_MODE, MSG_GPU_TELEMETRY,
+    GPU_BO_ALLOC, GPU_BO_FREE, GPU_BO_IMPORT_SHM, GPU_CURSOR_IMAGE, GPU_CURSOR_MOVE,
+    GpuAdapterPacket, GpuBoPacket, GpuContextPacket, GpuControlPacket, GpuCursorPacket,
+    GpuDisplayMode, GpuFencePacket, GpuModeListPacket, GpuModePacket, GpuPresentPacket,
+    GpuSubmitPacket, GpuTelemetryPacket, MSG_GPU_ADAPTER, MSG_GPU_BO, MSG_GPU_CONTROL,
+    MSG_GPU_CTX_CREATE, MSG_GPU_CTX_DESTROY, MSG_GPU_CURSOR, MSG_GPU_MODES, MSG_GPU_PRESENT,
+    MSG_GPU_SET_MODE, MSG_GPU_SUBMIT, MSG_GPU_TELEMETRY, MSG_GPU_WAIT_FENCE,
 };
 use delta_abi::{SVC_GPU, errno, pack_msg, unpack_msg};
 
@@ -177,4 +179,139 @@ pub fn control(req: &GpuControlPacket) -> Result<GpuControlPacket> {
         return Err(pkt.status as isize);
     }
     Ok(pkt)
+}
+
+/// Creates a 3D/compute context on `svc.gpu`. If `shm_id != 0` (e.g. `GPU_CTX_HOST3D`),
+/// authorises `gpu_port` to map `shm_id` automatically.
+pub fn ctx_create_on(gpu_port: usize, shm_id: u32, flags: u32) -> Result<GpuContextPacket> {
+    if shm_id != 0 {
+        let _ = shm_allow_port(shm_id as usize, gpu_port);
+    }
+    let req = GpuContextPacket {
+        ctx_id: 0,
+        shm_id,
+        flags,
+        features: 0,
+        status: 0,
+    };
+    let reply = port_call(gpu_port, &pack_msg(MSG_GPU_CTX_CREATE, &req))?;
+    let pkt: GpuContextPacket = unpack_msg(&reply).ok_or(errno::ENOSYS)?;
+    if pkt.status < 0 {
+        return Err(pkt.status as isize);
+    }
+    if pkt.ctx_id == 0 {
+        return Err(errno::EINVAL);
+    }
+    Ok(pkt)
+}
+
+/// Destroys a previously created 3D/compute context on `svc.gpu`.
+pub fn ctx_destroy_on(gpu_port: usize, ctx_id: u32) -> Result<()> {
+    let req = GpuContextPacket {
+        ctx_id,
+        ..Default::default()
+    };
+    let reply = port_call(gpu_port, &pack_msg(MSG_GPU_CTX_DESTROY, &req))?;
+    let pkt: GpuContextPacket = unpack_msg(&reply).ok_or(errno::ENOSYS)?;
+    if pkt.status < 0 {
+        return Err(pkt.status as isize);
+    }
+    Ok(())
+}
+
+/// Submits a raw command buffer in `req.cmd_shm_id` to `svc.gpu`, returning the fence token.
+pub fn submit_on(gpu_port: usize, req: &GpuSubmitPacket) -> Result<u32> {
+    let _ = shm_allow_port(req.cmd_shm_id as usize, gpu_port);
+    if req.target_shm_id != 0 {
+        let _ = shm_allow_port(req.target_shm_id as usize, gpu_port);
+    }
+    let reply = port_call(gpu_port, &pack_msg(MSG_GPU_SUBMIT, req))?;
+    let pkt: GpuSubmitPacket = unpack_msg(&reply).ok_or(errno::ENOSYS)?;
+    if pkt.status < 0 {
+        return Err(pkt.status as isize);
+    }
+    Ok(pkt.fence_id)
+}
+
+/// Polls (`timeout_ms == 0`) or waits for `fence_id` on `ctx_id` to signal.
+pub fn wait_fence_on(gpu_port: usize, ctx_id: u32, fence_id: u32, timeout_ms: u32) -> Result<()> {
+    let req = GpuFencePacket {
+        ctx_id,
+        fence_id,
+        timeout_ms,
+        status: 0,
+    };
+    let reply = port_call(gpu_port, &pack_msg(MSG_GPU_WAIT_FENCE, &req))?;
+    let pkt: GpuFencePacket = unpack_msg(&reply).ok_or(errno::ENOSYS)?;
+    if pkt.status < 0 {
+        return Err(pkt.status as isize);
+    }
+    Ok(())
+}
+
+/// Allocates a GPU buffer object of `size` bytes on `ctx_id`.
+pub fn bo_alloc_on(gpu_port: usize, ctx_id: u32, size: u32, usage: u8) -> Result<GpuBoPacket> {
+    let req = GpuBoPacket {
+        op: GPU_BO_ALLOC,
+        usage,
+        _pad: 0,
+        ctx_id,
+        handle: 0,
+        shm_id: 0,
+        size,
+        status: 0,
+    };
+    let reply = port_call(gpu_port, &pack_msg(MSG_GPU_BO, &req))?;
+    let pkt: GpuBoPacket = unpack_msg(&reply).ok_or(errno::ENOSYS)?;
+    if pkt.status < 0 {
+        return Err(pkt.status as isize);
+    }
+    Ok(pkt)
+}
+
+/// Imports an existing `Shm` buffer (`shm_id`, `size` bytes) as a GPU buffer object on `ctx_id`.
+pub fn bo_import_shm_on(
+    gpu_port: usize,
+    ctx_id: u32,
+    shm_id: u32,
+    size: u32,
+    usage: u8,
+) -> Result<GpuBoPacket> {
+    let _ = shm_allow_port(shm_id as usize, gpu_port);
+    let req = GpuBoPacket {
+        op: GPU_BO_IMPORT_SHM,
+        usage,
+        _pad: 0,
+        ctx_id,
+        handle: 0,
+        shm_id,
+        size,
+        status: 0,
+    };
+    let reply = port_call(gpu_port, &pack_msg(MSG_GPU_BO, &req))?;
+    let pkt: GpuBoPacket = unpack_msg(&reply).ok_or(errno::ENOSYS)?;
+    if pkt.status < 0 {
+        return Err(pkt.status as isize);
+    }
+    Ok(pkt)
+}
+
+/// Frees a GPU buffer object `handle` on `ctx_id`.
+pub fn bo_free_on(gpu_port: usize, ctx_id: u32, handle: u32) -> Result<()> {
+    let req = GpuBoPacket {
+        op: GPU_BO_FREE,
+        usage: 0,
+        _pad: 0,
+        ctx_id,
+        handle,
+        shm_id: 0,
+        size: 0,
+        status: 0,
+    };
+    let reply = port_call(gpu_port, &pack_msg(MSG_GPU_BO, &req))?;
+    let pkt: GpuBoPacket = unpack_msg(&reply).ok_or(errno::ENOSYS)?;
+    if pkt.status < 0 {
+        return Err(pkt.status as isize);
+    }
+    Ok(())
 }

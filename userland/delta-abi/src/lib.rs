@@ -3232,6 +3232,45 @@ mod tests {
         let tmsg = pack_msg(gpu::MSG_GPU_TELEMETRY, &telem);
         let tdec: gpu::GpuTelemetryPacket = unpack_msg(&tmsg).expect("unpack GpuTelemetryPacket");
         assert_eq!(tdec, telem);
+
+        let ctx = gpu::GpuContextPacket {
+            ctx_id: 7,
+            shm_id: 42,
+            flags: gpu::GPU_CTX_HOST3D | gpu::GPU_CTX_COMPUTE,
+            features: host_3d::SHADERS | host_3d::COMPUTE,
+            status: 0,
+        };
+        let cmsg = pack_msg(gpu::MSG_GPU_CTX_CREATE, &ctx);
+        let cdec: gpu::GpuContextPacket = unpack_msg(&cmsg).expect("unpack GpuContextPacket");
+        assert_eq!(cdec, ctx);
+
+        let sub = gpu::GpuSubmitPacket {
+            ctx_id: 7,
+            cmd_shm_id: 99,
+            cmd_offset: 64,
+            cmd_bytes: 512,
+            target_shm_id: 100,
+            flags: gpu::GPU_SUBMIT_SYNC,
+            fence_id: 1234,
+            status: 0,
+        };
+        let smsg = pack_msg(gpu::MSG_GPU_SUBMIT, &sub);
+        let sdec: gpu::GpuSubmitPacket = unpack_msg(&smsg).expect("unpack GpuSubmitPacket");
+        assert_eq!(sdec, sub);
+
+        let bo = gpu::GpuBoPacket {
+            op: gpu::GPU_BO_IMPORT_SHM,
+            usage: gpu::GPU_BO_VERTEX | gpu::GPU_BO_COMPUTE,
+            _pad: 0,
+            ctx_id: 7,
+            handle: 3,
+            shm_id: 99,
+            size: 65536,
+            status: 0,
+        };
+        let bmsg = pack_msg(gpu::MSG_GPU_BO, &bo);
+        let bdec: gpu::GpuBoPacket = unpack_msg(&bmsg).expect("unpack GpuBoPacket");
+        assert_eq!(bdec, bo);
     }
 
     #[test]

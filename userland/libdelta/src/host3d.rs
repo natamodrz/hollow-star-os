@@ -4,13 +4,14 @@
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use delta_abi::gpu::{GPU_CAP_3D, GPU_CTX_HOST3D};
 use delta_abi::host_3d::{
     COMMANDS, COMPUTE, COMPUTE_READ, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, PICTURE, PLACE,
     PROGRAM, Painter, READ, READ_PART, READY, STATUS, SUBMITTED,
 };
 use delta_abi::{HostMemory, MSG_HOST_3D, SVC_HOST, host_gpu, pack_msg};
 
-use crate::{Shm, port_send, service_lookup, sleep_ms, uptime_ms, yield_now};
+use crate::{Shm, gpu, port_send, service_lookup, sleep_ms, uptime_ms, yield_now};
 
 /// For the first answer. It takes about 30 ms.
 const START_MS: u64 = 400;
@@ -21,7 +22,7 @@ const COMPILER_MS: u64 = 20_000;
 /// The same for a program with kernels, which can compute for a long time.
 const COMPUTE_MS: u64 = 300_000;
 
-/// Where one program draws.
+/// Where one program draws (either on an external `svc.gpu` driver or on the VM host GPU).
 pub struct Host3d {
     memory: Shm,
     half: usize,
@@ -29,11 +30,51 @@ pub struct Host3d {
     used: usize,
     works: bool,
     patience: u64,
+    /// `(gpu_port, ctx_id)` when backed by an external `svc.gpu` driver instead of `svc.host`.
+    gpu_ctx: Option<(usize, u32)>,
 }
 
 impl Host3d {
-    /// Returns `None` where no other computer can draw. The picture has at most `pixels` pixels.
+    /// Opens a hardware 3D/compute command ring for up to `pixels` pixels.
+    ///
+    /// Prefers an external `svc.gpu` driver advertising [`GPU_CAP_3D`], and falls back
+    /// automatically to `svc.host` (Hollow Star VM Metal GPU) if none is present.
     pub fn open(pixels: usize) -> Option<Self> {
+        Self::open_gpu(pixels).or_else(|| Self::open_host(pixels))
+    }
+
+    fn open_gpu(pixels: usize) -> Option<Self> {
+        let port = gpu::port().ok()?;
+        let adapter = gpu::adapter_on(port).ok()?;
+        if adapter.caps & GPU_CAP_3D == 0 {
+            return None;
+        }
+        let memory = Shm::new(PICTURE + pixels.checked_mul(4)?).ok()?;
+        let host = Self {
+            memory,
+            half: 0,
+            used: 0,
+            works: true,
+            patience: PATIENCE_MS,
+            gpu_ctx: None,
+        };
+        for (i, word) in MAGIC.into_iter().enumerate() {
+            host.word(i).store(word, Ordering::Relaxed);
+        }
+        let ctx = gpu::ctx_create_on(port, host.memory.id() as u32, GPU_CTX_HOST3D).ok()?;
+        let mut host = host;
+        host.gpu_ctx = Some((port, ctx.ctx_id));
+        let start = uptime_ms();
+        while host.word(READY).load(Ordering::Acquire) != 1 {
+            if uptime_ms() - start > START_MS {
+                return None;
+            }
+            sleep_ms(5);
+        }
+        Some(host)
+    }
+
+    fn open_host(pixels: usize) -> Option<Self> {
         let port = service_lookup(SVC_HOST).ok()?;
         let memory = Shm::new(PICTURE + pixels.checked_mul(4)?).ok()?;
         memory.allow(port).ok()?;
@@ -43,6 +84,7 @@ impl Host3d {
             used: 0,
             works: true,
             patience: PATIENCE_MS,
+            gpu_ctx: None,
         };
         for (i, word) in MAGIC.into_iter().enumerate() {
             host.word(i).store(word, Ordering::Relaxed);
@@ -60,6 +102,11 @@ impl Host3d {
             sleep_ms(5);
         }
         Some(host)
+    }
+
+    /// Whether this 3D context is backed by an external `svc.gpu` driver (rather than `svc.host`).
+    pub fn is_external_gpu(&self) -> bool {
+        self.gpu_ctx.is_some()
     }
 
     /// What the other side can do besides the first commands, as [`FEATURES`].
@@ -195,6 +242,9 @@ impl Host3d {
 impl Drop for Host3d {
     fn drop(&mut self) {
         self.word(ENDED).store(1, Ordering::SeqCst);
+        if let Some((port, ctx_id)) = self.gpu_ctx {
+            let _ = gpu::ctx_destroy_on(port, ctx_id);
+        }
     }
 }
 

@@ -32,6 +32,7 @@ pub enum Kind {
     Driver,
     Package,
     Update,
+    Catalog,
 }
 
 impl Kind {
@@ -40,6 +41,7 @@ impl Kind {
             Self::Driver => "Hollow Star OS driver\n",
             Self::Package => "Hollow Star OS package\n",
             Self::Update => "Hollow Star OS update\n",
+            Self::Catalog => "Hollow Star OS catalog\n",
         }
     }
 }

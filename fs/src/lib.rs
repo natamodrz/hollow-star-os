@@ -9,6 +9,7 @@ pub mod audio;
 pub mod batch;
 pub mod deltafs;
 pub mod disk;
+pub mod drivers;
 pub mod ext2;
 pub mod fat32;
 pub mod install;

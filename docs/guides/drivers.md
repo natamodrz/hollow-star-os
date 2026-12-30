@@ -119,11 +119,26 @@ sudo guard developer on
 There is no way to start a driver without a signature, also not in developer mode. For a test with
 QEMU, a bundle that is not in a package gets its file with `python3 tools/sign.py driver <Name>.dkex`.
 
-Drivers live in their own repository, `~/project/hollow-star-drivers` (example `drv-edu` for
-`qemu -device edu`): `./build.sh` builds every `drv-*` folder for both architectures against the
-system sources (`HOLLOW_STAR_OS`, default `../hollow-star-os`) and writes
-`target/<Name>-<arch>.hspkg`. Only important drivers (disks, screen, input, USB, sound, network)
-and the user's own stay in `drivers/` here.
+Drivers live in their own repository, `~/project/hollow-star-drivers`, organized by device type,
+vendor and product:
+
+```text
+hollow-star-drivers/
+├── catalog.txt                         # PCI/USB ID -> package name & GitHub Release URL
+├── tools/                              # build & Ed25519 sign scripts
+└── <device>/<vendor>/<product>/        # e.g. gpu/nvidia/<product>, wifi/intel/<product>, modem/...
+    ├── src/                            # driver source (built against HOLLOW_STAR_OS)
+    ├── LICENCE                         # driver license (MIT / BSD / GPL-3.0)
+    └── manifest / firmware metadata    # match= PCI/USB IDs; optional pinned firmware URL + SHA-256 + LICENCE.*
+```
+
+- **Git holds source code and metadata only** (no compiled binaries and no large vendor firmware blobs
+  in Git history).
+- **GitHub Releases** of `hollow-star-drivers` hold the compiled, Ed25519-signed `.hspkg` and `.dkex`
+  artifacts (with any redistributable `/system/firmware/<vendor>/<name>` blobs and vendor `LICENCE.*`
+  bundled into the `.hspkg` at build time).
+- Only core boot/bring-up drivers (disks, screen, input, USB, sound, basic Ethernet) stay in
+  `drivers/` in `hollow-star-os`.
 
 ### 4. Porting from Linux
 

@@ -155,6 +155,65 @@ pub fn pci_devices(out: &mut [delta_abi::PciDeviceInfo]) -> Result<usize> {
     unsafe { syscall(SyscallId::PciDevices, args) }
 }
 
+/// A connected USB device reported by `svc.usb`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbDevice {
+    pub vendor: u16,
+    pub product: u16,
+    pub class: u8,
+}
+
+/// Lists connected USB devices from `svc.usb`. Returns how many were written.
+pub fn usb_devices(out: &mut [UsbDevice]) -> usize {
+    let Ok(port) = service_lookup(delta_abi::SVC_USB) else {
+        return 0;
+    };
+    let mut written = 0;
+    for line in 0..=u8::MAX {
+        if written >= out.len() {
+            break;
+        }
+        let mut req = delta_abi::KbdDiagPacket::empty();
+        req.line = line;
+        let reply = port_call(port, &delta_abi::pack_msg(delta_abi::MSG_KBD_DIAG, &req));
+        let Some(reply) = reply
+            .ok()
+            .and_then(|msg| delta_abi::unpack_msg::<delta_abi::KbdDiagPacket>(&msg))
+        else {
+            break;
+        };
+        if line >= reply.count {
+            break;
+        }
+        let len = usize::from(reply.len).min(reply.text.len());
+        let Ok(text) = core::str::from_utf8(&reply.text[..len]) else {
+            continue;
+        };
+        // Format from drv-usb: "device <vendor:04x>:<product:04x> <class> <speed> <mib>"
+        let mut parts = text.split_ascii_whitespace();
+        if parts.next() != Some("device") {
+            continue;
+        }
+        let Some((v, p)) = parts.next().and_then(|id| id.split_once(':')) else {
+            continue;
+        };
+        let Ok(vendor) = u16::from_str_radix(v, 16) else {
+            continue;
+        };
+        let Ok(product) = u16::from_str_radix(p, 16) else {
+            continue;
+        };
+        let class = parts.next().and_then(|c| c.parse::<u8>().ok()).unwrap_or(0);
+        out[written] = UsbDevice {
+            vendor,
+            product,
+            class,
+        };
+        written += 1;
+    }
+    written
+}
+
 /// Sends a [`delta_abi::PciRequest`] for the caller's own assigned PCI device (Standard edition).
 pub fn pci_control(req: &mut delta_abi::PciRequest) -> Result<()> {
     let args = [req as *mut delta_abi::PciRequest as usize, 0, 0, 0];

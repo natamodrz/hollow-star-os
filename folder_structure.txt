@@ -154,6 +154,8 @@ hollow-star-os/
 │       ├── update/           # Updates an installed system, or one in Hollow Star VM, from GitHub, a USB stick or a web server (SHA-256 checked)
 │       ├── app-icons/        # Reads the icons of installed programs (PNG) for the desktop, which starts it
 │       ├── hspkg/            # The command hspkg: lists, checks and installs packages (with packages/src/install.rs)
+│       ├── drivers/          # Program "Drivers" (/system/apps/Drivers.hsapp): autodetects PCI/USB hardware and downloads/installs signed drivers from hollow-star-drivers
+│       ├── drivers-command/  # The command drivers (/system/bin/drivers) for star> and Terminal (with drivers/src/engine.rs)
 │       ├── update-command/   # The command update for star> and the Terminal (with update/src/engine.rs)
 │       ├── packages/         # Installs and removes packages (.hspkg) in /user/apps, /user/sounds, /user/Fonts
 │       └── linux/            # Program "Linux" (package linux-tool): turns on lin-compat, installs and chooses systems, options (draw.rs: what it shows)

@@ -4,6 +4,7 @@
   sign.py keygen [name]              makes a private key and prints the public one
   sign.py public                     prints the public key
   sign.py sums <file>                signs the list of an update (`sums`)
+  sign.py catalog <file>             signs a driver catalog (`catalog.txt`)
   sign.py driver <Name.dkex>         writes <Name.dkex>/Signature for its Info and exec
   sign.py package <file.hspkg>       signs a package (hspkg.py pack does it too)
   sign.py verify <file or folder>    shows who signed one of them
@@ -222,8 +223,11 @@ def verify(path):
         sys.exit(f"{path}: not signed")
     public, signature = map(bytes.fromhex, line)
     if not is_valid(public, message(kind, body), signature):
-        sys.exit(f"{path}: wrong signature")
-    print(f"{path}: signed by {public.hex()}")
+        if kind == "update" and is_valid(public, message("catalog", body), signature):
+            kind = "catalog"
+        else:
+            sys.exit(f"{path}: wrong signature")
+    print(f"{path}: signed by {public.hex()} ({kind})")
 
 
 def main():
@@ -238,6 +242,8 @@ def main():
         print(key_file())
     elif command == "sums" and len(rest) == 1:
         write_file(rest[0], sign_text("update", read_file(rest[0]), needed_key()))
+    elif command == "catalog" and len(rest) == 1:
+        write_file(rest[0], sign_text("catalog", read_file(rest[0]), needed_key()))
     elif command == "driver" and len(rest) == 1:
         folder = rest[0]
         name = os.path.basename(os.path.abspath(folder))

@@ -134,6 +134,8 @@ static UPDATE: &[u8] = include_bytes!(env!("PROGRAM_UPDATE"));
 static PACKAGES: &[u8] = include_bytes!(env!("PROGRAM_PACKAGES"));
 /// Only computers with 64 bits have it, so it is a file of the system.
 const LINUX_TOOL: &str = "/system/bin/linux-tool";
+/// External driver manager stored on the system disk.
+const DRIVERS_TOOL: &str = "/system/apps/Drivers.hsapp/exec";
 
 /// How long a program may take until the screen says that it is starting, and when that ends if
 /// there is no window: it may be one without windows.
@@ -1498,6 +1500,10 @@ impl Desktop {
             "Fonts" => FONTS,
             "Update" => UPDATE,
             "Packages" => PACKAGES,
+            "Drivers" => {
+                file = fs::read(DRIVERS_TOOL)?;
+                &file
+            }
             "Linux" => {
                 file = fs::read(LINUX_TOOL)?;
                 &file

@@ -29,12 +29,13 @@ use crate::sha256;
 pub const MAGIC: &[u8; 8] = b"HSPKG\0\x01\0";
 /// Folders that packages may fill. Drivers ([`EXTENSIONS`]) get the hardware, so the Packages
 /// program asks twice before it installs one.
-pub const PLACES: [&str; 8] = [
+pub const PLACES: [&str; 9] = [
     "/user/apps/",
     "/user/sounds/",
     "/user/Fonts/",
     "/user/tray/",
     "/system/Library/Extensions/",
+    "/system/firmware/",
     "/system/bin/",
     "/system/etc/",
     "/system/tray/",
@@ -489,6 +490,8 @@ mod tests {
         assert!(allowed("/user/apps/hello/data.txt"));
         assert!(allowed("/user/Fonts/My Font.ttf"));
         assert!(allowed("/system/Library/Extensions/Edu.dkex/exec"));
+        assert!(allowed("/system/firmware/nvidia/gsp.bin"));
+        assert!(!allowed("/system/firmware/../apps/Evil"));
         assert!(allowed("/system/bin/bash"));
         assert!(allowed("/system/etc/bash.bashrc"));
         assert!(!allowed("/system/bin/../apps/Evil"));

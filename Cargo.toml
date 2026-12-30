@@ -89,6 +89,8 @@ members = [
     "apps/utilities/app-icons",
     "apps/utilities/hspkg",
     "apps/utilities/packages",
+    "apps/utilities/drivers",
+    "apps/utilities/drivers-command",
     "apps/utilities/linux",
     "apps/utilities/update",
     "apps/utilities/update-command",
@@ -107,7 +109,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.219"
+version = "0.7.220"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

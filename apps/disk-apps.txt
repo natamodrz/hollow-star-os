@@ -18,6 +18,8 @@ sudo /system/bin/sudo
 guard /system/bin/guard
 app-icons /system/bin/app-icons
 hspkg /system/bin/hspkg
+drivers /system/apps/Drivers.hsapp/exec
+drivers-command /system/bin/drivers
 update-command /system/bin/update
 snake /system/apps/Snake.hsapp/exec
 bounce /system/apps/Bounce.hsapp/exec

@@ -116,4 +116,10 @@ assert_layout! {
     crate::power::PowerStatusPacket, 8 {
         present 0, gauge 1, percent 2, flags 3, millivolts 4, i2c_addr 6, _pad 7
     }
+    crate::power::BatteryEntry, 8 {
+        present 0, percent 1, flags 2, _pad 3, millivolts 4, _pad2 6
+    }
+    crate::power::PowerBatteriesPacket, 36 {
+        count 0, external 1, _pad 2, entries 4
+    }
 }

@@ -14,9 +14,10 @@ use libaml::battery::{Batteries, Status};
 use libaml::display::{Change, Displays};
 use libaml::{Aml, Memory, Node, Value};
 use libdelta::delta_abi::power::{
-    BRIGHTNESS_DOWN, BRIGHTNESS_SET, BRIGHTNESS_UP, BrightnessPacket, MSG_POWER_ACK,
-    MSG_POWER_BRIGHTNESS, MSG_POWER_CODE, MSG_POWER_STATUS, POWER_FLAG_CHARGING,
-    POWER_FLAG_EXTERNAL, PowerCodePacket, PowerStatusPacket,
+    BRIGHTNESS_DOWN, BRIGHTNESS_SET, BRIGHTNESS_UP, BatteryEntry, BrightnessPacket, MAX_BATTERIES,
+    MSG_POWER_ACK, MSG_POWER_BATTERIES, MSG_POWER_BRIGHTNESS, MSG_POWER_CODE, MSG_POWER_STATUS,
+    POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerBatteriesPacket, PowerCodePacket,
+    PowerStatusPacket,
 };
 use libdelta::delta_abi::{
     IpcMessage, KbdDiagPacket, MSG_KBD_DIAG, SVC_DESKTOP, SVC_POWER, SVC_SOUNDS, errno, pack_msg,
@@ -154,6 +155,7 @@ fn serve() -> Result<()> {
         if let Ok(msg) = port_recv_timeout(port, EVENT_MS) {
             let reply = match msg.tag {
                 MSG_POWER_STATUS => pack_msg(MSG_POWER_ACK, &packet(&status)),
+                MSG_POWER_BATTERIES => pack_msg(MSG_POWER_ACK, &batteries_packet(&status)),
                 MSG_KBD_DIAG => pack_msg(MSG_POWER_ACK, &problem(&status, aml.skipped)),
                 MSG_POWER_BRIGHTNESS => {
                     let change = unpack_msg(&msg).and_then(|ask: BrightnessPacket| {
@@ -228,6 +230,34 @@ fn packet(status: &Status) -> PowerStatusPacket {
         flags: charging | external,
         millivolts: status.millivolts,
         ..PowerStatusPacket::default()
+    }
+}
+
+fn batteries_packet(status: &Status) -> PowerBatteriesPacket {
+    let external = if status.external {
+        POWER_FLAG_EXTERNAL
+    } else {
+        0
+    };
+    let mut entries = [BatteryEntry::default(); MAX_BATTERIES];
+    for (dst, src) in entries.iter_mut().zip(status.slots) {
+        if src.present {
+            let charging = if src.charging { POWER_FLAG_CHARGING } else { 0 };
+            *dst = BatteryEntry {
+                present: 1,
+                percent: src.percent,
+                flags: charging | external,
+                _pad: 0,
+                millivolts: src.millivolts,
+                _pad2: 0,
+            };
+        }
+    }
+    PowerBatteriesPacket {
+        count: status.count,
+        external: status.external.into(),
+        _pad: [0; 2],
+        entries,
     }
 }
 

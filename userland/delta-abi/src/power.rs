@@ -12,8 +12,14 @@ pub const MSG_POWER_CODE: u64 = 0x880;
 /// Standard only: the brightness of the built-in screen. Request and reply: [`BrightnessPacket`].
 /// The driver also sends it to `svc.desktop` after every change.
 pub const MSG_POWER_BRIGHTNESS: u64 = 0x881;
+/// Standard only: individual status of up to [`MAX_BATTERIES`] ACPI batteries (for dual-battery
+/// and hot-plug detachable laptops). Reply: [`PowerBatteriesPacket`].
+pub const MSG_POWER_BATTERIES: u64 = 0x882;
 /// Reply tag from `drv-power`.
 pub const MSG_POWER_ACK: u64 = 0x8FF;
+
+/// Maximum individual batteries reported in [`PowerBatteriesPacket`].
+pub const MAX_BATTERIES: usize = 4;
 
 /// [`PowerStatusPacket::flags`]: the battery is charging.
 pub const POWER_FLAG_CHARGING: u8 = 1 << 0;
@@ -107,6 +113,33 @@ pub struct BrightnessPacket {
 }
 
 const _: () = assert!(core::mem::size_of::<BrightnessPacket>() == 4);
+
+/// Status of one battery inside [`PowerBatteriesPacket`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatteryEntry {
+    pub present: u8,
+    pub percent: u8,
+    /// `POWER_FLAG_*`.
+    pub flags: u8,
+    pub _pad: u8,
+    pub millivolts: u16,
+    pub _pad2: u16,
+}
+
+/// Reply of [`MSG_POWER_BATTERIES`] (Standard only).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PowerBatteriesPacket {
+    /// Number of batteries currently present (`0..=4`).
+    pub count: u8,
+    /// `1` if external power (AC / USB-C) is connected.
+    pub external: u8,
+    pub _pad: [u8; 2],
+    pub entries: [BatteryEntry; MAX_BATTERIES],
+}
+
+const _: () = assert!(core::mem::size_of::<PowerBatteriesPacket>() <= crate::IPC_MAX_DATA);
 
 /// MAX1704x `SOC` register (`0x04`, big-endian): high byte = whole percent.
 pub fn max1704x_percent(soc: u16) -> u8 {

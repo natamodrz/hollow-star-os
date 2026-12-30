@@ -6,7 +6,8 @@
 use core::fmt::Write as _;
 
 use libdelta::delta_abi::power::{
-    MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL, PowerStatusPacket,
+    MAX_BATTERIES, MSG_POWER_BATTERIES, MSG_POWER_STATUS, POWER_FLAG_CHARGING, POWER_FLAG_EXTERNAL,
+    PowerBatteriesPacket, PowerStatusPacket,
 };
 use libdelta::delta_abi::{IpcMessage, LAUNCH_WARNING, SVC_POWER, unpack_msg};
 use libdelta::{port_call, service_lookup};
@@ -19,10 +20,15 @@ const ORDER: u64 = 20;
 const ICON_W: usize = 29;
 const ICON_H: usize = 16;
 
-fn poll_battery() -> Option<PowerStatusPacket> {
+fn poll_battery() -> Option<(PowerStatusPacket, Option<PowerBatteriesPacket>)> {
     let port = service_lookup(SVC_POWER).ok()?;
     let reply = port_call(port, &IpcMessage::new(MSG_POWER_STATUS)).ok()?;
-    unpack_msg::<PowerStatusPacket>(&reply).filter(|b| b.present != 0)
+    let status = unpack_msg::<PowerStatusPacket>(&reply).filter(|b| b.present != 0)?;
+    let detail = port_call(port, &IpcMessage::new(MSG_POWER_BATTERIES))
+        .ok()
+        .and_then(|r| unpack_msg::<PowerBatteriesPacket>(&r))
+        .filter(|d| d.count > 0);
+    Some((status, detail))
 }
 
 fn put_px(buf: &mut [u32], x: i32, y: i32, argb: u32) {
@@ -109,35 +115,69 @@ fn delta_main() -> usize {
     };
     let _ = settings::load();
     let mut icon = [0u32; ICON_W * ICON_H];
-    let mut last: Option<(u8, u8)> = None;
+    let mut last: Option<(PowerStatusPacket, Option<PowerBatteriesPacket>)> = None;
     let mut warned = false;
     let mut force = true;
+    let mut settings_item: usize = 1;
 
     loop {
         let battery = poll_battery();
-        let key = battery.map(|b| (b.percent, b.flags));
-        if force || key != last {
-            last = key;
+        if force || battery != last {
+            last = battery;
             force = false;
             match battery {
-                Some(b) => {
+                Some((b, detail)) => {
                     render_battery(&b, &mut icon);
                     let mut label = Text::<8>::default();
                     let _ = write!(label, "{}%", b.percent);
-                    let state = if b.flags & POWER_FLAG_CHARGING != 0 {
-                        tr("charging", "ładuje się")
-                    } else if b.flags & POWER_FLAG_EXTERNAL != 0 {
-                        tr("plugged in", "podłączona")
-                    } else {
-                        tr("in use", "w użyciu")
+                    let state_text = |flags: u8| {
+                        if flags & POWER_FLAG_CHARGING != 0 {
+                            tr("charging", "ładuje się")
+                        } else if flags & POWER_FLAG_EXTERNAL != 0 {
+                            tr("plugged in", "podłączona")
+                        } else {
+                            tr("in use", "w użyciu")
+                        }
                     };
-                    let mut line = Text::<40>::default();
-                    let _ = write!(line, "{} {}%, {state}", tr("Battery", "Bateria"), b.percent);
+                    let mut lines = [Text::<40>::default(); MAX_BATTERIES];
+                    let mut line_count = 0usize;
+                    if let Some(d) = detail.filter(|d| d.count > 1) {
+                        for entry in d.entries.iter().filter(|e| e.present != 0) {
+                            if line_count < MAX_BATTERIES {
+                                let num = line_count + 1;
+                                let st = state_text(entry.flags);
+                                let _ = write!(
+                                    lines[line_count],
+                                    "{} {}: {}%, {st}",
+                                    tr("Battery", "Bateria"),
+                                    num,
+                                    entry.percent
+                                );
+                                line_count += 1;
+                            }
+                        }
+                    }
+                    if line_count == 0 {
+                        let st = state_text(b.flags);
+                        let _ = write!(
+                            lines[0],
+                            "{} {}%, {st}",
+                            tr("Battery", "Bateria"),
+                            b.percent
+                        );
+                        line_count = 1;
+                    }
                     let cfg = tr("Power settings", "Ustawienia zasilania");
+                    settings_item = line_count;
+                    let mut items: [&str; MAX_BATTERIES + 1] = [""; MAX_BATTERIES + 1];
+                    for (i, line) in lines[..line_count].iter().enumerate() {
+                        items[i] = line;
+                    }
+                    items[line_count] = cfg;
                     let _ = tray.update(
                         Some((&icon, ICON_W as u32, ICON_H as u32)),
                         &label,
-                        &[&line, cfg],
+                        &items[..=line_count],
                     );
 
                     const LOW: u8 = 10;
@@ -164,7 +204,7 @@ fn delta_main() -> usize {
                 let _ = settings::load();
                 force = true;
             }
-            Some(TrayEvent::Menu(1)) => {
+            Some(TrayEvent::Menu(i)) if i == settings_item => {
                 let _ = client::open_path(0, "Settings:Power");
             }
             _ => {}

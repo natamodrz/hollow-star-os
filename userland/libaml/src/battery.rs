@@ -15,6 +15,14 @@ const UNKNOWN: u64 = 0xFFFF_FFFF;
 const PREPARE_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BatterySlot {
+    pub present: bool,
+    pub percent: u8,
+    pub charging: bool,
+    pub millivolts: u16,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Status {
     pub present: bool,
     /// Number of batteries currently present (`0..=4`; changes on hot-plug docks).
@@ -24,6 +32,8 @@ pub struct Status {
     /// Connected to the mains.
     pub external: bool,
     pub millivolts: u16,
+    /// Individual status of each ACPI battery bay (`0..4`).
+    pub slots: [BatterySlot; 4],
     /// Method that did not work, and why.
     pub trouble: Option<(&'static [u8; 4], Error)>,
 }
@@ -91,7 +101,10 @@ impl Batteries {
     pub fn status(&self, aml: &mut Aml<impl Machine>) -> Status {
         let mut status = Status::default();
         let (mut charge, mut capacity) = (0, 0);
-        for battery in self.batteries.into_iter().flatten() {
+        for (slot_index, battery) in self.batteries.into_iter().enumerate() {
+            let Some(battery) = battery else {
+                continue;
+            };
             let here = match aml.evaluate(battery, b"_STA", &[]) {
                 Ok(value) => aml.number(value).is_ok_and(|state| state & PRESENT != 0),
                 // Without this method, it is always there.
@@ -142,11 +155,21 @@ impl Batteries {
                 charge += scaled_left;
                 capacity += scaled_full;
                 let state = aml.field(now, 0).unwrap_or(0);
-                status.charging |= state & CHARGING != 0;
+                let is_charging = state & CHARGING != 0;
+                status.charging |= is_charging;
                 let voltage: u16 = aml.field(now, 3).unwrap_or(0).try_into().unwrap_or(0);
                 if voltage > 0 {
                     status.millivolts = voltage;
                 }
+                let own_percent = (left * 100)
+                    .checked_div(full)
+                    .map_or(0, |p| p.min(100) as u8);
+                status.slots[slot_index] = BatterySlot {
+                    present: true,
+                    percent: own_percent,
+                    charging: is_charging,
+                    millivolts: voltage,
+                };
             }
         }
         let percent = (charge * 100).checked_div(capacity);
@@ -264,6 +287,17 @@ pub(crate) mod tests {
             charging: true,
             external: true,
             millivolts: 11_100,
+            slots: [
+                BatterySlot {
+                    present: true,
+                    percent: 75,
+                    charging: true,
+                    millivolts: 11_100,
+                },
+                BatterySlot::default(),
+                BatterySlot::default(),
+                BatterySlot::default(),
+            ],
             trouble: None,
         };
         // The memory must not run out.

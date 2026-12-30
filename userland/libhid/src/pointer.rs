@@ -22,6 +22,8 @@ pub struct Layout {
     /// Smallest X and Y logical values (non-zero on some digitizers).
     pub least_x: u32,
     pub least_y: u32,
+    /// `true` for HID Digitizers / Touchscreens (Usage Page `0x0D`).
+    pub is_touch: bool,
 }
 
 /// What [`Layout::read`] finds in a report.
@@ -33,6 +35,7 @@ pub struct Moved {
     pub y: i16,
     pub wheel: i8,
     pub absolute: bool,
+    pub is_touch: bool,
 }
 
 /// The boot report: buttons, then 8 bits each for x, y and the wheel.
@@ -46,6 +49,7 @@ pub const BOOT: Layout = Layout {
     most_y: 0,
     least_x: 0,
     least_y: 0,
+    is_touch: false,
 };
 
 /// Usage of mice, tablets that act as a mouse, and USB HID touchscreens / digitizers.
@@ -68,11 +72,12 @@ pub fn layout(descriptor: &[u8]) -> Option<Layout> {
             Part::Input(input) if !input.is_constant() => input,
             Part::Input(_) => return,
             Part::Group(usages) => {
-                pointer_device |= usages.contains(MOUSE)
-                    || usages.contains(DIGITIZER)
+                let digitizer = usages.contains(DIGITIZER)
                     || usages.contains(PEN)
                     || usages.contains(TOUCH_SCREEN)
                     || usages.contains(FINGER);
+                layout.is_touch |= digitizer;
+                pointer_device |= usages.contains(MOUSE) || digitizer;
                 return;
             }
         };
@@ -95,6 +100,7 @@ pub fn layout(descriptor: &[u8]) -> Option<Layout> {
                         at: field.at,
                         size: 1,
                     };
+                    layout.is_touch = true;
                     btn_id = input.id;
                 }
                 0x1_0030 if layout.x.size == 0 => {
@@ -159,6 +165,7 @@ impl Layout {
             y: way(self.y, self.least_y, self.most_y),
             wheel: clamp(signed(self.wheel), 1 << 7) as i8,
             absolute: self.most > 0,
+            is_touch: self.is_touch,
         })
     }
 }
@@ -193,6 +200,7 @@ pub(crate) mod tests {
             y: -2,
             wheel: -1,
             absolute: false,
+            is_touch: false,
         };
         assert_eq!(layout.read(&report), Some(moved));
         assert_eq!(layout.read(&[2, 1, 3]), None, "another report number");
@@ -261,6 +269,7 @@ pub(crate) mod tests {
             0xC0, // End Collection
         ];
         let touch = layout(&descriptor).unwrap();
+        assert!(touch.is_touch);
         assert_eq!(touch.id, 1);
         assert_eq!(touch.most, 1366);
         assert_eq!(touch.most_y, 768);

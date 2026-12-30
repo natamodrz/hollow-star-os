@@ -73,6 +73,7 @@ struct Source {
     endpoint: Endpoint,
     toggle: bool,
     errors: u8,
+    touch: input::Touch,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -215,26 +216,28 @@ impl<H: Host> Bus<H> {
             Kind::Reports(_, Some(buttons)) => buttons.repeat(),
             _ => {}
         }
+        source.touch.tick();
         let slot = index + 1;
         let Some(result) = self.host.done(slot) else {
             return;
         };
-        let mut report = [0; 16];
+        let mut report = [0; MAX_PACKET];
         let mut hub = None;
         match result {
             Ok(bytes) => {
-                self.host.read(slot, &mut report[..bytes.min(16)]);
+                let len = bytes.min(report.len());
+                self.host.read(slot, &mut report[..len]);
                 source.toggle = !source.toggle;
                 source.errors = 0;
                 match &mut source.kind {
                     _ if bytes == 0 => {}
                     Kind::Keyboard(keyboard) => {
-                        keyboard.report(*report.first_chunk().expect("16 bytes"));
+                        keyboard.report(*report.first_chunk().expect("8 bytes"));
                     }
                     Kind::Reports(mouse, buttons) => {
-                        let report = &report[..bytes.min(16)];
+                        let report = &report[..len];
                         if let Some(moved) = mouse.and_then(|layout| layout.read(report)) {
-                            input::mouse(moved);
+                            source.touch.handle(moved);
                         }
                         if let Some(buttons) = buttons {
                             buttons.report(report);
@@ -532,6 +535,7 @@ impl<H: Host> Bus<H> {
         // They belong to a keyboard, which has its own sound.
         let is_silent = matches!(kind, Kind::Reports(None, _));
         let name = match &kind {
+            Kind::Reports(Some(layout), _) if layout.is_touch => "Touchscreen",
             Kind::Reports(Some(_), _) => "Mouse",
             Kind::Reports(None, _) => "Multimedia keys",
             Kind::Keyboard(_) => "Keyboard",
@@ -546,6 +550,7 @@ impl<H: Host> Bus<H> {
             endpoint: from,
             toggle: false,
             errors: 0,
+            touch: input::Touch::default(),
         });
         self.listen(free);
         println!("[usb]    {name}");

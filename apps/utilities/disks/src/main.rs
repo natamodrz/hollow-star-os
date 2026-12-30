@@ -49,7 +49,7 @@ struct Found {
     driver: Option<&'static str>,
     name: Text<40>,
     sectors: u64,
-    parts: [Option<(u8, u64, u64)>; 4],
+    parts: [Option<(u8, u64, u64)>; vfs_core::MAX_PARTITIONS],
 }
 
 #[derive(Clone, Copy, Default)]

@@ -68,12 +68,16 @@ jobs:
       - name: Files for updates of installed systems
         run: ./delta.sh update-folder
 
+      - name: Linux Dual-Boot AppImage
+        run: tools/linux-installer/build-appimage.sh
+
       - name: Name the files
         run: |
           version="$(awk -F'"' '/^version/ {print $2; exit}' Cargo.toml)"
           mkdir out
           mv target/hollow-star-os.iso "out/hollow-star-os-$version.iso"
           mv target/hollow-star-os-usb.img "out/hollow-star-os-$version-usb.img"
+          mv target/HollowStarOS-Installer-x86_64.AppImage "out/HollowStarOS-Installer-$version-x86_64.AppImage"
           mv target/update/* out/
           (cd out && sha256sum * > SHA256SUMS)
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -100,8 +104,8 @@ jobs:
               title="$title (testing)"
             fi
             git log -1 --format='%s%n%n%b' > notes.txt
-            printf '\nhollow-star-os-%s.iso: CD/DVD. hollow-star-os-%s-usb.img: USB stick. Both start x86 and x86_64. SHA256SUMS checks them. The other files are for Update in an installed system (Start, Utilities, Update).\n' \
-              "$VERSION" "$VERSION" >> notes.txt
+            printf '\nhollow-star-os-%s.iso: CD/DVD. hollow-star-os-%s-usb.img: USB stick. HollowStarOS-Installer-%s-x86_64.AppImage: Linux dual-boot installer (no USB or CD/DVD needed). SHA256SUMS checks them. The other files are for Update in an installed system (Start, Utilities, Update).\n' \
+              "$VERSION" "$VERSION" "$VERSION" >> notes.txt
             gh release create "$tag" out/* "${kind[@]}" --target "$GITHUB_SHA" --title "$title" \
               --notes-file notes.txt
           fi

@@ -1837,7 +1837,56 @@ fn finds_partitions_of_a_gpt() {
     (sector[160], sector[168]) = (50, 99);
     disk.write(2, &sector).unwrap();
     let expected = [Some((crate::PARTITION_FAT32, 50, 50)), None, None, None];
-    assert_eq!(crate::partitions(&mut disk), expected);
+    assert_eq!(&crate::partitions(&mut disk)[..4], &expected);
+}
+
+#[test]
+fn gpt_dual_boot_esp_and_many_partitions() {
+    let mut disk = Ram::new(200);
+    let mut sector = [0; SECTOR];
+    sector[450] = 0xEE;
+    sector[510..512].copy_from_slice(&0xAA55u16.to_le_bytes());
+    disk.write(0, &sector).unwrap();
+
+    let mut hdr = [0; SECTOR];
+    hdr[..8].copy_from_slice(b"EFI PART");
+    hdr[72..80].copy_from_slice(&2u64.to_le_bytes());
+    hdr[80..84].copy_from_slice(&8u32.to_le_bytes());
+    hdr[84..88].copy_from_slice(&128u32.to_le_bytes());
+    disk.write(1, &hdr).unwrap();
+
+    // Sector 2: 4 entries (ESP + 3 Linux partitions)
+    let efi = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11];
+    let linux = [0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47];
+    let mut s2 = [0; SECTOR];
+    s2[0..8].copy_from_slice(&efi);
+    s2[32..40].copy_from_slice(&10u64.to_le_bytes());
+    s2[40..48].copy_from_slice(&19u64.to_le_bytes());
+    for i in 1..4usize {
+        let base = i * 128;
+        s2[base..base + 8].copy_from_slice(&linux);
+        let st = (20 + (i as u64 - 1) * 10) as u64;
+        s2[base + 32..base + 40].copy_from_slice(&st.to_le_bytes());
+        s2[base + 40..base + 48].copy_from_slice(&(st + 9).to_le_bytes());
+    }
+    disk.write(2, &s2).unwrap();
+
+    // Sector 3: 2 DeltaFS partitions (5th and 6th partitions on the GPT disk!)
+    let mut s3 = [0; SECTOR];
+    for i in 0..2usize {
+        let base = i * 128;
+        s3[base..base + 16].copy_from_slice(&crate::table::GPT_DELTAFS);
+        let st = (60 + i as u64 * 20) as u64;
+        s3[base + 32..base + 40].copy_from_slice(&st.to_le_bytes());
+        s3[base + 40..base + 48].copy_from_slice(&(st + 19).to_le_bytes());
+    }
+    disk.write(3, &s3).unwrap();
+
+    let found = crate::partitions(&mut disk);
+    assert_eq!(found[0], Some((crate::PARTITION_FAT32, 10, 10)));
+    assert_eq!(found[4], Some((crate::PARTITION_DELTAFS, 60, 20)));
+    assert_eq!(found[5], Some((crate::PARTITION_DELTAFS, 80, 20)));
+    assert!(found[6].is_none());
 }
 
 mod install {
@@ -1905,8 +1954,8 @@ mod install {
         install(&mut disk, &again, &grub).unwrap();
         let kinds = partitions(&mut disk).map(|p| p.map(|p| p.0));
         assert_eq!(
-            kinds,
-            [
+            &kinds[..4],
+            &[
                 Some(PARTITION_FAT32),
                 Some(PARTITION_FAT32),
                 Some(PARTITION_DELTAFS),
@@ -2010,8 +2059,8 @@ mod install {
 
         let kinds = partitions(&mut disk).map(|p| p.map(|p| p.0));
         assert_eq!(
-            kinds,
-            [
+            &kinds[..4],
+            &[
                 Some(PARTITION_FAT32),
                 Some(PARTITION_DELTAFS),
                 Some(PARTITION_DELTAFS),

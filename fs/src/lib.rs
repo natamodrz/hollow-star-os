@@ -47,6 +47,8 @@ pub const MAX_DISKS: usize = 4;
 pub const MAX_REMOVABLE: usize = 3;
 const ALL_DISKS: usize = MAX_DISKS + MAX_REMOVABLE;
 pub const MAX_MOUNTS: usize = 12;
+/// Maximum partitions read from a single disk (4 on MBR, up to 16 on GPT dual-boot disks).
+pub const MAX_PARTITIONS: usize = 16;
 
 pub const PARTITION_FAT32: u8 = 0x0C;
 pub const PARTITION_DELTAFS: u8 = 0xDF;
@@ -294,7 +296,11 @@ impl<D: Disk> Vfs<D> {
             // A disc has partitions inside it for booting. Other disks are a disc image only
             // without partitions: a disk that once held one may still have its descriptors.
             let disc = disk.is_disc();
-            let list = if disc { [None; 4] } else { partitions(disk) };
+            let list = if disc {
+                [None; MAX_PARTITIONS]
+            } else {
+                partitions(disk)
+            };
             let whole = [Some((PARTITION_ISO9660, 0, disk.sectors()))];
             let mut found = false;
             for (kind, start, sectors) in list.into_iter().chain(whole).flatten() {
@@ -1238,30 +1244,37 @@ fn virtual_path(path: &str) -> Option<&str> {
     matches!(first, "" | "dev" | "proc").then_some(path)
 }
 
-/// Type, start and size of the primary partitions, or of the first usual ones of a GPT.
-pub fn partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
+/// Type, start and size of the primary partitions (MBR) or up to [`MAX_PARTITIONS`] recognized
+/// partitions of a GPT disk (including EFI System Partitions for dual-boot).
+pub fn partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; MAX_PARTITIONS] {
     const PROTECTS_GPT: u8 = 0xEE;
     let mut sector = [0; SECTOR];
     if disk.read(0, &mut sector).is_err() || u16_at(&sector, 510) != 0xAA55 {
-        return [None; 4];
+        return [None; MAX_PARTITIONS];
     }
     if (0..4).any(|i| sector[450 + i * 16] == PROTECTS_GPT) {
         return gpt_partitions(disk);
     }
-    core::array::from_fn(|i| {
+    let mut found = [None; MAX_PARTITIONS];
+    for (i, slot) in found.iter_mut().take(4).enumerate() {
         let entry = &sector[446 + i * 16..][..16];
         let (start, sectors) = (u32_at(entry, 8).into(), u32_at(entry, 12).into());
         let valid = start > 0 && sectors > 0 && start + sectors <= disk.sectors();
-        valid.then_some((entry[4], start, sectors))
-    })
+        *slot = valid.then_some((entry[4], start, sectors));
+    }
+    found
 }
 
-fn gpt_partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
-    // Beginning of their identifiers. Data can also be exFAT or NTFS, which do not open.
+fn gpt_partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; MAX_PARTITIONS] {
+    // Beginning of GPT partition type GUIDs (little-endian).
+    // EFI System Partition: C12A7328-F81F-11D2-BA4B-00A0C93EC93B (FAT32 /boot in dual-boot).
+    const EFI: [u8; 8] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11];
+    // Microsoft Basic Data: EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 (FAT32, NTFS, exFAT).
     const DATA: [u8; 8] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44];
+    // Linux filesystem data: 0FC63DAF-8483-4772-8E79-3D69D8477DE4.
     const LINUX: [u8; 8] = [0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47];
     const ENTRY: usize = 128;
-    let mut found = [None; 4];
+    let mut found = [None; MAX_PARTITIONS];
     let mut sector = [0; SECTOR];
     if disk.read(1, &mut sector).is_err() || !sector.starts_with(b"EFI PART") {
         return found;
@@ -1283,7 +1296,7 @@ fn gpt_partitions(disk: &mut dyn Disk) -> [Option<(u8, u64, u64)>; 4] {
         }
         for entry in sector.as_chunks::<ENTRY>().0 {
             let kind = match entry {
-                _ if entry.starts_with(&DATA) => PARTITION_FAT32,
+                _ if entry.starts_with(&EFI) || entry.starts_with(&DATA) => PARTITION_FAT32,
                 _ if entry.starts_with(&table::GPT_DELTAFS) => PARTITION_DELTAFS,
                 _ if entry.starts_with(&LINUX) => PARTITION_LINUX,
                 _ => continue,

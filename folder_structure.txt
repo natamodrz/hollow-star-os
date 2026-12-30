@@ -161,6 +161,7 @@ hollow-star-os/
 │       └── linux/            # Program "Linux" (package linux-tool): turns on lin-compat, installs and chooses systems, options (draw.rs: what it shows)
 └── tools/
     ├── deltafs/              # Opens DeltaFS disks on macOS (NFS) and Linux (FUSE)
+    ├── linux-installer/      # Linux dual-boot GUI/CLI installer & AppImage builder (no USB or CD/DVD needed)
     ├── stheme.py             # Packs and unpacks sound themes (.stheme)
     ├── wayland-scanner.py    # Makes C files of Wayland protocols (XML), like wayland-scanner
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack

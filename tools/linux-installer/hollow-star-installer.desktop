@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Hollow Star OS Installer
+Name[pl]=Instalator Hollow Star OS
+Comment=Install Hollow Star OS dual-boot alongside Linux (no USB or CD/DVD required)
+Comment[pl]=Zainstaluj Hollow Star OS obok Linuksa (bez USB ani CD/DVD)
+Exec=AppRun
+Icon=hollow-star
+Categories=System;
+Terminal=false

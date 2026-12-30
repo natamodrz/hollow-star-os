@@ -7,6 +7,7 @@
 mod bus;
 mod ehci;
 mod host;
+mod i2c_hid;
 mod input;
 mod ohci;
 mod storage;
@@ -18,9 +19,9 @@ use core::fmt::{self, Write};
 
 use ehci::Ehci;
 use libdelta::delta_abi::{
-    IpcMessage, KbdDiagPacket, MSG_KBD_ACK, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO, MSG_SD_READ,
-    MSG_SD_WRITE, SVC_USB, SdIoPacket, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, errno, pack_msg,
-    unpack_msg,
+    I2C_DW, IpcMessage, KbdDiagPacket, MSG_KBD_ACK, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO,
+    MSG_SD_READ, MSG_SD_WRITE, SVC_USB, SdIoPacket, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, errno,
+    pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, may_use_sectors, port_create, port_recv_timeout, port_reply, println, service_register,
@@ -60,12 +61,22 @@ macro_rules! with {
 #[unsafe(no_mangle)]
 fn delta_main() -> usize {
     let mut buses = [const { None }; MAX_BUSES];
+    let mut i2c_buses = [const { None }; MAX_BUSES];
     // Programs can ask here what is connected.
     let port = port_create(8).and_then(|port| service_register(SVC_USB, port).map(|()| port));
     let controllers = || (0..).map_while(|index| usb_controller(index).ok());
     // All memory is allocated first, because `init` compares free memory.
     let mut free = buses.iter_mut();
+    let mut free_i2c = i2c_buses.iter_mut();
     for controller in controllers() {
+        if controller.kind == I2C_DW {
+            if let Ok(Some(dev)) = i2c_hid::Bus::open(controller.virt_base)
+                && let Some(slot) = free_i2c.next()
+            {
+                *slot = Some(dev);
+            }
+            continue;
+        }
         match open(controller.kind, controller.virt_base) {
             Ok(None) => {}
             Ok(opened) => {
@@ -82,6 +93,9 @@ fn delta_main() -> usize {
     loop {
         for bus in buses.iter_mut().flatten() {
             with!(bus, bus => bus.tick());
+        }
+        for i2c in i2c_buses.iter_mut().flatten() {
+            i2c.tick();
         }
         match port {
             Ok(port) => {

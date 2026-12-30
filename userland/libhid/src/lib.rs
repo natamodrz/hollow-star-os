@@ -4,6 +4,7 @@
 //! Reads the reports of USB mice, tablets and multimedia keys as their report descriptors say.
 
 mod descriptor;
+pub mod i2c;
 pub mod media;
 pub mod pointer;
 

@@ -280,6 +280,15 @@ pub fn describe(out: &mut dyn fmt::Write) -> fmt::Result {
 /// The most of the first memory BAR that a driver from disk gets.
 const MOST_MEMORY: u32 = 64 << 20;
 
+/// Intel LPSS Synopsys DesignWare I2C controllers (Bay Trail, Braswell, Skylake/Kaby Lake).
+fn is_lpss_i2c(vendor: u32, product: u32) -> bool {
+    vendor == INTEL
+        && matches!(
+            product,
+            0x0F41..=0x0F47 | 0x22C1..=0x22C7 | 0x9D60..=0x9D65
+        )
+}
+
 /// Whether a built-in driver (or the kernel) uses a device of this class and ID.
 fn built_in(class: u32, vendor: u32, product: u32) -> bool {
     let known_network = matches!(
@@ -289,6 +298,7 @@ fn built_in(class: u32, vendor: u32, product: u32) -> bool {
     match class >> 8 {
         // Disks, sound, USB.
         0x0101 | 0x0106 | 0x0108 | 0x0401 | 0x0403 | 0x0C03 => true,
+        0x0C80 => is_lpss_i2c(vendor, product),
         0x0200 => known_network,
         CARD_READER => true,
         _ if (vendor, product) == RTS5227 => true,
@@ -825,6 +835,15 @@ fn add_usb(device: &Function, found: &mut DeviceList) {
             device.command(USE_MEMORY | BUS_MASTER, 0);
             (DeviceKind::Xhci, Some((registers, XHCI_BYTES)))
         }
+        _ if class >> 8 == 0x0C80 && registers != 0 => {
+            let id = device.read(0);
+            if !is_lpss_i2c(id & 0xFFFF, id >> 16) {
+                return;
+            }
+            device.wake();
+            device.command(USE_MEMORY, 0);
+            (DeviceKind::I2c, Some((registers, 0x1000)))
+        }
         _ => return,
     };
     if class == UHCI && ports[0].start == 0 {
@@ -911,6 +930,8 @@ pub struct IntelHd {
     /// The ninth generation (Skylake, Kaby Lake, Coffee Lake, Comet Lake): other planes, and a
     /// table with entries of 64 bits.
     pub gen9: bool,
+    /// Offset of display/plane MMIO registers (`0` on Core HD, `0x18_0000` on Bay Trail / Valleyview).
+    pub display_base: u32,
 }
 
 /// Skylake (`19xx`), Kaby Lake (`59xx`), Coffee Lake (`3E9x`, `3EAx`) and Comet Lake (`9BAx`,
@@ -932,6 +953,9 @@ pub(crate) fn gen9_reserved(control: u32) -> u32 {
 pub fn intel_hd() -> Option<IntelHd> {
     const SANDY_BRIDGE: [u32; 7] = [0x102, 0x106, 0x10A, 0x112, 0x116, 0x122, 0x126];
     const IVY_BRIDGE: [u32; 6] = [0x152, 0x156, 0x15A, 0x162, 0x166, 0x16A];
+    // Intel Bay Trail / Valleyview Gen7 (Atom Z36xxx/Z37xxx, Pentium N3510–N3540, Celeron N28xx).
+    const VALLEYVIEW: [u32; 6] = [0x0F30, 0x0F31, 0x0F32, 0x0F33, 0x0155, 0x0157];
+    const VLV_DISPLAY_BASE: u32 = 0x18_0000;
     // Bits of the Haswell numbers: kind of computer, then size and version.
     const HASWELL: [u32; 3] = [0x400, 0xA00, 0xD00];
     const CONTROL: u8 = 0x50;
@@ -947,8 +971,9 @@ pub fn intel_hd() -> Option<IntelHd> {
         let id = id >> 16;
         let haswell = HASWELL.contains(&(id & 0xFF00)) && matches!(id & 0xF0, 0x00 | 0x10 | 0x20);
         let gen9 = is_gen9(id);
+        let valleyview = VALLEYVIEW.contains(&id);
         let planes = match id {
-            _ if SANDY_BRIDGE.contains(&id) => 2,
+            _ if SANDY_BRIDGE.contains(&id) || valleyview => 2,
             _ if IVY_BRIDGE.contains(&id) || haswell || gen9 => 3,
             _ => return false,
         };
@@ -969,6 +994,7 @@ pub fn intel_hd() -> Option<IntelHd> {
                 control,
                 haswell,
                 gen9,
+                display_base: if valleyview { VLV_DISPLAY_BASE } else { 0 },
             });
         }
         true

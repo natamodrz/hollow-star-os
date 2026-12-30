@@ -1938,6 +1938,8 @@ pub const NET_ATHEROS_FAST: u32 = 15;
 /// Realtek RTS5227.
 pub const SD_STANDARD: u32 = 16;
 pub const SD_REALTEK: u32 = 17;
+/// Intel LPSS Synopsys DesignWare I2C controller (`drv-usb` I2C-HID, Standard edition).
+pub const I2C_DW: u32 = 24;
 
 /// Audio controller MMIO capability returned to `drv-audio`.
 #[repr(C)]

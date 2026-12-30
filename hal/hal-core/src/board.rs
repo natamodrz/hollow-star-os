@@ -92,6 +92,8 @@ pub enum DeviceKind {
     Ohci,
     Ehci,
     Xhci,
+    /// Intel LPSS Synopsys DesignWare I2C controller (for I2C-HID touchscreens/touchpads).
+    I2c,
     /// Disk image in memory.
     RamDisk,
     Screen(FramebufferInfo),

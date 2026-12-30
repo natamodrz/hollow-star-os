@@ -60,15 +60,18 @@ fn entry(hd: &IntelHd, place: u32) -> u32 {
 
 /// Whether a plane shows a plain picture of 32 bits with `pitch` bytes per line.
 fn plain(read: &impl Fn(u32) -> u32, at: u32, pitch: u32, hd: &IntelHd) -> bool {
-    let state = read(CONTROL + at);
+    let base = hd.display_base;
+    let state = read(base + CONTROL + at);
     match hd.gen9 {
         true => {
             state & GEN9_TILING == 0
                 && state >> 24 & 0xF == GEN9_FORMAT
-                && (read(PITCH + at) & 0x3FF) * GEN9_PITCH_UNIT == pitch
+                && (read(base + PITCH + at) & 0x3FF) * GEN9_PITCH_UNIT == pitch
         }
         false => {
-            state & TILED == 0 && matches!(state >> 26 & 0xF, 6 | 7) && read(PITCH + at) == pitch
+            state & TILED == 0
+                && matches!(state >> 26 & 0xF, 6 | 7)
+                && read(base + PITCH + at) == pitch
         }
     }
 }
@@ -79,6 +82,7 @@ fn find(
     screen: &FramebufferInfo,
     hd: &IntelHd,
 ) -> Result<(BlitterInfo, u32), &'static str> {
+    let base = hd.display_base;
     let start = u32::try_from(screen.addr).ok();
     let start = start.and_then(|addr| addr.checked_sub(hd.memory));
     let start = start.filter(|start| *start < WINDOW && start.is_multiple_of(PAGE));
@@ -86,7 +90,7 @@ fn find(
     if screen.bpp != 32 {
         return Err("other colors");
     }
-    if read(COMPRESSION) & ENABLED != 0 {
+    if read(base + COMPRESSION) & ENABLED != 0 {
         return Err("compressed");
     }
     let self_refresh = if hd.gen9 {
@@ -94,19 +98,19 @@ fn find(
     } else {
         SELF_REFRESH
     };
-    if hd.planes == 3 && read(self_refresh) & ENABLED != 0 {
+    if hd.planes == 3 && read(base + self_refresh) & ENABLED != 0 {
         return Err("self refresh");
     }
     let mut planes = 0;
     for plane in 0..hd.planes {
         let at = plane * SECOND;
-        let state = read(CONTROL + at);
+        let state = read(base + CONTROL + at);
         if state & ENABLED == 0 {
             continue;
         }
         let simple = plain(&read, at, screen.pitch, hd)
-            && OFFSETS.iter().all(|offset| read(offset + at) == 0)
-            && read(SURFACE + at) & !(PAGE - 1) == start;
+            && OFFSETS.iter().all(|offset| read(base + offset + at) == 0)
+            && read(base + SURFACE + at) & !(PAGE - 1) == start;
         if !simple {
             return Err("other plane");
         }
@@ -161,16 +165,17 @@ pub unsafe fn second_picture(screen: &FramebufferInfo) -> Option<(Report, Option
     let write = |register: u32, value: u32| unsafe {
         write_volatile((hd.registers + register) as *mut u32, value);
     };
+    let base = hd.display_base;
     let third = if hd.planes == 3 { 2 * SECOND } else { 0 };
     let state = [
-        read(CONTROL),
-        read(CONTROL + SECOND),
-        read(CONTROL + third),
-        read(SURFACE),
-        read(SURFACE + SECOND),
-        read(PITCH),
-        read(OFFSETS[0]) | read(OFFSETS[1]),
-        read(COMPRESSION),
+        read(base + CONTROL),
+        read(base + CONTROL + SECOND),
+        read(base + CONTROL + third),
+        read(base + SURFACE),
+        read(base + SURFACE + SECOND),
+        read(base + PITCH),
+        read(base + OFFSETS[0]) | read(base + OFFSETS[1]),
+        read(base + COMPRESSION),
         read(entry(
             &hd,
             (screen.addr as u32).wrapping_sub(hd.memory) % WINDOW,
@@ -206,7 +211,7 @@ pub unsafe fn second_picture(screen: &FramebufferInfo) -> Option<(Report, Option
         kind: DeviceKind::Blitter(info),
         ports: [PortRange::NONE; Device::PORTS],
         memory: Some((
-            (hd.registers + PLANES).into(),
+            (hd.registers + hd.display_base + PLANES).into(),
             (hd.planes * SECOND) as usize,
         )),
         irq: 0,
@@ -234,6 +239,7 @@ mod tests {
         control: 1 << 3,
         haswell: false,
         gen9: false,
+        display_base: 0,
     };
     const BYTES: u32 = (7680u32 * 1080).next_multiple_of(PAGE);
 
@@ -347,5 +353,27 @@ mod tests {
         assert_eq!(gen9_reserved(0x02 << 8), 64 << 20);
         assert_eq!(gen9_reserved(0xF0 << 8), 4 << 20);
         assert_eq!(gen9_reserved(0xFE << 8), 60 << 20);
+    }
+
+    #[test]
+    fn knows_valleyview() {
+        const VLV: u32 = 0x18_0000;
+        let hd = IntelHd {
+            planes: 2,
+            display_base: VLV,
+            ..HD
+        };
+        let read = |register: u32| match register {
+            r if r == VLV + CONTROL => ENABLED | 6 << 26,
+            r if r == VLV + PITCH => 7680,
+            TABLE.. if register < entry(&hd, BYTES) => {
+                let place = (register - TABLE) / 4;
+                0xDD00_0000 + place * PAGE | VALID
+            }
+            _ => 0,
+        };
+        let (info, first) = find(read, &SCREEN, &hd).unwrap();
+        assert_eq!((info.place, info.pipe, info.engine), (8 << 20, 1, 0));
+        assert_eq!(first, 0xDD80_0000 | VALID);
     }
 }

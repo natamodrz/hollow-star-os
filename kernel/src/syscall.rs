@@ -2,8 +2,8 @@
 
 use delta_abi::{
     AUDIO_AC97, AUDIO_HDA, ControllerInfo, DISK_AHCI, DISK_IDE, DISK_NVME, DISK_RAM, DmaPageInfo,
-    FIRMWARE_TABLE, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB, NET_RTL8139,
-    NET_RTL8169, PCI_BAR_IO, PCI_DEVICE, PCI_MAP_WC, PCI_OP_BAR_INFO, PCI_OP_CFG_READ,
+    FIRMWARE_TABLE, I2C_DW, NET_ATHEROS, NET_ATHEROS_FAST, NET_E100, NET_E1000, NET_IGB,
+    NET_RTL8139, NET_RTL8169, PCI_BAR_IO, PCI_DEVICE, PCI_MAP_WC, PCI_OP_BAR_INFO, PCI_OP_CFG_READ,
     PCI_OP_CFG_WRITE, PCI_OP_ENABLE_MSI, PCI_OP_MAP_BAR, PORT_NO_WAIT, POWER_CMD_BUTTON,
     POWER_CMD_REBOOT, POWER_CMD_SHUTDOWN, PciDeviceInfo, PciRequest, ProcessInfo, SD_REALTEK,
     SD_STANDARD, SERVICE_FOR_CHILDREN, START_INFO_MAX, SWAP_CHANGE, SWAP_INFO, SWAP_NEXT,
@@ -561,6 +561,7 @@ fn controller(me: Current, index: usize) -> Result<ControllerInfo, isize> {
                 DeviceKind::Ohci => USB_OHCI,
                 DeviceKind::Ehci => USB_EHCI,
                 DeviceKind::Xhci => USB_XHCI,
+                DeviceKind::I2c => I2C_DW,
                 DeviceKind::Firmware => FIRMWARE_TABLE,
                 DeviceKind::E1000 => NET_E1000,
                 DeviceKind::Rtl8169 => NET_RTL8169,

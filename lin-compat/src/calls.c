@@ -305,7 +305,50 @@ static unsigned long free_memory(void) {
 /* `struct rusage` of Linux. */
 #define RUSAGE_BYTES 144
 
-static long call(struct frame *f) {
+static static int path_is(const char *path, const char *prefix) {
+    size_t n = strlen(prefix);
+    return !strncmp(path, prefix, n) && (!path[n] || path[n] == '/');
+}
+
+static long linux_statfs(const char *real, struct statfs *out) {
+    /* Linux filesystem magic numbers expected by systemd / libmount / coreutils. */
+    enum {
+        PROC_SUPER_MAGIC = 0x9fa0,
+        SYSFS_MAGIC = 0x62656572,
+        TMPFS_MAGIC = 0x01021994,
+        EXT4_SUPER_MAGIC = 0xef53,
+    };
+    const char *seen = seen_path(real);
+    if (path_is(seen, "/proc")) {
+        memset(out, 0, sizeof *out);
+        out->f_type = PROC_SUPER_MAGIC;
+        out->f_bsize = 4096;
+        out->f_frsize = 4096;
+        out->f_namelen = 255;
+        return 0;
+    }
+    if (path_is(seen, "/sys")) {
+        memset(out, 0, sizeof *out);
+        out->f_type = SYSFS_MAGIC;
+        out->f_bsize = 4096;
+        out->f_frsize = 4096;
+        out->f_namelen = 255;
+        return 0;
+    }
+    if (path_is(seen, "/dev") || path_is(seen, "/tmp") || path_is(seen, "/run")) {
+        if (statfs("/user", out) < 0) memset(out, 0, sizeof *out);
+        out->f_type = TMPFS_MAGIC;
+        out->f_bsize = 4096;
+        out->f_frsize = 4096;
+        out->f_namelen = 255;
+        return 0;
+    }
+    if (statfs(real, out) < 0) return result(-1);
+    if (!out->f_type) out->f_type = EXT4_SUPER_MAGIC;
+    return 0;
+}
+
+long call(struct frame *f) {
     long a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10, e = f->r8, g = f->r9;
 #define P(n) ((void *)(uintptr_t)(n))
     switch (f->rax) {
@@ -561,11 +604,20 @@ static long call(struct frame *f) {
         wished = c;
         return 0;
     }
-    case 137: return WITH_PATH(AT_FDCWD, P(a), statfs(real, P(b)));
+    case 137: {
+        char real[PATH_LENGTH];
+        long kind = find_file(AT_FDCWD, P(a), 1, real);
+        if (kind < 0) return kind;
+        if (kind == MISSING) return -ENOENT;
+        return linux_statfs(real, P(b));
+    }
     case 138: { /* fstatfs; the structure is the same */
         char real[PATH_LENGTH];
-        int folder = !folder_path(a, real);
-        return result(folder ? statfs(real, P(b)) : fstatfs(a, P(b)));
+        if (!folder_path(a, real)) return linux_statfs(real, P(b));
+        struct statfs *out = P(b);
+        if (fstatfs(a, out) < 0) return result(-1);
+        if (!out->f_type) out->f_type = 0xef53;
+        return 0;
     }
     case 157: { /* prctl */
         enum { SET_NAME = 15, GET_NAME, GET_SECCOMP = 21, SET_SECCOMP };

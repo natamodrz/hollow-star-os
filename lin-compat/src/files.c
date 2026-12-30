@@ -105,8 +105,11 @@ static int open_filled(const char *seen, const char *real, int flags) {
         if (server)
             snprintf(line, sizeof line, "nameserver %u.%u.%u.%u\n", server & 255, server >> 8 & 255,
                      server >> 16 & 255, server >> 24);
-    } else if (!strcmp(seen, "/etc/mtab")) {
-        strcpy(line, "/dev/disk / deltafs rw 0 0\n");
+    } else if (!strcmp(seen, "/etc/mtab") || !strcmp(seen, "/proc/mounts")) {
+        strcpy(line,
+               "/dev/disk / deltafs rw 0 0\n"
+               "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"
+               "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n");
     } else if (!strcmp(seen, "/etc/passwd") && getuid()) {
         extern size_t linux_user_name(char *out, size_t size);
         char user[32];

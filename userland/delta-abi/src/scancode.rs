@@ -18,6 +18,8 @@ pub const PREVIOUS: u8 = 0x10 | E;
 /// way (ACPI).
 pub const DARKER: u8 = 0x6F | E;
 pub const BRIGHTER: u8 = 0x70 | E;
+/// Left Super / Windows / tablet bezel Home button (`0xE0 0x5B`).
+pub const SUPER: u8 = 0x5B | E;
 
 /// PS/2 codes of the keys, from USB code 4.
 pub const CODES: [u8; 126] = [

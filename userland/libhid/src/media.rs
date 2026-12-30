@@ -5,8 +5,8 @@ use crate::descriptor::{self, Part};
 use crate::{Field, after_number};
 
 /// Keys and their usages on the page for consumer devices. Some keyboards have one key to play and
-/// one to pause.
-const KEYS: [(u16, Key); 11] = [
+/// one to pause. Tablets also report AC Home (`0x0223`) or Menu (`0x0040`) for the bezel Home key.
+const KEYS: [(u16, Key); 13] = [
     (0xE2, Key::Mute),
     (0xEA, Key::Quieter),
     (0xE9, Key::Louder),
@@ -18,6 +18,8 @@ const KEYS: [(u16, Key); 11] = [
     (0xB6, Key::Previous),
     (0x70, Key::Darker),
     (0x6F, Key::Brighter),
+    (0x0223, Key::Home),
+    (0x0040, Key::Home),
 ];
 const PAGE: u32 = 0x0C << 16;
 /// Enough for three keys at once by number.
@@ -36,10 +38,12 @@ pub enum Key {
     Previous,
     Darker,
     Brighter,
+    /// Tablet bezel Home / Windows button (opens Start menu).
+    Home,
 }
 
 impl Key {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Mute,
         Self::Quieter,
         Self::Louder,
@@ -49,6 +53,7 @@ impl Key {
         Self::Previous,
         Self::Darker,
         Self::Brighter,
+        Self::Home,
     ];
 
     /// Goes on while it is held.

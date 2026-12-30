@@ -5,6 +5,7 @@ use libdelta::delta_abi::{
     POINTER_FLAG_REPORT, PointerPacket, SVC_KBD, pack_msg,
     scancode::{
         BRIGHTER, CODES, DARKER, LOUDER, MODIFIERS, MUTE, NEXT, PLAY, PREVIOUS, QUIETER, STOP,
+        SUPER,
     },
 };
 use libdelta::{port_call, service_lookup, uptime_ms};
@@ -124,6 +125,7 @@ fn media_code(key: Key) -> u8 {
         Key::Previous => PREVIOUS,
         Key::Darker => DARKER,
         Key::Brighter => BRIGHTER,
+        Key::Home => SUPER,
     }
 }
 

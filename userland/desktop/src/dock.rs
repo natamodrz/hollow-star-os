@@ -99,6 +99,8 @@ pub enum Owner {
     App(usize),
     /// The number of another window.
     Window(u32),
+    /// Temporary dock icon for an unpinned program while it is launching.
+    Starting,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,8 +185,8 @@ impl Shown {
     }
 }
 
-/// Start, the programs and the windows.
-pub const SLOTS: usize = 1 + APPS.len() + MAX_WINDOWS;
+/// Start, the programs, the windows, and an optional launching program.
+pub const SLOTS: usize = 1 + APPS.len() + MAX_WINDOWS + 1;
 /// With those that are on their way out.
 const MOST: usize = SLOTS + MAX_WINDOWS;
 
@@ -194,9 +196,10 @@ pub struct Moving {
     shown: [Option<Shown>; MOST],
     /// How far the dock is below its place.
     down: Way,
-    /// The program that starts, and since when its icon jumps. It ends the last jump.
+    /// Program currently launching (its dock icon stays highlighted until its window opens).
+    highlighting: Option<Owner>,
+    /// Program that just finished launching and is performing one bounce.
     jumps: Option<(Owner, u64)>,
-    last_jump: Option<u64>,
     now: u64,
     moved: bool,
 }
@@ -207,21 +210,27 @@ impl Moving {
             dock,
             shown: [None; MOST],
             down: Way::at(0),
+            highlighting: None,
             jumps: None,
-            last_jump: None,
             now: 0,
             moved: false,
         }
     }
 
+    /// Triggers a single bounce on `owner`'s dock icon (called when a launched app opens).
+    pub fn bounce(&mut self, owner: Owner, now: u64) {
+        self.jumps = Some((owner, now));
+        self.moved = true;
+    }
+
     /// Whether [`Self::follow`] has something to do although nothing on the screen has changed.
     pub fn waits(&self, starting: Option<Owner>) -> bool {
-        self.moved || self.jumps.map(|jump| jump.0) != starting
+        self.moved || self.highlighting != starting
     }
 
     /// Goes on to `now`. `items` are the slots of `dock`, and `starting` is the program that has no
-    /// window yet. Without `slowly` everything is in its place at once. Returns what must be drawn
-    /// again.
+    /// window yet (highlighted in the dock). Without `slowly` everything is in its place at once.
+    /// Returns what must be drawn again.
     pub fn follow(
         &mut self,
         dock: Dock,
@@ -244,7 +253,12 @@ impl Moving {
         self.dock = dock;
         self.down.turn(if dock.hidden { FULL } else { 0 }, now);
         self.merge(items, now);
-        self.jump(starting, now);
+        self.highlighting = starting;
+        if let Some((_, start)) = self.jumps
+            && now >= start + JUMP_MS
+        {
+            self.jumps = None;
+        }
         if !slowly {
             self.down = Way::at(self.down.to);
             self.jumps = None;
@@ -318,28 +332,11 @@ impl Moving {
         }
     }
 
-    fn jump(&mut self, starting: Option<Owner>, now: u64) {
-        match (self.jumps, starting) {
-            (Some((owner, start)), next) if next != Some(owner) => {
-                // It comes down before it stops.
-                let end = *self
-                    .last_jump
-                    .get_or_insert(start + (now - start).div_ceil(JUMP_MS) * JUMP_MS);
-                if now >= end || next.is_some() {
-                    self.jumps = next.map(|owner| (owner, now));
-                    self.last_jump = None;
-                }
-            }
-            (Some(_), _) => self.last_jump = None,
-            (None, next) => self.jumps = next.map(|owner| (owner, now)),
-        }
-    }
-
-    /// How far an icon is above its place.
+    /// How far an icon is above its place during its post-launch bounce.
     fn lift(&self, owner: Owner) -> i32 {
         match self.jumps {
             Some((jumps, start)) if jumps == owner => {
-                let part = ((self.now - start) % JUMP_MS) as i32;
+                let part = self.now.saturating_sub(start).min(JUMP_MS) as i32;
                 let length = JUMP_MS as i32;
                 self.highest() * 4 * part / length * (length - part) / length
             }
@@ -431,7 +428,10 @@ impl Moving {
             if side < 2 {
                 continue;
             }
-            if hovered == Some(owner) {
+            if self.highlighting == Some(owner) {
+                canvas.rounded(place.grow(4), 9, ACCENT, 65);
+                canvas.outline(place.grow(4), 9, ACCENT_AMBER);
+            } else if hovered == Some(owner) {
                 canvas.rounded(place.grow(4), 9, TEXT, 30);
             }
             pictures.draw(canvas, shown.item.look, place);

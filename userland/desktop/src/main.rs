@@ -137,7 +137,6 @@ const LINUX_TOOL: &str = "/system/bin/linux-tool";
 
 /// How long a program may take until the screen says that it is starting, and when that ends if
 /// there is no window: it may be one without windows.
-const LAUNCH_HINT_MS: u64 = 350;
 const LAUNCH_MOST_MS: u64 = 45_000;
 
 /// The program that was started last and has no window yet.
@@ -307,8 +306,6 @@ struct Desktop {
     start_glass_pref: bool,
     /// Recently launched program that has not opened a window yet: `(pid, name, started_ms)`.
     launching: Option<Launching>,
-    /// The last picture of the circle that goes round meanwhile.
-    launch_step: u64,
     /// Program of the window that got the last [`KeyCode::KeyDown`] or [`KeyCode::KeyUp`].
     raw_keys_owner: Option<u32>,
     /// Programs with several windows that wait for an event, and until when.
@@ -476,7 +473,6 @@ fn serve() -> Result<()> {
         blur_pref: 30,
         start_glass_pref: true,
         launching: None,
-        launch_step: 0,
         raw_keys_owner: None,
         readers: [None; 4],
         told_focus: None,
@@ -1362,7 +1358,15 @@ impl Desktop {
         let awaited = |l: &Launching| l.pid as u64 == pid || (l.linux && linux);
         if self.launching.as_ref().is_some_and(awaited) {
             self.launching = None;
-            self.screen.change(self.launch_hint_area());
+            if self.effects && !self.in_game_mode() {
+                let win_num = self.windows[free].as_ref().map_or(0, |w| w.number);
+                let owner = self
+                    .child(pid)
+                    .and_then(|c| c.app)
+                    .filter(|app| self.pins.list().contains(app))
+                    .map_or(Owner::Window(win_num), Owner::App);
+                self.moving.bounce(owner, self.now);
+            }
         }
         self.sync_game_mode();
         self.arrange(free);
@@ -1932,10 +1936,6 @@ impl Desktop {
         self.screen.change(self.screen.area);
     }
 
-    fn launch_hint_area(&self) -> Rect {
-        launch_hint_rect(self.screen.area)
-    }
-
     /// Whether the focused window currently holds pointer lock (cursor hidden & centered).
     fn pointer_locked(&self) -> bool {
         !self.locked()
@@ -1955,10 +1955,6 @@ impl Desktop {
             let alive = self.children.iter().flatten().any(|c| c.pid == pid);
             if !alive || elapsed >= LAUNCH_MOST_MS {
                 self.launching = None;
-                self.screen.change(self.launch_hint_area());
-            } else if elapsed >= LAUNCH_HINT_MS && elapsed / 60 != self.launch_step {
-                self.launch_step = elapsed / 60;
-                self.screen.change(self.launch_hint_area());
             }
         }
         // In game mode animations get about 20 pictures a second, so that games get the rest.
@@ -2257,17 +2253,21 @@ impl Desktop {
     /// Takes the dock one step further.
     fn move_dock(&mut self) {
         let slowly = self.effects && !self.in_game_mode();
-        let launching = self.launching.filter(|new| slowly && !new.linux);
-        let place = |new: Launching| APPS.iter().position(|app| *app.name == *new.name);
-        let starting = launching.and_then(place);
-        let starting = starting.filter(|app| self.pins.list().contains(app));
-        let starting = starting.map(Owner::App);
+        let launching = self.launching;
+        let pinned_starting = launching
+            .filter(|new| !new.linux)
+            .and_then(|new| APPS.iter().position(|app| *app.name == *new.name))
+            .filter(|app| self.pins.list().contains(app))
+            .map(Owner::App);
+        let extra_starting = launching.filter(|_| pinned_starting.is_none());
+        let starting = pinned_starting.or_else(|| extra_starting.map(|_| Owner::Starting));
         if !self.moving.waits(starting) && !self.screen.changed() {
             return;
         }
         let mut items = [Item::START; dock::SLOTS];
-        let count = (self.dock.count + 1).min(items.len());
-        for (slot, item) in items[..count].iter_mut().enumerate().skip(1) {
+        let base_count =
+            (self.dock.count + 1).min(items.len() - usize::from(extra_starting.is_some()));
+        for (slot, item) in items[..base_count].iter_mut().enumerate().skip(1) {
             let window = slot.checked_sub(self.pins.list().len() + 1);
             let window = window.and_then(|position| self.other(position).1);
             *item = Item {
@@ -2282,6 +2282,29 @@ impl Desktop {
                     .is_some_and(|w| w.flags & DESKTOP_LINUX != 0),
                 open: (0..MAX_WINDOWS).any(|index| self.in_slot(index, slot)),
             };
+        }
+        let mut count = base_count;
+        if let Some(new) = extra_starting
+            && count < items.len()
+        {
+            let name: &str = &new.name;
+            let look = APPS
+                .iter()
+                .find(|app| app.name == name)
+                .map(|app| Look::Drawn(app.icon))
+                .or_else(|| {
+                    let prefix = if new.linux { "linux:" } else { "app:" };
+                    self.pictures.program(prefix, name)
+                })
+                .or_else(|| icons::program(name).map(Look::Drawn))
+                .unwrap_or_else(|| Look::letter(name));
+            items[count] = Item {
+                owner: Owner::Starting,
+                look,
+                linux: new.linux,
+                open: false,
+            };
+            count += 1;
         }
         let changed = self
             .moving
@@ -4716,42 +4739,10 @@ impl Desktop {
             self.notifs
                 .draw(&mut canvas, screen, user, area, blur, flight, scratch);
         }
-        if !locked
-            && let Some(Launching { name, started, .. }) = self.launching
-            && self.now.saturating_sub(started) >= LAUNCH_HINT_MS
-        {
-            let pill = launch_hint_rect(screen);
-            if !pill.intersect(area).is_empty() {
-                canvas.rounded(pill, 10, libdelta_ui::PANEL, 240);
-                canvas.outline(pill, 10, libdelta_ui::ACCENT);
-                let elapsed = self.now.saturating_sub(started);
-                let ring = Rect::new(pill.x + 8, pill.y + (pill.h - 20) / 2, 20, 20);
-                shell::busy(&mut canvas, ring, elapsed / 60);
-                let mut text = Text::<96>::default();
-                let name = shell::translated(&name);
-                let _ = match elapsed {
-                    // Long enough to wonder whether anything happens.
-                    5000.. => write!(
-                        text,
-                        "{} {name}… {} s",
-                        tr("Still starting", "Nadal uruchamiam:"),
-                        elapsed / 1000
-                    ),
-                    _ => write!(text, "{} {name}…", tr("Starting", "Uruchamiam:")),
-                };
-                let pill = Rect::new(pill.x + 30, pill.y, pill.w - 38, pill.h);
-                canvas.text_centered(&libdelta_ui::font::BOLD, pill, &text, libdelta_ui::TEXT);
-            }
-        }
         if let Some(guard) = &mut self.guard {
             guard.draw(&mut canvas, area.intersect(screen), self.now, flight);
         }
     }
-}
-
-fn launch_hint_rect(screen: Rect) -> Rect {
-    let w = 340.min(screen.w - 24);
-    Rect::new((screen.w - w) / 2, TOPBAR_HEIGHT + 10, w, 30)
 }
 
 /// How many accounts there are.

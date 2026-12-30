@@ -513,26 +513,6 @@ pub fn topbar(
     tray.draw(canvas, screen, user, tray_open);
 }
 
-/// Eight dots in a circle, of which the brightest goes round with `step`.
-pub fn busy(canvas: &mut Canvas, area: Rect, step: u64) {
-    const PLACES: [(i32, i32); 8] = [
-        (0, -8),
-        (6, -6),
-        (8, 0),
-        (6, 6),
-        (0, 8),
-        (-6, 6),
-        (-8, 0),
-        (-6, -6),
-    ];
-    let (x, y) = (area.x + area.w / 2, area.y + area.h / 2);
-    for (i, place) in PLACES.iter().enumerate() {
-        let behind = (step + 8 - i as u64) % 8;
-        let dot = Rect::new(x + place.0 - 2, y + place.1 - 2, 4, 4);
-        canvas.rounded(dot, 2, ACCENT, 255 - behind as u8 * 28);
-    }
-}
-
 /// How many tiles fit in Start on `screen` after those of [`APPS`].
 pub fn start_capacity(screen: Rect) -> usize {
     let total = start_rows_for(screen) * start_columns_for(screen);

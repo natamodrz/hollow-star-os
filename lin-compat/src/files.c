@@ -13,7 +13,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-#define FOLDERS 32
+#define FOLDERS 512
 
 /* Our C library has no descriptors for folders. */
 static struct folder {

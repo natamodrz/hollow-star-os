@@ -119,7 +119,10 @@ static enum kind look(const char *seen, char real[PATH_LENGTH], char target[PATH
     if (kind == MISSING) {
         inside = 0;
         snprintf(real, PATH_LENGTH, "%s", seen);
-        if (ours || is_shown(seen)) kind = kind_of(real, target);
+        /* libdelta-posix aliases /bin/sh and /bin/bash to /system/bin/bash; never expose that
+         * alias to Linux programs (otherwise `apk add bash` tries to rename onto /system). */
+        if ((ours || is_shown(seen)) && strcmp(seen, "/bin/sh") && strcmp(seen, "/bin/bash"))
+            kind = kind_of(real, target);
     }
     if (kind != LINK) *target = 0;
     if ((kind == FOLDER || kind == LINK) && strlen(seen) < sizeof entry->seen &&

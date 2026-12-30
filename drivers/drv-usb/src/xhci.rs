@@ -72,7 +72,8 @@ const EVENTS: usize = 128;
 const BUFFERS: usize = 2304;
 const CONTROL_DATA: usize = BUFFERS + SLOTS * MAX_PACKET;
 /// As much as the bus asks for (report descriptors). It ends inside the page.
-const MAX_DATA: usize = 512;
+const MAX_DATA: usize = 1024;
+const _: () = assert!(CONTROL_DATA + MAX_DATA <= PAGE);
 // The page of each device starts with the part that the controller writes.
 const CONTROL_RING: usize = 2048;
 const CONTROL_ENTRIES: usize = 32;

@@ -34,7 +34,7 @@ impl HidDescriptor {
         if usize::from(desc_len) != HID_DESC_LEN
             || bcd_version != HID_VERSION
             || report_desc_len == 0
-            || report_desc_len > 1024
+            || report_desc_len > 2048
             || !(4..=128).contains(&max_input_len)
         {
             return None;

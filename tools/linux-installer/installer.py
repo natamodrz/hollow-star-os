@@ -344,25 +344,79 @@ def _read_int(path):
         return None
 
 
-def find_free_disk_regions():
-    """Rootless scan of unallocated space >= 1.5 GiB on GPT/MBR disks using /sys/block + lsblk."""
-    regions = []
-    if not shutil.which("lsblk"):
-        return regions
-    lsblk = subprocess.run(
-        ["lsblk", "-dnpo", "NAME,TYPE,PTTYPE,SIZE,MODEL"],
+def _udev_pttype(dev):
+    """Best-effort rootless partition-table type detection via udevadm."""
+    if not shutil.which("udevadm"):
+        return ""
+    res = subprocess.run(
+        ["udevadm", "info", "--query=property", "--name", dev],
         capture_output=True,
         text=True,
     )
-    if lsblk.returncode != 0:
-        return regions
-    for line in lsblk.stdout.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) < 4:
+    if res.returncode != 0:
+        return ""
+    for line in res.stdout.splitlines():
+        if line.startswith("ID_PART_TABLE_TYPE="):
+            return line.split("=", 1)[1].strip().lower()
+    return ""
+
+
+def _list_block_disks():
+    """Returns a list of (dev, pttype, size_str, model) for real block disks without root."""
+    disks = []
+    if shutil.which("lsblk"):
+        lsblk = subprocess.run(
+            ["lsblk", "-J", "-d", "-p", "-o", "NAME,TYPE,PTTYPE,SIZE,MODEL"],
+            capture_output=True,
+            text=True,
+        )
+        if lsblk.returncode == 0 and lsblk.stdout.strip():
+            try:
+                data = json.loads(lsblk.stdout)
+                for dev in data.get("blockdevices", []):
+                    if dev.get("type") != "disk":
+                        continue
+                    name = (dev.get("name") or "").strip()
+                    if not name:
+                        continue
+                    pttype = (dev.get("pttype") or "").strip().lower()
+                    if not pttype:
+                        pttype = _udev_pttype(name)
+                    size_str = (dev.get("size") or "").strip()
+                    model = (dev.get("model") or "").strip()
+                    disks.append((name, pttype, size_str, model))
+            except ValueError:
+                pass
+    if disks:
+        return disks
+
+    # Pure /sys/block fallback if lsblk -J is unavailable or returned nothing.
+    skip_prefixes = ("loop", "ram", "sr", "zram", "dm-", "fd", "mtd")
+    for sys_dir in sorted(glob.glob("/sys/block/*")):
+        base = os.path.basename(sys_dir)
+        if base.startswith(skip_prefixes):
             continue
-        dev, dtype, pttype, size_str = parts[0], parts[1], parts[2], parts[3]
-        model = parts[4].strip() if len(parts) > 4 else ""
-        if dtype != "disk" or pttype not in ("gpt", "dos"):
+        sectors = _read_int(f"{sys_dir}/size")
+        if not sectors or sectors < 4096:
+            continue
+        dev = f"/dev/{base}"
+        pttype = _udev_pttype(dev)
+        size_gib = sectors / (2 * 1024 * 1024)
+        model = ""
+        try:
+            with open(f"{sys_dir}/device/model", encoding="utf-8") as f:
+                model = f.read().strip()
+        except OSError:
+            pass
+        disks.append((dev, pttype, f"{size_gib:.1f}G", model))
+    return disks
+
+
+def find_free_disk_regions():
+    """Rootless scan of unallocated space >= 1.5 GiB on GPT/MBR disks using /sys/block + lsblk -J."""
+    regions = []
+    for dev, pttype, size_str, model in _list_block_disks():
+        if pttype and pttype not in ("gpt", "dos", "mbr"):
             continue
         base = os.path.basename(dev)
         sys_dir = f"/sys/block/{base}"
@@ -403,7 +457,7 @@ def find_free_disk_regions():
             if mib >= 1536:
                 regions.append({
                     "disk": dev,
-                    "pttype": pttype,
+                    "pttype": pttype or "auto",
                     "model": model or base,
                     "start": aligned,
                     "sectors": sectors,
@@ -530,24 +584,49 @@ def extract_live_deltafs_partitions(live_gz_path, sys_dev, user_dev):
             os.unlink(raw_img)
 
 
+def detect_disk_pttype_root(disk, hint):
+    """Detects 'gpt' vs 'dos' as root when unprivileged scanning could not read PTTYPE."""
+    if hint in ("gpt", "dos"):
+        return hint
+    if hint == "mbr":
+        return "dos"
+    if shutil.which("blkid"):
+        res = subprocess.run(["blkid", "-o", "value", "-s", "PTTYPE", disk], capture_output=True, text=True)
+        val = res.stdout.strip().lower()
+        if val in ("gpt", "dos"):
+            return val
+    if shutil.which("sfdisk"):
+        res = subprocess.run(["sfdisk", "-d", disk], capture_output=True, text=True)
+        for line in res.stdout.splitlines():
+            if line.startswith("label:"):
+                val = line.split(":", 1)[1].strip().lower()
+                if val in ("gpt", "dos"):
+                    return val
+    return "gpt" if os.path.isdir("/sys/firmware/efi") else "dos"
+
+
 def create_deltafs_partitions(disk, pttype, start_sector, total_mib):
     """Appends two DeltaFS partitions (1024 MiB /system + remaining /user) in free space."""
+    pttype = detect_disk_pttype_root(disk, pttype)
     sys_mib = 1024
     user_mib = total_mib - sys_mib
     if user_mib < 512:
         raise RuntimeError("Need at least 1536 MiB of free space for persistent dual-boot.")
+    sys_sectors = sys_mib * 2048
+    user_start = start_sector + sys_sectors
+    user_sectors = user_mib * 2048
     before = set(
         subprocess.check_output(["lsblk", "-lnpo", "NAME", disk], text=True).splitlines()
     )
     if pttype == "gpt":
         script = (
-            f"start={start_sector}, size={sys_mib}M, type={GPT_DELTAFS_GUID}, name=\"HollowStar-System\"\n"
-            f"size={user_mib}M, type={GPT_DELTAFS_GUID}, name=\"HollowStar-User\"\n"
+            f"start={start_sector}, size={sys_sectors}, type={GPT_DELTAFS_GUID}, name=\"HollowStar-System\"\n"
+            f"start={user_start}, size={user_sectors}, type={GPT_DELTAFS_GUID}, name=\"HollowStar-User\"\n"
         )
     else:
         script = (
-            f"start={start_sector}, size={sys_mib}M, type=df\n"
-            f"size={user_mib}M, type=df\n"
+            f"start={start_sector}, size={sys_sectors}, type=df\n"
+            f"start={user_start}, size={user_sectors}, type=df\n"
         )
     subprocess.run(["sfdisk", "--append", "--no-reread", disk], input=script, text=True, check=True)
     subprocess.run(["partprobe", disk], check=False)
@@ -601,15 +680,32 @@ def apply_uninstall():
 
 
 def run_privileged(extra_args):
-    cmd = [sys.executable, os.path.abspath(__file__)] + extra_args
-    if os.geteuid() == 0:
-        subprocess.check_call(cmd)
-    elif shutil.which("pkexec") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        subprocess.check_call(["pkexec"] + cmd)
-    elif shutil.which("sudo"):
-        subprocess.check_call(["sudo"] + cmd)
-    else:
-        raise RuntimeError("Neither pkexec nor sudo is available.")
+    # Inside an AppImage, `__file__` lives on a user-owned FUSE mount (`/tmp/.mount_*`) that root
+    # (`pkexec`/`sudo`) cannot read without `allow_other`. Stage a world-readable copy in /tmp.
+    priv_dir = tempfile.mkdtemp(prefix="hsos-priv-")
+    try:
+        os.chmod(priv_dir, 0o755)
+        src_script = os.path.abspath(__file__)
+        dst_script = os.path.join(priv_dir, "installer.py")
+        shutil.copy2(src_script, dst_script)
+        os.chmod(dst_script, 0o755)
+        src_sign = os.path.join(os.path.dirname(src_script), "sign.py")
+        if os.path.isfile(src_sign):
+            dst_sign = os.path.join(priv_dir, "sign.py")
+            shutil.copy2(src_sign, dst_sign)
+            os.chmod(dst_sign, 0o644)
+
+        cmd = [sys.executable, dst_script] + extra_args
+        if os.geteuid() == 0:
+            subprocess.check_call(cmd)
+        elif shutil.which("pkexec") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            subprocess.check_call(["pkexec"] + cmd)
+        elif shutil.which("sudo"):
+            subprocess.check_call(["sudo"] + cmd)
+        else:
+            raise RuntimeError("Neither pkexec nor sudo is available.")
+    finally:
+        shutil.rmtree(priv_dir, ignore_errors=True)
 
 
 def run_gui():
@@ -746,6 +842,7 @@ def run_gui():
                     ))
 
                 with tempfile.TemporaryDirectory(prefix="hsos-stage-") as work:
+                    os.chmod(work, 0o755)
                     ver = prepare_boot_files(src, local_path, work, log)
                     log(tr("Applying GRUB2 dual-boot configuration (password required)…", "Konfigurowanie GRUB2 dual-boot (wymagane hasło)…"))
                     cmd = ["--apply-install", "--mode", mode, "--staged", work]
@@ -846,6 +943,7 @@ def main():
             print("tkinter not installed; falling back to CLI mode.")
 
     with tempfile.TemporaryDirectory(prefix="hsos-stage-") as work:
+        os.chmod(work, 0o755)
         ver = prepare_boot_files(args.source, args.path, work, print)
         cmd = ["--apply-install", "--mode", args.mode, "--staged", work]
         if args.mode == "persistent":

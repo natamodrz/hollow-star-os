@@ -3,6 +3,8 @@
 use crate::Field;
 
 const MAX_USAGES: usize = 32;
+const MAX_STACK: usize = 8;
+const MAX_REPORTS: usize = 32;
 
 /// A field of a report, or several of the same kind behind each other.
 pub struct Input {
@@ -30,8 +32,10 @@ pub struct Usages {
 
 pub enum Part<'a> {
     Input(&'a Input),
-    /// The start or end of a group, with what it is.
-    Group(&'a Usages),
+    /// The start of a collection, with its usages.
+    Open(&'a Usages),
+    /// The end of a collection.
+    Close,
 }
 
 impl Input {
@@ -90,9 +94,24 @@ impl Usages {
     }
 }
 
-/// Calls `each` for all inputs and groups. Stops where the descriptor makes no sense.
+#[derive(Clone, Copy, Default)]
+struct Global {
+    page: u32,
+    least: u32,
+    most: u32,
+    size: u32,
+    count: u32,
+    id: u8,
+}
+
+/// Calls `each` for all inputs and collections. Stops where the descriptor makes no sense.
 pub fn read(descriptor: &[u8], mut each: impl FnMut(Part)) -> Option<()> {
-    let mut page = 0;
+    let mut global = Global::default();
+    let mut stack = [Global::default(); MAX_STACK];
+    let mut sp = 0usize;
+    // Remember bit offset per Report ID so switching IDs (e.g. for Feature reports) never resets it.
+    let mut offsets: [(u8, u32); MAX_REPORTS] = [(0, 0); MAX_REPORTS];
+    let mut offset_count = 0usize;
     let mut input = Input {
         id: 0,
         at: 0,
@@ -102,6 +121,21 @@ pub fn read(descriptor: &[u8], mut each: impl FnMut(Part)) -> Option<()> {
         least: 0,
         most: 0,
         usages: Usages::default(),
+    };
+    let save_offset =
+        |offsets: &mut [(u8, u32); MAX_REPORTS], count: &mut usize, id: u8, at: u32| {
+            if let Some(entry) = offsets[..*count].iter_mut().find(|e| e.0 == id) {
+                entry.1 = at;
+            } else if *count < MAX_REPORTS {
+                offsets[*count] = (id, at);
+                *count += 1;
+            }
+        };
+    let load_offset = |offsets: &[(u8, u32); MAX_REPORTS], count: usize, id: u8| -> u32 {
+        offsets[..count]
+            .iter()
+            .find(|e| e.0 == id)
+            .map_or(0, |e| e.1)
     };
     let mut rest = descriptor;
     while let [prefix, after @ ..] = rest {
@@ -122,30 +156,61 @@ pub fn read(descriptor: &[u8], mut each: impl FnMut(Part)) -> Option<()> {
         let usage = if length == 4 {
             value
         } else {
-            page << 16 | value
+            global.page << 16 | value
         };
         match (prefix >> 2 & 3, prefix >> 4) {
-            // Main items: input, output, feature. Only inputs take room in our reports.
+            // Main items: Input (8), Output (9), Collection (10), Feature (11), End Collection (12).
             (0, 8) => {
+                input.id = global.id;
+                input.size = global.size;
+                input.count = global.count;
+                input.least = global.least;
+                input.most = global.most;
                 input.flags = value;
                 each(Part::Input(&input));
                 input.at = input.size.checked_mul(input.count)?.checked_add(input.at)?;
+                save_offset(&mut offsets, &mut offset_count, input.id, input.at);
+                input.usages = Usages::default();
+            }
+            (0, 10) => {
+                each(Part::Open(&input.usages));
+                input.usages = Usages::default();
+            }
+            (0, 12) => {
+                each(Part::Close);
                 input.usages = Usages::default();
             }
             (0, _) => {
-                each(Part::Group(&input.usages));
+                // Output / Feature items do not advance input bit offsets or open collections.
                 input.usages = Usages::default();
             }
             // Global items.
-            (1, 0) => page = value,
-            (1, 1) => input.least = value,
-            (1, 2) => input.most = value,
-            (1, 7) => input.size = value,
+            (1, 0) => global.page = value,
+            (1, 1) => global.least = value,
+            (1, 2) => global.most = value,
+            (1, 7) => global.size = value,
             (1, 8) => {
-                input.id = value as u8;
-                input.at = 0;
+                save_offset(&mut offsets, &mut offset_count, global.id, input.at);
+                global.id = value as u8;
+                input.id = global.id;
+                input.at = load_offset(&offsets, offset_count, global.id);
             }
-            (1, 9) => input.count = value,
+            (1, 9) => global.count = value,
+            (1, 10) => {
+                if sp < MAX_STACK {
+                    stack[sp] = global;
+                    sp += 1;
+                }
+            }
+            (1, 11) => {
+                if sp > 0 {
+                    save_offset(&mut offsets, &mut offset_count, global.id, input.at);
+                    sp -= 1;
+                    global = stack[sp];
+                    input.id = global.id;
+                    input.at = load_offset(&offsets, offset_count, global.id);
+                }
+            }
             // Local items.
             (2, 0) if input.usages.used < MAX_USAGES => {
                 input.usages.list[input.usages.used] = usage;

@@ -6,7 +6,7 @@ use libdelta::delta_abi::errno;
 use libdelta::{Result, sleep, uptime_ms};
 
 /// Transfers that can wait at the same time. Number 0 is for commands.
-pub const SLOTS: usize = 9;
+pub const SLOTS: usize = 16;
 pub const MAX_PACKET: usize = 64;
 const COMMAND_MS: u64 = 500;
 /// Disks may be busy for a while.

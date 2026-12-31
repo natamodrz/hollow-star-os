@@ -42,6 +42,9 @@ const TRANSFERS: usize = 0x200;
 /// Marks the end of all queues.
 const LAST: usize = 0x300;
 const BUFFERS: usize = 0x400;
+const _: () = assert!(QUEUES + SLOTS * 16 <= TRANSFERS);
+const _: () = assert!(TRANSFERS + SLOTS * 16 <= LAST);
+const _: () = assert!(BUFFERS + SLOTS * MAX_PACKET <= 4096);
 
 const SKIP: u32 = 1 << 14;
 /// Waiting transfers are tried in each frame with this distance.

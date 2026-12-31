@@ -30,6 +30,9 @@ const PORT_RESET: u16 = 1 << 9;
 // The page has a queue, a transfer and a buffer for each slot.
 const TRANSFERS: usize = 0x100;
 const BUFFERS: usize = 0x400;
+const _: () = assert!(SLOTS * 16 <= TRANSFERS);
+const _: () = assert!(TRANSFERS + SLOTS * 32 <= BUFFERS);
+const _: () = assert!(BUFFERS + SLOTS * MAX_PACKET <= 4096);
 
 const END: u32 = 1;
 const QUEUE: u32 = 2;

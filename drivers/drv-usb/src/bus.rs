@@ -10,10 +10,10 @@ use libdelta::{Result, Shm, println, sleep, uptime_ms};
 use libdelta_ui::sound::{self, Sound};
 
 use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, SLOTS, Speed, Token};
-use crate::input::{self, Buttons, Keyboard};
+use crate::input::{self, Buttons, HidTouchpad, Keyboard};
 use crate::storage::Storage;
 use libhid::media;
-use libhid::pointer::{self, Layout, Moved};
+use libhid::pointer::{self, Layouts, Moved};
 
 const PORTS_MS: u64 = 100;
 const TRIES: usize = 3;
@@ -37,9 +37,11 @@ const DEVICE: u8 = 1;
 const CONFIGURATION: u8 = 2;
 const INTERFACE: u8 = 4;
 const ENDPOINT: u8 = 5;
+const HID_DESCRIPTOR: u8 = 0x21;
 const HUB: u8 = 0x29;
 /// HID report descriptor.
 const REPORT: u8 = 0x22;
+const MAX_REPORT_DESC: usize = 2048;
 const BOOT_PROTOCOL: u8 = 0;
 const REPORT_PROTOCOL: u8 = 1;
 
@@ -54,17 +56,23 @@ const RESET_DONE: u16 = 1 << 4;
 /// Feature number of the first change.
 const CHANGES: u8 = 16;
 
-#[derive(Default)]
 #[expect(
     clippy::large_enum_variant,
     reason = "the driver has no heap, and only a few devices"
 )]
 enum Kind {
-    /// A mouse, multimedia keys, or both behind each other.
-    Reports(Option<Layout>, Option<Buttons>),
+    /// A mouse, touchscreen, touchpad, multimedia keys, or a combination thereof.
+    Reports {
+        layouts: Layouts,
+        buttons: Option<Buttons>,
+        boot: bool,
+    },
     Keyboard(Keyboard),
-    #[default]
-    Hub,
+    Hub {
+        ports: u8,
+        ready_at: u64,
+        scanned: bool,
+    },
 }
 
 /// Part of a device that sends reports.
@@ -74,6 +82,7 @@ struct Source {
     toggle: bool,
     errors: u8,
     touch: input::Touch,
+    pad: HidTouchpad,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -205,6 +214,32 @@ impl<H: Host> Bus<H> {
                 self.details[address.unwrap_or(0)] = Details::default();
             }
         }
+        // Proactively scan hub ports once power-on settle time has elapsed so devices already
+        // attached behind internal/cascaded hubs (e.g. Genesys Logic hubs) are never missed.
+        let now = uptime_ms();
+        for index in 0..self.sources.len() {
+            let scan = match &mut self.sources[index] {
+                Some(Source {
+                    kind:
+                        Kind::Hub {
+                            ports,
+                            ready_at,
+                            scanned,
+                        },
+                    endpoint,
+                    ..
+                }) if !*scanned && now >= *ready_at => {
+                    *scanned = true;
+                    Some((endpoint.address, *ports))
+                }
+                _ => None,
+            };
+            if let Some((hub, ports)) = scan {
+                for port in 1..=ports {
+                    let _ = self.check_hub_port(hub, port);
+                }
+            }
+        }
     }
 
     fn check_source(&mut self, index: usize) {
@@ -213,10 +248,14 @@ impl<H: Host> Bus<H> {
         };
         match &mut source.kind {
             Kind::Keyboard(keyboard) => keyboard.repeat(),
-            Kind::Reports(_, Some(buttons)) => buttons.repeat(),
+            Kind::Reports {
+                buttons: Some(buttons),
+                ..
+            } => buttons.repeat(),
             _ => {}
         }
         source.touch.tick();
+        source.pad.tick();
         let slot = index + 1;
         let Some(result) = self.host.done(slot) else {
             return;
@@ -234,16 +273,21 @@ impl<H: Host> Bus<H> {
                     Kind::Keyboard(keyboard) => {
                         keyboard.report(*report.first_chunk().expect("8 bytes"));
                     }
-                    Kind::Reports(mouse, buttons) => {
+                    Kind::Reports {
+                        layouts, buttons, ..
+                    } => {
                         let report = &report[..len];
-                        if let Some(moved) = mouse.and_then(|layout| layout.read(report)) {
-                            source.touch.handle(moved);
+                        if let Some(moved) = layouts.mouse.and_then(|layout| layout.read(report)) {
+                            source.touch.handle(moved, layouts.touchpad.is_some());
+                        }
+                        if let Some(frame) = layouts.touchpad.and_then(|pad| pad.read(report)) {
+                            source.pad.handle(frame);
                         }
                         if let Some(buttons) = buttons {
                             buttons.report(report);
                         }
                     }
-                    Kind::Hub => hub = Some(source.endpoint.address),
+                    Kind::Hub { .. } => hub = Some(source.endpoint.address),
                 }
             }
             Err(_) if source.errors >= MAX_ERRORS => return,
@@ -274,11 +318,13 @@ impl<H: Host> Bus<H> {
         for change in (0..5).filter(|change| changes & 1 << change != 0) {
             self.port_feature(&control, CLEAR, CHANGES + change, port)?;
         }
-        if changes & CONNECTION_CHANGED == 0 {
+        let connected = state & CONNECTED != 0;
+        let known = self.devices.contains(&Some((hub, port)));
+        if changes & CONNECTION_CHANGED == 0 && connected == known {
             return Ok(());
         }
         self.detach((hub, port));
-        if state & CONNECTED == 0 {
+        if !connected {
             return Ok(());
         }
         sleep(100);
@@ -346,13 +392,20 @@ impl<H: Host> Bus<H> {
             let source = &mut self.sources[index];
             if let Some(gone) = source.take_if(|s| usize::from(s.endpoint.address) == address) {
                 self.host.stop(index + 1);
-                if !matches!(gone.kind, Kind::Reports(None, _)) {
+                let is_silent = matches!(
+                    &gone.kind,
+                    Kind::Reports { layouts, .. } if layouts.is_empty()
+                );
+                if !is_silent {
                     sound::play(Sound::Disconnect);
                 }
                 // Releases the keys.
                 match gone.kind {
                     Kind::Keyboard(mut keyboard) => keyboard.report([0; 8]),
-                    Kind::Reports(_, Some(mut buttons)) => buttons.release(),
+                    Kind::Reports {
+                        buttons: Some(mut buttons),
+                        ..
+                    } => buttons.release(),
                     _ => {}
                 }
             }
@@ -374,7 +427,7 @@ impl<H: Host> Bus<H> {
             packet: if speed == Speed::Super { 512 } else { 8 },
         };
         self.host.prepare(address, place, speed)?;
-        let mut data = [0; 256];
+        let mut data = [0; 512];
         self.descriptor(&control, DEVICE, &mut data[..8])?;
         if speed != Speed::Super {
             control.packet = u16::from(data[7]).clamp(8, MAX_PACKET as u16);
@@ -404,8 +457,8 @@ impl<H: Host> Bus<H> {
         self.details[usize::from(address)] = details;
 
         let mut rest = &data[..length];
-        // Number of the interface, and its kind if we can use it.
-        let mut interface = (0, None);
+        // Number of the interface, its kind if we can use it, and optional HID report descriptor len.
+        let mut interface = (0u8, None, 0usize);
         // The same for a disk, with its endpoints.
         let mut disk = None;
         let mut ends = [None; 2];
@@ -420,25 +473,57 @@ impl<H: Host> Bus<H> {
                     let is_disk = (class, subclass, protocol, part[3]) == (&8, &6, &0x50, 0);
                     disk = is_disk.then_some(*number);
                     interface = match (class, subclass, protocol) {
-                        (3, 1, 1) => (*number, Some(Kind::Keyboard(Keyboard::default()))),
-                        (3, 1, 2) => (*number, Some(Kind::Reports(Some(pointer::BOOT), None))),
-                        // Maybe a tablet or multimedia keys, which only its report descriptor
-                        // can tell.
-                        (3, ..) => (*number, Some(Kind::Reports(None, None))),
-                        (9, ..) => (*number, Some(Kind::Hub)),
-                        _ => (*number, None),
+                        (3, 1, 1) => (*number, Some(Kind::Keyboard(Keyboard::default())), 0),
+                        (3, 1, 2) => (
+                            *number,
+                            Some(Kind::Reports {
+                                layouts: Layouts {
+                                    mouse: Some(pointer::BOOT),
+                                    touchpad: None,
+                                },
+                                buttons: None,
+                                boot: true,
+                            }),
+                            0,
+                        ),
+                        // Non-boot HID interface: touchpad, touchscreen, mouse, or multimedia keys.
+                        (3, ..) => (
+                            *number,
+                            Some(Kind::Reports {
+                                layouts: Layouts::default(),
+                                buttons: None,
+                                boot: false,
+                            }),
+                            0,
+                        ),
+                        (9, ..) => (
+                            *number,
+                            Some(Kind::Hub {
+                                ports: 0,
+                                ready_at: 0,
+                                scanned: false,
+                            }),
+                            0,
+                        ),
+                        _ => (*number, None, 0),
                     };
                 }
-                (ENDPOINT, [_, _, endpoint, 3, packet, ..]) if endpoint & GET != 0 => {
+                (HID_DESCRIPTOR, [_, _, _, _, _, _, 0x22, low, high, ..]) => {
+                    interface.2 = usize::from(u16::from_le_bytes([*low, *high]));
+                }
+                (ENDPOINT, [_, _, endpoint, 3, low, high, ..]) if endpoint & GET != 0 => {
                     if let Some(kind) = interface.1.take() {
+                        let packet =
+                            (u16::from_le_bytes([*low, *high]) & 0x7FF).clamp(1, MAX_PACKET as u16);
                         let endpoint = Endpoint {
                             number: endpoint & 0xF,
-                            packet: u16::from(*packet).clamp(1, MAX_PACKET as u16),
+                            packet,
                             ..control
                         };
-                        // Maybe only keys that are not important for the rest of the device.
-                        let is_extra = matches!(kind, Kind::Reports(None, _));
-                        let added = self.add(&control, interface.0, kind, endpoint);
+                        // Non-boot HID interfaces may be sensors or vendor endpoints; don't fail
+                        // the whole composite device if one extra interface isn't a pointer/keys.
+                        let is_extra = matches!(kind, Kind::Reports { boot: false, .. });
+                        let added = self.add(&control, interface.0, kind, endpoint, interface.2);
                         if !is_extra {
                             added?;
                         }
@@ -476,24 +561,46 @@ impl<H: Host> Bus<H> {
         number: u8,
         mut kind: Kind,
         from: Endpoint,
+        report_desc_len: usize,
     ) -> Result<()> {
         let free = self.sources.iter().position(Option::is_none);
         let free = free.ok_or(errno::ENOMEM)?;
         let mut ports = 0;
-        if let Kind::Hub = kind {
+        if let Kind::Hub {
+            ports: hub_ports,
+            ready_at,
+            ..
+        } = &mut kind
+        {
             let mut data = [0; 8];
             let request = [GET | CLASS, GET_DESCRIPTOR, 0, HUB, 0, 0, 8, 0];
             self.host.request(control, request, &mut data)?;
             ports = data[2].min(15);
+            *hub_ports = ports;
+            let settle_ms = (u64::from(data[5]) * 2).clamp(20, 200);
+            *ready_at = uptime_ms() + settle_ms;
             for port in 1..=ports {
                 self.port_feature(control, SET, PORT_POWER, port)?;
             }
         } else {
-            // Mice are read as their report descriptor says (wireless ones often ignore the boot
-            // protocol). Otherwise the simple reports that all keyboards and mice have.
+            // Read HID report descriptors so wireless mice, touchscreens, and USB HID touchpads
+            // (including Synaptics 06cb:2239) decode cleanly regardless of boot-protocol support.
             let mut protocol = BOOT_PROTOCOL;
-            if let Kind::Reports(mouse, buttons) = &mut kind {
-                let mut descriptor = [0; 1024];
+            let mut send_protocol = true;
+            if let Kind::Reports {
+                layouts,
+                buttons,
+                boot,
+            } = &mut kind
+            {
+                send_protocol = *boot;
+                let ask_len = if report_desc_len > 0 {
+                    report_desc_len.min(MAX_REPORT_DESC)
+                } else {
+                    1024
+                };
+                let [len_lo, len_hi] = (ask_len as u16).to_le_bytes();
+                let mut descriptor = [0u8; MAX_REPORT_DESC];
                 let request = [
                     GET | TO_INTERFACE,
                     GET_DESCRIPTOR,
@@ -501,47 +608,64 @@ impl<H: Host> Bus<H> {
                     REPORT,
                     number,
                     0,
-                    0,
-                    4,
+                    len_lo,
+                    len_hi,
                 ];
-                if self.host.request(control, request, &mut descriptor).is_ok() {
-                    // Without the simple reports, only tablets are used.
-                    let found = pointer::layout(&descriptor)
-                        .filter(|found| mouse.is_some() || found.most > 0);
-                    if found.is_some() {
-                        *mouse = found;
-                    }
-                    // A mouse with simple reports has no keys behind them.
-                    if found.is_some() || mouse.is_none() {
+                if self
+                    .host
+                    .request(control, request, &mut descriptor[..ask_len])
+                    .is_ok()
+                {
+                    let slice = &descriptor[..ask_len];
+                    if let Some(found) = pointer::layouts(slice) {
+                        *layouts = found;
                         protocol = REPORT_PROTOCOL;
-                        *buttons = media::layout(&descriptor).map(Buttons::new);
+                    }
+                    if !*boot || protocol == REPORT_PROTOCOL {
+                        *buttons = media::layout(slice).map(Buttons::new);
                     }
                 }
                 let others = self.sources.iter().filter(|source| source.is_none());
-                match (&mouse, &buttons) {
-                    (None, None) => return Ok(()),
-                    // The last place is for something more important.
-                    (None, Some(_)) if others.count() < 2 => return Ok(()),
+                match (layouts.is_empty(), buttons.is_some()) {
+                    (true, false) => return Ok(()),
+                    // Keep the last slot for mice/keyboards/hubs over multimedia keys.
+                    (true, true) if others.count() < 2 => return Ok(()),
                     _ => {}
                 }
             }
-            for (command, value) in [(SET_PROTOCOL, protocol), (SET_IDLE, 0)] {
-                let request = [CLASS | TO_INTERFACE, command, value, 0, number, 0, 0, 0];
-                // Some devices only know one kind of report.
+            if send_protocol {
+                let request = [
+                    CLASS | TO_INTERFACE,
+                    SET_PROTOCOL,
+                    protocol,
+                    0,
+                    number,
+                    0,
+                    0,
+                    0,
+                ];
                 let _ = self.host.request(control, request, &mut []);
             }
+            let idle = [CLASS | TO_INTERFACE, SET_IDLE, 0, 0, number, 0, 0, 0];
+            let _ = self.host.request(control, idle, &mut []);
         }
         self.host.open(&from, ports)?;
-        // They belong to a keyboard, which has its own sound.
-        let is_silent = matches!(kind, Kind::Reports(None, _));
+        // Multimedia keys belong to a keyboard, which has its own sound.
+        let is_silent = matches!(
+            &kind,
+            Kind::Reports { layouts, .. } if layouts.is_empty()
+        );
         let name = match &kind {
-            Kind::Reports(Some(layout), _) if layout.is_touch => "Touchscreen",
-            Kind::Reports(Some(_), _) => "Mouse",
-            Kind::Reports(None, _) => "Multimedia keys",
+            Kind::Reports { layouts, .. } if layouts.touchpad.is_some() => "Touchpad",
+            Kind::Reports { layouts, .. } if layouts.is_touchscreen() => "Touchscreen",
+            Kind::Reports { layouts, .. } if !layouts.is_empty() => "Mouse",
+            Kind::Reports { .. } => "Multimedia keys",
             Kind::Keyboard(_) => "Keyboard",
-            Kind::Hub => "Hub",
+            Kind::Hub { .. } => "Hub",
         };
-        if let Kind::Reports(Some(_), _) = kind {
+        if let Kind::Reports { layouts, .. } = &kind
+            && !layouts.is_empty()
+        {
             // Tells the desktop that there is a pointer.
             input::mouse(Moved::default());
         }
@@ -551,6 +675,7 @@ impl<H: Host> Bus<H> {
             toggle: false,
             errors: 0,
             touch: input::Touch::default(),
+            pad: HidTouchpad::default(),
         });
         self.listen(free);
         println!("[usb]    {name}");

@@ -41,11 +41,12 @@ const SLOWER: u32 = 1 << 13;
 /// Bits that are cleared when they are written back.
 const PORT_CHANGES: u32 = 1 << 1 | 1 << 3 | 1 << 5;
 
-// The page has a queue and a transfer for each slot, and buffers for all that are not for disks.
+// `page` has a queue and a transfer for each slot; `buffers` holds buffers for slots `< SLOTS`.
 const QUEUE_BYTES: usize = 128;
-const TRANSFERS: usize = 0x580;
+const TRANSFERS: usize = ALL_SLOTS * QUEUE_BYTES;
 const TRANSFER_BYTES: usize = 64;
-const BUFFERS: usize = 0x880;
+const _: () = assert!(TRANSFERS + ALL_SLOTS * TRANSFER_BYTES <= PAGE);
+const _: () = assert!(SLOTS * MAX_PACKET <= PAGE);
 /// Slots for data from and to disks.
 const FROM_DISK: usize = SLOTS;
 const TO_DISK: usize = SLOTS + 1;
@@ -69,6 +70,8 @@ const INTERVAL: usize = 8;
 pub struct Ehci {
     registers: usize,
     page: DmaPageInfo,
+    /// Interrupt & control buffers for slots `0..SLOTS`.
+    buffers: DmaPageInfo,
     /// For disks.
     data: DmaPageInfo,
     ports: u8,
@@ -91,6 +94,7 @@ impl Ehci {
         let host = Self {
             registers: start + length as usize,
             page: dma_page()?,
+            buffers: dma_page()?,
             data: dma_page()?,
             ports: (structure & 0xF) as u8,
             has_slower: structure >> 12 & 0xF != 0,
@@ -108,10 +112,14 @@ impl Ehci {
         let frames = dma_page()?;
         for slot in 0..ALL_SLOTS {
             // Commands and disks have a list of their own, which is a circle.
+            // Periodic interrupt slots beyond `INTERVAL` chain into `slot - INTERVAL`.
             let next = match slot {
                 0 => host.phys(queue(FROM_DISK)) | QUEUE,
                 FROM_DISK => host.phys(queue(TO_DISK)) | QUEUE,
                 TO_DISK => host.phys(queue(0)) | QUEUE,
+                slot if slot > INTERVAL && slot < SLOTS => {
+                    host.phys(queue(slot - INTERVAL)) | QUEUE
+                }
                 _ => END,
             };
             host.set(queue(slot), next);
@@ -124,7 +132,12 @@ impl Ehci {
             host.set(queue(slot) + QUEUE_STATE, STOPPED);
         }
         for i in 0..1024 {
-            let slot = i % INTERVAL + 1;
+            let base = i % INTERVAL + 1;
+            let slot = if base + INTERVAL < SLOTS {
+                base + INTERVAL
+            } else {
+                base
+            };
             let place = (frames.user_va as *mut u32).wrapping_add(i);
             // SAFETY: inside the page of the frame list.
             unsafe { write_volatile(place, host.phys(queue(slot)) | QUEUE) };
@@ -280,7 +293,7 @@ impl Host for Ehci {
     }
 
     fn buffer(&self, slot: usize) -> *mut u8 {
-        (self.page.user_va + BUFFERS + slot * MAX_PACKET) as *mut u8
+        (self.buffers.user_va + slot * MAX_PACKET) as *mut u8
     }
 
     fn start(&mut self, slot: usize, to: &Endpoint, token: Token, toggle: bool, bytes: usize) {
@@ -299,7 +312,7 @@ impl Host for Ehci {
         self.bytes[slot] = bytes;
         let place = transfer(slot);
         let buffer = if slot < SLOTS {
-            self.phys(BUFFERS + slot * MAX_PACKET)
+            (self.buffers.phys_addr + slot * MAX_PACKET) as u32
         } else {
             self.data.phys_addr as u32
         };

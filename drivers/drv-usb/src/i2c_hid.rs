@@ -9,9 +9,9 @@ use libdelta::delta_abi::errno;
 use libdelta::{Result, println, sleep, uptime_ms};
 use libhid::i2c::{self, HID_DESC_LEN, HidDescriptor};
 use libhid::media;
-use libhid::pointer::{self, Layout, Moved};
+use libhid::pointer::{self, Layouts, Moved};
 
-use crate::input::{self, Buttons, Touch};
+use crate::input::{self, Buttons, HidTouchpad, Touch};
 
 // Synopsys DesignWare APB I2C registers.
 const IC_CON: usize = 0x00;
@@ -213,9 +213,10 @@ pub struct Bus {
     i2c: DwI2c,
     addr: u8,
     desc: HidDescriptor,
-    layout: Option<Layout>,
+    layouts: Layouts,
     buttons: Option<Buttons>,
     touch: Touch,
+    pad: HidTouchpad,
 }
 
 impl Bus {
@@ -247,28 +248,32 @@ impl Bus {
                 let _ = i2c.transfer(addr, &[], &mut sentinel);
 
                 let len = usize::from(desc.report_desc_len);
-                let mut rdesc = [0u8; 1024];
+                let mut rdesc = [0u8; 2048];
                 if i2c
                     .transfer(addr, &desc.report_desc_reg.to_le_bytes(), &mut rdesc[..len])
                     .is_err()
                 {
                     continue;
                 }
-                let layout = pointer::layout(&rdesc[..len]);
+                let layouts = pointer::layouts(&rdesc[..len]).unwrap_or_default();
                 let buttons = media::layout(&rdesc[..len]).map(Buttons::new);
-                if layout.is_none() && buttons.is_none() {
+                if layouts.is_empty() && buttons.is_none() {
                     continue;
                 }
-                let kind = match layout {
-                    Some(l) if l.is_touch => "I2C-HID Touchscreen",
-                    Some(_) => "I2C-HID Pointer",
-                    None => "I2C-HID Buttons",
+                let kind = if layouts.touchpad.is_some() {
+                    "I2C-HID Touchpad"
+                } else if layouts.is_touchscreen() {
+                    "I2C-HID Touchscreen"
+                } else if !layouts.is_empty() {
+                    "I2C-HID Pointer"
+                } else {
+                    "I2C-HID Buttons"
                 };
                 println!(
                     "[usb]    {kind} ({:04x}:{:04x} @ I2C {:#04x})",
                     desc.vendor_id, desc.product_id, addr
                 );
-                if layout.is_some() {
+                if !layouts.is_empty() {
                     // Announce pointer presence to the desktop.
                     input::mouse(Moved::default());
                 }
@@ -276,18 +281,20 @@ impl Bus {
                     i2c,
                     addr,
                     desc,
-                    layout,
+                    layouts,
                     buttons,
                     touch: Touch::default(),
+                    pad: HidTouchpad::default(),
                 }));
             }
         }
         Ok(None)
     }
 
-    /// Polls one I2C-HID input report and advances touchscreen long-press & button repeat timers.
+    /// Polls one I2C-HID input report and advances touchscreen/touchpad & button timers.
     pub fn tick(&mut self) {
         self.touch.tick();
+        self.pad.tick();
         if let Some(buttons) = &mut self.buttons {
             buttons.repeat();
         }
@@ -299,8 +306,11 @@ impl Bus {
             .is_ok()
             && let Some(report) = i2c::input_report(&buf[..max_len])
         {
-            if let Some(moved) = self.layout.and_then(|l| l.read(report)) {
-                self.touch.handle(moved);
+            if let Some(moved) = self.layouts.mouse.and_then(|l| l.read(report)) {
+                self.touch.handle(moved, self.layouts.touchpad.is_some());
+            }
+            if let Some(frame) = self.layouts.touchpad.and_then(|p| p.read(report)) {
+                self.pad.handle(frame);
             }
             if let Some(buttons) = &mut self.buttons {
                 buttons.report(report);

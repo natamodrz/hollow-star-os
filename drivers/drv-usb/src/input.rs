@@ -2,7 +2,7 @@
 
 use libdelta::delta_abi::{
     IpcMessage, MSG_KBD_USB_KEY, MSG_KBD_USB_POINTER, POINTER_FLAG_ABSOLUTE, POINTER_FLAG_PRESENT,
-    POINTER_FLAG_REPORT, PointerPacket, SVC_KBD, pack_msg,
+    POINTER_FLAG_REPORT, POINTER_FLAG_TOUCHPAD, PointerPacket, SVC_KBD, pack_msg,
     scancode::{
         BRIGHTER, CODES, DARKER, LOUDER, MODIFIERS, MUTE, NEXT, PLAY, PREVIOUS, QUIETER, STOP,
         SUPER,
@@ -11,7 +11,7 @@ use libdelta::delta_abi::{
 use libdelta::{port_call, service_lookup, uptime_ms};
 
 use libhid::media::{self, Key, Keys};
-use libhid::pointer::Moved;
+use libhid::pointer::{Moved, PadFrame};
 
 const REPEAT_AFTER_MS: u64 = 450;
 const REPEAT_MS: u64 = 35;
@@ -142,17 +142,22 @@ fn key(code: u8, pressed: bool) {
 }
 
 pub fn mouse(moved: Moved) {
+    send_pointer(moved, false);
+}
+
+pub fn send_pointer(moved: Moved, touchpad: bool) {
     let absolute = if moved.absolute {
         POINTER_FLAG_ABSOLUTE
     } else {
         0
     };
+    let pad = if touchpad { POINTER_FLAG_TOUCHPAD } else { 0 };
     let packet = PointerPacket {
         x: moved.x,
         y: moved.y,
         wheel: moved.wheel,
         buttons: moved.buttons & 0b111,
-        flags: POINTER_FLAG_PRESENT | POINTER_FLAG_REPORT | absolute,
+        flags: POINTER_FLAG_PRESENT | POINTER_FLAG_REPORT | absolute | pad,
         _pad: 0,
     };
     send(&pack_msg(MSG_KBD_USB_POINTER, &packet));
@@ -163,7 +168,7 @@ const LONG_PRESS_MS: u64 = 600;
 /// Maximum drift (in `0..32767` absolute units, ~18 px on 1366×768) allowed during a long-press.
 const LONG_PRESS_DRIFT: i32 = 450;
 
-/// Filters USB HID touchscreen reports: suppresses coordinate jump on finger lift and converts
+/// Filters USB/I2C HID touchscreen reports: suppresses coordinate jump on finger lift and converts
 /// a stationary long-press (>= 600 ms) into a right-click so context menus work without a mouse.
 #[derive(Default)]
 pub struct Touch {
@@ -178,9 +183,9 @@ pub struct Touch {
 }
 
 impl Touch {
-    pub fn handle(&mut self, mut report: Moved) {
+    pub fn handle(&mut self, mut report: Moved, as_touchpad: bool) {
         if !report.is_touch {
-            mouse(report);
+            send_pointer(report, as_touchpad);
             return;
         }
         let pressed = report.buttons & 1 != 0;
@@ -245,6 +250,155 @@ impl Touch {
                 absolute: true,
                 is_touch: true,
             });
+        }
+    }
+}
+
+/// Converts absolute HID Precision Touchpad (`Usage 0x0D_0005`) frames into smooth relative cursor
+/// movement, tap-to-click, clickpad physical buttons, and two-finger vertical scrolling.
+#[derive(Default)]
+pub struct HidTouchpad {
+    active: bool,
+    fingers_now: u8,
+    max_fingers: u8,
+    start_ms: u64,
+    moved_units: i32,
+    last_x: i32,
+    last_y: i32,
+    rem_x: i32,
+    rem_y: i32,
+    scroll_acc: i32,
+    phys_buttons: u8,
+    tapped: u8,
+    tap_release_at: Option<u64>,
+    had_phys_button: bool,
+}
+
+impl HidTouchpad {
+    /// Logical cursor travel across the full width/height of the touchpad.
+    const SCALE_X: i32 = 1200;
+    const SCALE_Y: i32 = 800;
+    const TAP_MS: u64 = 180;
+    const TAP_HOLD_MS: u64 = 90;
+
+    fn emit(&self, dx: i16, dy: i16, wheel: i8) {
+        send_pointer(
+            Moved {
+                buttons: self.phys_buttons | self.tapped,
+                x: dx,
+                y: dy,
+                wheel,
+                absolute: false,
+                is_touch: false,
+            },
+            true,
+        );
+    }
+
+    pub fn tick(&mut self) {
+        if let Some(at) = self.tap_release_at
+            && uptime_ms() >= at
+        {
+            self.tap_release_at = None;
+            self.tapped = 0;
+            self.emit(0, 0, 0);
+        }
+    }
+
+    pub fn handle(&mut self, frame: PadFrame) {
+        let now = uptime_ms();
+        self.tick();
+        let max_x = frame.max_x.max(1);
+        let max_y = frame.max_y.max(1);
+
+        // Translate physical clickpad button (bottom-right area = right-click when single button).
+        let next_buttons = if frame.buttons == 0 {
+            0
+        } else if self.phys_buttons != 0 {
+            self.phys_buttons
+        } else if frame.single_button
+            && frame.buttons == 1
+            && frame.fingers > 0
+            && frame.x * 100 > max_x * 65
+            && frame.y * 100 > max_y * 72
+        {
+            0b10
+        } else {
+            frame.buttons & 0b111
+        };
+        if next_buttons != self.phys_buttons {
+            self.phys_buttons = next_buttons;
+            if next_buttons != 0 {
+                self.had_phys_button = true;
+            }
+            self.emit(0, 0, 0);
+        }
+
+        if frame.fingers == 0 {
+            if self.active {
+                self.active = false;
+                let short = now.saturating_sub(self.start_ms) <= Self::TAP_MS
+                    && self.moved_units < (max_x / 18).max(16);
+                if short && !self.had_phys_button && self.phys_buttons == 0 {
+                    self.tapped = if self.max_fingers >= 2 { 0b10 } else { 0b01 };
+                    self.tap_release_at = Some(now + Self::TAP_HOLD_MS);
+                    self.emit(0, 0, 0);
+                }
+                self.fingers_now = 0;
+                self.max_fingers = 0;
+                self.had_phys_button = false;
+            }
+            return;
+        }
+
+        if !self.active {
+            self.active = true;
+            self.fingers_now = frame.fingers;
+            self.max_fingers = frame.fingers;
+            self.start_ms = now;
+            self.moved_units = 0;
+            self.last_x = frame.x;
+            self.last_y = frame.y;
+            self.rem_x = 0;
+            self.rem_y = 0;
+            self.scroll_acc = 0;
+            self.had_phys_button = self.phys_buttons != 0;
+            return;
+        }
+
+        let raw_dx = frame.x - self.last_x;
+        let raw_dy = frame.y - self.last_y;
+        self.last_x = frame.x;
+        self.last_y = frame.y;
+        self.max_fingers = self.max_fingers.max(frame.fingers);
+
+        // Ignore sudden finger-count switches or large coordinate jumps.
+        let jumped = raw_dx.abs() > max_x / 4 || raw_dy.abs() > max_y / 4;
+        if frame.fingers != self.fingers_now || jumped {
+            self.fingers_now = frame.fingers;
+            return;
+        }
+
+        self.moved_units = self.moved_units.saturating_add(raw_dx.abs() + raw_dy.abs());
+
+        if frame.fingers >= 2 && self.phys_buttons == 0 {
+            let step = (max_y / 14).max(8);
+            self.scroll_acc += raw_dy;
+            let wheel = (self.scroll_acc / step).clamp(-8, 8) as i8;
+            if wheel != 0 {
+                self.scroll_acc %= step;
+                self.emit(0, 0, wheel);
+            }
+        } else {
+            let num_x = raw_dx * Self::SCALE_X + self.rem_x;
+            let num_y = raw_dy * Self::SCALE_Y + self.rem_y;
+            let dx = (num_x / max_x).clamp(-127, 127) as i16;
+            let dy = (num_y / max_y).clamp(-127, 127) as i16;
+            self.rem_x = num_x % max_x;
+            self.rem_y = num_y % max_y;
+            if dx != 0 || dy != 0 {
+                self.emit(dx, dy, 0);
+            }
         }
     }
 }

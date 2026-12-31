@@ -68,11 +68,12 @@ const EVENT_TABLE: usize = 2048;
 const COMMANDS: usize = 64;
 const EVENT_RING: usize = 1024;
 const EVENTS: usize = 128;
-// The third one has settings for commands, and buffers.
-const BUFFERS: usize = 2304;
+// The third page (`memory`) holds xHCI input contexts; a fourth page (`buffers`) holds
+// interrupt slot buffers and the control-transfer data buffer.
+const BUFFERS: usize = 0;
 const CONTROL_DATA: usize = BUFFERS + SLOTS * MAX_PACKET;
-/// As much as the bus asks for (report descriptors). It ends inside the page.
-const MAX_DATA: usize = 1024;
+/// As much as the bus asks for (HID report descriptors). It ends inside `buffers`.
+const MAX_DATA: usize = 2048;
 const _: () = assert!(CONTROL_DATA + MAX_DATA <= PAGE);
 // The page of each device starts with the part that the controller writes.
 const CONTROL_RING: usize = 2048;
@@ -207,6 +208,7 @@ pub struct Xhci {
     part: usize,
     main: Page,
     memory: Page,
+    buffers: Page,
     commands: Ring,
     next_event: usize,
     event_cycle: u32,
@@ -230,6 +232,7 @@ impl Xhci {
         let main = Page::new()?;
         let rings = Page::new()?;
         let memory = Page::new()?;
+        let buffers = Page::new()?;
         let data = Page::new()?;
         let mut pages = [main; ADDRESSES];
         for page in &mut pages[1..] {
@@ -248,6 +251,7 @@ impl Xhci {
             },
             main,
             memory,
+            buffers,
             commands: Ring::new(rings, 0, COMMANDS),
             next_event: 0,
             event_cycle: 1,
@@ -481,7 +485,7 @@ impl Xhci {
         device.reports[free] = Some((number, ring));
         self.devices[usize::from(address)] = Some(device);
 
-        self.memory.clear(0..BUFFERS);
+        self.memory.clear(0..2304);
         self.set_input(0, &[0, 1 | 1 << number]);
         let last = device.reports.iter().flatten().map(|report| report.0);
         let last = last.max().unwrap_or(1);
@@ -569,7 +573,7 @@ impl Host for Xhci {
         self.new = address;
         self.main.set_address(number as usize * 8, page.phys(0));
 
-        self.memory.clear(0..BUFFERS);
+        self.memory.clear(0..2304);
         self.set_input(0, &[0, 0b11]);
         let (speed, packet) = match speed {
             Speed::Full => (1, 8),
@@ -586,7 +590,7 @@ impl Host for Xhci {
     /// The controller has chosen an address. Only the size of packets is new.
     fn set_address(&mut self, control: &Endpoint, _: u8) -> Result<()> {
         let (_, device) = self.device(0)?;
-        self.memory.clear(0..BUFFERS);
+        self.memory.clear(0..2304);
         self.set_input(0, &[0, 0b10]);
         self.set_endpoint(1, 4, control.packet, &device.control);
         self.configure(device.number, EVALUATE)
@@ -680,8 +684,8 @@ impl Host for Xhci {
         let ring = &mut device.control;
         ring.push([first, second, 8, SETUP | INSIDE | has_data]);
         if !data.is_empty() {
-            self.memory.clear(CONTROL_DATA..CONTROL_DATA + MAX_DATA);
-            let place = self.memory.phys(CONTROL_DATA);
+            self.buffers.clear(CONTROL_DATA..CONTROL_DATA + MAX_DATA);
+            let place = self.buffers.phys(CONTROL_DATA);
             let (low, high) = (place as u32, (place >> 32) as u32);
             ring.push([low, high, data.len() as u32, DATA | IN]);
         }
@@ -707,7 +711,7 @@ impl Host for Xhci {
         match result {
             Some(Ok(_)) => {
                 for (i, byte) in data.iter_mut().enumerate() {
-                    let word = self.memory.get(CONTROL_DATA + i / 4 * 4);
+                    let word = self.buffers.get(CONTROL_DATA + i / 4 * 4);
                     *byte = word.to_le_bytes()[i % 4];
                 }
                 Ok(())
@@ -720,7 +724,7 @@ impl Host for Xhci {
     }
 
     fn buffer(&self, slot: usize) -> *mut u8 {
-        (self.memory.0.user_va + BUFFERS + slot * MAX_PACKET) as *mut u8
+        (self.buffers.0.user_va + BUFFERS + slot * MAX_PACKET) as *mut u8
     }
 
     /// Only for reports. The controller keeps count of packets itself.
@@ -743,7 +747,7 @@ impl Host for Xhci {
         if failed {
             self.repair(device.number, number, ring);
         }
-        let place = self.memory.phys(BUFFERS + slot * MAX_PACKET);
+        let place = self.buffers.phys(BUFFERS + slot * MAX_PACKET);
         let (low, high) = (place as u32, (place >> 32) as u32);
         let flags = NORMAL | REPORT | REPORT_SHORT;
         let entry = ring.push([low, high, bytes as u32, flags]);

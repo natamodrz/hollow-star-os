@@ -3045,3 +3045,35 @@ fn growing_files_survive_power_failures() {
         }
     }
 }
+
+#[test]
+fn deltafs_auto_expands_with_v2_growth_groups() {
+    // Format a live-sized 24 MiB volume, write a file, then grow the underlying partition to
+    // 1024 MiB (crossing 7 x 128 MiB DeltaFS v2 growth groups) and remount.
+    let mut disk = Ram::new(24);
+    DeltaFs::format(&mut disk, ROLE_SYSTEM, "system").unwrap();
+    let sample = pattern(50_000, 7);
+    {
+        let mut fs = DeltaFs::mount(&mut disk).unwrap();
+        fs.write(&mut disk, "keep.bin", &sample).unwrap();
+        assert!(fs.free_bytes(&mut disk).unwrap() < 24 << 20);
+    }
+
+    disk.sectors = 1024 * 2048;
+    let mut fs = DeltaFs::mount(&mut disk).unwrap();
+    let free = fs.free_bytes(&mut disk).unwrap();
+    assert!(
+        free > 990 << 20,
+        "expected >990 MiB free after auto-expand, got {} MiB",
+        free >> 20
+    );
+    assert_eq!(content(&mut fs, &mut disk, "keep.bin").unwrap(), sample);
+
+    // Write additional data and verify a subsequent mount is a no-op that preserves all data.
+    let extra = pattern(120_000, 11);
+    fs.write(&mut disk, "after.bin", &extra).unwrap();
+    let mut fs2 = DeltaFs::mount(&mut disk).unwrap();
+    assert!(!fs2.expand(&mut disk).unwrap());
+    assert_eq!(content(&mut fs2, &mut disk, "keep.bin").unwrap(), sample);
+    assert_eq!(content(&mut fs2, &mut disk, "after.bin").unwrap(), extra);
+}

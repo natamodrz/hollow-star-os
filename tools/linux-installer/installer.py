@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import urllib.request
+import zlib
 
 # Official Hollow Star OS Ed25519 public keys (matches userland/guardian/src/signed.rs).
 OFFICIAL_KEYS = {
@@ -412,6 +413,47 @@ def _list_block_disks():
     return disks
 
 
+def find_existing_hsos_partitions():
+    """Finds an existing pair of Hollow Star OS DeltaFS partitions (system, user) on any disk."""
+    if not shutil.which("lsblk"):
+        return None
+    lsblk = subprocess.run(
+        ["lsblk", "-J", "-p", "-o", "NAME,TYPE,PARTTYPE,PARTLABEL,SIZE"],
+        capture_output=True,
+        text=True,
+    )
+    if lsblk.returncode != 0 or not lsblk.stdout.strip():
+        return None
+    try:
+        data = json.loads(lsblk.stdout)
+    except ValueError:
+        return None
+
+    guid = GPT_DELTAFS_GUID.lower()
+    for disk in data.get("blockdevices", []):
+        if disk.get("type") != "disk":
+            continue
+        found = []
+        for child in disk.get("children") or []:
+            if child.get("type") != "part":
+                continue
+            ptype = (child.get("parttype") or "").strip().lower()
+            plabel = (child.get("partlabel") or "").strip().lower()
+            if ptype in (guid, "0xdf", "df") or plabel.startswith("hollowstar"):
+                found.append((child.get("name") or "", child.get("size") or "", plabel))
+        if len(found) >= 2:
+            sys_part = next((p for p in found if "system" in p[2]), found[0])
+            user_part = next((p for p in found if p[0] != sys_part[0]), found[1])
+            return {
+                "disk": disk.get("name") or "",
+                "sys_dev": sys_part[0],
+                "sys_size": sys_part[1],
+                "user_dev": user_part[0],
+                "user_size": user_part[1],
+            }
+    return None
+
+
 def find_free_disk_regions():
     """Rootless scan of unallocated space >= 1.5 GiB on GPT/MBR disks using /sys/block + lsblk -J."""
     regions = []
@@ -546,9 +588,177 @@ def refresh_grub():
     ))
 
 
+def _device_size_bytes(dev_path):
+    with open(dev_path, "rb") as f:
+        return f.seek(0, os.SEEK_END)
+
+
+def format_deltafs_v1(dev_path, role, label):
+    """Formats `dev_path` with an empty full-size DeltaFS v1 volume (matches `fs/src/deltafs.rs`)."""
+    BLOCK = 4096
+    BITS_PER_BLOCK = BLOCK * 8
+    INODES_PER_BLOCK = BLOCK // 128
+    JOURNAL_BLOCKS = 16
+
+    total_bytes = _device_size_bytes(dev_path)
+    total = total_bytes // BLOCK
+    bitmap = 1 + JOURNAL_BLOCKS
+    bitmap_len = (total + BITS_PER_BLOCK - 1) // BITS_PER_BLOCK
+    inodes = bitmap + bitmap_len
+    inode_blocks = max(4, min(8192, (total // 4) // INODES_PER_BLOCK))
+    data = inodes + inode_blocks
+    used = data + 1
+    if total <= used:
+        raise RuntimeError(f"Partition {dev_path} is too small for DeltaFS ({total} blocks).")
+
+    sb = bytearray(148)
+    sb[0:8] = b"DELTAFS1"
+    struct.pack_into("<II", sb, 8, 1, BLOCK)
+    struct.pack_into(
+        "<10Q",
+        sb,
+        16,
+        total,
+        total - used,
+        1,
+        JOURNAL_BLOCKS,
+        bitmap,
+        bitmap_len,
+        inodes,
+        inode_blocks,
+        data,
+        inode_blocks * INODES_PER_BLOCK,
+    )
+    struct.pack_into("<Q", sb, 96, 0)
+    struct.pack_into("<II", sb, 104, role, 0)
+    lbl = label.encode("utf-8")[:31]
+    sb[112:112 + len(lbl)] = lbl
+    crc = zlib.crc32(bytes(sb[:144])) & 0xFFFFFFFF
+    struct.pack_into("<I", sb, 144, crc)
+
+    with open(dev_path, "r+b") as out:
+        # Zero metadata + first data block so no stale superblock/directory survives.
+        zero_chunk = bytes(1024 * 1024)
+        left = used * BLOCK
+        out.seek(0)
+        while left > 0:
+            n = min(len(zero_chunk), left)
+            out.write(zero_chunk[:n])
+            left -= n
+
+        # Mark blocks 0..used allocated in the primary bitmap.
+        bm_blocks = (used + BITS_PER_BLOCK - 1) // BITS_PER_BLOCK
+        for i in range(bm_blocks):
+            blk = bytearray(BLOCK)
+            bits = min(BITS_PER_BLOCK, used - i * BITS_PER_BLOCK)
+            full_bytes = bits // 8
+            if full_bytes:
+                blk[:full_bytes] = b"\xff" * full_bytes
+            rem = bits % 8
+            if rem:
+                blk[full_bytes] = (1 << rem) - 1
+            out.seek((bitmap + i) * BLOCK)
+            out.write(blk)
+
+        # Write root directory inode (id=1, kind=DIR(2), extent=(data, 1)).
+        inode_blk = bytearray(BLOCK)
+        struct.pack_into("<QBBHIQ", inode_blk, 0, 1, 2, 1, 0, 0o755, 0)
+        struct.pack_into("<Q", inode_blk, 24, data)
+        struct.pack_into("<I", inode_blk, 72, 1)
+        out.seek(inodes * BLOCK)
+        out.write(inode_blk)
+        out.flush()
+        os.fsync(out.fileno())
+
+        sb_blk = bytearray(BLOCK)
+        sb_blk[:148] = sb
+        out.seek(0)
+        out.write(sb_blk)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def expand_deltafs_v2(dev_path):
+    """Expands an existing DeltaFS volume on `dev_path` to fill the full partition (v2 growth groups)."""
+    BLOCK = 4096
+    BITS_PER_BLOCK = BLOCK * 8
+    total_bytes = _device_size_bytes(dev_path)
+    target = total_bytes // BLOCK
+
+    with open(dev_path, "r+b") as f:
+        f.seek(0)
+        sb_blk = bytearray(f.read(BLOCK))
+        if len(sb_blk) < BLOCK or sb_blk[:8] != b"DELTAFS1":
+            raise RuntimeError(f"{dev_path} does not contain a valid DeltaFS superblock.")
+        old_total = struct.unpack_from("<Q", sb_blk, 16)[0]
+        if target <= old_total:
+            return
+        old_free = struct.unpack_from("<Q", sb_blk, 24)[0]
+        bitmap = struct.unpack_from("<Q", sb_blk, 48)[0]
+        bitmap_len = struct.unpack_from("<Q", sb_blk, 56)[0]
+        seq = struct.unpack_from("<Q", sb_blk, 96)[0]
+        covered = bitmap_len * BITS_PER_BLOCK
+
+        # Clear any bits in the newly exposed tail of the primary bitmap.
+        primary_end = min(target, covered)
+        if old_total < primary_end:
+            first_bm = old_total // BITS_PER_BLOCK
+            last_bm = (primary_end + BITS_PER_BLOCK - 1) // BITS_PER_BLOCK
+            for b in range(first_bm, last_bm):
+                f.seek((bitmap + b) * BLOCK)
+                blk = bytearray(f.read(BLOCK))
+                base = b * BITS_PER_BLOCK
+                start_bit = max(0, old_total - base)
+                end_bit = min(BITS_PER_BLOCK, primary_end - base)
+                for bit in range(start_bit, end_bit):
+                    blk[bit // 8] &= ~(1 << (bit % 8))
+                f.seek((bitmap + b) * BLOCK)
+                f.write(blk)
+
+        # Clear trailing bits if old_total ended inside an existing growth group.
+        if old_total > covered and old_total % BITS_PER_BLOCK != 0:
+            g_start = old_total - (old_total % BITS_PER_BLOCK)
+            f.seek(g_start * BLOCK)
+            blk = bytearray(f.read(BLOCK))
+            start_bit = old_total - g_start
+            end_bit = min(BITS_PER_BLOCK, target - g_start)
+            for bit in range(start_bit, end_bit):
+                blk[bit // 8] &= ~(1 << (bit % 8))
+            f.seek(g_start * BLOCK)
+            f.write(blk)
+
+        # Initialize all new 128 MiB growth-group bitmap blocks (bit 0 = bitmap itself).
+        group_meta = 0
+        if target > covered:
+            first_new = max(old_total, covered)
+            g_start = ((first_new + BITS_PER_BLOCK - 1) // BITS_PER_BLOCK) * BITS_PER_BLOCK
+            gbm = bytearray(BLOCK)
+            gbm[0] = 1
+            while g_start < target:
+                f.seek(g_start * BLOCK)
+                f.write(gbm)
+                group_meta += 1
+                g_start += BITS_PER_BLOCK
+        f.flush()
+        os.fsync(f.fileno())
+
+        new_ver = 2 if target > covered else 1
+        new_free = old_free + (target - old_total) - group_meta
+        struct.pack_into("<I", sb_blk, 8, new_ver)
+        struct.pack_into("<Q", sb_blk, 16, target)
+        struct.pack_into("<Q", sb_blk, 24, new_free)
+        struct.pack_into("<Q", sb_blk, 96, seq + 1)
+        crc = zlib.crc32(bytes(sb_blk[:144])) & 0xFFFFFFFF
+        struct.pack_into("<I", sb_blk, 144, crc)
+        f.seek(0)
+        f.write(sb_blk)
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def extract_live_deltafs_partitions(live_gz_path, sys_dev, user_dev):
-    """Copies the `/system` and `/user` DeltaFS partitions from `live-x86_64.img.gz` onto the
-    newly created DeltaFS partitions (`sys_dev`, `user_dev`)."""
+    """Installs `/system` (copied from `live-x86_64.img.gz` and expanded to full partition size)
+    and formats `/user` as a fresh full-size DeltaFS volume with full inode capacity."""
     with tempfile.NamedTemporaryFile(prefix="hsos-live-", suffix=".img", delete=False) as tmp:
         raw_img = tmp.name
     try:
@@ -564,21 +774,25 @@ def extract_live_deltafs_partitions(live_gz_path, sys_dev, user_dev):
                 start, count = struct.unpack("<II", ent[8:16])
                 if ptype == 0xDF and count > 0:
                     parts.append((start * 512, count * 512))
-            if len(parts) < 2:
-                raise RuntimeError("Live image does not contain both DeltaFS /system and /user partitions.")
+            if len(parts) < 1:
+                raise RuntimeError("Live image does not contain a DeltaFS /system partition.")
 
-            for (offset, length), target_dev in zip(parts[:2], (sys_dev, user_dev)):
-                img.seek(offset)
-                left = length
-                with open(target_dev, "wb") as out:
-                    while left > 0:
-                        chunk = img.read(min(1024 * 1024, left))
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                        left -= len(chunk)
-                    out.flush()
-                    os.fsync(out.fileno())
+            sys_offset, sys_length = parts[0]
+            img.seek(sys_offset)
+            left = sys_length
+            with open(sys_dev, "wb") as out:
+                while left > 0:
+                    chunk = img.read(min(1024 * 1024, left))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    left -= len(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+
+        # Expand /system to fill its entire partition and format /user cleanly at full size.
+        expand_deltafs_v2(sys_dev)
+        format_deltafs_v1(user_dev, role=2, label="user")
     finally:
         if os.path.exists(raw_img):
             os.unlink(raw_img)
@@ -649,7 +863,10 @@ def apply_install(args):
         shutil.copy2(os.path.join(args.staged, "version"), os.path.join(host_dir, "version"))
 
     if args.mode == "persistent":
-        sys_dev, user_dev = create_deltafs_partitions(args.disk, args.pttype, args.start_sector, args.size_mib)
+        if args.existing_sys and args.existing_user:
+            sys_dev, user_dev = args.existing_sys, args.existing_user
+        else:
+            sys_dev, user_dev = create_deltafs_partitions(args.disk, args.pttype, args.start_sector, args.size_mib)
         extract_live_deltafs_partitions(os.path.join(args.staged, "live-x86_64.img.gz"), sys_dev, user_dev)
         with open(os.path.join(host_dir, "installed"), "w", encoding="utf-8") as f:
             f.write("dualboot\n")
@@ -828,25 +1045,63 @@ def run_gui():
                 src = src_var.get()
                 local_path = local_var.get().strip()
                 region = None
+                existing = None
                 if mode == "persistent":
-                    regions = find_free_disk_regions()
-                    if not regions:
-                        raise RuntimeError(tr(
-                            "No unallocated disk space >= 1.5 GiB found. Shrink a partition in GParted first, or use Live Dual-Boot.",
-                            "Nie znaleziono nieprzydzielonego miejsca >= 1,5 GiB na dysku. Zmniejsz partycję w GParted albo użyj Live Dual-Boot.",
+                    existing = find_existing_hsos_partitions()
+                    if existing:
+                        answer = [False]
+                        done_ev = threading.Event()
+
+                        def ask_reuse():
+                            answer[0] = messagebox.askyesno(
+                                "Hollow Star OS",
+                                tr(
+                                    f"Existing Hollow Star OS partitions were found on {existing['disk']}:\n"
+                                    f"  /system: {existing['sys_dev']} ({existing['sys_size']})\n"
+                                    f"  /user:   {existing['user_dev']} ({existing['user_size']})\n\n"
+                                    "Reinstall onto these partitions (expands /system and formats /user)?",
+                                    f"Znaleziono istniejące partycje Hollow Star OS na {existing['disk']}:\n"
+                                    f"  /system: {existing['sys_dev']} ({existing['sys_size']})\n"
+                                    f"  /user:   {existing['user_dev']} ({existing['user_size']})\n\n"
+                                    "Zainstalować ponownie na tych partycjach (rozszerzy /system i sformatuje /user)?",
+                                ),
+                            )
+                            done_ev.set()
+
+                        root.after(0, ask_reuse)
+                        done_ev.wait()
+                        if not answer[0]:
+                            existing = None
+
+                    if existing:
+                        log(tr(
+                            f"Reusing existing Hollow Star OS partitions: {existing['sys_dev']} (/system) & {existing['user_dev']} (/user).",
+                            f"Użycie istniejących partycji Hollow Star OS: {existing['sys_dev']} (/system) i {existing['user_dev']} (/user).",
                         ))
-                    region = regions[0]
-                    log(tr(
-                        f"Using {region['mib']} MiB free space on {region['disk']} ({region['model']}, {region['pttype']}).",
-                        f"Użycie {region['mib']} MiB wolnego miejsca na {region['disk']} ({region['model']}, {region['pttype']}).",
-                    ))
+                    else:
+                        regions = find_free_disk_regions()
+                        if not regions:
+                            raise RuntimeError(tr(
+                                "No unallocated disk space >= 1.5 GiB found. Shrink a partition in GParted first, or use Live Dual-Boot.",
+                                "Nie znaleziono nieprzydzielonego miejsca >= 1,5 GiB na dysku. Zmniejsz partycję w GParted albo użyj Live Dual-Boot.",
+                            ))
+                        region = regions[0]
+                        log(tr(
+                            f"Using {region['mib']} MiB free space on {region['disk']} ({region['model']}, {region['pttype']}).",
+                            f"Użycie {region['mib']} MiB wolnego miejsca na {region['disk']} ({region['model']}, {region['pttype']}).",
+                        ))
 
                 with tempfile.TemporaryDirectory(prefix="hsos-stage-") as work:
                     os.chmod(work, 0o755)
                     ver = prepare_boot_files(src, local_path, work, log)
                     log(tr("Applying GRUB2 dual-boot configuration (password required)…", "Konfigurowanie GRUB2 dual-boot (wymagane hasło)…"))
                     cmd = ["--apply-install", "--mode", mode, "--staged", work]
-                    if region:
+                    if existing:
+                        cmd += [
+                            "--existing-sys", existing["sys_dev"],
+                            "--existing-user", existing["user_dev"],
+                        ]
+                    elif region:
                         cmd += [
                             "--disk", region["disk"],
                             "--pttype", region["pttype"],
@@ -923,6 +1178,8 @@ def main():
     parser.add_argument("--pttype", default="gpt", help=argparse.SUPPRESS)
     parser.add_argument("--start-sector", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--size-mib", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--existing-sys", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--existing-user", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if args.apply_install:
@@ -947,16 +1204,23 @@ def main():
         ver = prepare_boot_files(args.source, args.path, work, print)
         cmd = ["--apply-install", "--mode", args.mode, "--staged", work]
         if args.mode == "persistent":
-            regions = find_free_disk_regions()
-            if not regions:
-                sys.exit("No unallocated disk space >= 1.5 GiB found.")
-            r = regions[0]
-            cmd += [
-                "--disk", r["disk"],
-                "--pttype", r["pttype"],
-                "--start-sector", str(r["start"]),
-                "--size-mib", str(min(r["mib"], 16384)),
-            ]
+            existing = find_existing_hsos_partitions()
+            if existing:
+                cmd += [
+                    "--existing-sys", existing["sys_dev"],
+                    "--existing-user", existing["user_dev"],
+                ]
+            else:
+                regions = find_free_disk_regions()
+                if not regions:
+                    sys.exit("No unallocated disk space >= 1.5 GiB found.")
+                r = regions[0]
+                cmd += [
+                    "--disk", r["disk"],
+                    "--pttype", r["pttype"],
+                    "--start-sector", str(r["start"]),
+                    "--size-mib", str(min(r["mib"], 16384)),
+                ]
         run_privileged(cmd)
         print(f"Hollow Star OS ({ver}) dual-boot installed! Reboot and pick it in GRUB2.")
 

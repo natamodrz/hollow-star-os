@@ -226,13 +226,87 @@ pub struct DeltaFs {
 }
 
 impl DeltaFs {
-    /// Mounts the file system and finishes a change that was interrupted.
+    /// Mounts the file system, finishes any interrupted change, and expands the volume in-place
+    /// (DeltaFS v2 growth groups) if the underlying partition is larger than the superblock.
     pub fn mount(disk: &mut dyn Disk) -> Result<Self> {
         let mut fs = Self::load(disk)?;
         if fs.replay(disk)? {
             fs = Self::load(disk)?;
         }
+        let _ = fs.expand(disk);
         Ok(fs)
+    }
+
+    /// Expands this DeltaFS volume in-place to fill `disk`, initializing DeltaFS v2 growth-group
+    /// bitmaps beyond the primary bitmap before atomically updating the superblock.
+    pub fn expand(&mut self, disk: &mut dyn Disk) -> Result<bool> {
+        let target = disk.sectors() / SECTORS_PER_BLOCK;
+        let old_total = self.get(TOTAL);
+        if target <= old_total {
+            return Ok(false);
+        }
+        let covered = self.get(BITMAP_LEN) * BITS_PER_BLOCK;
+
+        // Clear any stray bits in the newly exposed portion of the primary bitmap.
+        let primary_end = target.min(covered);
+        if old_total < primary_end {
+            let first_bm = old_total / BITS_PER_BLOCK;
+            let last_bm = primary_end.div_ceil(BITS_PER_BLOCK);
+            let mut blk = [0u8; BLOCK];
+            for b in first_bm..last_bm {
+                let bm_block = self.get(BITMAP) + b;
+                read_block(disk, bm_block, &mut blk)?;
+                let base = b * BITS_PER_BLOCK;
+                let from = old_total.saturating_sub(base) as usize;
+                let to = (primary_end - base).min(BITS_PER_BLOCK) as usize;
+                for bit in from..to {
+                    blk[bit / 8] &= !(1 << (bit % 8));
+                }
+                write_block(disk, bm_block, &blk)?;
+            }
+        }
+
+        // If the previous end sat partway into an existing growth group, clear its remaining bits.
+        if old_total > covered && !old_total.is_multiple_of(BITS_PER_BLOCK) {
+            let g_start = old_total - old_total % BITS_PER_BLOCK;
+            let mut blk = [0u8; BLOCK];
+            read_block(disk, g_start, &mut blk)?;
+            let from = (old_total - g_start) as usize;
+            let to = (target - g_start).min(BITS_PER_BLOCK) as usize;
+            for bit in from..to {
+                blk[bit / 8] &= !(1 << (bit % 8));
+            }
+            write_block(disk, g_start, &blk)?;
+        }
+
+        // Initialize every new 128 MiB growth group (its first block is its own bitmap, bit 0 = 1).
+        let mut group_meta = 0u64;
+        if target > covered {
+            let first_new = old_total.max(covered);
+            let mut g_start = first_new.div_ceil(BITS_PER_BLOCK) * BITS_PER_BLOCK;
+            let mut gbm = [0u8; BLOCK];
+            gbm[0] = 1;
+            while g_start < target {
+                write_block(disk, g_start, &gbm)?;
+                group_meta += 1;
+                g_start += BITS_PER_BLOCK;
+            }
+        }
+        disk.flush()?;
+
+        let added = target - old_total;
+        self.set(TOTAL, target);
+        self.set(FREE, self.get(FREE) + added - group_meta);
+        self.set(SEQUENCE, self.get(SEQUENCE).wrapping_add(1));
+        let version = if target > covered { 2u32 } else { 1u32 };
+        put(&mut self.superblock, VERSION, version.to_le_bytes());
+        self.seal();
+
+        let mut sb_blk = [0u8; BLOCK];
+        sb_blk[..SUPERBLOCK].copy_from_slice(&self.superblock);
+        write_block(disk, 0, &sb_blk)?;
+        disk.flush()?;
+        Ok(true)
     }
 
     fn load(disk: &mut dyn Disk) -> Result<Self> {

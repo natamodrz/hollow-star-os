@@ -521,6 +521,9 @@ impl<H: Host> Bus<H> {
                 self.network = Some(Adapter::new(desc, control, from, to));
                 sound::play(Sound::Connect);
             }
+            // Smartphones expose extra audio/HID/usbmux interfaces alongside tethering; skip
+            // probing them as HID peripherals so stalled control requests cannot delay attach.
+            return Ok(());
         }
 
         let mut rest = &data[..length];

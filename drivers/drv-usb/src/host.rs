@@ -212,15 +212,16 @@ pub trait Host {
     }
 }
 
-/// Waits until `check` succeeds. Most answers arrive within a few milliseconds.
+/// Waits until `check` succeeds. Most answers arrive within a few milliseconds; keep spin count
+/// small so `drv-usb` (Priority::URGENT) never starves the desktop compositor or input drivers.
 pub fn wait(limit_ms: u64, mut check: impl FnMut() -> bool) -> bool {
-    const SPINS: usize = 3000;
+    const SPINS: usize = 64;
     let start = uptime_ms();
     loop {
         if (0..SPINS).any(|_| check()) {
             return true;
         }
-        if uptime_ms() - start > limit_ms {
+        if uptime_ms() - start >= limit_ms {
             return false;
         }
         sleep(1);

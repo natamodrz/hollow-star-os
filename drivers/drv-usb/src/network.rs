@@ -27,9 +27,11 @@ const SEND_ENCAPSULATED: u8 = 0x00;
 const GET_ENCAPSULATED: u8 = 0x01;
 const SET_PACKET_FILTER: u8 = 0x43;
 
-const CARRIER_POLL_MS: u64 = 500;
+const CARRIER_POLL_MS: u64 = 2000;
+const CARRIER_MAX_BACKOFF_MS: u64 = 15_000;
+const IPHETH_CTRL_INDEX: u8 = 0x02;
 const AT_ONCE: usize = 24;
-const MAX_ERRORS: u8 = 30;
+const MAX_ERRORS: u8 = 10;
 const TX_BUF: usize = FRAME + RNDIS_HEADER + NCM_TX_HEADER;
 
 /// Shared link to `svc.net` (`drv-net`).
@@ -78,6 +80,7 @@ pub struct Adapter {
     ncm_seq: u16,
     rndis_req: u32,
     carrier: bool,
+    carrier_backoff_ms: u64,
     next_carrier_ms: u64,
 }
 
@@ -96,6 +99,7 @@ impl Adapter {
             ncm_seq: 0,
             rndis_req: 1,
             carrier: desc.protocol != Protocol::AppleIpheth,
+            carrier_backoff_ms: CARRIER_POLL_MS,
             next_carrier_ms: 0,
         }
     }
@@ -164,9 +168,9 @@ impl Adapter {
                 let req = [
                     VENDOR_FROM_DEVICE,
                     IPHETH_CMD_GET_MACADDR,
+                    IPHETH_CTRL_INDEX,
                     0,
-                    0,
-                    self.desc.control,
+                    IPHETH_CTRL_INDEX,
                     0,
                     6,
                     0,
@@ -264,21 +268,25 @@ impl Adapter {
         if now < self.next_carrier_ms {
             return self.carrier;
         }
-        self.next_carrier_ms = now + CARRIER_POLL_MS;
         let mut state = [0u8; 1];
         let req = [
             VENDOR_FROM_DEVICE,
             IPHETH_CMD_CARRIER_CHECK,
+            IPHETH_CTRL_INDEX,
             0,
-            0,
-            self.desc.control,
+            IPHETH_CTRL_INDEX,
             0,
             1,
             0,
         ];
         if host.request(&self.commands, req, &mut state).is_ok() {
             self.carrier = state[0] == IPHETH_CARRIER_ON;
+            self.carrier_backoff_ms = CARRIER_POLL_MS;
+        } else {
+            self.carrier = false;
+            self.carrier_backoff_ms = (self.carrier_backoff_ms * 2).min(CARRIER_MAX_BACKOFF_MS);
         }
+        self.next_carrier_ms = uptime_ms() + self.carrier_backoff_ms;
         self.carrier
     }
 

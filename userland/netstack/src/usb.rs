@@ -38,10 +38,67 @@ pub const OID_802_3_CURRENT_ADDRESS: u32 = 0x0101_0102;
 /// DIRECTED (0x01) | MULTICAST (0x02) | ALL_MULTICAST (0x04) | BROADCAST (0x08).
 pub const RNDIS_PACKET_FILTER: u32 = 0x0000_000F;
 
-/// Apple `ipheth` vendor control requests (`bmRequestType = 0xC0`).
+/// Apple `ipheth` vendor control requests (`bmRequestType = 0xC0`, `wValue = 0`, `wIndex = 2`).
 pub const IPHETH_CMD_GET_MACADDR: u8 = 0x00;
 pub const IPHETH_CMD_CARRIER_CHECK: u8 = 0x45;
 pub const IPHETH_CARRIER_ON: u8 = 0x04;
+pub const IPHETH_CTRL_BUF_SIZE: usize = 64;
+
+/// USB CDC-NCM 1.0 class control requests.
+pub const CDC_GET_NTB_PARAMETERS: u8 = 0x80;
+pub const CDC_SET_NTB_FORMAT: u8 = 0x84;
+pub const CDC_SET_NTB_INPUT_SIZE: u8 = 0x86;
+
+/// Negotiated CDC-NCM16 transmit framing alignment from `GET_NTB_PARAMETERS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NcmParams {
+    pub tx_divisor: u16,
+    pub tx_remainder: u16,
+    pub tx_ndp_align: u16,
+    pub max_tx: u32,
+}
+
+impl NcmParams {
+    pub const DEFAULT: Self = Self {
+        tx_divisor: 4,
+        tx_remainder: 0,
+        tx_ndp_align: 4,
+        max_tx: 4096,
+    };
+
+    /// Parses the 28-byte USB CDC-NCM `NTB Parameters` structure returned by `GET_NTB_PARAMETERS`.
+    pub fn from_ntb_params(buf: &[u8]) -> Option<Self> {
+        if buf.len() < 28 {
+            return None;
+        }
+        let max_tx = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]).max(2048);
+        let raw_div = u16::from_le_bytes([buf[20], buf[21]]);
+        let tx_divisor = if raw_div.is_power_of_two() && (1..=64).contains(&raw_div) {
+            raw_div
+        } else {
+            4
+        };
+        let tx_remainder = u16::from_le_bytes([buf[22], buf[23]]) % tx_divisor;
+        let raw_align = u16::from_le_bytes([buf[24], buf[25]]);
+        let tx_ndp_align = if raw_align.is_power_of_two() && (4..=64).contains(&raw_align) {
+            raw_align
+        } else {
+            4
+        };
+        Some(Self {
+            tx_divisor,
+            tx_remainder,
+            tx_ndp_align,
+            max_tx,
+        })
+    }
+}
+
+impl Default for NcmParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// Supported USB networking protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,7 +244,8 @@ pub fn find_adapter(vendor: u16, configuration: &[u8]) -> Option<Descriptor> {
             // Bulk Endpoint descriptor (bDescriptorType == 5, bmAttributes & 3 == 2).
             [_, 5, addr, attrs, low, high, ..] if in_data && (attrs & 3) == 2 => {
                 let ep = addr & 0x0F;
-                let max_pkt = (u16::from_le_bytes([low, high]) & 0x7FF).clamp(8, 512);
+                // Allow up to 1024 B for USB 3.0 SuperSpeed Bulk endpoints.
+                let max_pkt = (u16::from_le_bytes([low, high]) & 0x7FF).clamp(8, 1024);
                 if ep > 0 {
                     if addr & 0x80 != 0 {
                         cur_in.get_or_insert((ep, max_pkt));
@@ -308,27 +366,49 @@ pub fn rndis_unwrap_rx<'a>(mut buf: &'a [u8], mut on_frame: impl FnMut(&'a [u8])
     }
 }
 
-/// Wraps a single Ethernet `frame` into `out` as a CDC-NCM16 NTB (`NCMH` + `NCM0`).
-pub fn ncm_wrap_tx(seq: u16, frame: &[u8], out: &mut [u8]) -> Option<usize> {
-    let total = NCM_TX_HEADER.checked_add(frame.len())?;
-    if frame.len() < MIN_ETHERNET || total > out.len() || total > usize::from(u16::MAX) {
+/// Wraps a single Ethernet `frame` into `out` as a CDC-NCM16 NTB (`NCMH` + `NCM0`)
+/// using the device's negotiated `GET_NTB_PARAMETERS` alignment.
+pub fn ncm_wrap_tx_aligned(
+    seq: u16,
+    frame: &[u8],
+    params: NcmParams,
+    out: &mut [u8],
+) -> Option<usize> {
+    let ndp_align = usize::from(params.tx_ndp_align).max(4);
+    let ndp_off = 12usize.next_multiple_of(ndp_align);
+    let div = usize::from(params.tx_divisor).max(1);
+    let rem = usize::from(params.tx_remainder) % div;
+    let base = ndp_off + 16;
+    let pad = (div + rem - (base % div)) % div;
+    let data_off = base + pad;
+    let total = data_off.checked_add(frame.len())?;
+    if frame.len() < MIN_ETHERNET
+        || total > out.len()
+        || total > usize::from(u16::MAX)
+        || total as u32 > params.max_tx
+    {
         return None;
     }
-    // NTH16 (12 bytes): signature, wHeaderLength=12, wSequence, wBlockLength, wNdpIndex=12.
+    out[..data_off].fill(0);
+    // NTH16 (12 bytes): signature, wHeaderLength=12, wSequence, wBlockLength, wNdpIndex.
     out[0..4].copy_from_slice(b"NCMH");
     out[4..6].copy_from_slice(&12u16.to_le_bytes());
     out[6..8].copy_from_slice(&seq.to_le_bytes());
     out[8..10].copy_from_slice(&(total as u16).to_le_bytes());
-    out[10..12].copy_from_slice(&12u16.to_le_bytes());
-    // NDP16 (16 bytes): signature, wLength=16, wNextNdpIndex=0, dgram0=(28, len), dgram1=(0, 0).
-    out[12..16].copy_from_slice(b"NCM0");
-    out[16..18].copy_from_slice(&16u16.to_le_bytes());
-    out[18..20].copy_from_slice(&0u16.to_le_bytes());
-    out[20..22].copy_from_slice(&(NCM_TX_HEADER as u16).to_le_bytes());
-    out[22..24].copy_from_slice(&(frame.len() as u16).to_le_bytes());
-    out[24..28].fill(0);
-    out[NCM_TX_HEADER..total].copy_from_slice(frame);
+    out[10..12].copy_from_slice(&(ndp_off as u16).to_le_bytes());
+    // NDP16 (16 bytes): signature, wLength=16, wNextNdpIndex=0, dgram0=(data_off, len), dgram1=(0, 0).
+    out[ndp_off..ndp_off + 4].copy_from_slice(b"NCM0");
+    out[ndp_off + 4..ndp_off + 6].copy_from_slice(&16u16.to_le_bytes());
+    out[ndp_off + 6..ndp_off + 8].copy_from_slice(&0u16.to_le_bytes());
+    out[ndp_off + 8..ndp_off + 10].copy_from_slice(&(data_off as u16).to_le_bytes());
+    out[ndp_off + 10..ndp_off + 12].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+    out[data_off..total].copy_from_slice(frame);
     Some(total)
+}
+
+/// Wraps a single Ethernet `frame` into `out` as a CDC-NCM16 NTB (`NCMH` + `NCM0`) with default alignment.
+pub fn ncm_wrap_tx(seq: u16, frame: &[u8], out: &mut [u8]) -> Option<usize> {
+    ncm_wrap_tx_aligned(seq, frame, NcmParams::DEFAULT, out)
 }
 
 /// Unwraps Ethernet frames from a CDC-NCM16 NTB (`NCMH` + one or more `NCM0`/`NCM1` NDPs).
@@ -498,5 +578,21 @@ mod tests {
         let mut iph_rx = [0u8; 66];
         iph_rx[2..66].copy_from_slice(&frame);
         assert_eq!(ipheth_unwrap_rx(&iph_rx), Some(&frame[..]));
+
+        // Verify NCM alignment with remainder=2 (Samsung/Qualcomm Android gadgets) & SuperSpeed 1024 B.
+        let mut raw_params = [0u8; 28];
+        raw_params[16..20].copy_from_slice(&16384u32.to_le_bytes());
+        raw_params[20..22].copy_from_slice(&4u16.to_le_bytes()); // divisor = 4
+        raw_params[22..24].copy_from_slice(&2u16.to_le_bytes()); // remainder = 2
+        raw_params[24..26].copy_from_slice(&8u16.to_le_bytes()); // ndp align = 8
+        let params = NcmParams::from_ntb_params(&raw_params).unwrap();
+        let n2 = ncm_wrap_tx_aligned(9, &frame, params, &mut ncm_buf).unwrap();
+        let ndp_idx = u16::from_le_bytes([ncm_buf[10], ncm_buf[11]]) as usize;
+        assert_eq!(ndp_idx % 8, 0);
+        let dgram_idx = u16::from_le_bytes([ncm_buf[ndp_idx + 8], ncm_buf[ndp_idx + 9]]) as usize;
+        assert_eq!(dgram_idx % 4, 2);
+        got.clear();
+        ncm_unwrap_rx(&ncm_buf[..n2], |f| got.push(f.to_vec()));
+        assert_eq!(got, alloc::vec![frame.to_vec()]);
     }
 }

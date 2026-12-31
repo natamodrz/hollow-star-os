@@ -142,11 +142,36 @@ pub trait Host {
     /// Cancels any pending asynchronous Bulk IN network transfer.
     fn stop_listening(&mut self) {}
 
+    /// Starts one asynchronous Bulk OUT network transfer (up to [`FRAME_ROOM`] bytes, or 0 for ZLP)
+    /// without blocking the USB polling loop.
+    fn start_send(&mut self, _to: &Endpoint, _toggle: bool, _data: &[u8]) -> Result<()> {
+        Err(errno::ENODEV)
+    }
+
+    /// Returns the finished asynchronous Bulk OUT network transfer result, if complete.
+    fn sent(&mut self) -> Option<Result<usize>> {
+        None
+    }
+
+    /// Cancels any pending asynchronous Bulk OUT network transfer.
+    fn stop_sending(&mut self) {}
+
     /// The device is gone.
     fn forget(&mut self, _address: u8) {}
 
     /// Sends a control command and transfers `data` in the direction given by `request[0]`.
     fn request(&mut self, control: &Endpoint, request: [u8; 8], data: &mut [u8]) -> Result<()> {
+        self.request_timeout(control, request, data, COMMAND_MS)
+    }
+
+    /// Like [`Self::request`], bounded by `limit_ms` so polling queries cannot stall HID input.
+    fn request_timeout(
+        &mut self,
+        control: &Endpoint,
+        request: [u8; 8],
+        data: &mut [u8],
+        limit_ms: u64,
+    ) -> Result<()> {
         const FROM_DEVICE: u8 = 1 << 7;
         let is_in = request[0] & FROM_DEVICE != 0;
         let (direction, end) = if !data.is_empty() && is_in {
@@ -155,13 +180,13 @@ pub trait Host {
             (Token::Out, Token::In)
         };
         self.write(0, &request);
-        self.packet(control, Token::Setup, false, 8, COMMAND_MS)?;
+        self.packet(control, Token::Setup, false, 8, limit_ms)?;
         let mut toggle = true;
         for part in data.chunks_mut(control.packet.into()) {
             if direction == Token::Out {
                 self.write(0, part);
             }
-            let bytes = self.packet(control, direction, toggle, part.len(), COMMAND_MS)?;
+            let bytes = self.packet(control, direction, toggle, part.len(), limit_ms)?;
             if direction == Token::In {
                 self.read(0, &mut part[..bytes]);
             }
@@ -170,7 +195,7 @@ pub trait Host {
                 break;
             }
         }
-        self.packet(control, end, true, 0, COMMAND_MS).map(drop)
+        self.packet(control, end, true, 0, limit_ms).map(drop)
     }
 
     fn packet(

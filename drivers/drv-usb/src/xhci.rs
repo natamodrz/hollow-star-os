@@ -86,6 +86,8 @@ const MAX_REPORT_RINGS: usize = 4;
 const DISK: usize = SLOTS;
 /// Slot for asynchronous Bulk IN network receives.
 const NET_RX: usize = SLOTS + 1;
+/// Slot for asynchronous Bulk OUT network transmits.
+const NET_TX: usize = SLOTS + 2;
 const PAGE: usize = 4096;
 
 #[derive(Clone, Copy)]
@@ -221,11 +223,13 @@ pub struct Xhci {
     devices: [Option<Device>; ADDRESSES],
     /// Device that answers to address 0.
     new: u8,
-    waiting: [Option<Waiting>; SLOTS + 2],
-    /// For disks and synchronous Bulk OUT transfers.
+    waiting: [Option<Waiting>; SLOTS + 3],
+    /// For disks and synchronous Bulk transfers.
     data: Page,
     /// For asynchronous Bulk IN network receives.
     net_rx: Page,
+    /// For asynchronous Bulk OUT network transmits.
+    net_tx: Page,
 }
 
 impl Xhci {
@@ -240,6 +244,7 @@ impl Xhci {
         let buffers = Page::new()?;
         let data = Page::new()?;
         let net_rx = Page::new()?;
+        let net_tx = Page::new()?;
         let mut pages = [main; ADDRESSES];
         for page in &mut pages[1..] {
             *page = Page::new()?;
@@ -265,9 +270,10 @@ impl Xhci {
             pages,
             devices: [None; ADDRESSES],
             new: 0,
-            waiting: [None; SLOTS + 2],
+            waiting: [None; SLOTS + 3],
             data,
             net_rx,
+            net_tx,
         };
         host.take_from_bios(read(ABILITIES) >> 16);
         host.write(COMMAND, host.read(COMMAND) & !RUN);
@@ -755,6 +761,62 @@ impl Host for Xhci {
         self.stop(NET_RX);
     }
 
+    fn start_send(&mut self, to: &Endpoint, _: bool, data: &[u8]) -> Result<()> {
+        if data.len() > FRAME_ROOM {
+            return Err(errno::EINVAL);
+        }
+        let number = endpoint_number(to) - 1;
+        let (address, mut device) = self.device(to.address)?;
+        let mut rings = device.reports.iter_mut().flatten();
+        let ring = rings.find(|ring| ring.0 == number).ok_or(errno::ENODEV)?;
+        let flags = NORMAL | REPORT | REPORT_SHORT;
+        let entry = if data.is_empty() {
+            ring.1.push([0, 0, 0, flags])
+        } else {
+            let buffer = self.net_tx.0.user_va as *mut u8;
+            // SAFETY: `data.len() <= FRAME_ROOM == PAGE` and `net_tx` is idle while `NET_TX` is free.
+            unsafe { buffer.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
+            compiler_fence(Ordering::SeqCst);
+            let place = self.net_tx.phys(0);
+            let (low, high) = (place as u32, (place >> 32) as u32);
+            ring.1.push([low, high, data.len() as u32, flags])
+        };
+        self.devices[usize::from(address)] = Some(device);
+        let target = (device.number, number);
+        self.waiting[NET_TX] = Some(Waiting {
+            device: address,
+            target,
+            entry,
+            bytes: data.len(),
+            result: None,
+        });
+        self.ring(target);
+        Ok(())
+    }
+
+    fn sent(&mut self) -> Option<Result<usize>> {
+        let result = self.done(NET_TX)?;
+        let waiting = self.waiting[NET_TX].take();
+        compiler_fence(Ordering::SeqCst);
+        if result.is_err()
+            && let Some(w) = waiting
+            && let Ok((_, device)) = self.device(w.device)
+            && let Some((_, ring)) = device.reports.iter().flatten().find(|r| r.0 == w.target.1)
+        {
+            self.repair(w.target.0, w.target.1, ring);
+        }
+        Some(result)
+    }
+
+    fn stop_sending(&mut self) {
+        if let Some(w) = self.waiting[NET_TX].take()
+            && let Ok((_, device)) = self.device(w.device)
+            && let Some((_, ring)) = device.reports.iter().flatten().find(|r| r.0 == w.target.1)
+        {
+            self.repair(w.target.0, w.target.1, ring);
+        }
+    }
+
     fn forget(&mut self, address: u8) {
         if let Some(device) = self.devices[usize::from(address)].take() {
             let _ = self.command(0, DISABLE_SLOT | device.number << 24);
@@ -762,7 +824,13 @@ impl Host for Xhci {
         }
     }
 
-    fn request(&mut self, control: &Endpoint, request: [u8; 8], data: &mut [u8]) -> Result<()> {
+    fn request_timeout(
+        &mut self,
+        control: &Endpoint,
+        request: [u8; 8],
+        data: &mut [u8],
+        limit_ms: u64,
+    ) -> Result<()> {
         let (address, mut device) = self.device(control.address)?;
         if data.len() > MAX_DATA {
             return Err(errno::EINVAL);
@@ -812,7 +880,7 @@ impl Host for Xhci {
         });
         self.ring(target);
         let mut result = None;
-        wait(500, || {
+        wait(limit_ms, || {
             result = self.done(0);
             result.is_some()
         });

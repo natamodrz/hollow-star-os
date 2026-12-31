@@ -11,7 +11,7 @@ use libdelta_ui::sound::{self, Sound};
 
 use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, SLOTS, Speed, Token};
 use crate::input::{self, Buttons, HidTouchpad, Keyboard};
-use crate::network::{Adapter, Link};
+use crate::network::{self, Adapter, Link};
 use crate::storage::Storage;
 use libhid::media;
 use libhid::pointer::{self, Layouts, Moved};
@@ -121,8 +121,8 @@ impl<H: Host> Bus<H> {
         }
     }
 
-    pub fn has_network(&self) -> bool {
-        self.network.is_some()
+    pub fn has_active_network(&self) -> bool {
+        self.network.as_ref().is_some_and(Adapter::is_active)
     }
 
     /// Writes lines for the user, see `SVC_USB`.
@@ -399,6 +399,7 @@ impl<H: Host> Bus<H> {
             .is_some_and(|adapter| usize::from(adapter.device()) == address)
         {
             self.host.stop_listening();
+            self.host.stop_sending();
             self.network = None;
             if let Some(link) = link.as_mut() {
                 link.set_adapter(None);
@@ -517,9 +518,23 @@ impl<H: Host> Bus<H> {
                 packet: desc.bulk_out.1,
                 ..control
             };
-            if self.host.open_disk(&from, &to).is_ok() {
-                self.network = Some(Adapter::new(desc, control, from, to));
-                sound::play(Sound::Connect);
+            // Let the phone's USB gadget driver finish binding the new configuration, then
+            // negotiate CDC-NCM parameters and select the data alternate setting *before* xHCI
+            // CONFIGURE_ENDPOINT (`open_disk`) so endpoints are active and aligned.
+            sleep(10);
+            match network::prepare_interface(&mut self.host, &control, desc)
+                .and_then(|ncm_params| self.host.open_disk(&from, &to).map(|()| ncm_params))
+            {
+                Ok(ncm_params) => {
+                    self.network = Some(Adapter::new(desc, ncm_params, control, from, to));
+                    sound::play(Sound::Connect);
+                }
+                Err(code) => {
+                    println!(
+                        "[usb]    {} setup failed: error {code}",
+                        desc.protocol.name()
+                    );
+                }
             }
             // Smartphones expose extra audio/HID/usbmux interfaces alongside tethering; skip
             // probing them as HID peripherals so stalled control requests cannot delay attach.

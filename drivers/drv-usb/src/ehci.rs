@@ -48,11 +48,12 @@ const TRANSFERS: usize = ALL_SLOTS * QUEUE_BYTES;
 const TRANSFER_BYTES: usize = 64;
 const _: () = assert!(TRANSFERS + ALL_SLOTS * TRANSFER_BYTES <= PAGE);
 const _: () = assert!(SLOTS * MAX_PACKET <= PAGE);
-/// Slots for data from and to disks, and asynchronous Bulk IN network receives.
+/// Slots for data from and to disks, and asynchronous Bulk IN/OUT network transfers.
 const FROM_DISK: usize = SLOTS;
 const TO_DISK: usize = SLOTS + 1;
 const NET_RX: usize = SLOTS + 2;
-const ALL_SLOTS: usize = SLOTS + 3;
+const NET_TX: usize = SLOTS + 3;
+const ALL_SLOTS: usize = SLOTS + 4;
 const PAGE: usize = 4096;
 
 // Parts of a queue.
@@ -78,6 +79,8 @@ pub struct Ehci {
     data: DmaPageInfo,
     /// For asynchronous Bulk IN network receives.
     net_rx: DmaPageInfo,
+    /// For asynchronous Bulk OUT network transmits.
+    net_tx: DmaPageInfo,
     ports: u8,
     /// There are controllers for slower devices.
     has_slower: bool,
@@ -101,6 +104,7 @@ impl Ehci {
             buffers: dma_page()?,
             data: dma_page()?,
             net_rx: dma_page()?,
+            net_tx: dma_page()?,
             ports: (structure & 0xF) as u8,
             has_slower: structure >> 12 & 0xF != 0,
             speeds: [Speed::High; ADDRESSES],
@@ -122,7 +126,8 @@ impl Ehci {
                 0 => host.phys(queue(FROM_DISK)) | QUEUE,
                 FROM_DISK => host.phys(queue(TO_DISK)) | QUEUE,
                 TO_DISK => host.phys(queue(NET_RX)) | QUEUE,
-                NET_RX => host.phys(queue(0)) | QUEUE,
+                NET_RX => host.phys(queue(NET_TX)) | QUEUE,
+                NET_TX => host.phys(queue(0)) | QUEUE,
                 slot if slot > INTERVAL && slot < SLOTS => {
                     host.phys(queue(slot - INTERVAL)) | QUEUE
                 }
@@ -323,6 +328,8 @@ impl Host for Ehci {
             (self.buffers.phys_addr + slot * MAX_PACKET) as u32
         } else if slot == NET_RX {
             self.net_rx.phys_addr as u32
+        } else if slot == NET_TX {
+            self.net_tx.phys_addr as u32
         } else {
             self.data.phys_addr as u32
         };
@@ -418,6 +425,32 @@ impl Host for Ehci {
 
     fn stop_listening(&mut self) {
         self.stop(NET_RX);
+    }
+
+    fn start_send(&mut self, to: &Endpoint, toggle: bool, data: &[u8]) -> Result<()> {
+        if data.len() > FRAME_ROOM {
+            return Err(errno::EINVAL);
+        }
+        if !data.is_empty() {
+            // SAFETY: `data.len() <= FRAME_ROOM == PAGE` and `net_tx` is idle while `NET_TX` is free.
+            unsafe {
+                (self.net_tx.user_va as *mut u8)
+                    .copy_from_nonoverlapping(data.as_ptr(), data.len());
+            }
+            compiler_fence(Ordering::SeqCst);
+        }
+        self.start(NET_TX, to, Token::Out, toggle, data.len());
+        Ok(())
+    }
+
+    fn sent(&mut self) -> Option<Result<usize>> {
+        let result = self.done(NET_TX)?;
+        compiler_fence(Ordering::SeqCst);
+        Some(result)
+    }
+
+    fn stop_sending(&mut self) {
+        self.stop(NET_TX);
     }
 
     fn done(&mut self, slot: usize) -> Option<Result<usize>> {

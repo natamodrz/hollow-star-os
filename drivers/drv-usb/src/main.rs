@@ -99,7 +99,7 @@ fn delta_main() -> usize {
         for bus in buses.iter_mut().flatten() {
             with!(bus, bus => {
                 bus.tick(&mut link);
-                net_active |= bus.has_network();
+                net_active |= bus.has_active_network();
             });
         }
         for i2c in i2c_buses.iter_mut().flatten() {

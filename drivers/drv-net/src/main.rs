@@ -12,8 +12,10 @@ mod card;
 mod e100;
 mod e1000;
 mod firewall;
+mod frames;
 mod rtl8139;
 mod rtl8169;
+mod usb;
 
 use core::cell::UnsafeCell;
 
@@ -21,10 +23,10 @@ use libdelta::delta_abi::{
     IpcMessage, MSG_NET_ACCEPT, MSG_NET_APPS, MSG_NET_BIND, MSG_NET_CLOSE, MSG_NET_CONNECT,
     MSG_NET_FETCH, MSG_NET_LISTEN, MSG_NET_NAME, MSG_NET_POLL, MSG_NET_RECV, MSG_NET_RELOAD,
     MSG_NET_RULE, MSG_NET_SEND, MSG_NET_SHARE, MSG_NET_SHUTDOWN, MSG_NET_SOCKET, MSG_NET_STATUS,
-    NET_ATHEROS, NET_ATHEROS_FAST, NET_AUTO, NET_CONFIG, NET_E100, NET_E1000, NET_ICMP, NET_IGB,
-    NET_INLINE, NET_MANUAL, NET_NONBLOCK, NET_OFF, NET_PEEK, NET_POLL_MOST, NET_REPLY_INLINE,
-    NET_RTL8139, NET_RTL8169, NET_TCP, NET_UDP, NetReply, NetRequest, NetStatus, ProcessInfo,
-    SVC_NET, errno, pack_msg, unpack_msg,
+    MSG_USB_WAKE, NET_ATHEROS, NET_ATHEROS_FAST, NET_AUTO, NET_CONFIG, NET_E100, NET_E1000,
+    NET_ICMP, NET_IGB, NET_INLINE, NET_MANUAL, NET_NONBLOCK, NET_OFF, NET_PEEK, NET_POLL_MOST,
+    NET_REPLY_INLINE, NET_RTL8139, NET_RTL8169, NET_TCP, NET_UDP, NET_USB, NetReply, NetRequest,
+    NetStatus, ProcessInfo, SVC_NET, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
     Result, Shm, fs, net_controller, port_create, port_recv_timeout, port_reply, println,
@@ -131,17 +133,35 @@ fn delta_main() -> usize {
 }
 
 fn serve() -> Result<()> {
-    let info = net_controller(0)?;
+    let Ok(info) = net_controller(0) else {
+        return run(usb::Usb::open()?, NET_USB);
+    };
     match info.kind {
-        NET_E1000 => run(e1000::E1000::new(info.virt_base, false)?, info.kind),
-        NET_IGB => run(e1000::E1000::new(info.virt_base, true)?, info.kind),
-        NET_E100 => run(e100::E100::new(info.virt_base)?, info.kind),
+        NET_E1000 => run(
+            usb::Combo::new(e1000::E1000::new(info.virt_base, false)?),
+            info.kind,
+        ),
+        NET_IGB => run(
+            usb::Combo::new(e1000::E1000::new(info.virt_base, true)?),
+            info.kind,
+        ),
+        NET_E100 => run(usb::Combo::new(e100::E100::new(info.virt_base)?), info.kind),
         NET_ATHEROS | NET_ATHEROS_FAST => {
             let gigabit = info.kind == NET_ATHEROS;
-            run(atheros::Atheros::new(info.virt_base, gigabit)?, info.kind)
+            run(
+                usb::Combo::new(atheros::Atheros::new(info.virt_base, gigabit)?),
+                info.kind,
+            )
         }
-        NET_RTL8139 => run(rtl8139::Rtl8139::new(info.virt_base as u16)?, info.kind),
-        NET_RTL8169 => run(rtl8169::Rtl8169::new(info.virt_base)?, info.kind),
+        NET_RTL8139 => run(
+            usb::Combo::new(rtl8139::Rtl8139::new(info.virt_base as u16)?),
+            info.kind,
+        ),
+        NET_RTL8169 => run(
+            usb::Combo::new(rtl8169::Rtl8169::new(info.virt_base)?),
+            info.kind,
+        ),
+        NET_USB => run(usb::Usb::open()?, NET_USB),
         _ => Err(errno::ENODEV),
     }
 }
@@ -151,14 +171,17 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
     let stack = unsafe { &mut *STACK.0.get() };
     // SAFETY: as above.
     let (users, waiting) = unsafe { &mut *USERS.0.get() };
-    let mac = card.mac();
-    stack.set_mac(mac);
-    let [a, b, c, d, e, f] = mac;
-    println!("[net]    Card {kind}, address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
+    let mut mac = card.mac();
+    if mac != [0; 6] {
+        stack.set_mac(mac);
+        let [a, b, c, d, e, f] = mac;
+        println!("[net]    Card {kind}, address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
+    }
     let port = port_create(16)?;
     service_register(SVC_NET, port)?;
     let mut frame = [0; FRAME];
     let (mut shown, mut cleanup) = (NO_ADDRESS, 0);
+    let mut was_linked = false;
     let mut settings = Settings {
         config: Config::default(),
         read: false,
@@ -168,6 +191,26 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
     let (mut received, mut sent) = (0u32, 0u32);
     loop {
         let now = uptime_ms();
+        let linked = card.link();
+        let current_mac = card.mac();
+        if current_mac != mac && current_mac != [0; 6] {
+            mac = current_mac;
+            stack.set_mac(mac);
+            let active = card.active_kind(kind);
+            let [a, b, c, d, e, f] = mac;
+            println!(
+                "[net]    Card {active}, address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}"
+            );
+            if settings.config.mode == NET_AUTO {
+                stack.stop();
+                settings.dhcp_started = false;
+            }
+        }
+        if !linked && was_linked && settings.config.mode == NET_AUTO {
+            stack.stop();
+            settings.dhcp_started = false;
+        }
+        was_linked = linked;
         let mut busy = false;
         for _ in 0..32 {
             let Some(len) = card.receive(&mut frame) else {
@@ -185,7 +228,8 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
         if settings.read
             && settings.config.mode == NET_AUTO
             && !settings.dhcp_started
-            && card.link()
+            && linked
+            && mac != [0; 6]
         {
             stack.start_dhcp(now);
             settings.dhcp_started = true;
@@ -214,13 +258,15 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
         }
         if stack.address != shown {
             shown = stack.address;
-            let [a, b, c, d] = shown;
-            let from = if settings.config.mode == NET_AUTO {
-                "from DHCP"
-            } else {
-                "fixed"
-            };
-            println!("[net]    Address {a}.{b}.{c}.{d} {from}");
+            if shown != NO_ADDRESS {
+                let [a, b, c, d] = shown;
+                let from = if settings.config.mode == NET_AUTO {
+                    "from DHCP"
+                } else {
+                    "fixed"
+                };
+                println!("[net]    Address {a}.{b}.{c}.{d} {from}");
+            }
         }
         if now >= cleanup {
             cleanup = now + CLEANUP_MS;
@@ -235,12 +281,13 @@ fn run<C: Card>(mut card: C, kind: u32) -> Result<()> {
             continue;
         };
         let reply = match msg.tag {
+            MSG_USB_WAKE => continue,
             MSG_NET_STATUS => pack_msg(
                 MSG_NET_STATUS,
                 &NetStatus {
                     mac,
                     link: u8::from(card.link()),
-                    card: kind as u8,
+                    card: card.active_kind(kind) as u8,
                     address: stack.address,
                     gateway: stack.gateway,
                     dns: stack.dns,

@@ -6,9 +6,12 @@
 
 mod bus;
 mod ehci;
+#[path = "../../drv-net/src/frames.rs"]
+mod frames;
 mod host;
 mod i2c_hid;
 mod input;
+mod network;
 mod ohci;
 mod storage;
 mod uhci;
@@ -20,12 +23,12 @@ use core::fmt::{self, Write};
 use ehci::Ehci;
 use libdelta::delta_abi::{
     I2C_DW, IpcMessage, KbdDiagPacket, MSG_KBD_ACK, MSG_SD_ACK, MSG_SD_FLUSH, MSG_SD_INFO,
-    MSG_SD_READ, MSG_SD_WRITE, SVC_USB, SdIoPacket, USB_EHCI, USB_OHCI, USB_UHCI, USB_XHCI, errno,
-    pack_msg, unpack_msg,
+    MSG_SD_READ, MSG_SD_WRITE, MSG_USB_FRAMES, MSG_USB_WAKE, SVC_USB, SdIoPacket, USB_EHCI,
+    USB_OHCI, USB_UHCI, USB_XHCI, errno, pack_msg, unpack_msg,
 };
 use libdelta::{
-    Result, may_use_sectors, port_create, port_recv_timeout, port_reply, println, service_register,
-    sleep, usb_controller,
+    Result, Shm, may_use_sectors, port_create, port_recv_timeout, port_reply, println,
+    process_user, service_register, sleep, usb_controller,
 };
 use libdelta_ui::Text;
 use ohci::Ohci;
@@ -90,17 +93,25 @@ fn delta_main() -> usize {
     println!("[usb]    {} controllers", buses.iter().flatten().count());
     // Devices need time after they got power.
     sleep(100);
+    let mut link: Option<network::Link> = None;
     loop {
+        let mut net_active = false;
         for bus in buses.iter_mut().flatten() {
-            with!(bus, bus => bus.tick());
+            with!(bus, bus => {
+                bus.tick(&mut link);
+                net_active |= bus.has_network();
+            });
         }
         for i2c in i2c_buses.iter_mut().flatten() {
             i2c.tick();
         }
+        let wait_ms = if net_active { 2 } else { TICK_MS };
         match port {
             Ok(port) => {
-                if let Ok(msg) = port_recv_timeout(port, TICK_MS) {
+                if let Ok(msg) = port_recv_timeout(port, wait_ms) {
                     match msg.tag {
+                        MSG_USB_WAKE => {}
+                        MSG_USB_FRAMES => attach_network_frames(&msg, &mut link),
                         MSG_SD_INFO | MSG_SD_READ | MSG_SD_WRITE | MSG_SD_FLUSH => {
                             use_disk(&msg, &mut buses);
                         }
@@ -108,9 +119,28 @@ fn delta_main() -> usize {
                     }
                 }
             }
-            Err(_) => sleep(TICK_MS),
+            Err(_) => sleep(wait_ms),
         }
     }
+}
+
+fn attach_network_frames(msg: &IpcMessage, link: &mut Option<network::Link>) {
+    let mut reply = IpcMessage::new(MSG_USB_FRAMES);
+    reply.flags = 1;
+    if process_user(msg.sender_pid as usize) == Ok(0)
+        && let Some(bytes) = msg.payload().get(..14)
+        && let Ok(id_bytes) = bytes[..8].try_into()
+        && let Ok(mac) = bytes[8..14].try_into()
+    {
+        let shm_id = u64::from_le_bytes(id_bytes) as usize;
+        if let Ok(memory) = Shm::open(shm_id)
+            && let Ok(shared) = frames::Shared::new(memory)
+        {
+            *link = Some(network::Link::new(shared, mac));
+            reply.flags = 0;
+        }
+    }
+    let _ = port_reply(msg, &reply);
 }
 
 fn use_disk(msg: &IpcMessage, buses: &mut [Option<AnyBus>]) {

@@ -297,11 +297,13 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
     let mut clock = DeviceList::NONE;
     clock.add(active_board.clock());
     start("clock driver", DRV_RTC, Priority::URGENT, clock);
+    let mut has_usb = false;
     if screen.is_some() {
         let input = active_board.input_devices();
         start("input driver", DRV_PS2, Priority::URGENT, input);
         let usb = active_board.usb_controllers();
         if usb != DeviceList::NONE {
+            has_usb = true;
             start("USB driver", DRV_USB, Priority::URGENT, usb);
         }
     }
@@ -310,7 +312,7 @@ pub extern "C" fn kernel_main(boot_magic: usize, boot_info_addr: usize) -> ! {
         start("card driver", DRV_SD, Priority::URGENT, readers);
     }
     let network = active_board.network_controllers();
-    if network != DeviceList::NONE {
+    if network != DeviceList::NONE || has_usb {
         start("network driver", DRV_NET, Priority::NORMAL, network);
     }
     let firmware = active_board.firmware();

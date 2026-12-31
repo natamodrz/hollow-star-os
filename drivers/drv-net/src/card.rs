@@ -17,6 +17,10 @@ pub trait Card {
     fn send(&mut self, frame: &[u8]);
     /// Copies the next received frame into `out` and returns its length.
     fn receive(&mut self, out: &mut [u8; FRAME]) -> Option<usize>;
+    /// Reports the currently active card kind (`NET_*`) for status UI.
+    fn active_kind(&mut self, default: u32) -> u32 {
+        default
+    }
 }
 
 /// Registers in memory.

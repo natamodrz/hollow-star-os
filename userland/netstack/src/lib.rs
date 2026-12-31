@@ -17,6 +17,7 @@ mod dhcp;
 pub mod ntp;
 mod ring;
 mod tcp;
+pub mod usb;
 pub mod wire;
 
 #[cfg(test)]

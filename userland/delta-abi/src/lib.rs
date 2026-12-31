@@ -708,6 +708,11 @@ pub const MSG_NET_RULE: u64 = 0x5AF;
 /// Application number `flags` that has used the network since the start (Standard edition). Reply:
 /// its text, and `1` in `flags` if it may, `0` if not, [`NET_NO_APP`] if there is none.
 pub const MSG_NET_APPS: u64 = 0x5B0;
+/// Shares the ring of Ethernet frames with the USB driver (Standard + ARM): payload is
+/// `(shm_id: u64, fallback_mac: [u8; 6])`. Reply has the same tag and `flags = 0` on success.
+pub const MSG_USB_FRAMES: u64 = 0x5B1;
+/// Wakes `svc.usb` or `svc.net` when new Ethernet frames or adapter state changes are queued.
+pub const MSG_USB_WAKE: u64 = 0x5B2;
 pub const NET_NO_APP: u32 = u32::MAX;
 /// Settings of the network for the whole computer: lines `mode=auto|manual|off`, and for
 /// `manual` also `address=`, `mask=`, `gateway=` and `dns=` (`a.b.c.d`).
@@ -1938,6 +1943,8 @@ pub const NET_ATHEROS_FAST: u32 = 15;
 /// Realtek RTS5227.
 pub const SD_STANDARD: u32 = 16;
 pub const SD_REALTEK: u32 = 17;
+/// USB network adapter / Android & iOS USB tethering via `svc.usb` (`MSG_USB_FRAMES`).
+pub const NET_USB: u32 = 20;
 /// Intel LPSS Synopsys DesignWare I2C controller (`drv-usb` I2C-HID, Standard edition).
 pub const I2C_DW: u32 = 24;
 

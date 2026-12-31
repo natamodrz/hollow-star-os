@@ -15,8 +15,8 @@ use core::fmt::{self, Write};
 
 use libdelta::delta_abi::{
     IpcMessage, MSG_NET_RELOAD, NET_ATHEROS, NET_ATHEROS_FAST, NET_AUTO, NET_CONFIG, NET_E100,
-    NET_E1000, NET_IGB, NET_MANUAL, NET_NONBLOCK, NET_OFF, NET_RTL8139, NET_RTL8169, NetStatus,
-    SVC_NET, errno,
+    NET_E1000, NET_IGB, NET_MANUAL, NET_NONBLOCK, NET_OFF, NET_RTL8139, NET_RTL8169, NET_USB,
+    NetStatus, SVC_NET, errno,
 };
 use libdelta::fs::NewFile;
 use libdelta::net::{self, Ip, Socket};
@@ -236,6 +236,7 @@ fn card_name(card: u8) -> &'static str {
         NET_RTL8169 => "Realtek RTL8101E / 8168",
         NET_ATHEROS => "Atheros AR8131",
         NET_ATHEROS_FAST => "Atheros AR8132",
+        NET_USB => "USB Tethering / Ethernet",
         _ => "Ethernet",
     }
 }

@@ -8,7 +8,8 @@ use libdelta::delta_abi::{DmaPageInfo, errno};
 use libdelta::{Result, dma_page, sleep};
 
 use crate::host::{
-    ADDRESSES, DISK_MS, Endpoint, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token, wait,
+    ADDRESSES, DISK_MS, Endpoint, FRAME_ROOM, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token,
+    wait,
 };
 
 /// Register that describes the controller.
@@ -47,10 +48,11 @@ const TRANSFERS: usize = ALL_SLOTS * QUEUE_BYTES;
 const TRANSFER_BYTES: usize = 64;
 const _: () = assert!(TRANSFERS + ALL_SLOTS * TRANSFER_BYTES <= PAGE);
 const _: () = assert!(SLOTS * MAX_PACKET <= PAGE);
-/// Slots for data from and to disks.
+/// Slots for data from and to disks, and asynchronous Bulk IN network receives.
 const FROM_DISK: usize = SLOTS;
 const TO_DISK: usize = SLOTS + 1;
-const ALL_SLOTS: usize = SLOTS + 2;
+const NET_RX: usize = SLOTS + 2;
+const ALL_SLOTS: usize = SLOTS + 3;
 const PAGE: usize = 4096;
 
 // Parts of a queue.
@@ -72,8 +74,10 @@ pub struct Ehci {
     page: DmaPageInfo,
     /// Interrupt & control buffers for slots `0..SLOTS`.
     buffers: DmaPageInfo,
-    /// For disks.
+    /// For disks and Bulk OUT transfers.
     data: DmaPageInfo,
+    /// For asynchronous Bulk IN network receives.
+    net_rx: DmaPageInfo,
     ports: u8,
     /// There are controllers for slower devices.
     has_slower: bool,
@@ -96,6 +100,7 @@ impl Ehci {
             page: dma_page()?,
             buffers: dma_page()?,
             data: dma_page()?,
+            net_rx: dma_page()?,
             ports: (structure & 0xF) as u8,
             has_slower: structure >> 12 & 0xF != 0,
             speeds: [Speed::High; ADDRESSES],
@@ -116,7 +121,8 @@ impl Ehci {
             let next = match slot {
                 0 => host.phys(queue(FROM_DISK)) | QUEUE,
                 FROM_DISK => host.phys(queue(TO_DISK)) | QUEUE,
-                TO_DISK => host.phys(queue(0)) | QUEUE,
+                TO_DISK => host.phys(queue(NET_RX)) | QUEUE,
+                NET_RX => host.phys(queue(0)) | QUEUE,
                 slot if slot > INTERVAL && slot < SLOTS => {
                     host.phys(queue(slot - INTERVAL)) | QUEUE
                 }
@@ -245,6 +251,8 @@ fn port_register(port: u8) -> usize {
 }
 
 impl Host for Ehci {
+    const NETWORK: bool = true;
+
     fn ports(&self) -> u8 {
         self.ports
     }
@@ -313,6 +321,8 @@ impl Host for Ehci {
         let place = transfer(slot);
         let buffer = if slot < SLOTS {
             (self.buffers.phys_addr + slot * MAX_PACKET) as u32
+        } else if slot == NET_RX {
+            self.net_rx.phys_addr as u32
         } else {
             self.data.phys_addr as u32
         };
@@ -335,6 +345,21 @@ impl Host for Ehci {
         } else {
             TO_DISK
         };
+        if data.is_empty() {
+            self.start(slot, to, token, *toggle, 0);
+            let mut result = None;
+            wait(DISK_MS, || {
+                result = self.done(slot);
+                result.is_some()
+            });
+            let Some(result) = result else {
+                self.stop(slot);
+                return Err(errno::EIO);
+            };
+            result?;
+            *toggle = !*toggle;
+            return Ok(0);
+        }
         let buffer = self.data.user_va as *mut u8;
         let mut done = 0;
         for part in data.chunks_mut(PAGE) {
@@ -367,6 +392,32 @@ impl Host for Ehci {
             }
         }
         Ok(done)
+    }
+
+    fn listen(&mut self, from: &Endpoint, toggle: bool) -> Result<()> {
+        self.start(NET_RX, from, Token::In, toggle, FRAME_ROOM);
+        Ok(())
+    }
+
+    fn heard(&mut self, frame: &mut [u8; FRAME_ROOM]) -> Option<Result<usize>> {
+        let result = self.done(NET_RX)?;
+        compiler_fence(Ordering::SeqCst);
+        match result {
+            Ok(bytes) => {
+                let bytes = bytes.min(FRAME_ROOM);
+                // SAFETY: `net_rx` is a 4 KiB DMA page and the controller finished writing it.
+                unsafe {
+                    (self.net_rx.user_va as *const u8)
+                        .copy_to_nonoverlapping(frame.as_mut_ptr(), bytes);
+                }
+                Some(Ok(bytes))
+            }
+            Err(code) => Some(Err(code)),
+        }
+    }
+
+    fn stop_listening(&mut self) {
+        self.stop(NET_RX);
     }
 
     fn done(&mut self, slot: usize) -> Option<Result<usize>> {

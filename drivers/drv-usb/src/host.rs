@@ -8,6 +8,8 @@ use libdelta::{Result, sleep, uptime_ms};
 /// Transfers that can wait at the same time. Number 0 is for commands.
 pub const SLOTS: usize = 16;
 pub const MAX_PACKET: usize = 64;
+/// Room for one Bulk IN network transfer (fits coalesced RNDIS/NCM frames in one 4 KiB page).
+pub const FRAME_ROOM: usize = 4096;
 const COMMAND_MS: u64 = 500;
 /// Disks may be busy for a while.
 pub const DISK_MS: u64 = 5000;
@@ -51,6 +53,9 @@ pub struct Port {
 }
 
 pub trait Host {
+    /// Whether this controller supports asynchronous Bulk IN network receives.
+    const NETWORK: bool = false;
+
     fn ports(&self) -> u8;
     /// Also forgets the change.
     fn port(&self, port: u8) -> Port;
@@ -124,27 +129,47 @@ pub trait Host {
         result.map(|()| done)
     }
 
+    /// Starts waiting for one Bulk IN network transfer (up to [`FRAME_ROOM`] bytes) without blocking.
+    fn listen(&mut self, _from: &Endpoint, _toggle: bool) -> Result<()> {
+        Err(errno::ENODEV)
+    }
+
+    /// Returns the finished asynchronous Bulk IN network transfer, copying it into `frame`.
+    fn heard(&mut self, _frame: &mut [u8; FRAME_ROOM]) -> Option<Result<usize>> {
+        None
+    }
+
+    /// Cancels any pending asynchronous Bulk IN network transfer.
+    fn stop_listening(&mut self) {}
+
     /// The device is gone.
     fn forget(&mut self, _address: u8) {}
 
-    /// Sends a command, and receives `data` if it asks for some.
+    /// Sends a control command and transfers `data` in the direction given by `request[0]`.
     fn request(&mut self, control: &Endpoint, request: [u8; 8], data: &mut [u8]) -> Result<()> {
+        const FROM_DEVICE: u8 = 1 << 7;
+        let is_in = request[0] & FROM_DEVICE != 0;
+        let (direction, end) = if !data.is_empty() && is_in {
+            (Token::In, Token::Out)
+        } else {
+            (Token::Out, Token::In)
+        };
         self.write(0, &request);
         self.packet(control, Token::Setup, false, 8, COMMAND_MS)?;
         let mut toggle = true;
         for part in data.chunks_mut(control.packet.into()) {
-            let bytes = self.packet(control, Token::In, toggle, part.len(), COMMAND_MS)?;
-            self.read(0, &mut part[..bytes]);
+            if direction == Token::Out {
+                self.write(0, part);
+            }
+            let bytes = self.packet(control, direction, toggle, part.len(), COMMAND_MS)?;
+            if direction == Token::In {
+                self.read(0, &mut part[..bytes]);
+            }
             toggle = !toggle;
             if bytes < part.len() {
                 break;
             }
         }
-        let end = if data.is_empty() {
-            Token::In
-        } else {
-            Token::Out
-        };
         self.packet(control, end, true, 0, COMMAND_MS).map(drop)
     }
 

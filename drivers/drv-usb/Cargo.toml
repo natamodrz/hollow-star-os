@@ -14,3 +14,4 @@ bench = false
 libhid = { path = "../../userland/libhid" }
 libdelta-ui = { path = "../../userland/libdelta-ui" }
 libdelta = { path = "../../userland/libdelta" }
+netstack = { path = "../../userland/netstack" }

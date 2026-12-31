@@ -31,9 +31,9 @@ hollow-star-os/
 │   ├── drv-audio/            # Ring-3 sound server for AC'97 and HD Audio (svc.audio)
 │   ├── drv-fb/               # Ring-3 screen server (svc.fb), Intel HD VSync, HW cursor, BCS blitter, and Haswell 3D RCS0 (render.rs)
 │   ├── drv-ps2/              # Ring-3 keyboard, mouse and touchpad server (svc.kbd)
-│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132) and the socket server svc.net with the firewall (firewall.rs)
+│   ├── drv-net/              # Ring-3 driver for wired network cards (e1000 and igb, e100, RTL8139, RTL8169, Atheros AR8131/AR8132), USB tethering / Ethernet (usb.rs, frames.rs) and the socket server svc.net with the firewall (firewall.rs)
 │   ├── drv-sd/               # Ring-3 driver for SD/eMMC memory card controllers (SDHCI + eMMC, Realtek RTS5227)
-│   ├── drv-usb/              # Ring-3 driver for USB keyboards (also multimedia keys), mice, touchscreens, disks, hubs and LPSS I2C-HID (i2c_hid.rs)
+│   ├── drv-usb/              # Ring-3 driver for USB keyboards (also multimedia keys), mice, touchpads, touchscreens, disks, hubs, Android/iOS USB tethering (network.rs) and LPSS I2C-HID (i2c_hid.rs)
 │   ├── drv-host/             # Ring-3 link to the computer of a virtual machine (virtio serial port): clipboard, battery, files, memory for its graphics processor (desktop and 3D)
 │   ├── drv-power/            # Ring-3 server for the battery and the brightness of the screen (svc.power), runs ACPI code of the BIOS
 │   ├── drv-rtc/              # Ring-3 date and time server (svc.clock)
@@ -54,7 +54,7 @@ hollow-star-os/
 ├── userland/
 │   ├── delta-abi/            # Canonical syscall, IPC, Shm & service packet ABI aligned with hollow-star-os-deck (+ HID, power, SD, GPU packets, PS/2 set-1 to USB usage table in scancode.rs, layout checks)
 │   ├── libdelta/             # Ring-3 syscall stubs, IPC, Shm, program start-up, files, new_file.rs (files larger than the memory, for downloads), batch.rs (many changes at once, sent by a second thread), gpu.rs (`svc.gpu` client), firmware.rs (`/system/firmware` loader), print!/println!, net.rs: sockets, DNS, ping, HTTP
-│   ├── netstack/             # TCP/IP stack of svc.net: ARP, IPv4, ICMP, UDP, TCP, DHCP, SNTP (ntp.rs) (no heap, host tests)
+│   ├── netstack/             # TCP/IP stack of svc.net: ARP, IPv4, ICMP, UDP, TCP, DHCP, SNTP (ntp.rs), USB tethering protocols RNDIS/CDC-NCM/CDC-ECM/ipheth (usb.rs) (no heap, host tests)
 │   ├── slots/                # Large tables of which mostly the first places are used (svc.pipe, netstack; host tests)
 │   ├── libdelta-posix/       # C/C++ library (stdio, stdlib, math.h/libm, cxxabi, GLES/gl.h + libGLESv1_CM.a, GLES2/gl2.h + libGLESv2.a in src/gles2, CL/cl.h + libOpenCL.a in src/cl, files, pipes, fork/exec, posix_spawn, folders, large.rs (files larger than the memory), notify.rs (inotify), sysv.rs (shmget), semaphores.rs (semget, msgget), time, pthread 1:1 SMP, signal.rs, terminal.rs, socket.rs, local.rs (AF_UNIX), events.rs (epoll, eventfd, timerfd), audio.rs, window.rs with raw keys, random.rs) and C headers (delta/window.h, delta/audio.h, delta/program.h)
 │   ├── libc-delta/           # libdelta-posix as a static library, the base of libc.a for tools/delta-cc

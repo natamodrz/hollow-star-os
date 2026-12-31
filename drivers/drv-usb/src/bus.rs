@@ -11,9 +11,11 @@ use libdelta_ui::sound::{self, Sound};
 
 use crate::host::{ADDRESSES, Endpoint, Host, MAX_PACKET, Place, SLOTS, Speed, Token};
 use crate::input::{self, Buttons, HidTouchpad, Keyboard};
+use crate::network::{Adapter, Link};
 use crate::storage::Storage;
 use libhid::media;
 use libhid::pointer::{self, Layouts, Moved};
+use netstack::usb as usb_net;
 
 const PORTS_MS: u64 = 100;
 const TRIES: usize = 3;
@@ -102,6 +104,7 @@ pub struct Bus<H: Host> {
     /// Uses the slot after its own number.
     sources: [Option<Source>; SLOTS - 1],
     disks: [Option<Storage>; MAX_DISKS],
+    network: Option<Adapter>,
     next_check: u64,
 }
 
@@ -113,8 +116,13 @@ impl<H: Host> Bus<H> {
             details: [Details::default(); ADDRESSES],
             sources: [const { None }; SLOTS - 1],
             disks: [const { None }; MAX_DISKS],
+            network: None,
             next_check: 0,
         }
+    }
+
+    pub fn has_network(&self) -> bool {
+        self.network.is_some()
     }
 
     /// Writes lines for the user, see `SVC_USB`.
@@ -144,9 +152,9 @@ impl<H: Host> Bus<H> {
         }
     }
 
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, link: &mut Option<Link>) {
         if uptime_ms() >= self.next_check {
-            self.check_ports();
+            self.check_ports(link);
             self.next_check = uptime_ms() + PORTS_MS;
         }
         for disk in self.disks.iter_mut().flatten() {
@@ -161,7 +169,10 @@ impl<H: Host> Bus<H> {
             }
         }
         for i in 0..self.sources.len() {
-            self.check_source(i);
+            self.check_source(i, link);
+        }
+        if let (Some(adapter), Some(link)) = (&mut self.network, link.as_mut()) {
+            adapter.exchange(&mut self.host, link);
         }
     }
 
@@ -181,13 +192,13 @@ impl<H: Host> Bus<H> {
         Some(answer(disk, &mut self.host, tag, request))
     }
 
-    fn check_ports(&mut self) {
+    fn check_ports(&mut self, link: &mut Option<Link>) {
         for port in 0..self.host.ports() {
             let state = self.host.port(port);
             if !state.changed && state.connected == self.devices.contains(&Some((0, port))) {
                 continue;
             }
-            self.detach((0, port));
+            self.detach((0, port), link);
             if !state.connected {
                 continue;
             }
@@ -236,13 +247,13 @@ impl<H: Host> Bus<H> {
             };
             if let Some((hub, ports)) = scan {
                 for port in 1..=ports {
-                    let _ = self.check_hub_port(hub, port);
+                    let _ = self.check_hub_port(hub, port, link);
                 }
             }
         }
     }
 
-    fn check_source(&mut self, index: usize) {
+    fn check_source(&mut self, index: usize, link: &mut Option<Link>) {
         let Some(source) = &mut self.sources[index] else {
             return;
         };
@@ -297,7 +308,7 @@ impl<H: Host> Bus<H> {
         if let Some(hub) = hub {
             let changes = u16::from_le_bytes([report[0], report[1]]);
             for port in (1..16).filter(|port| changes & 1 << port != 0) {
-                let _ = self.check_hub_port(hub, port);
+                let _ = self.check_hub_port(hub, port, link);
             }
         }
     }
@@ -312,7 +323,7 @@ impl<H: Host> Bus<H> {
         }
     }
 
-    fn check_hub_port(&mut self, hub: u8, port: u8) -> Result<()> {
+    fn check_hub_port(&mut self, hub: u8, port: u8, link: &mut Option<Link>) -> Result<()> {
         let control = self.control_of(hub)?;
         let (state, changes) = self.hub_port(&control, port)?;
         for change in (0..5).filter(|change| changes & 1 << change != 0) {
@@ -323,7 +334,7 @@ impl<H: Host> Bus<H> {
         if changes & CONNECTION_CHANGED == 0 && connected == known {
             return Ok(());
         }
-        self.detach((hub, port));
+        self.detach((hub, port), link);
         if !connected {
             return Ok(());
         }
@@ -377,11 +388,23 @@ impl<H: Host> Bus<H> {
         })
     }
 
-    fn detach(&mut self, place: Place) {
+    fn detach(&mut self, place: Place, link: &mut Option<Link>) {
         let Some(address) = self.devices.iter().position(|d| *d == Some(place)) else {
             return;
         };
         self.devices[address] = None;
+        if self
+            .network
+            .as_ref()
+            .is_some_and(|adapter| usize::from(adapter.device()) == address)
+        {
+            self.host.stop_listening();
+            self.network = None;
+            if let Some(link) = link.as_mut() {
+                link.set_adapter(None);
+            }
+            sound::play(Sound::Disconnect);
+        }
         for disk in &mut self.disks {
             let gone = disk.take_if(|disk| usize::from(disk.address()) == address);
             if gone.is_some_and(|disk| disk.sectors > 0) {
@@ -411,7 +434,7 @@ impl<H: Host> Bus<H> {
             }
         }
         for port in 1..16 {
-            self.detach((address as u8, port));
+            self.detach((address as u8, port), link);
         }
         self.host.forget(address as u8);
     }
@@ -427,8 +450,8 @@ impl<H: Host> Bus<H> {
             packet: if speed == Speed::Super { 512 } else { 8 },
         };
         self.host.prepare(address, place, speed)?;
-        let mut data = [0; 512];
-        self.descriptor(&control, DEVICE, &mut data[..8])?;
+        let mut data = [0; 1024];
+        self.descriptor(&control, DEVICE, 0, &mut data[..8])?;
         if speed != Speed::Super {
             control.packet = u16::from(data[7]).clamp(8, MAX_PACKET as u16);
         }
@@ -439,13 +462,37 @@ impl<H: Host> Bus<H> {
             speed,
             ..Details::default()
         };
-        if self.descriptor(&control, DEVICE, &mut data[..18]).is_ok() {
+        let mut num_configs = 1u8;
+        if self
+            .descriptor(&control, DEVICE, 0, &mut data[..18])
+            .is_ok()
+        {
             details.vendor = u16::from_le_bytes([data[8], data[9]]);
             details.product = u16::from_le_bytes([data[10], data[11]]);
+            num_configs = data[17].clamp(1, 8);
         }
-        self.descriptor(&control, CONFIGURATION, &mut data[..9])?;
-        let length = usize::from(u16::from_le_bytes([data[2], data[3]])).clamp(9, data.len());
-        self.descriptor(&control, CONFIGURATION, &mut data[..length])?;
+        // Scan USB configurations so multi-configuration phones (e.g. iPhone Config 4 for ipheth
+        // or Android secondary NCM/RNDIS configs) automatically pick their network configuration.
+        let mut chosen_len = self.read_config(&control, 0, &mut data)?;
+        let mut net_desc = if H::NETWORK {
+            usb_net::find_adapter(details.vendor, &data[..chosen_len])
+        } else {
+            None
+        };
+        if H::NETWORK && net_desc.is_none() && num_configs > 1 {
+            let mut probe = [0u8; 1024];
+            for idx in 1..num_configs {
+                if let Ok(len) = self.read_config(&control, idx, &mut probe)
+                    && let Some(found) = usb_net::find_adapter(details.vendor, &probe[..len])
+                {
+                    data[..len].copy_from_slice(&probe[..len]);
+                    chosen_len = len;
+                    net_desc = Some(found);
+                    break;
+                }
+            }
+        }
+        let length = chosen_len;
         let number = data[5];
         let request = [0, SET_CONFIGURATION, number, 0, 0, 0, 0, 0];
         self.host.request(&control, request, &mut [])?;
@@ -455,6 +502,26 @@ impl<H: Host> Bus<H> {
             details.class = data[14];
         }
         self.details[usize::from(address)] = details;
+
+        if H::NETWORK
+            && self.network.is_none()
+            && let Some(desc) = net_desc
+        {
+            let from = Endpoint {
+                number: desc.bulk_in.0,
+                packet: desc.bulk_in.1,
+                ..control
+            };
+            let to = Endpoint {
+                number: desc.bulk_out.0,
+                packet: desc.bulk_out.1,
+                ..control
+            };
+            if self.host.open_disk(&from, &to).is_ok() {
+                self.network = Some(Adapter::new(desc, control, from, to));
+                sound::play(Sound::Connect);
+            }
+        }
 
         let mut rest = &data[..length];
         // Number of the interface, its kind if we can use it, and optional HID report descriptor len.
@@ -685,9 +752,22 @@ impl<H: Host> Bus<H> {
         Ok(())
     }
 
-    fn descriptor(&mut self, control: &Endpoint, kind: u8, data: &mut [u8]) -> Result<()> {
+    fn read_config(&mut self, control: &Endpoint, index: u8, data: &mut [u8]) -> Result<usize> {
+        self.descriptor(control, CONFIGURATION, index, &mut data[..9])?;
+        let length = usize::from(u16::from_le_bytes([data[2], data[3]])).clamp(9, data.len());
+        self.descriptor(control, CONFIGURATION, index, &mut data[..length])?;
+        Ok(length)
+    }
+
+    fn descriptor(
+        &mut self,
+        control: &Endpoint,
+        kind: u8,
+        index: u8,
+        data: &mut [u8],
+    ) -> Result<()> {
         let [low, high] = (data.len() as u16).to_le_bytes();
-        let request = [GET, GET_DESCRIPTOR, 0, kind, 0, 0, low, high];
+        let request = [GET, GET_DESCRIPTOR, index, kind, 0, 0, low, high];
         self.host.request(control, request, data)
     }
 }

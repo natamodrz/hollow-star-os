@@ -7,7 +7,8 @@ use libdelta::delta_abi::{DmaPageInfo, errno};
 use libdelta::{Result, dma_page, sleep};
 
 use crate::host::{
-    ADDRESSES, DISK_MS, Endpoint, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token, wait,
+    ADDRESSES, DISK_MS, Endpoint, FRAME_ROOM, Host, MAX_PACKET, Place, Port, SLOTS, Speed, Token,
+    wait,
 };
 
 // Registers that describe the controller.
@@ -83,6 +84,8 @@ const REPORT_ENTRIES: usize = 16;
 const MAX_REPORT_RINGS: usize = 4;
 /// Slot for data of disks.
 const DISK: usize = SLOTS;
+/// Slot for asynchronous Bulk IN network receives.
+const NET_RX: usize = SLOTS + 1;
 const PAGE: usize = 4096;
 
 #[derive(Clone, Copy)]
@@ -218,9 +221,11 @@ pub struct Xhci {
     devices: [Option<Device>; ADDRESSES],
     /// Device that answers to address 0.
     new: u8,
-    waiting: [Option<Waiting>; SLOTS + 1],
-    /// For disks.
+    waiting: [Option<Waiting>; SLOTS + 2],
+    /// For disks and synchronous Bulk OUT transfers.
     data: Page,
+    /// For asynchronous Bulk IN network receives.
+    net_rx: Page,
 }
 
 impl Xhci {
@@ -234,6 +239,7 @@ impl Xhci {
         let memory = Page::new()?;
         let buffers = Page::new()?;
         let data = Page::new()?;
+        let net_rx = Page::new()?;
         let mut pages = [main; ADDRESSES];
         for page in &mut pages[1..] {
             *page = Page::new()?;
@@ -259,8 +265,9 @@ impl Xhci {
             pages,
             devices: [None; ADDRESSES],
             new: 0,
-            waiting: [None; SLOTS + 1],
+            waiting: [None; SLOTS + 2],
             data,
+            net_rx,
         };
         host.take_from_bios(read(ABILITIES) >> 16);
         host.write(COMMAND, host.read(COMMAND) & !RUN);
@@ -514,6 +521,8 @@ fn endpoint_number(endpoint: &Endpoint) -> u32 {
 }
 
 impl Host for Xhci {
+    const NETWORK: bool = true;
+
     fn ports(&self) -> u8 {
         self.ports
     }
@@ -616,6 +625,36 @@ impl Host for Xhci {
         let number = endpoint_number(to) - u32::from(token == Token::Out);
         let buffer = self.data.0.user_va as *mut u8;
         let place = self.data.phys(0);
+        // Zero-length packet (ZLP) for Bulk OUT framing termination.
+        if data.is_empty() {
+            let (address, mut device) = self.device(to.address)?;
+            let mut rings = device.reports.iter_mut().flatten();
+            let ring = rings.find(|ring| ring.0 == number).ok_or(errno::ENODEV)?;
+            let flags = NORMAL | REPORT | REPORT_SHORT;
+            let entry = ring.1.push([0, 0, 0, flags]);
+            let ring = ring.1;
+            self.devices[usize::from(address)] = Some(device);
+            let target = (device.number, number);
+            self.waiting[DISK] = Some(Waiting {
+                device: address,
+                target,
+                entry,
+                bytes: 0,
+                result: None,
+            });
+            self.ring(target);
+            let mut result = None;
+            wait(DISK_MS, || {
+                result = self.done(DISK);
+                result.is_some()
+            });
+            self.waiting[DISK] = None;
+            let Some(Ok(_)) = result else {
+                self.repair(device.number, number, &ring);
+                return Err(errno::EIO);
+            };
+            return Ok(0);
+        }
         let mut done = 0;
         for part in data.chunks_mut(PAGE) {
             if token == Token::Out {
@@ -663,6 +702,59 @@ impl Host for Xhci {
         Ok(done)
     }
 
+    fn listen(&mut self, from: &Endpoint, _: bool) -> Result<()> {
+        let number = endpoint_number(from);
+        let (address, mut device) = self.device(from.address)?;
+        let mut rings = device.reports.iter_mut().flatten();
+        let ring = rings.find(|ring| ring.0 == number).ok_or(errno::ENODEV)?;
+        let place = self.net_rx.phys(0);
+        let (low, high) = (place as u32, (place >> 32) as u32);
+        let flags = NORMAL | REPORT | REPORT_SHORT;
+        let entry = ring.1.push([low, high, FRAME_ROOM as u32, flags]);
+        self.devices[usize::from(address)] = Some(device);
+        let target = (device.number, number);
+        self.waiting[NET_RX] = Some(Waiting {
+            device: address,
+            target,
+            entry,
+            bytes: FRAME_ROOM,
+            result: None,
+        });
+        self.ring(target);
+        Ok(())
+    }
+
+    fn heard(&mut self, frame: &mut [u8; FRAME_ROOM]) -> Option<Result<usize>> {
+        let result = self.done(NET_RX)?;
+        let waiting = self.waiting[NET_RX].take();
+        compiler_fence(Ordering::SeqCst);
+        match result {
+            Ok(bytes) => {
+                let bytes = bytes.min(FRAME_ROOM);
+                // SAFETY: `net_rx` is mapped for 4096 bytes and transfer finished.
+                unsafe {
+                    (self.net_rx.0.user_va as *const u8)
+                        .copy_to_nonoverlapping(frame.as_mut_ptr(), bytes);
+                }
+                Some(Ok(bytes))
+            }
+            Err(code) => {
+                if let Some(w) = waiting
+                    && let Ok((_, device)) = self.device(w.device)
+                    && let Some((_, ring)) =
+                        device.reports.iter().flatten().find(|r| r.0 == w.target.1)
+                {
+                    self.repair(w.target.0, w.target.1, ring);
+                }
+                Some(Err(code))
+            }
+        }
+    }
+
+    fn stop_listening(&mut self) {
+        self.stop(NET_RX);
+    }
+
     fn forget(&mut self, address: u8) {
         if let Some(device) = self.devices[usize::from(address)].take() {
             let _ = self.command(0, DISABLE_SLOT | device.number << 24);
@@ -680,16 +772,33 @@ impl Host for Xhci {
         let second = u32::from_le_bytes([e, f, g, h]);
         const INSIDE: u32 = 1 << 6;
         const IN: u32 = 1 << 16;
-        let has_data = if data.is_empty() { 0 } else { 3 << 16 };
+        let is_in = (request[0] & 0x80) != 0;
+        let trt = if data.is_empty() {
+            0
+        } else if is_in {
+            3 << 16
+        } else {
+            2 << 16
+        };
         let ring = &mut device.control;
-        ring.push([first, second, 8, SETUP | INSIDE | has_data]);
+        ring.push([first, second, 8, SETUP | INSIDE | trt]);
         if !data.is_empty() {
             self.buffers.clear(CONTROL_DATA..CONTROL_DATA + MAX_DATA);
+            if !is_in {
+                for (i, chunk) in data.chunks(4).enumerate() {
+                    let mut word = [0u8; 4];
+                    word[..chunk.len()].copy_from_slice(chunk);
+                    self.buffers
+                        .set(CONTROL_DATA + i * 4, u32::from_le_bytes(word));
+                }
+                compiler_fence(Ordering::SeqCst);
+            }
             let place = self.buffers.phys(CONTROL_DATA);
             let (low, high) = (place as u32, (place >> 32) as u32);
-            ring.push([low, high, data.len() as u32, DATA | IN]);
+            let dir = if is_in { IN } else { 0 };
+            ring.push([low, high, data.len() as u32, DATA | dir]);
         }
-        let direction = if data.is_empty() { IN } else { 0 };
+        let direction = if data.is_empty() || !is_in { IN } else { 0 };
         let entry = ring.push([0, 0, 0, END | direction | REPORT]);
         let ring = *ring;
         self.devices[usize::from(address)] = Some(device);
@@ -710,9 +819,11 @@ impl Host for Xhci {
         self.waiting[0] = None;
         match result {
             Some(Ok(_)) => {
-                for (i, byte) in data.iter_mut().enumerate() {
-                    let word = self.buffers.get(CONTROL_DATA + i / 4 * 4);
-                    *byte = word.to_le_bytes()[i % 4];
+                if is_in {
+                    for (i, byte) in data.iter_mut().enumerate() {
+                        let word = self.buffers.get(CONTROL_DATA + i / 4 * 4);
+                        *byte = word.to_le_bytes()[i % 4];
+                    }
                 }
                 Ok(())
             }

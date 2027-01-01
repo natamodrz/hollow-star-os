@@ -256,6 +256,8 @@ long graphics_call(unsigned long number, const struct call_values *values);
 /* Whether a computer around this one can draw. */
 int drawing_known(void);
 /* Whether it is Hollow Star VM with a server for OpenGL 3.3, which is asked. */
+/* What Hollow Star VM can do (`host_3d::FEATURES`), or 0. */
+unsigned drawing_features(void);
 int drawing_far(void);
 /* These return whether they knew the descriptor, or the address. */
 int drawing_connect(int fd, const void *address, size_t length, long *answer);
@@ -265,6 +267,16 @@ int drawing_map(size_t length, int protection, int fd, long *answer);
 extern volatile int drawing_used;
 void close_drawing(int fd);
 void drawing_forked(void);
+
+/* vulkan.c */
+void vulkan_forked(void);
+/* For the driver, which explains them (libs/vulkan/driver.h). */
+int delta_vulkan_open(void);
+int delta_vulkan_say(const void *messages, uint32_t size, void *answer, uint32_t back);
+int delta_vulkan_region(uint32_t region, uint64_t size);
+void *delta_vulkan_arena(uint32_t which, uint32_t size);
+int delta_vulkan_copy(uint32_t how, uint32_t region, uint64_t at, uint32_t arena, uint64_t place, uint64_t size);
+int delta_vulkan_wait(void);
 
 /* calls.c */
 void linux_call(struct frame *frame);

@@ -289,7 +289,7 @@ Dodatkowe zasady:
      - **OpenCL 1.2, OpenGL ES 2.0 i EGL. Gotowe w 0.7.164.**
      - **Kilka kontekstów naraz i okna Wayland w EGL. Gotowe w 0.7.209** (`lin-compat/libs/egl.c`: `EGL_PLATFORM_WAYLAND_KHR`, do 16 kontekstów).
      - **Zwykły OpenGL 4.5 (`libGL.so.1`, GLX) na Mesie z Debiana. Gotowe w 0.7.166** (`glxgears`, `glxinfo`), rysuje procesor. Od 0.7.168 instaluje ją `linux -m`. ⬜ Potem własny na wspólnym kodzie z ES, żeby rysował Mac.
-     - **Vulkan 1.4 przez lavapipe z Mesy (procesor). Gotowe w 0.7.166** (`vkcube`). ⬜ Potem własny sterownik dla `libvulkan.so.1` z tłumaczeniem SPIR-V na kod, który już umie Mac i procesor.
+     - **Vulkan 1.4 przez lavapipe z Mesy (procesor). Gotowe w 0.7.166** (`vkcube`). **Na karcie Maca od 0.7.235** (własny sterownik, MoltenVK w Hollow Star VM 0.6.0).
   5. Programy 32-bitowe (`i386`): `int 0x80` i `gs`, także na netbookach 32-bitowych.
 - **Licencje:** kod powstaje z opisów wywołań (man-pages, System V ABI), nie z jądra Linuksa (GPL-2.0).
 - **Gotowe, gdy:** niezmieniony program graficzny z Debiana działa w oknie obok Terminala Hollow Star OS na `x86` i `x86_64`.
@@ -388,7 +388,7 @@ M7 uruchamia programy z Decka w interpreterze. W QEMU wykonuje on około 8 milio
 
 ## TBA-23 — Vulkan
 
-**Stan:** 🟡 Częściowo (od 0.7.34). Gotowy programowy Vulkan 1.0 w Ruście (`userland/libvulkan`, na `libgl`): instancja, procesor jako urządzenie, kolejka, potoki ze stałymi krokami zamiast shaderów, bufory poleceń, rysowanie z indeksami. Przykład `VkCube` obraca sześcian w oknie w QEMU (ok. 22 klatki/s). Brakuje interfejsu C (`vkCreateInstance`) w `libvulkan.dylib`, shaderów SPIR-V, swapchainu w kompozytorze i sterowników kart.
+**Stan:** 🟡 Częściowo (od 0.7.34). Programy z Linuksa mają w Hollow Star VM Vulkan 1.3 na karcie Maca (0.7.235, własny sterownik w `lin-compat/libs/vulkan`, MoltenVK w aplikacji). Gotowy programowy Vulkan 1.0 w Ruście (`userland/libvulkan`, na `libgl`): instancja, procesor jako urządzenie, kolejka, potoki ze stałymi krokami zamiast shaderów, bufory poleceń, rysowanie z indeksami. Przykład `VkCube` obraca sześcian w oknie w QEMU (ok. 22 klatki/s). Brakuje interfejsu C (`vkCreateInstance`) w `libvulkan.dylib`, shaderów SPIR-V, swapchainu w kompozytorze i sterowników kart.
 
 Netbooki (GMA 950 i 3150) nie znają Vulkana, więc dotyczy to zwykłych komputerów z TBA-19.
 

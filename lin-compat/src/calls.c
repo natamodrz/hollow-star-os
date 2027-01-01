@@ -104,6 +104,7 @@ static long new_process(struct frame *frame, unsigned long flags, uintptr_t stac
     events_forked();
     sound_forked();
     drawing_forked();
+    vulkan_forked();
     forget_seen();
     if (stack) frame->rsp = stack;
     if (flags & CHILD) *child_id = getpid();

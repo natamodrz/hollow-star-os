@@ -1139,6 +1139,9 @@ pub const ARM64_PROGRAM_MAX: usize = 8 * 1024 * 1024;
 /// Software interrupt for system calls on `x86` and `x86_64` (Standard edition).
 pub const SYSCALL_VECTOR: u8 = 0x80;
 
+/// The addresses where a program can have shared memory.
+pub const SHM_AREA: core::ops::Range<usize> = 0x2000_0000..0x5000_0000;
+
 /// System call numbers shared identically with `hollow-star-os-deck`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -2874,6 +2877,8 @@ pub mod host_3d {
     /// It is a server of virgl too, for Mesa: it knows [`VIRGL_SAY`] and what follows. Mesa then has
     /// OpenGL 3.3 and OpenGL ES 3.0.
     pub const VIRGL: u32 = 16;
+    /// It knows [`VULKAN_SAY`] and what follows, for Vulkan 1.3.
+    pub const VULKAN: u32 = 32;
     /// What kernels did wrong, written by [`COMPUTE_READ`]: 1 one used memory that is not there, 2 one
     /// ran too long, 4 one could not run at all. The bits from 8 on count how often it was written.
     pub const FAULTS: usize = 10;
@@ -2977,6 +2982,22 @@ pub mod host_3d {
     pub const VIRGL_HEAR: u32 = 32;
     /// The program has closed the link: its number.
     pub const VIRGL_END: u32 = 33;
+
+    /// Messages with calls of Vulkan (`lin-compat/libs/vulkan/pack.h`): bytes, bytes of the answer, 1 if
+    /// the last message is complete, data. With an answer, which only the last message can have, it waits
+    /// and puts it where pictures begin.
+    pub const VULKAN_SAY: u32 = 34;
+    /// Makes memory that both the graphics processor and [`VULKAN_COPY`] can use, or takes it away: number
+    /// (1 to 65535), bytes (two words), which are 0 to take it away.
+    pub const VULKAN_MEMORY: u32 = 35;
+    /// Copies what has changed since the last copy: 0 into that memory, 1 back to the program, and 2 more
+    /// for all; its number, from which byte (two words); then the four words of the name of a
+    /// [`SHARED_MAGIC`] memory, from which byte there, and how many bytes.
+    pub const VULKAN_COPY: u32 = 36;
+    /// The first two words of the last page of other memory that a program offers in the same way. The
+    /// other side writes 1 to [`READY`]. From [`NAME`] on the program has written four words that no other
+    /// program can guess.
+    pub const SHARED_MAGIC: [u32; 2] = [0x4D33_5348, 0x2B6E_D719];
 
     /// Places of the words of [`DRAW_PROGRAM`]. The first 6 are those of [`draw`].
     pub mod program {

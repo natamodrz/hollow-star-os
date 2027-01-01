@@ -9,7 +9,8 @@ use libdelta::delta_abi::{
     FB_FLIP_3D, FbPacket, GPU3D_MAGIC, GPU3D_VERTEX_OFFSET, Gpu3dHeader, MSG_FB_GET_INFO,
     MSG_FB_GPU_3D_DRAW, SVC_FB, SVC_HOST, pack_msg, unpack_msg,
 };
-use libdelta::host3d::Host3d;
+use libdelta::delta_abi::{SHM_AREA, host_3d::VULKAN as VULKAN_FEATURE};
+use libdelta::host3d::{Host3d, HostShared};
 use libdelta::{Shm, port_call, service_lookup};
 
 use crate::Global;
@@ -290,4 +291,99 @@ pub extern "C" fn delta_hostcl_read(first: u32, bytes: u32) -> *const u8 {
         .as_mut()
         .and_then(|host| host.computed(first, bytes as usize));
     part.map_or(core::ptr::null(), <[u8]>::as_ptr)
+}
+
+/// Vulkan by that computer. `vulkan.c` of lin-compat lets in one thread at a time.
+static VULKAN: Global<Option<Host3d>> = Global::new(None);
+fn vulkan() -> &'static mut Option<Host3d> {
+    // SAFETY: as above, and nobody keeps the result.
+    unsafe { &mut *VULKAN.get() }
+}
+
+/// Returns 1 if that computer does calls of Vulkan, with at most `bytes` bytes for an answer.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostvk_open(bytes: u32) -> i32 {
+    let host = Host3d::open(bytes.div_ceil(4) as usize);
+    *vulkan() = host.filter(|host| host.features() & VULKAN_FEATURE != 0);
+    vulkan().is_some().into()
+}
+
+/// As [`delta_host3d_command`].
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostvk_command(kind: u32, words: u32) -> *mut u32 {
+    let room = vulkan()
+        .as_mut()
+        .and_then(|host| host.command(kind, words as usize));
+    room.map_or(core::ptr::null_mut(), |room| room.as_mut_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostvk_submit() -> i32 {
+    vulkan().as_mut().is_some_and(Host3d::submit).into()
+}
+
+/// As [`delta_host3d_answer`].
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_hostvk_answer(bytes: u32) -> *const u8 {
+    let answer = vulkan()
+        .as_mut()
+        .and_then(|host| host.answer(bytes as usize));
+    answer.map_or(core::ptr::null(), <[u8]>::as_ptr)
+}
+
+/// Makes memory with `bytes` bytes, a multiple of 4096, that this computer and the one around it share,
+/// until the program ends. It has parts of `part` bytes with a name each, which go to `names`. Null if
+/// that is impossible.
+///
+/// # Safety
+///
+/// `names` has room for four words for each part.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn delta_hostvk_memory(bytes: u32, part: u32, names: *mut u32) -> *mut u8 {
+    let (bytes, part) = (bytes as usize, part as usize);
+    let size = |i: usize| part.min(bytes - i * part);
+    let mut parts = [const { None }; 8];
+    let count = bytes.div_ceil(part);
+    if count > parts.len() {
+        return core::ptr::null_mut();
+    }
+    for (i, place) in parts[..count].iter_mut().enumerate() {
+        let Some(memory) = HostShared::new(size(i)) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: the caller gives room for four words for each part.
+        unsafe { copy_nonoverlapping(memory.name.as_ptr(), names.add(i * 4), 4) };
+        *place = Some(memory);
+    }
+    if count == 1 {
+        let start = parts[0].as_mut().map(HostShared::start);
+        core::mem::forget(parts);
+        return start.unwrap_or(core::ptr::null_mut());
+    }
+    // Once more, one behind the other.
+    const STEP: usize = 1 << 20;
+    for start in SHM_AREA.step_by(STEP) {
+        let mut there = 0;
+        for (i, memory) in parts.iter().flatten().enumerate() {
+            let at = start + i * part;
+            if libdelta::shm_map_at(memory.id(), at, size(i) / 4096).is_err() {
+                break;
+            }
+            there += 1;
+        }
+        if there == count {
+            for memory in parts.iter_mut().flatten() {
+                // SAFETY: nobody has used this mapping either.
+                let _ = unsafe { libdelta::shm_unmap_at(memory.id(), memory.start()) };
+            }
+            core::mem::forget(parts);
+            return start as *mut u8;
+        }
+        for (i, memory) in parts.iter().flatten().take(there).enumerate() {
+            let at = (start + i * part) as *mut u8;
+            // SAFETY: nobody has used this mapping.
+            let _ = unsafe { libdelta::shm_unmap_at(memory.id(), at) };
+        }
+    }
+    core::ptr::null_mut()
 }

@@ -14,6 +14,13 @@ for source in opencl gles2 egl egl_calls glx; do
     -c "lin-compat/libs/$source.c" -o "$out/objects/$source.o"
 done
 
+# The driver of Vulkan, which programs find with lin-compat/files/vulkan.json.
+for source in driver calls; do
+  "${DELTA_HOST_CC:-clang}" --target=x86_64-unknown-linux-gnu -std=c11 -O2 -ffreestanding -fPIC \
+    -fvisibility=hidden -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra \
+    -c "lin-compat/libs/vulkan/$source.c" -o "$out/objects/vulkan_$source.o"
+done
+
 library() {   # <name> <objects and options>
   local name="$1"
   shift
@@ -25,3 +32,4 @@ library libGLESv2.so.2 "$out/objects/gles2.o"
 library libEGL.so.1 "$out/objects/egl.o" "$out/objects/egl_calls.o"
 # libGL.so.1 has functions with the same names, which call these.
 library libGLX.so.0 "$out/objects/glx.o" -Bsymbolic
+library libvulkan_hollow.so "$out/objects/vulkan_driver.o" "$out/objects/vulkan_calls.o"

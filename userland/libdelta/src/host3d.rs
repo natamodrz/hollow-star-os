@@ -6,12 +6,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use delta_abi::gpu::{GPU_CAP_3D, GPU_CTX_HOST3D};
 use delta_abi::host_3d::{
-    COMMANDS, COMPUTE, COMPUTE_READ, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, PICTURE, PLACE,
-    PROGRAM, Painter, READ, READ_PART, READY, STATUS, SUBMITTED, VIRGL_SAY,
+    COMMANDS, COMPUTE, COMPUTE_READ, DONE, ENDED, FEATURES, HALF, LENGTH, MAGIC, NAME, PICTURE,
+    PLACE, PROGRAM, Painter, READ, READ_PART, READY, SHARED_MAGIC, STATUS, SUBMITTED, VIRGL_SAY,
+    VULKAN_SAY,
 };
 use delta_abi::{HostMemory, MSG_HOST_3D, SVC_HOST, host_gpu, pack_msg};
 
-use crate::{Shm, gpu, port_send, service_lookup, sleep_ms, uptime_ms, yield_now};
+use crate::{Shm, entropy, gpu, port_send, service_lookup, sleep_ms, uptime_ms, yield_now};
 
 /// For the first answer. It takes about 30 ms.
 const START_MS: u64 = 400;
@@ -137,7 +138,7 @@ impl Host3d {
         }
         match kind {
             PROGRAM | VIRGL_SAY => self.patience = COMPILER_MS,
-            COMPUTE => self.patience = COMPUTE_MS,
+            COMPUTE | VULKAN_SAY => self.patience = COMPUTE_MS,
             _ => {}
         }
         let start = self.used;
@@ -250,6 +251,72 @@ impl Drop for Host3d {
         if let Some((port, ctx_id)) = self.gpu_ctx {
             let _ = gpu::ctx_destroy_on(port, ctx_id);
         }
+    }
+}
+
+/// Memory of this program that the computer around this virtual machine sees too, for
+/// [`delta_abi::host_3d::VULKAN_COPY`]. The last page is not for the program.
+pub struct HostShared {
+    memory: Shm,
+    pub name: [u32; 4],
+}
+
+impl HostShared {
+    /// The most bytes that one can have.
+    pub const MOST: usize = (48 << 20) - 4096;
+
+    /// `None` if nobody takes it. `len` is a multiple of 4096.
+    pub fn new(len: usize) -> Option<Self> {
+        if len > Self::MOST {
+            return None;
+        }
+        let port = service_lookup(SVC_HOST).ok()?;
+        let mut memory = Shm::new(len + 4096).ok()?;
+        memory.allow(port).ok()?;
+        let mut numbers = [0u64; 8];
+        entropy(&mut numbers);
+        let mut name = [0u32; 4];
+        for (i, word) in name.iter_mut().enumerate() {
+            let mut mixed = i as u64 + 1;
+            for number in numbers {
+                mixed = (mixed ^ number).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                mixed ^= mixed >> 29;
+            }
+            *word = (mixed >> 32) as u32;
+        }
+        let mut put = |place: usize, word: u32| {
+            memory[len + place * 4..][..4].copy_from_slice(&word.to_le_bytes());
+        };
+        for (i, word) in name.iter().enumerate() {
+            put(NAME + i, *word);
+        }
+        put(0, SHARED_MAGIC[0]);
+        put(1, SHARED_MAGIC[1]);
+        let mut news = HostMemory {
+            ids: [0; host_gpu::MEMORIES],
+        };
+        news.ids[0] = memory.id() as u32;
+        port_send(port, &pack_msg(MSG_HOST_3D, &news)).ok()?;
+        // SAFETY: the last page stays mapped, and both sides use this word only as an atomic one.
+        let ready = unsafe {
+            AtomicU32::from_ptr(memory.as_ptr().add(len).cast::<u32>().cast_mut().add(READY))
+        };
+        let start = uptime_ms();
+        while ready.load(Ordering::Acquire) != 1 {
+            if uptime_ms() - start > 2 * START_MS {
+                return None;
+            }
+            sleep_ms(2);
+        }
+        Some(Self { memory, name })
+    }
+
+    pub fn id(&self) -> usize {
+        self.memory.id()
+    }
+
+    pub fn start(&mut self) -> *mut u8 {
+        self.memory.as_mut_ptr()
     }
 }
 

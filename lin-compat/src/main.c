@@ -380,6 +380,9 @@ static void prepare_system(void) {
          * takes far longer than to make the shaders again. */
         setenv("MESA_SHADER_CACHE_DISABLE", "true", 0);
     }
+    /* Our driver of Vulkan, beside those that the system has. */
+    enum { KNOWS_VULKAN = 32 };
+    if (drawing_features() & KNOWS_VULKAN) setenv("VK_ADD_DRIVER_FILES", OWN_FILES "/vulkan.json", 0);
     if (!getenv("LD_LIBRARY_PATH"))
         setenv("LD_LIBRARY_PATH", mesa ? OWN_FILES "/glx" : OWN_FILES "/glx:" OWN_FILES, 1);
     if (!mesa) {

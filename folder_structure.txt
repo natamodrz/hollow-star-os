@@ -85,7 +85,7 @@ hollow-star-os/
 │   ├── libvector/            # Smooth shapes and icons in any size
 │   ├── libdelta-ui/          # Desktop theme, fonts, TrueType engine (ttf.rs), icons, drawing, the window client and accounts.rs (pictures and forms of accounts), host.rs (drawing by the computer of a virtual machine), examples/bdf.rs and ttf.rs (the console font for X11 and as TrueType); defaults.cfg = default values of settings (/system/config/defaults.cfg)
 │   └── libneutron/           # Neutron declarative UI framework (TBA-3): CSS-like StyleSheet, Flex/Grid responsive layout, widgets, dialogs, NeutronApp
-├── lin-compat/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files, names.c (symbolic links), threads.c, events.c (epoll), simple.c (small calls), vdso.c (the time without a system call), terminals.c (/dev/ptmx), sound.c (/dev/snd for ALSA), graphics.c (calls from libs/: libEGL, libGLESv2, libOpenCL and libGLX for those programs), drawing.c (the socket of virgl), virgl/ (what Mesa wants drawn, for a Hollow Star VM before 0.5.0); tests/ for the smoke test
+├── lin-compat/             # Runs programs made for Linux (x86_64): loader, system calls, memory, files, names.c (symbolic links), threads.c, events.c (epoll), simple.c (small calls), vdso.c (the time without a system call), terminals.c (/dev/ptmx), sound.c (/dev/snd for ALSA), graphics.c (calls from libs/: libEGL, libGLESv2, libOpenCL, libGLX and vulkan/, the driver of Vulkan), vulkan.c (its messages to Hollow Star VM), drawing.c (the socket of virgl), virgl/ (what Mesa wants drawn, for a Hollow Star VM before 0.5.0); tests/ for the smoke test
 │   ├── manager/              # Library of lin-compat and the program Linux: the switch, options.rs, systems.rs (where they are), install.rs (from an archive), files.rs (copy and remove)
 │   ├── tool/                 # The command lin-compat
 │   └── files/                # For /system/share/linux: sudo, debian-full and the list of systems to download
@@ -167,6 +167,7 @@ hollow-star-os/
     ├── hspkg.py              # Packs, lists and checks packages (.hspkg); ./delta.sh pack
     ├── fetch.sh             # Downloads sources of ports: several tries, and a mirror
     ├── linux-libs.sh        # Builds the graphics libraries of lin-compat/libs for programs made for Linux
+    ├── vulkan-tables.py    # Makes the tables of lin-compat/libs/vulkan from vk.xml of Khronos
     ├── new-app.sh            # Creates a new program from apps/hello-window or apps/hello-c
     ├── remote.sh             # Builds and tests on another computer (git config delta.remote)
     ├── sign.py               # Makes keys, signs and checks drivers, packages and updates (Ed25519)

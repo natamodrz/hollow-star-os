@@ -61,6 +61,8 @@ const LONGEST: usize = PART + 64;
 /// Two whole messages, so that the rest of one always fits.
 const INPUT: usize = 2 * (HEAD + LONGEST);
 const PAGE: usize = 4096;
+/// Pieces of memory of programs that draw in 3D. One with Vulkan has several.
+const PROGRAMS: usize = 32;
 
 /// How often the console is asked while nothing happens, and the clipboard and folders.
 const IDLE_MS: usize = 10;
@@ -109,7 +111,7 @@ struct Link {
     group: u32,
     news: Option<HostMemory>,
     /// Programs that draw in 3D, and the number of the last one.
-    programs: [Option<Program>; 8],
+    programs: [Option<Program>; PROGRAMS],
     last: u32,
     /// Whether the app takes a new kernel, and how far it is ([`HostKernel::state`]).
     kernel: u32,
@@ -191,7 +193,7 @@ fn run() -> Result<()> {
         memory: [None, None, None],
         group: 0,
         news: None,
-        programs: [const { None }; 8],
+        programs: [const { None }; PROGRAMS],
         last: 0,
         kernel: HOST_KERNEL_NONE,
         offered: None,
@@ -288,7 +290,7 @@ impl Link {
                 self.home = Path::default();
                 // A new app knows nothing.
                 self.memory = [None, None, None];
-                self.programs = [const { None }; 8];
+                self.programs = [const { None }; PROGRAMS];
                 self.check()?;
             }
             CLIPBOARD => {

@@ -17,6 +17,7 @@ fn main() {
         "src/graphics.c",
         "src/sound.c",
         "src/drawing.c",
+        "src/vulkan.c",
         "src/vdso.c",
     ]);
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {

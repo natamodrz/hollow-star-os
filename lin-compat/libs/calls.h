@@ -72,9 +72,11 @@ struct call_values {
     X(glVertexAttrib2f) X(glVertexAttrib2fv) X(glVertexAttrib3f) X(glVertexAttrib3fv) \
     X(glVertexAttrib4f) X(glVertexAttrib4fv) X(glVertexAttribPointer) X(glViewport)
 
-/* For libEGL. */
+/* For libEGL and the driver of Vulkan. */
 #define OWN_CALLS(X) \
-    X(delta_gl2_set_framebuffer) X(delta_gl2_finish) X(delta_gl2_reset)
+    X(delta_gl2_set_framebuffer) X(delta_gl2_finish) X(delta_gl2_reset) \
+    X(delta_vulkan_open) X(delta_vulkan_say) X(delta_vulkan_region) X(delta_vulkan_arena) \
+    X(delta_vulkan_copy) X(delta_vulkan_wait)
 
 enum {
 #define X(name) CALL_##name,

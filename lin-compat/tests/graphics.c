@@ -129,9 +129,12 @@ static void draw(void) {
     check(!seen[0] && seen[2] == 255, "a pixel beside the triangle");
 }
 
+int delta_vulkan_open(void);
+
 __attribute__((used)) static void start(void) {
     compute();
     draw();
+    check(!delta_vulkan_open(), "no Vulkan without Hollow Star VM");
     say("LINUX GRAPHICS OK\n");
     call(231, 0, 0, 0);
 }

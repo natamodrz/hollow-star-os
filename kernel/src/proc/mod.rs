@@ -34,7 +34,7 @@ const MACHINE: u16 = delta_abi::elf_machine::EM_X86_64;
 /// User address ranges. Page 0 stays unmapped. Everything lies below 2 GiB, so addresses returned
 /// by system calls are never mistaken for (negative) errors in 32-bit programs.
 const PROGRAM_AREA: Range<usize> = PAGE_SIZE..0x2000_0000;
-pub const SHM_AREA: Range<usize> = 0x2000_0000..0x5000_0000;
+pub const SHM_AREA: Range<usize> = delta_abi::SHM_AREA;
 const VM_AREA: Range<usize> = 0x5000_0000..0x7000_0000;
 /// For programs that choose their addresses themselves ([`vm_map_at`]): foreign code on 64-bit CPUs,
 /// which reserves gigabytes. Empty on others.

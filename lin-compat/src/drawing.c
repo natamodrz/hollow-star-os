@@ -91,11 +91,15 @@ extern const void *delta_host3d_answer(uint32_t bytes);
 
 int drawing_known(void) { return delta_host3d_known(); }
 
-int drawing_far(void) {
-    int far = drawing_known() && delta_host3d_open(1) && delta_host3d_features() & KNOWS_VIRGL;
+unsigned drawing_features(void) {
+    static unsigned features, asked;
+    if (!asked && drawing_known() && delta_host3d_open(1)) features = delta_host3d_features();
+    asked = 1;
     delta_host3d_close();
-    return far;
+    return features;
 }
+
+int drawing_far(void) { return (drawing_features() & KNOWS_VIRGL) != 0; }
 
 static int find(int fd) {
     for (size_t i = 0; i < sizeof links / sizeof *links; i++)
@@ -547,6 +551,7 @@ void drawing_forked(void) {
 
 int drawing_known(void) { return 0; }
 int drawing_far(void) { return 0; }
+unsigned drawing_features(void) { return 0; }
 int drawing_connect(int fd, const void *address, size_t length, long *answer) {
     (void)fd, (void)address, (void)length, (void)answer;
     return 0;

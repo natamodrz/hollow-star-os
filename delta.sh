@@ -242,10 +242,10 @@ linux_files() {
   for name in linux lin-compat linux-tool; do
     echo "$built/$name=/system/bin/$name"
   done
-  for name in bin/sudo debian-full systems; do
+  for name in bin/sudo debian-full systems vulkan.json; do
     echo "lin-compat/files/$name=/system/share/linux/$name"
   done
-  for name in libEGL.so.1 libGLESv2.so.2 libOpenCL.so.1; do
+  for name in libEGL.so.1 libGLESv2.so.2 libOpenCL.so.1 libvulkan_hollow.so; do
     echo "target/linux-libs/$name=/system/share/linux/$name"
   done
   echo "target/linux-libs/libGLX.so.0=/system/share/linux/glx/libGLX.so.0"

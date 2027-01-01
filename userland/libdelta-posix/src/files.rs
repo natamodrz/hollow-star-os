@@ -464,6 +464,27 @@ pub fn settle_all() {
     });
 }
 
+/// The path of the open file `fd` with a zero behind it, for `/proc/self/fd` in programs made for
+/// Linux (`lin-compat`): its length, or -1 if it has none or needs more than `size` bytes. What was
+/// written to the file is on the disk then, so that it can be opened a second time.
+#[unsafe(no_mangle)]
+pub extern "C" fn __delta_file_name(fd: c_int, out: *mut u8, size: usize) -> c_int {
+    let Some(file) = file(fd).filter(|file| !file.removed) else {
+        return -1;
+    };
+    let _ = file.settle();
+    let name = file.path.as_str().as_bytes();
+    if out.is_null() || name.len() >= size {
+        return -1;
+    }
+    // SAFETY: the caller has `size` bytes at `out`, and the name and the zero fit into them.
+    unsafe {
+        out.copy_from_nonoverlapping(name.as_ptr(), name.len());
+        out.add(name.len()).write(0);
+    }
+    name.len() as c_int
+}
+
 /// `ftruncate` for files (`src/c/files_at.c`): 1 if `fd` is something else.
 #[unsafe(no_mangle)]
 pub extern "C" fn __delta_resize_file(fd: c_int, length: i64) -> c_int {

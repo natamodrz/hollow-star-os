@@ -502,6 +502,44 @@ static void test_many_files(void) {
     check(!call(UNLINK, (long)name, 0, 0, 0, 0, 0), "unlink");
 }
 
+/* An open file by its name in /proc. systemd writes /etc/machine-id this way: it opens the file only
+ * as a place first, and then opens that for writing. */
+static void test_named_files(void) {
+    enum { READ = 0, WRITE = 1, OPEN = 2, CLOSE = 3, SYNC = 74, TRUNCATE = 77, UNLINK = 87, CHMOD = 90 };
+    enum { READLINK = 89, DENTS = 217, PLACE = 0x200000, FOLDER = 0200000 };
+    char file[] = "/tmp/named-file", name[] = "/proc/self/fd/00", text[600];
+    long fd = call(OPEN, (long)file, 0102, 0600, 0, 0, 0);
+    check(fd >= 0 && call(WRITE, fd, (long)"old text", 8, 0, 0, 0) == 8, "write a file");
+    check(!call(CLOSE, fd, 0, 0, 0, 0, 0), "close it");
+    long place = call(OPEN, (long)file, PLACE, 0, 0, 0, 0);
+    check(place >= 0 && place < 100, "open a file as a place");
+    name[14] = '0' + place / 10;
+    name[15] = '0' + place % 10;
+    long length = call(READLINK, (long)name, (long)text, sizeof text, 0, 0, 0);
+    check(length == sizeof file - 1 && text[5] == 'n' && text[length - 1] == 'e', "the name of an open file");
+    check(!call(CHMOD, (long)name, 0600, 0, 0, 0, 0), "chmod of an open file");
+    check(call(OPEN, (long)name, 0302, 0600, 0, 0, 0) == -17, "an open file is not new");
+    fd = call(OPEN, (long)name, 2, 0, 0, 0, 0);
+    check(fd >= 0 && fd != place && !call(TRUNCATE, fd, 0, 0, 0, 0, 0), "open it for writing");
+    check(call(WRITE, fd, (long)"new", 3, 0, 0, 0) == 3 && !call(SYNC, fd, 0, 0, 0, 0, 0), "write to it");
+    check(!call(CLOSE, fd, 0, 0, 0, 0, 0), "close what was written");
+    fd = call(OPEN, (long)name, 0, 0, 0, 0, 0);
+    check(call(READ, fd, (long)text, sizeof text, 0, 0, 0) == 3 && text[0] == 'n', "read it again");
+    /* The folder has that file at least. */
+    long folder = call(OPEN, (long)"/tmp", PLACE | FOLDER, 0, 0, 0, 0);
+    check(folder >= 0 && folder < 100, "open a folder as a place");
+    name[14] = '0' + folder / 10;
+    name[15] = '0' + folder % 10;
+    long again = call(OPEN, (long)name, FOLDER, 0, 0, 0, 0);
+    check(again >= 0 && again != folder, "open a folder once more");
+    check(call(DENTS, again, (long)text, sizeof text, 0, 0, 0) > 0, "read that folder");
+    call(CLOSE, again, 0, 0, 0, 0, 0);
+    call(CLOSE, folder, 0, 0, 0, 0, 0);
+    check(!call(UNLINK, (long)file, 0, 0, 0, 0, 0), "unlink while it is open");
+    call(CLOSE, fd, 0, 0, 0, 0, 0);
+    call(CLOSE, place, 0, 0, 0, 0, 0);
+}
+
 /* Wishes for the order of disk requests are remembered. */
 static void test_disk_wishes(void) {
     enum { SET = 251, GET = 252 };
@@ -643,6 +681,7 @@ __attribute__((used)) static void start(word *stack) {
     test_children();
     test_packets();
     test_many_files();
+    test_named_files();
     test_disk_wishes();
     test_name();
     test_stack();

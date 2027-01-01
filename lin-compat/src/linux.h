@@ -170,6 +170,8 @@ long linux_rename(int from_folder, const char *from, int folder, const char *pat
 /* files.c */
 /* The path of an open folder or of the current one (AT_FDCWD). */
 long folder_path(int fd, char out[PATH_LENGTH]);
+/* The name of an open file or folder as programs see it, or 0. */
+int descriptor_name(int fd, char out[PATH_LENGTH]);
 long linux_open(int folder, const char *path, int flags, int mode);
 long linux_close(int fd);
 long linux_close_range(unsigned first, unsigned last, unsigned flags);

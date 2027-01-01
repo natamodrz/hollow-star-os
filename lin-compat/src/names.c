@@ -146,6 +146,9 @@ long find_file(int folder, const char *path, int follow, char real[PATH_LENGTH])
     char seen[PATH_LENGTH], target[PATH_LENGTH], rest[2 * PATH_LENGTH], next[2 * PATH_LENGTH];
     if ((uintptr_t)path < PAGE || (uintptr_t)path >= WIDE_END) return -EFAULT;
     if (!*path) return -ENOENT;
+    /* `chmod` and others for an open file. */
+    int named = follow ? named_descriptor(path) : -1;
+    if (named >= 0 && descriptor_name(named, next)) path = next;
     if (strlen(path) >= PATH_LENGTH) return -ENAMETOOLONG;
     strcpy(rest, path);
     *seen = 0;
@@ -219,7 +222,7 @@ long linux_readlink(int folder, const char *path, char *out, size_t size) {
     char real[PATH_LENGTH], target[PATH_LENGTH];
     if (!strcmp(path, "/proc/self/exe")) {
         snprintf(target, sizeof target, "%s", seen_path(program_path));
-    } else {
+    } else if (named_descriptor(path) < 0 || !descriptor_name(named_descriptor(path), target)) {
         long kind = find_file(folder, path, 0, real);
         if (kind < 0) return kind;
         if (kind == MISSING) return -ENOENT;

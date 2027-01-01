@@ -53,15 +53,20 @@ void folder_copied(int fd, int copy) {
     if (from && fd != copy) new_folder(copy, from->path);
 }
 
-/* The folder of the program. Our C library has /tmp in another place, which it also tells. */
-static long current_folder(char out[PATH_LENGTH]) {
+/* Our C library has /tmp in another place, which it also tells. */
+static void show_tmp(char path[PATH_LENGTH]) {
     static const char place[] = "/user/.tmp";
     size_t length = sizeof place - 1;
-    if (!getcwd(out, PATH_LENGTH)) return result(-1);
-    if (!strncmp(out, place, length) && (!out[length] || out[length] == '/')) {
-        memmove(out + 4, out + length, strlen(out + length) + 1);
-        memcpy(out, "/tmp", 4);
+    if (!strncmp(path, place, length) && (!path[length] || path[length] == '/')) {
+        memmove(path + 4, path + length, strlen(path + length) + 1);
+        memcpy(path, "/tmp", 4);
     }
+}
+
+/* The folder of the program. */
+static long current_folder(char out[PATH_LENGTH]) {
+    if (!getcwd(out, PATH_LENGTH)) return result(-1);
+    show_tmp(out);
     return 0;
 }
 
@@ -77,7 +82,7 @@ long folder_path(int fd, char out[PATH_LENGTH]) {
  * a copy for this program with a line more. */
 static struct filled {
     int fd, process;
-    char name[64];
+    char name[64], seen[24];
 } filled[8];
 
 /* The copy goes with the last descriptor that this program has for it. */
@@ -131,6 +136,7 @@ static int open_filled(const char *seen, const char *real, int flags) {
     write(copy, line, strlen(line));
     lseek(copy, 0, SEEK_SET);
     if (flags & O_CLOEXEC) fcntl(copy, F_SETFD, FD_CLOEXEC);
+    snprintf(new->seen, sizeof new->seen, "%s", seen);
     new->fd = copy;
     new->process = getpid();
     return copy;
@@ -165,6 +171,23 @@ int named_descriptor(const char *path) {
     return atoi(number);
 }
 
+/* The name of an open file or folder as programs see it. Everything else has none. */
+int descriptor_name(int fd, char out[PATH_LENGTH]) {
+    extern int __delta_file_name(int fd, char *out, size_t size);
+    char name[PATH_LENGTH];
+    struct folder *folder = folder_of(fd);
+    if (folder) {
+        snprintf(name, sizeof name, "%s", folder->path);
+    } else {
+        if (__delta_file_name(fd, name, sizeof name) < 0) return 0;
+        show_tmp(name);
+        for (struct filled *f = filled; f < filled + 8; f++)
+            if (f->process && !strcmp(f->name, name)) strcpy(name, f->seen);
+    }
+    strcpy(out, seen_path(name));
+    return 1;
+}
+
 /* Shared memory with a name, which has no file here. */
 static const char *shared_name(const char *path) {
     int valid = (uintptr_t)path >= PAGE && (uintptr_t)path < WIDE_END;
@@ -178,6 +201,12 @@ int unlink_shared(const char *path) {
 
 long linux_open(int folder, const char *path, int flags, int mode) {
     int named = named_descriptor(path);
+    char name[PATH_LENGTH];
+    if (named >= 0 && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) return -EEXIST;
+    /* Opens the file once more, with other rights and from its beginning. systemd looks at a file
+     * first and then gets it for writing this way. */
+    if (named >= 0 && descriptor_name(named, name))
+        return linux_open(AT_FDCWD, name, (flags & ~O_CREAT) | O_NOFOLLOW, 0);
     if (named >= 0) {
         int fd = fcntl(named, flags & O_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
         if (fd < 0) return -ENOENT;

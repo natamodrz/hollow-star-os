@@ -62,6 +62,10 @@ struct Thread {
     effective: Priority,
     /// Remaining ticks, `None` = unlimited.
     quantum: Option<u8>,
+    /// It slept before its ticks were used up, so it goes on with the rest of them before the
+    /// threads of its priority that only wait for their next turn. Otherwise one busy thread makes
+    /// every request to a server, and every answer, wait for a whole turn when there is one CPU.
+    resumes: bool,
     affinity: Option<usize>,
     /// Queue position among equal priorities.
     seq: u64,
@@ -79,6 +83,7 @@ impl Thread {
         base: Priority::IDLE,
         effective: Priority::IDLE,
         quantum: None,
+        resumes: false,
         affinity: None,
         seq: 0,
         idle: false,
@@ -86,6 +91,16 @@ impl Thread {
         wake_token: false,
         stack: None,
     };
+
+    /// A server gets and loses priority with every request. That brings no new ticks, or it would
+    /// never use them up.
+    fn change_priority(&mut self, to: Priority) {
+        self.effective = to;
+        self.quantum = match (self.quantum, to.quantum()) {
+            (Some(left), Some(most)) => Some(left.min(most)),
+            (_, most) => most,
+        };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -235,7 +250,11 @@ impl Scheduler {
         let next = &mut self.threads[to];
         next.state = State::Running;
         next.on_cpu = true;
-        next.quantum = next.effective.quantum();
+        // New ticks come only with a turn. Threads that wake each other all the time use theirs up
+        // and then wait behind the others, so nobody is left without a CPU.
+        if !core::mem::take(&mut next.resumes) {
+            next.quantum = next.effective.quantum();
+        }
         self.cpus[cpu].current = Some(to);
         self.cpus[cpu].leaving = Some(from);
         self.switches += 1;
@@ -290,6 +309,7 @@ impl Scheduler {
             return None;
         }
         self.make_ready(slot);
+        self.threads[slot].resumes = matches!(self.threads[slot].quantum, Some(1..));
         self.kick_target(slot)
     }
 
@@ -307,8 +327,7 @@ impl Scheduler {
         let slot = self.get(id)?;
         let t = &mut self.threads[slot];
         if to > t.effective {
-            t.effective = to;
-            t.quantum = to.quantum();
+            t.change_priority(to);
         }
         self.kick_target(slot)
     }
@@ -335,8 +354,7 @@ impl Scheduler {
             && self.threads[slot].effective != self.threads[slot].base
         {
             let t = &mut self.threads[slot];
-            t.effective = t.base;
-            t.quantum = t.base.quantum();
+            t.change_priority(t.base);
         }
     }
 
@@ -395,10 +413,8 @@ impl Scheduler {
             .filter(|&s| self.can_start(s))
             .filter(|&s| self.threads[s].affinity.is_none_or(|a| a == cpu))
             .max_by_key(|&s| {
-                (
-                    self.threads[s].effective,
-                    core::cmp::Reverse(self.threads[s].seq),
-                )
+                let t = &self.threads[s];
+                (t.effective, t.resumes, core::cmp::Reverse(t.seq))
             })
     }
 

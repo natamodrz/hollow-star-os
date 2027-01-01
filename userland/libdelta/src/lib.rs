@@ -689,13 +689,15 @@ pub fn sleep(ms: usize) {
 }
 
 /// Waits about `ms` milliseconds or until a signal comes (Standard edition). Returns the ms that
-/// were left, `0` after the whole time.
+/// were left, `0` after the whole time. With 0 ms other threads get the CPU (`sched_yield` of
+/// `libdelta-posix` counts on it).
 pub fn sleep_or_signal(ms: usize) -> usize {
     /// Port that never gets messages, plus one, and the process that owns it (a copy made by
     /// `fork` needs its own).
     static PORT: AtomicUsize = AtomicUsize::new(0);
     static OWNER: AtomicUsize = AtomicUsize::new(0);
     if ms == 0 {
+        yield_now();
         return 0;
     }
     let me = getpid();

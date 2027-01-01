@@ -1535,9 +1535,14 @@ static struct {
 
 static void *remap_reader(void *unused) {
     (void)unused;
+    int alone = sysconf(_SC_NPROCESSORS_ONLN) == 1;
     for (int turn = 1;; turn++) {
-        /* Without sleeping, so that the thread stays on its CPU. */
-        while (__atomic_load_n(&remap.turn, __ATOMIC_ACQUIRE) < turn) __asm__ volatile("pause");
+        /* Without sleeping, so that the thread stays on its CPU. If that is the only one, the other
+         * thread needs it too. */
+        while (__atomic_load_n(&remap.turn, __ATOMIC_ACQUIRE) < turn) {
+            if (alone) sched_yield();
+            else __asm__ volatile("pause");
+        }
         if (!remap.place) return NULL;
         remap.seen = *remap.place;
         __atomic_store_n(&remap.answered, turn, __ATOMIC_RELEASE);

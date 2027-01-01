@@ -824,8 +824,7 @@ cmd_ci() {
   cmd_unit
   cmd_smoke
   # Many target PCs have one CPU, where a busy thread can starve everything below it.
-  # The test of shared memory alone takes 40 to 80 seconds there, so it gets more time.
-  SMOKE_CPUS=1 SMOKE_TIMEOUT=$((SMOKE_TIMEOUT * 2)) EXPECT_MARKER="" "$0" smoke
+  SMOKE_CPUS=1 EXPECT_MARKER="" "$0" smoke
   ok "Full dual-arch CI suite passed!"
 }
 

@@ -1510,6 +1510,23 @@ static void other_programs(void) {
     rmdir(folder);
 }
 
+/* Pictures between parts of changing size, as the server of X takes them: free blocks that lie behind
+ * each other have to become one again, or every picture needs new memory. */
+static void joined_blocks(void) {
+    uintptr_t least = UINTPTR_MAX, most = 0;
+    int all = 1;
+    for (int i = 0; i < 400; i++) {
+        char *part = malloc(90000 + i * 7919 % 170000), *picture = malloc(360000);
+        all &= part && picture;
+        if (picture) picture[0] = picture[359999] = 1;
+        if ((uintptr_t)picture < least) least = (uintptr_t)picture;
+        if ((uintptr_t)picture > most) most = (uintptr_t)picture;
+        free(part);
+        free(picture);
+    }
+    check(all && most - least < 16 << 20, "malloc joins free blocks");
+}
+
 /* Shared memory that comes and goes at one address while a thread on another CPU reads there. */
 static struct {
     volatile int *place;
@@ -2002,6 +2019,7 @@ int main(int argc, char **argv) {
         fpu_smp_ok = fabs(fa - 251.25) < 1e-9 && fabs(fb - 257.5) < 1e-9;
     }
     check(fpu_smp_ok, "SMP concurrent FPU/SSE context save/restore");
+    joined_blocks();
     remapped();
 
     printf(failures ? "POSIX FAILED (%d)\n" : "POSIX OK\n", failures);

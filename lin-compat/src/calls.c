@@ -157,24 +157,6 @@ static long make_folder(int folder, const char *path, int mode) {
     return kind != MISSING ? -EEXIST : result(mkdir(real, mode));
 }
 
-/* `struct msghdr` with the sizes of Linux. */
-struct linux_message {
-    void *name;
-    uint32_t name_length;
-    struct iovec *parts;
-    size_t count;
-    void *control;
-    size_t control_length;
-    int flags;
-};
-
-/* What a message has besides its bytes. Only descriptors are passed; `size` counts the head too. */
-struct linux_addition {
-    size_t size;
-    int level, kind;
-    int values[];
-};
-
 /* Most descriptors in one message of our C library. */
 enum { PASS = 28 };
 
@@ -306,7 +288,7 @@ static unsigned long free_memory(void) {
 /* `struct rusage` of Linux. */
 #define RUSAGE_BYTES 144
 
-static static int path_is(const char *path, const char *prefix) {
+static int path_is(const char *path, const char *prefix) {
     size_t n = strlen(prefix);
     return !strncmp(path, prefix, n) && (!path[n] || path[n] == '/');
 }
@@ -501,7 +483,7 @@ long call(struct frame *f) {
     case 97: /* getrlimit */
     case 302: { /* prlimit64 */
         uint64_t *out = f->rax == 97 ? P(b) : P(d);
-        if (out) out[0] = out[1] = a == 3 || b == 3 ? 8ul << 20 : a == 7 || b == 7 ? 512 : ~0ul;
+        if (out) out[0] = out[1] = a == 3 || b == 3 ? 8ul << 20 : a == 7 || b == 7 ? 1024 : ~0ul;
         return 0;
     }
     case 98: memset(P(b), 0, RUSAGE_BYTES); return 0; /* getrusage */

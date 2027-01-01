@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <time.h>
 
 #define PAGE 4096ul
@@ -23,6 +24,24 @@ struct frame {
     uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax;
     uint64_t vector, error, rip, cs, rflags, rsp, ss;
     uint32_t mask, pad;
+};
+
+/* `struct msghdr` with the sizes of Linux. */
+struct linux_message {
+    void *name;
+    uint32_t name_length;
+    struct iovec *parts;
+    size_t count;
+    void *control;
+    size_t control_length;
+    int flags;
+};
+
+/* What a message has besides its bytes. Only descriptors are passed; `size` counts the head too. */
+struct linux_addition {
+    size_t size;
+    int level, kind;
+    int values[];
 };
 
 /* ELF files. */
@@ -234,9 +253,12 @@ long graphics_call(unsigned long number, const struct call_values *values);
 /* drawing.c */
 /* Whether a computer around this one can draw. */
 int drawing_known(void);
+/* Whether it is Hollow Star VM with a server for OpenGL 3.3, which is asked. */
+int drawing_far(void);
 /* These return whether they knew the descriptor, or the address. */
 int drawing_connect(int fd, const void *address, size_t length, long *answer);
 int drawing_call(const struct frame *frame, long *answer);
+int drawing_map(size_t length, int protection, int fd, long *answer);
 /* Once a program was connected. */
 extern volatile int drawing_used;
 void close_drawing(int fd);

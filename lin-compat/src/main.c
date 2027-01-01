@@ -355,6 +355,11 @@ static void read_settings(void) {
             if (!strcmp(line, known[i][0])) setenv(known[i][1], known[i][2], 0);
 }
 
+static int has_mesa(void) {
+    return has("/usr/lib/x86_64-linux-gnu/libEGL_mesa.so.0") || has("/usr/lib64/libEGL_mesa.so.0") ||
+           has("/usr/lib/libEGL_mesa.so.0") || has("/usr/lib/libEGL.so.1.0.0");
+}
+
 /* Before the first program for Linux, which starts others itself. */
 static void prepare_system(void) {
     /* Our `sudo`, and only programs of the Linux system: ours have other options and other files.
@@ -362,12 +367,19 @@ static void prepare_system(void) {
     setenv("PATH", OWN_FILES "/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
     setenv("SHELL", has("/bin/bash") ? "/bin/bash" : "/bin/sh", 1);
     /* Our OpenCL, OpenGL ES and GLX (`libs`), also when the system has others. LINUX_GL=mesa: of
-     * these only GLX, which its own OpenGL needs here. */
+     * these only GLX, which its own OpenGL needs here. Without a wish, Mesa is better if Hollow Star VM
+     * draws for it: it has OpenGL 3.3, and ours OpenGL ES 2.0. */
     const char *wish = getenv("LINUX_GL");
+    if (!wish && has_mesa() && drawing_far()) setenv("LINUX_GL", wish = "mesa", 1);
     int mesa = wish && (!strcmp(wish, "mesa") || !strcmp(wish, "mesa-cpu"));
     /* Mesa draws with the Mac around a virtual machine (drawing.c), or else with the processor. */
     if (mesa && wish[4]) setenv("GALLIUM_DRIVER", "llvmpipe", 1);
-    else if (mesa && drawing_known()) setenv("GALLIUM_DRIVER", "virpipe", 0);
+    else if (mesa && drawing_known()) {
+        setenv("GALLIUM_DRIVER", "virpipe", 0);
+        /* Its files of finished shaders are searched with hundreds of small calls for each one, which
+         * takes far longer than to make the shaders again. */
+        setenv("MESA_SHADER_CACHE_DISABLE", "true", 0);
+    }
     if (!getenv("LD_LIBRARY_PATH"))
         setenv("LD_LIBRARY_PATH", mesa ? OWN_FILES "/glx" : OWN_FILES "/glx:" OWN_FILES, 1);
     if (!mesa) {
@@ -426,7 +438,7 @@ static const char usage[] =
     "  -d <folder>  use the Linux system in this folder\n"
     "  -w <folder>  start in this folder\n"
     "  -g own|mesa  OpenGL and Vulkan of Hollow Star OS or of the Linux system; mesa-cpu\n"
-    "               is slower, but knows newer OpenGL in Hollow Star VM\n"
+    "               lets the processor draw. Without this, the faster one is taken\n"
     "  -i           hide the files of Hollow Star OS but your folder; -a shows them\n"
     "  -t           tell which system calls are missing; -T shows all calls\n"
     "  -c <line>    run a line with the shell\n"

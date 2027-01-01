@@ -2871,6 +2871,9 @@ pub mod host_3d {
     /// value of its first corner), and of the number of temporaries of the fragment shader (it leaves a
     /// depth in the temporary 4). It also knows [`SURFACE_COPY`].
     pub const FLAT: u32 = 8;
+    /// It is a server of virgl too, for Mesa: it knows [`VIRGL_SAY`] and what follows. Mesa then has
+    /// OpenGL 3.3 and OpenGL ES 3.0.
+    pub const VIRGL: u32 = 16;
     /// What kernels did wrong, written by [`COMPUTE_READ`]: 1 one used memory that is not there, 2 one
     /// ran too long, 4 one could not run at all. The bits from 8 on count how often it was written.
     pub const FAULTS: usize = 10;
@@ -2965,6 +2968,15 @@ pub mod host_3d {
     /// the edges left, first row, right, last row (`f32`), 1 if colors between pixels are mixed, 2 if
     /// the alpha there stays. Surfaces with depths only in the same size.
     pub const SURFACE_COPY: u32 = 30;
+
+    /// The next bytes that a program writes into a link to a server of virgl (`vtest_protocol.h` of
+    /// virglrenderer): number of the link, bytes, data. A new number begins a link; there can be 16.
+    pub const VIRGL_SAY: u32 = 31;
+    /// Gets the next bytes that the server answers: number of the link, to which byte of the memory,
+    /// how many. So many must be there.
+    pub const VIRGL_HEAR: u32 = 32;
+    /// The program has closed the link: its number.
+    pub const VIRGL_END: u32 = 33;
 
     /// Places of the words of [`DRAW_PROGRAM`]. The first 6 are those of [`draw`].
     pub mod program {

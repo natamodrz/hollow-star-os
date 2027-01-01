@@ -53,7 +53,7 @@ const POLLS: usize = if WIDE { 512 } else { 24 };
 const PASSED: usize = if WIDE { 512 } else { 32 };
 /// Longest name of a socket.
 const NAME: usize = 256;
-const MEMORIES: usize = if WIDE { 1024 } else { 64 };
+const MEMORIES: usize = if WIDE { 1536 } else { 64 };
 const COUNTERS: usize = if WIDE { 1024 } else { 64 };
 /// How often ended programs are looked for.
 const SWEEP_MS: u64 = 1000;

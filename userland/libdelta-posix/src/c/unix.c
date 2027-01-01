@@ -494,7 +494,7 @@ int chroot(const char *path) { (void)path; errno = EPERM; return -1; }
 /* poll and select: src/socket.rs. */
 
 int getrlimit(int resource, struct rlimit *limit) {
-    rlim_t value = resource == RLIMIT_NOFILE ? 512 : RLIM_INFINITY;
+    rlim_t value = resource == RLIMIT_NOFILE ? (rlim_t)sysconf(_SC_OPEN_MAX) : RLIM_INFINITY;
     limit->rlim_cur = limit->rlim_max = value;
     return 0;
 }

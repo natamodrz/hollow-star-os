@@ -24,8 +24,8 @@ pub const MISSING: usize = 3;
 pub const CHOICES: [Choice; 4] = [
     Choice {
         key: "graphics",
-        values: ["own", "mesa"],
-        about: "OpenGL and Vulkan of Hollow Star OS or of the Linux system (Mesa)",
+        values: ["auto", "mesa"],
+        about: "the fastest OpenGL that there is, or always that of the Linux system (Mesa)",
     },
     Choice {
         key: "files",

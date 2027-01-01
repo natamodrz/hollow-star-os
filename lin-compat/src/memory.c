@@ -48,7 +48,7 @@ void save_mappings(void) {
 
 /* Free parts of the wide addresses below `next_room`, never side by side. Reserved memory that nobody
  * may use yet (PROT_NONE) has no pages, so only this knows that its addresses are taken. */
-#define ROOMS 512
+#define ROOMS 1024
 static struct room {
     uintptr_t at, end;
 } rooms[ROOMS];
@@ -127,7 +127,7 @@ static long give_back(uintptr_t at, size_t length) {
 }
 
 /* Maps of `memfd_create`, which our C library really shares. */
-#define MEMORIES 512
+#define MEMORIES 1024
 static struct {
     uintptr_t at;
     size_t length;
@@ -309,6 +309,8 @@ int memory_keeps(int fd) {
 long linux_mmap(uintptr_t at, size_t length, int protection, int flags, int fd, long offset) {
     int anonymous = flags & MAP_ANONYMOUS;
     if (!length || length > WIDE_END || offset % PAGE) return -EINVAL;
+    long drawn;
+    if (drawing_used && !anonymous && drawing_map(length, protection, fd, &drawn)) return drawn;
     if ((flags & MAP_SHARED) && !anonymous && !(flags & MAP_FIXED) && is_memory(fd))
         return map_memory(length, protection, fd, offset);
     if ((flags & MAP_SHARED) && anonymous && !(flags & MAP_FIXED)) {

@@ -34,6 +34,9 @@ static HEAP_LOCK: AtomicBool = AtomicBool::new(false);
 static mut FREE: [*mut Header; CLASSES] = [null_mut(); CLASSES];
 /// The rest of the memory asked from the system last, from which small blocks are cut.
 static mut REST: *mut Header = null_mut();
+/// Bytes asked from the system, and those that were given back since [`join`] ran last.
+static mut HEAP: usize = 0;
+static mut GIVEN: usize = 0;
 
 /// Blocks up to this size have a class for every 16 bytes, larger ones four for every doubling.
 const FINE: usize = 1024;
@@ -104,6 +107,7 @@ const _: () = {
 unsafe fn give(block: *mut Header) {
     // SAFETY: caller holds `HEAP_LOCK`; the block has a header with its size.
     unsafe {
+        GIVEN = GIVEN.saturating_add((*block).size);
         let class = class_of((*block).size);
         (*block).next = FREE[class];
         FREE[class] = block;
@@ -130,11 +134,115 @@ unsafe fn split(block: *mut Header, size: usize, worth: usize) -> Option<*mut He
     }
 }
 
+/// Sorts a list of blocks by their addresses.
+///
+/// # Safety
+/// The caller must hold [`HEAP_LOCK`], and the blocks belong to it.
+unsafe fn sort(mut list: *mut Header) -> *mut Header {
+    // `runs[i]` is null or a sorted list of 2^i blocks; the last one may have more.
+    let mut runs = [null_mut::<Header>(); 32];
+    // SAFETY: every block is in one list only, and has a header.
+    unsafe {
+        let merge = |mut a: *mut Header, mut b: *mut Header| {
+            let mut first = null_mut();
+            let mut link = &raw mut first;
+            while !a.is_null() && !b.is_null() {
+                let least = if a < b { &mut a } else { &mut b };
+                *link = *least;
+                link = &raw mut (**least).next;
+                *least = (**least).next;
+            }
+            *link = if a.is_null() { b } else { a };
+            first
+        };
+        while !list.is_null() {
+            let mut run = list;
+            list = (*list).next;
+            (*run).next = null_mut();
+            let mut i = 0;
+            while i + 1 < runs.len() && !runs[i].is_null() {
+                run = merge(core::mem::take(&mut runs[i]), run);
+                i += 1;
+            }
+            runs[i] = merge(runs[i], run);
+        }
+        runs.into_iter().fold(null_mut(), merge)
+    }
+}
+
+/// Makes one block of free blocks that lie behind each other. Without this, a program that takes and
+/// gives blocks of changing sizes cuts its large ones into ever smaller parts and needs new memory
+/// forever.
+///
+/// # Safety
+/// The caller must hold [`HEAP_LOCK`].
+unsafe fn join() {
+    // SAFETY: caller holds `HEAP_LOCK`, and the lists hold only free blocks with a header.
+    unsafe {
+        let mut all = null_mut();
+        let lists = &raw mut FREE;
+        for class in &mut *lists {
+            let mut list = core::mem::take(class);
+            while !list.is_null() {
+                let block = list;
+                list = (*block).next;
+                (*block).next = all;
+                all = block;
+            }
+        }
+        let mut list = sort(all);
+        while !list.is_null() {
+            let block = list;
+            list = (*block).next;
+            while !list.is_null() && block.cast::<u8>().add(HEADER + (*block).size) == list.cast() {
+                (*block).size += HEADER + (*list).size;
+                list = (*list).next;
+            }
+            give(block);
+        }
+        GIVEN = 0;
+    }
+}
+
 /// A large block of at least `size` bytes: a free one, or new memory.
 ///
 /// # Safety
 /// The caller must hold [`HEAP_LOCK`].
 unsafe fn take_large(size: usize) -> *mut Header {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let mut block = take_free(size);
+        // Not each time, as it looks at all free blocks.
+        if block.is_null() && GIVEN >= size.max(HEAP / 8).max(CHUNK) {
+            join();
+            block = take_free(size);
+        }
+        if !block.is_null() {
+            return block;
+        }
+        let Some(bytes) = size.checked_add(HEADER + PAGE - 1) else {
+            return null_mut();
+        };
+        let pages = bytes / PAGE;
+        let Ok(start) = libdelta::vm_allocate(pages) else {
+            join();
+            return take_free(size);
+        };
+        HEAP += pages * PAGE;
+        let block = start.cast::<Header>();
+        block.write(Header {
+            size: pages * PAGE - HEADER,
+            next: null_mut(),
+        });
+        block
+    }
+}
+
+/// A free block of at least `size` bytes, or null.
+///
+/// # Safety
+/// The caller must hold [`HEAP_LOCK`].
+unsafe fn take_free(size: usize) -> *mut Header {
     // SAFETY: caller holds `HEAP_LOCK`, and the lists hold only blocks of this file.
     unsafe {
         let own = class_of(size);
@@ -153,20 +261,8 @@ unsafe fn take_large(size: usize) -> *mut Header {
                 link = &raw mut (*block).next;
             }
         }
-        let Some(bytes) = size.checked_add(HEADER + PAGE - 1) else {
-            return null_mut();
-        };
-        let pages = bytes / PAGE;
-        let Ok(start) = libdelta::vm_allocate(pages) else {
-            return null_mut();
-        };
-        let block = start.cast::<Header>();
-        block.write(Header {
-            size: pages * PAGE - HEADER,
-            next: null_mut(),
-        });
-        block
     }
+    null_mut()
 }
 
 /// A block of at least `size` bytes ([`rounded`]), or null.
@@ -265,7 +361,7 @@ const MAP_SHARED: c_int = 0x01;
 const MAP_ANONYMOUS: c_int = 0x20;
 pub const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
 const MAX_MAPS: usize = if cfg!(target_pointer_width = "64") {
-    512
+    1024
 } else {
     64
 };

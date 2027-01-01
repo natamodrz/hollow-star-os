@@ -26,7 +26,13 @@ use crate::path::{self, Path};
 use crate::socket::{POLLIN, POLLOUT};
 use crate::{Global, events, fail, memory, notify, pipe, signal, socket};
 
-pub const MOST: usize = 512;
+///
+/// Browsers for Linux keep a descriptor for every picture of a film until it was shown.
+pub const MOST: usize = if cfg!(target_pointer_width = "64") {
+    1024
+} else {
+    512
+};
 /// Open files come in blocks of so many, and there is a place for each descriptor.
 const BLOCK: usize = 32;
 const BLOCKS: usize = MOST / BLOCK;

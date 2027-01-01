@@ -210,6 +210,14 @@ pub extern "C" fn delta_host3d_read(x: u32, y: u32, w: u32, h: u32) -> *const u3
     part.map_or(core::ptr::null(), <[u32]>::as_ptr)
 }
 
+/// Waits for all commands, and gives the `bytes` bytes that a [`delta_abi::host_3d::VIRGL_HEAR`] has put
+/// where pictures begin. They are valid until the next command. Null after an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn delta_host3d_answer(bytes: u32) -> *const u8 {
+    let answer = host().as_mut().and_then(|host| host.answer(bytes as usize));
+    answer.map_or(core::ptr::null(), <[u8]>::as_ptr)
+}
+
 /// `finish` runs before each `delta_window_present`.
 #[unsafe(no_mangle)]
 pub extern "C" fn delta_host3d_before_present(finish: Option<extern "C" fn()>) {

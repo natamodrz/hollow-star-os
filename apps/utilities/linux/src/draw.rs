@@ -217,7 +217,7 @@ fn labels() -> [(&'static str, &'static str); CHOICES.len()] {
 
 fn choice_text(choice: usize, second: bool) -> &'static str {
     match (choice, second) {
-        (options::GRAPHICS, false) => "Hollow Star OS",
+        (options::GRAPHICS, false) => tr("Automatic", "Automatycznie"),
         (options::GRAPHICS, true) => tr("System's Mesa", "Mesa systemu"),
         (options::FILES, false) => tr("All files", "Wszystkie"),
         (options::FILES, true) => tr("Own and my folder", "Własne i mój folder"),
